@@ -1,6 +1,6 @@
 test 'project'
 	var errs = diag.ErrorList.create(0)
-	let optProj = loadProject("maxon-bin", home: homeFrom(Directory.currentPath().toString()), errs: errs)
+	let optProj = loadProject("maxon-bin", home: homeFrom(Directory.currentPath().path), errs: errs)
 	var p as ast.Project
 	match consumes optProj 'pr'
 		some(pv) then p = pv
@@ -124,8 +124,8 @@ end 'a file of tests that cannot be read is refused as a source that cannot be r
 // at root.
 function listingsOfTestFileProject(testFile FilePath, root FilePath, mutates walk Walk) returns Count
 	var errs = diag.ErrorList.create(0)
-	let found = testFileProject(testFile.toString(), root: root.toString(), walk: walk, errs: errs)
-	if not found.isSome() or errs.count() > 0 then panic("the project of {testFile} could not be read: {errs.count()} errors")
+	let found = testFileProject(testFile.path, root: root.path, walk: walk, errs: errs)
+	if not found.isSome() or errs.count() > 0 then panic("the project of {testFile.path} could not be read: {errs.count()} errors")
 	return walk.view.reads.listings
 end 'listingsOfTestFileProject'
 
@@ -204,22 +204,22 @@ end 'requireModulesFound'
 function plantedLink(link FilePath, target FilePath)
 	var arguments = linkToolArguments.clone()
 	#if os(Windows)
-		arguments.push(link.toString())
-		arguments.push(target.toString())
+		arguments.push(link.path.clone())
+		arguments.push(target.path.clone())
 	#else
-		arguments.push(target.toString())
-		arguments.push(link.toString())
+		arguments.push(target.path.clone())
+		arguments.push(link.path.clone())
 	#endif
-	let made = try Subprocess.run(Executable.name(linkToolName), arguments: arguments) otherwise panic("{linkToolName} could not be run to link {link} to {target}")
-	if not made.succeeded() then panic("{linkToolName} could not link {link} to {target}: {made.stderr}")
+	let made = try Subprocess.run(Executable.name(linkToolName), arguments: arguments) otherwise panic("{linkToolName} could not be run to link {link.path} to {target.path}")
+	if not made.succeeded() then panic("{linkToolName} could not link {link.path} to {target.path}: {made.stderr}")
 end 'plantedLink'
 
 // removedLink removes the link that plantedLink made, and not what it names.
 function removedLink(link FilePath)
 	#if os(Windows)
-		try Directory.delete(link) otherwise panic("the junction {link} cannot be removed")
+		try Directory.delete(link) otherwise panic("the junction {link.path} cannot be removed")
 	#else
-		try File.delete(link) otherwise panic("the link {link} cannot be removed")
+		try File.delete(link) otherwise panic("the link {link.path} cannot be removed")
 	#endif
 end 'removedLink'
 
@@ -228,30 +228,30 @@ test 'a home directory reached through a link is the home: the compiler loaded t
 	_ = Directory.removeTree(base)
 	let real = base.join("real")
 	table.madeDirectory(real)
-	try File.writeText(real.join("Main.maxon"), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the source in {real} cannot be written")
+	try File.writeText(real.join("Main.maxon"), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the source in {real.path} cannot be written")
 	let link = base.join("link")
 	plantedLink(link, target: real)
-	let home = ast.Home.make(Option.some(real.toString()), library: Option.some(real.toString()), scriptlib: Option.none, compiler: Option.some(real.toString()), specs: Option.none, tests: Option.none)
-	let elsewhere = base.toString()
-	let runtimeThroughLink = isRuntimeDirectory(home, path: link.toString()) and not isRuntimeDirectory(home, path: elsewhere)
-	let libraryThroughLink = isLibraryDirectory(home, path: link.toString()) and not isLibraryDirectory(home, path: elsewhere)
-	let compilerThroughLink = isCompilerDirectory(home, path: link.toString()) and not isCompilerDirectory(home, path: elsewhere)
-	let compilerHome = ast.Home.make(Option.none, library: Option.none, scriptlib: Option.none, compiler: Option.some(real.toString()), specs: Option.none, tests: Option.none)
+	let home = ast.Home.make(Option.some(real.path.clone()), library: Option.some(real.path.clone()), scriptlib: Option.none, compiler: Option.some(real.path.clone()), specs: Option.none, tests: Option.none)
+	let elsewhere = base.path.clone()
+	let runtimeThroughLink = isRuntimeDirectory(home, path: link.path) and not isRuntimeDirectory(home, path: elsewhere)
+	let libraryThroughLink = isLibraryDirectory(home, path: link.path) and not isLibraryDirectory(home, path: elsewhere)
+	let compilerThroughLink = isCompilerDirectory(home, path: link.path) and not isCompilerDirectory(home, path: elsewhere)
+	let compilerHome = ast.Home.make(Option.none, library: Option.none, scriptlib: Option.none, compiler: Option.some(real.path), specs: Option.none, tests: Option.none)
 	var errs = diag.ErrorList.create(0)
-	let loaded = loadProject(link.toString(), home: compilerHome, errs: errs)
+	let loaded = loadProject(link.path, home: compilerHome, errs: errs)
 	removedLink(link)
 	_ = Directory.removeTree(base)
-	if not runtimeThroughLink then panic("the runtime's directory is not the runtime through {link}")
-	if not libraryThroughLink then panic("the library's directory is not the library through {link}")
-	if not compilerThroughLink then panic("the compiler's directory is not the compiler through {link}")
+	if not runtimeThroughLink then panic("the runtime's directory is not the runtime through {link.path}")
+	if not libraryThroughLink then panic("the library's directory is not the library through {link.path}")
+	if not compilerThroughLink then panic("the compiler's directory is not the compiler through {link.path}")
 	let p = match consumes loaded 'loaded'
 		some(pv) gives pv
-		none panic("the project through {link} was not loaded")
+		none panic("the project through {link.path} was not loaded")
 	end 'loaded'
-	if errs.count() > 0 then panic("the project through {link} reported {errs.get(0).format()}")
-	if p.moduleCount() == 0 then panic("the project through {link} has no module")
+	if errs.count() > 0 then panic("the project through {link.path} reported {errs.get(0).format()}")
+	if p.moduleCount() == 0 then panic("the project through {link.path} has no module")
 	for m in 0 upto p.moduleCount() 'modules'
-		if not p.moduleAt(m).tier.isLibrary and not p.moduleAt(m).tier.isCompiler then panic("module {p.moduleAt(m).path} loaded through {link} is not the compiler's")
+		if not p.moduleAt(m).tier.isLibrary and not p.moduleAt(m).tier.isCompiler then panic("module {p.moduleAt(m).path} loaded through {link.path} is not the compiler's")
 	end 'modules'
 end 'a home directory reached through a link is the home: the compiler loaded through one is the compiler tier'
 
@@ -286,7 +286,7 @@ end 'linkScratch'
 // moduleMade makes the directory dir holding one source file called name.
 function moduleMade(dir FilePath, name String)
 	table.madeDirectory(dir)
-	try File.writeText(dir.join("{name}.maxon"), content: "export function {name.toLower()}() returns Count\n\treturn 1\nend '{name.toLower()}'\n") otherwise panic("the source in {dir} cannot be written")
+	try File.writeText(dir.join("{name}.maxon"), content: "export function {name.toLower()}() returns Count\n\treturn 1\nend '{name.toLower()}'\n") otherwise panic("the source in {dir.path} cannot be written")
 end 'moduleMade'
 
 let projectDirName = "proj"
@@ -354,9 +354,9 @@ end 'discoveredLinked'
 
 // discoveredOnDisk is the project at root as discovery walks it on disk, its errors in errs.
 function discoveredOnDisk(root FilePath, mutates errs diag.ErrorList) returns ast.Project
-	var p = ast.Project.new(root.toString(), home: ast.Home.none())
+	var p = ast.Project.new(root.path.clone(), home: ast.Home.none())
 	var walk = Walk.new()
-	_ = discoverFilesInto(p, rootPath: root.toString(), files: SourceFiles.disk(), walk: walk, errs: errs)
+	_ = discoverFilesInto(p, rootPath: root.path, files: SourceFiles.disk(), walk: walk, errs: errs)
 	return p
 end 'discoveredOnDisk'
 
@@ -425,18 +425,18 @@ test 'a link and its physical path are one place, and so are a file not yet made
 	moduleMade(real, name: "Real")
 	let link = base.join("link")
 	plantedLink(link, target: real)
-	let sameDir = samePlace(link.toString(), b: real.toString())
-	let sameFile = samePlace(link.join("Real.maxon").toString(), b: real.join("Real.maxon").toString())
-	let sameUnmade = samePlace(link.join("later").join("Later.maxon").toString(), b: real.join("later").join("Later.maxon").toString())
-	let below = placeBelow(link.join("later").toString(), dir: real.toString())
-	let apart = samePlace(link.toString(), b: base.toString())
+	let sameDir = samePlace(link.path, b: real.path)
+	let sameFile = samePlace(link.join("Real.maxon").path, b: real.join("Real.maxon").path)
+	let sameUnmade = samePlace(link.join("later").join("Later.maxon").path, b: real.join("later").join("Later.maxon").path)
+	let below = placeBelow(link.join("later").path, dir: real.path)
+	let apart = samePlace(link.path, b: base.path)
 	removedLink(link)
 	_ = Directory.removeTree(base)
-	if not sameDir then panic("{link} and {real} are not one place")
-	if not sameFile then panic("a file through {link} and the same file in {real} are not one place")
-	if not sameUnmade then panic("a file not yet made through {link} and in {real} are not one place")
-	if not below.isSome() or below.unwrap() != "later" then panic("a directory not yet made through {link} does not lie below {real}")
-	if apart then panic("{link} and {base} are one place")
+	if not sameDir then panic("{link.path} and {real.path} are not one place")
+	if not sameFile then panic("a file through {link.path} and the same file in {real.path} are not one place")
+	if not sameUnmade then panic("a file not yet made through {link.path} and in {real.path} are not one place")
+	if not below.isSome() or below.unwrap() != "later" then panic("a directory not yet made through {link.path} does not lie below {real.path}")
+	if apart then panic("{link.path} and {base.path} are one place")
 end 'a link and its physical path are one place, and so are a file not yet made below each'
 
 test 'a file below a link out of a directory lies below the directory under the name of the link, and one through a link into it from outside does not'
@@ -450,28 +450,28 @@ test 'a file below a link out of a directory lies below the directory under the 
 	let projLink = base.join("proj-link")
 	plantedLink(projLink, target: proj)
 	let leaf = projLink.join("linked").join("Leaf.maxon")
-	let below = placeBelow(leaf.toString(), dir: proj.toString())
-	let outsideBelow = placeBelow(outside.join("Leaf.maxon").toString(), dir: proj.toString())
+	let below = placeBelow(leaf.path, dir: proj.path)
+	let outsideBelow = placeBelow(outside.join("Leaf.maxon").path, dir: proj.path)
 	let sub = proj.join("Sub")
 	moduleMade(sub, name: "Inner")
 	let entering = base.join("entering")
 	plantedLink(entering, target: sub)
-	let enteringBelow = placeBelow(entering.join("Inner.maxon").toString(), dir: proj.toString())
+	let enteringBelow = placeBelow(entering.join("Inner.maxon").path, dir: proj.path)
 	removedLink(entering)
 	removedLink(projLink)
 	removedLink(link)
 	_ = Directory.removeTree(base)
 	let expected = FilePath.joinedSpelling("linked", name: "Leaf.maxon")
-	if not below.isSome() or below.unwrap() != expected then panic("{leaf}, through the links {projLink} and {link}, does not lie below {proj} as {expected}")
-	if outsideBelow.isSome() then panic("a file of {outside}, reached by its own path, lies below {proj}")
-	if enteringBelow.isSome() then panic("a file through {entering}, a link from outside into {sub}, lies below {proj}")
+	if not below.isSome() or below.unwrap() != expected then panic("{leaf.path}, through the links {projLink.path} and {link.path}, does not lie below {proj.path} as {expected}")
+	if outsideBelow.isSome() then panic("a file of {outside.path}, reached by its own path, lies below {proj.path}")
+	if enteringBelow.isSome() then panic("a file through {entering.path}, a link from outside into {sub.path}, lies below {proj.path}")
 end 'a file below a link out of a directory lies below the directory under the name of the link, and one through a link into it from outside does not'
 
 test 'a directory that cannot be listed is refused, naming it and the reason'
 	let base = linkScratch("unlistable")
 	let plain = base.join("plain.txt")
-	try File.writeText(plain, content: "not a directory\n") otherwise panic("{plain} cannot be written")
-	let below = plain.join("sub").toString()
+	try File.writeText(plain, content: "not a directory\n") otherwise panic("{plain.path} cannot be written")
+	let below = plain.join("sub").path.clone()
 	let listed = listEntries(below, names: EntryNames.every)
 	_ = Directory.removeTree(base)
 	let refusal = match consumes listed 'listed'
@@ -497,7 +497,7 @@ test 'a project whose root holds a link whose directory is gone is refused at th
 	let links = [LinkPlan.make("dangling", to: "gone")]
 	let base = linkedProject("dangling-root", beside: noNames(), gone: ["gone"], links: links)
 	var errs = diag.ErrorList.create(0)
-	let loaded = loadProject(base.join(projectDirName).toString(), home: ast.Home.none(), errs: errs)
+	let loaded = loadProject(base.join(projectDirName).path, home: ast.Home.none(), errs: errs)
 	linksRemoved(base, links: links)
 	requireOneError(errs, code: "E1908", at: "dangling")
 	if loaded.isSome() then panic("a project whose root cannot be listed was loaded, with no root module to compile")
@@ -507,7 +507,7 @@ test 'the source files of a project refuse a link whose directory is gone, as it
 	let links = [LinkPlan.make("dangling", to: "gone")]
 	let base = linkedProject("dangling-sources", beside: noNames(), gone: ["gone"], links: links)
 	var errs = diag.ErrorList.create(0)
-	let files = sourceFiles(base.join(projectDirName).toString(), errs: errs)
+	let files = sourceFiles(base.join(projectDirName).path, errs: errs)
 	linksRemoved(base, links: links)
 	requireOneError(errs, code: "E1908", at: "dangling")
 	if files.count() != 0 then panic("the refused directory gave its sources: {files.joined(separator: ", ")}")
@@ -518,11 +518,11 @@ test 'the search for a project file reads only the entries named as project file
 	let base = linkedProject("dangling-beside-project-file", beside: noNames(), gone: ["gone"], links: links)
 	let root = base.join(projectDirName)
 	let projectFile = root.join("app{projectFileExtension}")
-	try File.writeText(projectFile, content: "") otherwise panic("{projectFile} cannot be written")
+	try File.writeText(projectFile, content: "") otherwise panic("{projectFile.path} cannot be written")
 	var walk = Walk.new()
-	let found = projectFilesIn(root.toString(), walk: walk)
+	let found = projectFilesIn(root.path, walk: walk)
 	linksRemoved(base, links: links)
-	if found.count() != 1 or found.get(0) != projectFile.toString() then panic("the project file {projectFile} beside a dangling link was not found: [{found.joined(separator: ", ")}]")
+	if found.count() != 1 or found.get(0) != projectFile.path then panic("the project file {projectFile.path} beside a dangling link was not found: [{found.joined(separator: ", ")}]")
 end 'the search for a project file reads only the entries named as project files: a link whose directory is gone hides none'
 
 test 'a path is cut, joined and made absolute by the separators and roots of the host'
@@ -559,7 +559,7 @@ function backslashScratch(scratch String, rootName String, fileName String) retu
 	let base = linkScratch(scratch)
 	let root = base.join(rootName)
 	table.madeDirectory(root)
-	try File.writeText(root.join(fileName), content: "export function one() returns Count\n\treturn 1\nend 'one'\n") otherwise panic("the source in {root} cannot be written")
+	try File.writeText(root.join(fileName), content: "export function one() returns Count\n\treturn 1\nend 'one'\n") otherwise panic("the source in {root.path} cannot be written")
 	return base
 end 'backslashScratch'
 
@@ -568,19 +568,19 @@ test 'a root directory and a source whose names hold a backslash load where a ba
 		let base = backslashScratch("backslash-root", rootName: "r\\oot", fileName: "x\\y.maxon")
 		let root = base.join("r\\oot")
 		var errs = diag.ErrorList.create(0)
-		let loaded = loadProject(root.toString(), home: ast.Home.none(), errs: errs)
+		let loaded = loadProject(root.path, home: ast.Home.none(), errs: errs)
 		_ = Directory.removeTree(base)
-		if errs.count() > 0 then panic("{root} reported {errs.get(0).format()}")
-		if not loaded.isSome() then panic("{root} did not load")
+		if errs.count() > 0 then panic("{root.path} reported {errs.get(0).format()}")
+		if not loaded.isSome() then panic("{root.path} did not load")
 		let p = loaded.unwrap()
-		let source = root.join("x\\y.maxon").toString()
-		let below = pathBelow(source, dir: root.toString())
-		if not below.isSome() or below.unwrap() != "x\\y.maxon" then panic("{source} does not lie below {root} as x\\y.maxon")
-		if samePlace(root.join("x\\y.maxon").toString(), b: root.join("x").join("y.maxon").toString()) then panic("x\\y.maxon is taken for x/y.maxon")
+		let source = root.join("x\\y.maxon").path.clone()
+		let below = pathBelow(source, dir: root.path)
+		if not below.isSome() or below.unwrap() != "x\\y.maxon" then panic("{source} does not lie below {root.path} as x\\y.maxon")
+		if samePlace(root.join("x\\y.maxon").path, b: root.join("x").join("y.maxon").path) then panic("x\\y.maxon is taken for x/y.maxon")
 		for m in 0 upto p.moduleCount() 'modules'
 			if p.moduleAt(m).filePaths.contains(source) then return
 		end 'modules'
-		panic("no module of {root} holds {source}")
+		panic("no module of {root.path} holds {source}")
 	#endif
 end 'a root directory and a source whose names hold a backslash load where a backslash is a byte of a name'
 
@@ -605,8 +605,8 @@ function removalScratch(test String, below StringArray) returns FilePath
 		at = at.join(name)
 	end 'below'
 	table.madeDirectory(at)
-	try File.writeText(at.join("file"), content: "x") otherwise panic("{at} cannot hold a file")
-	try File.writeText(root.join("beside"), content: "x") otherwise panic("{root} cannot hold a file")
+	try File.writeText(at.join("file"), content: "x") otherwise panic("{at.path} cannot hold a file")
+	try File.writeText(root.join("beside"), content: "x") otherwise panic("{root.path} cannot hold a file")
 	return root
 end 'removalScratch'
 

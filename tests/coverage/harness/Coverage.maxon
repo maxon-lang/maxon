@@ -61,7 +61,7 @@ public function executableIn(dir FilePath, stem String) returns FilePath
 end 'executableIn'
 
 public function coverageDataPath(executable FilePath) returns FilePath
-	let spelled = "{executable}{CoverageDataSuffix}"
+	let spelled = "{executable.path}{CoverageDataSuffix}"
 	return try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
 end 'coverageDataPath'
 
@@ -70,17 +70,17 @@ public function stagedFixture(caseLabel String, fixture String) returns FilePath
 	let scratch = try TestScratch.outsideCheckout() otherwise panic("the gate could not run — this process has no test scratch directory: run these tests with `maxon test`")
 	let dir = scratch.join(caseLabel)
 	_ = Directory.removeTree(dir, waitForBusy: WaitDeadline.within(0))
-	try Directory.createAll(dir) otherwise panic("the gate could not run — could not create {dir}")
+	try Directory.createAll(dir) otherwise panic("the gate could not run — could not create {dir.path}")
 	let spelled = "{FixturesDirName}/{fixture}/{ProgramFileName}{StoredFixtureSuffix}"
 	let stored = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
-	let text = try File.readText(stored) otherwise panic("the gate could not run — could not read {stored}: run these tests from the checkout's root, as `maxon test` does")
-	try File.writeText(dir.join(ProgramFileName), content: text) otherwise panic("the gate could not run — could not write {dir}")
+	let text = try File.readText(stored) otherwise panic("the gate could not run — could not read {stored.path}: run these tests from the checkout's root, as `maxon test` does")
+	try File.writeText(dir.join(ProgramFileName), content: text) otherwise panic("the gate could not run — could not write {dir.path}")
 	return dir.resolve(Directory.currentPath())
 end 'stagedFixture'
 
 public function discardStaged(dir FilePath)
 	let left = Directory.removeTree(dir, waitForBusy: WaitDeadline.within(10000))
-	if not left.isEmpty() then panic("the gate could not run — {left.count()} entries of {dir} could not be removed")
+	if not left.isEmpty() then panic("the gate could not run — {left.count()} entries of {dir.path} could not be removed")
 end 'discardStaged'
 
 // spawned runs executable in dir to its end, and panics when it could not be started.
@@ -88,7 +88,7 @@ public function spawned(executable FilePath, arguments StringArray, dir FilePath
 	var config = Configuration.create(MxExecutable.path(executable.clone()), workingDirectory: WorkingDirectory.at(dir.clone()))
 	config.arguments = arguments.clone()
 	return try config.run() otherwise (e) 'spawnFailed'
-		panic("the gate could not run — could not spawn {executable} ({e.displayReason()})")
+		panic("the gate could not run — could not spawn {executable.path} ({e.displayReason()})")
 	end 'spawnFailed'
 end 'spawned'
 
@@ -98,7 +98,7 @@ end 'compilerRun'
 
 // built is the build of the staged program in dir to output, with --coverage when covered.
 public function built(dir FilePath, output FilePath, covered bool) returns MxCollectedOutput
-	var arguments = ["build", "{dir.join(ProgramFileName)}", "--output={output}"].clone()
+	var arguments = ["build", "{dir.join(ProgramFileName).path}", "--output={output.path}"].clone()
 	if covered then arguments.push(CoverageBuildFlag)
 	return compilerRun(arguments, dir: dir)
 end 'built'
@@ -106,7 +106,7 @@ end 'built'
 // withOutputMarked is the build with the path of the output it was told to write spelled as OutputMark wherever it printed it, so
 // that builds of one program to two outputs, which differ in that path alone, compare byte for byte.
 public function withOutputMarked(build MxCollectedOutput, output FilePath) returns MxCollectedOutput
-	let spelled = "{output}"
+	let spelled = "{output.path}"
 	var marked = build.clone()
 	marked.stdout = build.stdout.replace(spelled, with: OutputMark)
 	marked.stderr = build.stderr.replace(spelled, with: OutputMark)
@@ -115,13 +115,13 @@ end 'withOutputMarked'
 
 public function requireBuilt(dir FilePath, output FilePath, covered bool) throws TestFailure
 	let build = built(dir, output: output, covered: covered)
-	let what = "the build{" {CoverageBuildFlag}" if covered else ""} of {dir.join(ProgramFileName)}"
+	let what = "the build{" {CoverageBuildFlag}" if covered else ""} of {dir.join(ProgramFileName).path}"
 	try Expect.equal(build.exitCode(), expected: 0, message: "{what} exited {build.exitCode()}. It wrote to stderr: {build.stderr}")
-	try Expect.isTrue(File.exists(output), message: "{what} exited 0 and wrote nothing to {output}")
+	try Expect.isTrue(File.exists(output), message: "{what} exited 0 and wrote nothing to {output.path}")
 end 'requireBuilt'
 
 public function coverageRun(executable FilePath, dir FilePath) returns MxCollectedOutput
-	return compilerRun([CoverageCommandName, RunVerbName, "{executable}"], dir: dir)
+	return compilerRun([CoverageCommandName, RunVerbName, "{executable.path}"], dir: dir)
 end 'coverageRun'
 
 // requireCompletedReport is the report of a run that completed: the tool exits 0 only then, and its stdout is the report.
@@ -156,7 +156,7 @@ end 'decimalValue'
 
 // anchorLine is the line of the staged program that carries the anchor, which it carries exactly once.
 public function anchorLine(dir FilePath, anchor String) returns PrintedNumber
-	let source = try File.readText(dir.join(ProgramFileName)) otherwise panic("the gate could not run — could not read the staged program in {dir}")
+	let source = try File.readText(dir.join(ProgramFileName)) otherwise panic("the gate could not run — could not read the staged program in {dir.path}")
 	let lines = outputLines(source)
 	var found = 0 as PrintedNumber
 	for i in 0 upto lines.count() 'eachLine'

@@ -306,7 +306,7 @@ type RunningCall
 	function debugAnswer(mutates self, toolName String, state String, consumes error Option with String) returns DebugAnswer
 		let events = exchange(self.debug.events, value: StringArray.create(0))
 		let output = self.debug.output.take()
-		return DebugAnswer.make(toolName.clone(), compiler: Option.some("{self.compiler}"), state: state.clone(), events: events, output: output, error: error)
+		return DebugAnswer.make(toolName.clone(), compiler: Option.some("{self.compiler.path}"), state: state.clone(), events: events, output: output, error: error)
 	end 'debugAnswer'
 
 	// endedAnswer is the answer of a request the end of the child answers.
@@ -503,8 +503,8 @@ export type Session
 	function spawnChild(mutates self, consumes request CallRequest, consumes role CallRole, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
 		var child = try toolchild.ToolChild.spawn(compiler, arguments: arguments) otherwise (failure) 'unspawned'
 			discardCallDir(callDir)
-			let problem = checkout.slotBeingWrittenText(compiler) if checkout.spawnFoundTheSlotBusy(failure) else "{compiler} did not start: {failure.displayReason()}"
-			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler}")))
+			let problem = checkout.slotBeingWrittenText(compiler) if checkout.spawnFoundTheSlotBusy(failure) else "{compiler.path} did not start: {failure.displayReason()}"
+			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler.path}")))
 		end 'unspawned'
 		let stdout = try child.process.takeStdout() otherwise panic("Session.spawnChild: the output of a child just spawned is not taken yet")
 		let stderr = try child.process.takeStderr() otherwise panic("Session.spawnChild: the error output of a child just spawned is not taken yet")
@@ -554,7 +554,7 @@ export type Session
 		if live.isSome() 'live'
 			let at = live.unwrap()
 			if at >= self.calls.count() then panic("Session.refuseDebug: a call past the session's")
-			compiler = Option.some("{self.calls.get(at).compiler}")
+			compiler = Option.some("{self.calls.get(at).compiler.path}")
 			state = self.calls.get(at).debug.state.clone()
 		end 'live'
 		var doc = JsonDoc.create()
@@ -626,7 +626,7 @@ export type Session
 
 	function launchExecutable(mutates self, consumes request CallRequest, at FilePath, run DebugRun) returns Option with Unstarted
 		let key = self.takeKey()
-		return self.spawnFor(at, request: request, role: CallRole.debugs, arguments: run.arguments("{at}"), key: key, callDir: Option.none)
+		return self.spawnFor(at, request: request, role: CallRole.debugs, arguments: run.arguments("{at.path}"), key: key, callDir: Option.none)
 	end 'launchExecutable'
 
 	// settleDebugStart gives the output the replaced session left to the child a debug_start started, or answers the
@@ -756,7 +756,7 @@ export type Session
 	function builtDebuggee(mutates self, mutates call RunningCall, consumes request CallRequest, run DebugRun, consumes exitCode Option with ExitInt)
 		let built = call.fate == CallFate.running and exitCode.holds(0)
 		if built 'built'
-			let executable = debugger.debuggeeExecutable("{dirOf(call.callDir)}")
+			let executable = debugger.debuggeeExecutable("{dirOf(call.callDir).path}")
 			let callDir = exchange(call.callDir, value: Option.none as Option with FilePath)
 			let unstarted = self.spawnChild(request.clone(), role: CallRole.debugs, arguments: run.arguments(executable), compiler: call.compiler.clone(), key: call.key, callDir: callDir)
 			self.settleDebugStart(request, unstarted: unstarted, carried: call.takeOutput())
@@ -930,7 +930,7 @@ end 'Chosen'
 
 // compilerFor is the compiler that answers for path: the slot compiler of the checkout it is inside, or the server's own.
 function compilerFor(path FilePath) returns Chosen
-	var dir = path.clone() if path.isAbsolute() else Directory.currentPath().join("{path}")
+	var dir = path.clone() if path.isAbsolute() else Directory.currentPath().join("{path.path}")
 	while true 'climb'
 		if checkout.isCheckout(dir) 'checkout'
 			match checkout.answererOf(dir) 'answerer'
@@ -1190,7 +1190,7 @@ end 'toolReply'
 function answerText(call RunningCall, request CallRequest, command ChildCommand, product Product, exitCode Option with ExitInt) returns String
 	var doc = JsonDoc.create()
 	var structured = answerOf(request.tool, doc: doc)
-	structured.putText(doc, key: CompilerKey, text: "{call.compiler}")
+	structured.putText(doc, key: CompilerKey, text: "{call.compiler.path}")
 	let timedOut = call.fate == CallFate.timedOut
 	if timedOut then structured.putText(doc, key: ErrorKey, text: deadlineProblem(request.deadlineMs))
 	match exitCode 'exit'
@@ -1238,14 +1238,14 @@ end 'serverScratch'
 
 function removeScratchDir(dir FilePath)
 	for stuck in project.removeAfterRun(dir) 'stuck'
-		reportProblem("could not remove {stuck}, in the server's scratch directory")
+		reportProblem("could not remove {stuck.path}, in the server's scratch directory")
 	end 'stuck'
 end 'removeScratchDir'
 
 // removeServerScratch removes the server's scratch directory, which scratches holds and then lets go of.
 function removeServerScratch(scratches scratch.Registry.handle, dir FilePath)
 	removeScratchDir(dir)
-	scratch.withdrawn(scratches, path: dir.toString())
+	scratch.withdrawn(scratches, path: dir.path)
 end 'removeServerScratch'
 
 function discardCallDir(callDir Option with FilePath)
@@ -1273,7 +1273,7 @@ end 'refusedCall'
 
 // callDirIn makes dir a call's scratch directory, with the call's inline source staged in it.
 function callDirIn(consumes dir FilePath, subject Subject) returns Prepared
-	try Directory.createAll(dir) otherwise return Prepared.refused("could not create the call's scratch directory {dir}")
+	try Directory.createAll(dir) otherwise return Prepared.refused("could not create the call's scratch directory {dir.path}")
 	let staged = match subject 'staging'
 		source(text) gives stagedSource(dir, text: text)
 		unnamed or
@@ -1281,7 +1281,7 @@ function callDirIn(consumes dir FilePath, subject Subject) returns Prepared
 	end 'staging'
 	if not staged 'unstaged'
 		removeScratchDir(dir)
-		return Prepared.refused("could not stage the inline source in {dir}")
+		return Prepared.refused("could not stage the inline source in {dir.path}")
 	end 'unstaged'
 	return Prepared.ready(Option.some(dir))
 end 'callDirIn'
@@ -1330,7 +1330,7 @@ end 'subjectPathOf'
 function subjectWordOf(command ChildCommand, subject Option with FilePath) returns Option with String
 	if command == ChildCommand.version then return Option.none
 	return match subject 'subject'
-		some(at) gives Option.some("{at}")
+		some(at) gives Option.some("{at.path}")
 		none gives Option.none
 	end 'subject'
 end 'subjectWordOf'
@@ -1365,7 +1365,7 @@ union Product
 
 	function resultsPath(callDir Option with FilePath) returns Option with String
 		return match self 'product'
-			specResults gives Option.some("{dirOf(callDir).join(SpecResultsFileName)}")
+			specResults gives Option.some("{dirOf(callDir).join(SpecResultsFileName).path}")
 			nothing or
 			ir or
 			formatted gives Option.none
@@ -1407,8 +1407,8 @@ function readProduct(product Product, callDir Option with FilePath) returns Prod
 end 'readProduct'
 
 function specResultsRead(file FilePath, includeCases bool) returns ProductRead
-	let text = try File.readText(file) otherwise return ProductRead.missing("spec-test wrote no results file at {file}")
-	return match consumes specresults.parse(text, source: "{file}") 'parsed'
+	let text = try File.readText(file) otherwise return ProductRead.missing("spec-test wrote no results file at {file.path}")
+	return match consumes specresults.parse(text, source: "{file.path}") 'parsed'
 		ok(rows) gives ProductRead.specRows(rows, includeCases: includeCases)
 		invalid(reason) gives ProductRead.missing(reason)
 	end 'parsed'
@@ -1453,15 +1453,15 @@ function specRowNode(mutates doc JsonDoc, row specresults.Row, fieldKey String, 
 end 'specRowNode'
 
 function irRead(dir FilePath) returns ProductRead
-	let entries = try Directory.list(dir) otherwise return ProductRead.missing("could not list {dir} for the IR the build wrote")
+	let entries = try Directory.list(dir) otherwise return ProductRead.missing("could not list {dir.path} for the IR the build wrote")
 	for entry in entries 'entries'
 		if entry.filename().endsWith(IrExtension) then return fileRead(entry, key: IrKey)
 	end 'entries'
-	return ProductRead.missing("the build wrote no IR in {dir}")
+	return ProductRead.missing("the build wrote no IR in {dir.path}")
 end 'irRead'
 
 function fileRead(file FilePath, key String) returns ProductRead
-	let text = try File.readText(file) otherwise return ProductRead.missing("could not read back {file}")
+	let text = try File.readText(file) otherwise return ProductRead.missing("could not read back {file.path}")
 	return ProductRead.text(key.clone(), value: text)
 end 'fileRead'
 

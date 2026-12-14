@@ -26,7 +26,7 @@ end 'digestOf'
 
 // fullDelivery is the delivery of an executable called program in dir with its debug info and its map.
 function fullDelivery(dir FilePath) returns Delivery
-	return Delivery.of(dir.join("program").toString(), debugInfo: true, mapsSymbols: true)
+	return Delivery.of(dir.join("program").path, debugInfo: true, mapsSymbols: true)
 end 'fullDelivery'
 
 function fullBytes(text String) returns DeliveredBytes
@@ -57,7 +57,7 @@ function besideAt(path Option with String) returns String
 end 'besideAt'
 
 function expectNoEntry(delivery Delivery)
-	if File.exists(delivery.entry()) then panic("the entry {delivery.entry()} of this process is left")
+	if File.exists(delivery.entry()) then panic("the entry {delivery.entry().path} of this process is left")
 end 'expectNoEntry'
 
 function expectStep(at String, step String)
@@ -97,7 +97,7 @@ end 'a delivery places every file of its set, deletes the stale counts and leave
 // replaces it. Either way a reader of the earlier executable reads it whole, and the path names the new one.
 test 'a target that a reader holds is replaced, moved aside where the rename over it is refused'
 	let dir = deliveryScratch("held")
-	let delivery = Delivery.of(dir.join("program").toString(), debugInfo: false, mapsSymbols: false)
+	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
 	plant(delivery.executable, text: "old")
 	var held = try File.openRead(FilePath.init(delivery.executable)) otherwise panic("{delivery.executable} cannot be opened")
 	delivered(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.none))
@@ -124,7 +124,7 @@ test 'a file of the set that cannot be placed puts back what was placed, leaving
 	if digestOf(sidecar) != debugInfo then panic("a refused delivery did not put the earlier debug info back")
 	if not Directory.isDirectory(FilePath.init(besideAt(delivery.symbolMap))) then panic("a refused delivery took the directory at the map's path")
 	expectNoEntry(delivery)
-	let first = Delivery.of(dir.join("first").toString(), debugInfo: true, mapsSymbols: false)
+	let first = Delivery.of(dir.join("first").path, debugInfo: true, mapsSymbols: false)
 	plant(first.executable, text: "old program")
 	try Directory.createAll(FilePath.init(besideAt(first.sidecar)).join("held")) otherwise panic("the sidecar's directory cannot be made")
 	let firstProgram = digestOf(first.executable)
@@ -140,7 +140,7 @@ test 'a file where the staging directory goes refuses the delivery with E6002 an
 	for path in delivery.files() 'earlier'
 		plant(path, text: "old")
 	end 'earlier'
-	plant(delivery.staging().toString(), text: "in the way")
+	plant(delivery.staging().path, text: "in the way")
 	let refusal = refusalOfDelivery(delivery, contents: fullBytes("new"))
 	expectRefused(refusal, step: "making the staging directory")
 	let message = refusal.message()
@@ -148,7 +148,7 @@ test 'a file where the staging directory goes refuses the delivery with E6002 an
 	for path in delivery.files() 'kept'
 		expectText(path, expected: "old")
 	end 'kept'
-	expectText(delivery.staging().toString(), expected: "in the way")
+	expectText(delivery.staging().path, expected: "in the way")
 	_ = Directory.removeTree(dir)
 end 'a file where the staging directory goes refuses the delivery with E6002 and leaves the outputs as they were'
 
@@ -157,7 +157,7 @@ end 'a file where the staging directory goes refuses the delivery with E6002 and
 test 'a refused rename after the earlier file was kept aside puts the earlier file back'
 	let dir = deliveryScratch("keptaside")
 	let target = dir.join("debug")
-	plant(target.toString(), text: "earlier")
+	plant(target.path, text: "earlier")
 	let aside = dir.join("aside")
 	if let displaced = try renameInto(dir.join("missing"), to: target.clone(), aside: aside.clone(), keepsEarlier: true) 'renamed'
 		panic("a missing file was renamed in: {displaced}")
@@ -169,19 +169,19 @@ test 'a refused rename after the earlier file was kept aside puts the earlier fi
 			stranded then panic("the rename in was refused as {replaceRefusal(e)}")
 		end 'why'
 	end 'refused'
-	expectText(target.toString(), expected: "earlier")
+	expectText(target.path, expected: "earlier")
 	if File.exists(aside) then panic("the earlier file was left aside")
 	_ = Directory.removeTree(dir)
 end 'a refused rename after the earlier file was kept aside puts the earlier file back'
 
 test 'a file a refusal names for recovery is moved out of its process entry, where no sweep removes it'
 	let dir = deliveryScratch("stranded")
-	let delivery = Delivery.of(dir.join("program").toString(), debugInfo: false, mapsSymbols: false)
+	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
 	try Directory.createAll(delivery.entry()) otherwise panic("the entry cannot be made")
 	let left = delivery.entry().join("program.aside")
-	plant(left.toString(), text: "earlier")
+	plant(left.path, text: "earlier")
 	let kept = strandedOutOf(left, staging: delivery.staging())
-	if (try kept.parent() otherwise panic("no parent")).toString() != delivery.staging().toString() or not kept.filename().startsWith(strandedPrefix) then panic("the stranded file is at {kept}")
-	expectText(kept.toString(), expected: "earlier")
+	if (try kept.parent() otherwise panic("no parent")).path != delivery.staging().path or not kept.filename().startsWith(strandedPrefix) then panic("the stranded file is at {kept.path}")
+	expectText(kept.path, expected: "earlier")
 	_ = Directory.removeTree(dir)
 end 'a file a refusal names for recovery is moved out of its process entry, where no sweep removes it'

@@ -50,12 +50,12 @@ let FlippedBits = 0xFF as Byte
 // reasonLine is the line that a build under BuildInfoLogFlag writes on standard error as it starts to compile output: the reason,
 // and after it the attribute detail that names what the reason is about, where it names something.
 public function reasonLine(output FilePath, reason String, detail String = "") returns String
-	return "{ReasonLinePrefix}{output}{ReasonAttribute}{reason}{detail}{harness.LineFeed}"
+	return "{ReasonLinePrefix}{output.path}{ReasonAttribute}{reason}{detail}{harness.LineFeed}"
 end 'reasonLine'
 
 // pathDetail is the attribute of a reason line that names the file or directory the reason is about.
 public function pathDetail(path FilePath) returns String
-	return " build.path={path}"
+	return " build.path={path.path}"
 end 'pathDetail'
 
 // ageRecord makes the one build record under cacheRoot one that another compiler wrote: its key, which holds the compiler, and its
@@ -64,10 +64,10 @@ public function ageRecord(cacheRoot FilePath) throws TestFailure
 	let record = try soleBuildFileUnder(cacheRoot, suffix: BuildRecordSuffix)
 	var bytes = harness.fileBytes(record)
 	for at in recordedDigestsStart upto recordedDigestsEnd 'digests'
-		let flipped = (try bytes.get(at) otherwise panic("the gate could not run — the record {record} is shorter than its digests.")) xor FlippedBits
-		try bytes.set(at, value: flipped) otherwise panic("the gate could not run — the record {record} is shorter than its digests.")
+		let flipped = (try bytes.get(at) otherwise panic("the gate could not run — the record {record.path} is shorter than its digests.")) xor FlippedBits
+		try bytes.set(at, value: flipped) otherwise panic("the gate could not run — the record {record.path} is shorter than its digests.")
 	end 'digests'
-	try File.writeBinary(record, content: bytes) otherwise panic("the gate could not run — could not write {record}.")
+	try File.writeBinary(record, content: bytes) otherwise panic("the gate could not run — could not write {record.path}.")
 end 'ageRecord'
 
 let CacheOffValue = "off"
@@ -90,12 +90,12 @@ end 'buildRecordsDirUnder'
 public function soleBuildFileUnder(cacheRoot FilePath, suffix String) returns FilePath throws TestFailure
 	let dir = buildRecordsDirUnder(cacheRoot)
 	let found = harness.filesUnderEndingWith(dir, suffix: suffix)
-	try Expect.equal(found.count(), expected: 1, message: "a successful build of one output left {found.count()} files ending in `{suffix}` below {dir}, where one output has one: {harness.spacedPaths(found)}")
+	try Expect.equal(found.count(), expected: 1, message: "a successful build of one output left {found.count()} files ending in `{suffix}` below {dir.path}, where one output has one: {harness.spacedPaths(found)}")
 	let file = try found.get(0) otherwise panic("the gate could not run — a list holding one file has a first")
-	let parent = try file.parent() otherwise panic("the gate could not run — a file found under a directory has a parent: {file}")
-	try Expect.equal("{parent}", expected: "{dir}", message: "the build file {file} is not directly in {dir}.")
+	let parent = try file.parent() otherwise panic("the gate could not run — a file found under a directory has a parent: {file.path}")
+	try Expect.equal("{parent.path}", expected: "{dir.path}", message: "the build file {file.path} is not directly in {dir.path}.")
 	let stem = file.filename().replace(suffix, with: "")
-	try Expect.isTrue(isHexName(stem), message: "the name of the build file {file} is not hexadecimal digits and `{suffix}`.")
+	try Expect.isTrue(isHexName(stem), message: "the name of the build file {file.path} is not hexadecimal digits and `{suffix}`.")
 	return file.clone()
 end 'soleBuildFileUnder'
 
@@ -112,9 +112,9 @@ end 'isHexName'
 public function cacheOffEnvironment(rootsDir FilePath) returns Environment
 	var overrides = EnvMap.create()
 	overrides.upsert(harness.CacheRootVariable, value: CacheOffValue)
-	overrides.upsert(harness.HomeVariable, value: "{rootsDir}")
+	overrides.upsert(harness.HomeVariable, value: "{rootsDir.path}")
 	#if os(Windows)
-		overrides.upsert(LocalDataVariable, value: "{rootsDir}")
+		overrides.upsert(LocalDataVariable, value: "{rootsDir.path}")
 	#endif
 	harness.nameTemporaryArea(overrides, dir: rootsDir)
 	return Environment.inheritUpdating(overrides)
@@ -130,7 +130,7 @@ public type BuildCase
 
 	public static function stagedIn(caseDirName String) returns BuildCase
 		let caseDir = harness.freshOutsideCheckoutDir(caseDirName)
-		let programDir = harness.stagingDir("{caseDir.join(ProgramDirName)}")
+		let programDir = harness.stagingDir("{caseDir.join(ProgramDirName).path}")
 		let built = Self{caseDir: caseDir.clone(), programDir: programDir.clone(), cacheRoot: caseDir.join(harness.CaseCacheDirName), output: harness.executableIn(caseDir, stem: harness.ProgramOutputStem)}
 		built.writeGreeting(FirstGreeting)
 		return built
@@ -141,7 +141,7 @@ public type BuildCase
 	end 'sourceFile'
 
 	public function otherRootsDir() returns FilePath
-		return harness.stagingDir("{self.caseDir.join(OtherRootsDirName)}")
+		return harness.stagingDir("{self.caseDir.join(OtherRootsDirName).path}")
 	end 'otherRootsDir'
 
 	public function writeGreeting(greeting String)
@@ -154,11 +154,11 @@ public type BuildCase
 
 	// environmentInOrder is environment with SourceOrderVariable set to order.
 	public function environmentInOrder(order String) returns Environment
-		return Environment.inheritUpdating([harness.CacheRootVariable: "{self.cacheRoot}", SourceOrderVariable: order.clone()])
+		return Environment.inheritUpdating([harness.CacheRootVariable: "{self.cacheRoot.path}", SourceOrderVariable: order.clone()])
 	end 'environmentInOrder'
 
 	public function buildIn(environment Environment, extraArguments StringArray = StringArray.create(0)) returns MxCollectedOutput
-		return harness.spawnBuild(self.programDir, staged: self.caseDir, output: self.output, label: "build of {self.programDir}", extraArguments: extraArguments, environment: environment)
+		return harness.spawnBuild(self.programDir, staged: self.caseDir, output: self.output, label: "build of {self.programDir.path}", extraArguments: extraArguments, environment: environment)
 	end 'buildIn'
 
 	public function build(extraArguments StringArray = StringArray.create(0)) returns MxCollectedOutput
@@ -167,14 +167,14 @@ public type BuildCase
 
 	// reportLine is the one line that a successful build prints on standard output, whose report starts with prefix.
 	public function reportLine(prefix String) returns String
-		return "{prefix}{self.output}{harness.LineFeed}"
+		return "{prefix}{self.output.path}{harness.LineFeed}"
 	end 'reportLine'
 
 	// expectReport holds built to a success that printed the one line reportLine(prefix) on standard output.
 	public function expectReport(built MxCollectedOutput, prefix String, what String) throws TestFailure
 		let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
 		try Expect.equal(built.exitCode(), expected: 0, message: "{what} exited {built.exitCode()}. {said}")
-		try Expect.equal(harness.withoutCarriageReturns(built.stdout), expected: harness.withoutCarriageReturns(self.reportLine(prefix)), message: "{what} did not write exactly the one line `{prefix}{self.output}` on standard output. {said}")
+		try Expect.equal(harness.withoutCarriageReturns(built.stdout), expected: harness.withoutCarriageReturns(self.reportLine(prefix)), message: "{what} did not write exactly the one line `{prefix}{self.output.path}` on standard output. {said}")
 	end 'expectReport'
 
 	// expectReason holds built to a build that compiled, said so, and wrote on standard error the one reason line of reason and

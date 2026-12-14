@@ -250,7 +250,7 @@ end 'watchSupportOf'
 
 // absoluteGlobOf is the glob of the one file at path, which a glob pattern spells with `/` on every host.
 function absoluteGlobOf(path FilePath) returns String
-	return globEscaped(FilePath.toSlash(path.toString()))
+	return globEscaped(FilePath.toSlash(path.path))
 end 'absoluteGlobOf'
 
 function globEscaped(text String) returns String
@@ -526,7 +526,7 @@ type Relay
 
 	function refusedByClient(mutates self, body String, id jsonrpc.RequestId, failure jsonrpc.Failure)
 		if isWatchRequest(id) 'ours'
-			self.report("the client refused to watch {self.slot}, so a compiler built there after this session began is not picked up until the session restarts: {failure.text}")
+			self.report("the client refused to watch {self.slot.path}, so a compiler built there after this session began is not picked up until the session restarts: {failure.text}")
 			return
 		end 'ours'
 		self.forward(body)
@@ -654,7 +654,7 @@ type Relay
 
 	function watchTheSlot()
 		match self.watch 'support'
-			unsupported then self.report("the client does not support dynamic registration of file watchers, so a compiler built into {self.slot} after this session began is not picked up until the session restarts.")
+			unsupported then self.report("the client does not support dynamic registration of file watchers, so a compiler built into {self.slot.path} after this session began is not picked up until the session restarts.")
 			absolute or
 			relative then self.send(self.watchRequestText())
 		end 'support'
@@ -716,7 +716,7 @@ type Relay
 	end 'slotUnreadable'
 
 	function tellUnreadable(mutates self, failure FileAccessError)
-		let reason = "could not read the compiler's file at {self.slot}: {failure.name}"
+		let reason = "could not read the compiler's file at {self.slot.path}: {failure.name}"
 		if self.unreadableTold.holds(reason) then return
 		self.unreadableTold = Option.some(reason.clone())
 		self.report(reason)
@@ -729,7 +729,7 @@ type Relay
 			none gives checkout.SlotWait.begin()
 		end 'write'
 		if wait.newlyLong() 'long'
-			self.report("the compiler at {self.slot} is still open for writing; it will be started when the write finishes.")
+			self.report("the compiler at {self.slot.path} is still open for writing; it will be started when the write finishes.")
 		end 'long'
 		if not self.recheckArmed 'arm'
 			self.recheckArmed = true
@@ -747,7 +747,7 @@ type Relay
 				return AttachOutcome.beingWritten
 			end 'beingWritten'
 			self.spawnFailed = stamp.clone()
-			return AttachOutcome.failed("could not start the compiler at {self.slot}: {failure.displayReason()}")
+			return AttachOutcome.failed("could not start the compiler at {self.slot.path}: {failure.displayReason()}")
 		end 'unspawned'
 		let stdout = try tool.process.takeStdout() otherwise panic("Relay.attach: the output of a child just spawned is not taken yet")
 		let stderr = try tool.process.takeStderr() otherwise panic("Relay.attach: the error output of a child just spawned is not taken yet")
@@ -760,7 +760,7 @@ type Relay
 		self.arrivals.push(async readChildFrame(stdout, generation: generation))
 		self.arrivals.push(async readChildLine(stderr, generation: generation))
 		self.replay(generation)
-		if not initial then self.report("now served by the compiler at {self.slot}")
+		if not initial then self.report("now served by the compiler at {self.slot.path}")
 		return AttachOutcome.attached
 	end 'attach'
 
@@ -835,7 +835,7 @@ type Relay
 
 	function reportUnended(ending toolchild.ChildEnd)
 		match ending 'ending'
-			notEnded(reason) then self.report("the compiler at {self.slot} could not be ended: {reason}")
+			notEnded(reason) then self.report("the compiler at {self.slot.path} could not be ended: {reason}")
 			exited or
 			lost then return
 		end 'ending'
@@ -918,7 +918,7 @@ type Relay
 		self.closeOutput(generation)
 		if self.current.holds(generation) 'serving'
 			self.answerInitializeInProcess()
-			self.report("the compiler at {self.slot} ended ({reason}); the checkout is not served until it is rebuilt.")
+			self.report("the compiler at {self.slot.path} ended ({reason}); the checkout is not served until it is rebuilt.")
 			self.retire(generation, sparesInitialize: false)
 		end 'serving'
 		self.reapIfDrained(generation)
@@ -958,7 +958,7 @@ type Relay
 
 	function childErrorsFailed(mutates self, generation Generation, reason String)
 		self.closeErrors(generation)
-		self.report("the error output of the compiler at {self.slot} could not be read: {reason}")
+		self.report("the error output of the compiler at {self.slot.path} could not be read: {reason}")
 		self.reapIfDrained(generation)
 	end 'childErrorsFailed'
 
@@ -996,7 +996,7 @@ type Relay
 
 	function reportStderr(text String)
 		if text.isEmpty() then return
-		self.report("the compiler at {self.slot} wrote to its error output:\n{text}")
+		self.report("the compiler at {self.slot.path} wrote to its error output:\n{text}")
 	end 'reportStderr'
 
 	function shutDown(mutates self)
