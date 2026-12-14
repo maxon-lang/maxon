@@ -837,7 +837,7 @@ function askedForDump(wait Count)
 	if wordAt(wait, offset: waitRouteOffset) == noRoute 'direct'
 		asked = askDump(wordAt(wait, offset: waitPidOffset))
 	end 'direct' else 'routed'
-		asked = routeAnswered(wait, verb: routeDumpVerb, boundMs: grace)
+		asked = routeAnswered(wait, verb: routeDumpVerb)
 	end 'routed'
 	if not asked then return
 	let bound = try osClockMillis() + grace otherwise panic("a dump grace past the end of the clock")
@@ -864,17 +864,17 @@ let routeLengthOffset = 8 as Count
 
 let routeBytesOffset = 16 as Count
 
-// routeEndBoundMs is how long the run of a route's end is waited for: the walk it makes is bounded by treeEndBoundMs, and the run's
-// own start comes before it.
-let routeEndBoundMs = (treeEndBoundMs * 2) as Count
+// routeBoundMs is how long the run of a route is waited for, whatever its verb: its own start (a new wsl.exe session takes up to a second)
+// comes before the walk of an end, which is bounded by treeEndBoundMs, and the dump grace begins only once the run has exited.
+let routeBoundMs = (treeEndBoundMs * 2) as Count
 
 // routeAnswered runs the launcher route of a wait's child with a verb added, as a run of its own that discards its streams, and says
-// whether its program exited 0 within boundMs: a program that could not start, was ended at the bound or exited with another code (no
+// whether its program exited 0 within routeBoundMs: a program that could not start, was ended at the bound or exited with another code (no
 // launcher found for the child, or an end that was not complete) has not answered. The route is the one door to a child whose own
 // process is only the transport to where its program runs, as Go's misc/go_android_exec runMain runs a second command over the
 // transport, `adb exec-out killall -QUIT`, when it is sent SIGQUIT. The route names the launcher by a token where Go names the binary
 // by its name, which is inexact. The run is made and waited for on the green thread of the end that asks.
-function routeAnswered(wait Count, verb String, boundMs Count) returns bool
+function routeAnswered(wait Count, verb String) returns bool
 	let route = wordAt(wait, offset: waitRouteOffset)
 	let length = wordAt(route, offset: routeLengthOffset)
 	let verbLength = __Raw.stringLength(verb)
@@ -886,7 +886,7 @@ function routeAnswered(wait Count, verb String, boundMs Count) returns bool
 	let handle = spawnAnswer(request, held: 0, mode: childAttached)
 	freeUncounted(blob)
 	if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return false
-	let result = subprocessWaitCollect(handle, ms: boundMs)
+	let result = subprocessWaitCollect(handle, ms: routeBoundMs)
 	var answered = false
 	if result != noHandle 'collected'
 		answered = subprocessResultStatusKind(result) == resultExited and subprocessResultStatusCode(result) == 0
@@ -900,7 +900,7 @@ end 'routeAnswered'
 // the route's program makes is bounded and says in the wait whether it was complete (endComplete).
 function routeEnded(wait Count)
 	if wordAt(wait, offset: waitRouteOffset) == noRoute then return
-	if not routeAnswered(wait, verb: routeEndVerb, boundMs: routeEndBoundMs) then __Raw.storeWord(wait, offset: waitRouteIncompleteOffset, value: set)
+	if not routeAnswered(wait, verb: routeEndVerb) then __Raw.storeWord(wait, offset: waitRouteIncompleteOffset, value: set)
 end 'routeEnded'
 
 // endComplete is whether the end of a child's tree left nothing running: the system's own tree (treeEnded) and, where the child has a
