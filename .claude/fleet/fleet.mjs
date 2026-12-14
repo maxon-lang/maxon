@@ -1630,7 +1630,8 @@ const CI_RED_LABEL = 'ci-red';
 const RUN_ID_IN_URL = /\/actions\/runs\/(\d+)/;
 
 const GATE_FAILED_STEP = /check failed at: (.+)$/;
-const GATE_FAILED_CASE = /^(?:FAIL|LOST)\s+(\S+)/;
+// A corpus case is `FAIL  <file>`; a spec case is `LOST <file>.md: <case>: <why>`, named by its file and case.
+const GATE_FAILED_CASE = /^(?:FAIL|LOST)\s+([^\s:]+(?:: [^\s:]+)?)/;
 const LOG_TIMESTAMP = /^\S+Z /;
 
 // A failure is named by its lane, the gate step that stopped it and each case that step failed, so a step or case
