@@ -893,6 +893,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | 78dd4a94 | debugstream's comments state the attach as a once under the stream's lock, and the busy-delete case names why its copy's run failed | 256192 | 4603 | 4641 | 4633 | 11614116 | 1074.2 | 1116.0 | eric-pc x64-windows |  | 2900 | 74233 |
 | 2026-12-13 | 13418b00 | The park hold's case keeps main on its thread, so no wake but its own reaches the held thread | 256337 | 4921 | 4968 | 5146 | 11616484 | 1058.7 | 1103.3 | eric-pc x64-windows |  | 3088 | 74243 |
 | 2026-12-13 | 5ea16f34 | Checking: a type-graph walk keeps its visited types in a set, and an extension list is read part by part | 256310 | 3889 | 3885 | 3939 | 11616356 | 1075.1 | 1119.8 | desky x64-windows |  | 2330 | 74243 |
+| 2026-12-13 | 0c450c0d | A run can end its process tree at its child's exit and keep what it ended (253a, stage 0: runtime and builtin row) | 256339 | 4616 | 4631 | 4588 | 11615972 | 1070.0 | 1113.4 | eric-pc x64-windows |  | 2904 | 74364 |
 | 2026-12-14 | 7b3c3f98 | Self compile times are per line compiled, with the library's lines a column of their own | 256192 | 6217 | 6447 | 6076 | 11626300 | 1012.4 | — | vm x64-linux |  | 3154 | 74162 |
 | 2026-12-14 | 210278b3 | Convert maxon's command-line, help, init and run cli cases onto the command-test harness | 256304 | 5976 | 6097 | 5951 | 11626684 | 1015.6 | — | vm x64-linux |  | 3088 | 74243 |
 
@@ -943,6 +944,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | 78dd4a94 | eric-pc x64-windows | 6 | 59945177 | 8806.0 | 9421 | 1047.0 | 2.014 | 2.11 | 1.88 | — |
 | 2026-12-13 | 13418b00 | eric-pc x64-windows | 6 | 59946125 | 8806.1 | 10250 | 1049.7 | 2.014 | 2.14 | 1.89 | — |
 | 2026-12-13 | 5ea16f34 | desky x64-windows | 6 | 60037392 | 8811.8 | 7546 | 1052.9 | 2.014 | 2.09 | 1.85 | — |
+| 2026-12-13 | 0c450c0d | eric-pc x64-windows | 6 | 60064397 | 8814.5 | 9546 | 1048.1 | 2.014 | 2.23 | 1.90 | — |
 | 2026-12-14 | 7b3c3f98 | vm x64-linux | 6 | 59931955 | 8798.1 | 11044 | 1043.9 | 2.014 | 2.02 | 1.88 | — |
 | 2026-12-14 | 210278b3 | vm x64-linux | 6 | 60038168 | 8805.6 | 11463 | 1042.2 | 2.014 | 2.07 | 1.93 | — |
 
