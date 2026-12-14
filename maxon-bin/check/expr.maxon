@@ -283,7 +283,7 @@ end 'localHasMember'
 function shadowingType(c Checker, p ast.Project, ms ast.ModuleState, name String) returns ast.TypeID
 	let id = lookupLocal(c, name: name)
 	if id != ast.noLocal then return c.typing.localAt(id as Count).ty
-	let rt = selfRecord(c, p: p, ms: ms)
+	let rt = selfRecord(p, ms: ms, fn: c.fn)
 	if rt == ast.noType then return ast.noType
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt))
 	match entry.findField(name) 'field'
@@ -320,7 +320,7 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		end 'refused'
 		return declared
 	end 'local'
-	let rt = selfRecord(c, p: p, ms: ms)
+	let rt = selfRecord(p, ms: ms, fn: c.fn)
 	if rt != ast.noType 'inMethod'
 		match consumes ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: name) 'field'
 			some(index) then return selfFieldType(c, p: p, ms: ms, e: e, rt: rt, name: name, index: index)
@@ -774,22 +774,21 @@ function refuseOperands(mutates c Checker, p ast.Project, ms ast.ModuleState, of
 	return ast.noType
 end 'refuseOperands'
 
-// checkIntegerOp types an arithmetic, bitwise or shift operator on two integers.
 // literalIsSigned refuses an integer literal e, of the constant type t, above i64.max, at the literal, and says whether it
 // was not refused.
 function literalIsSigned(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if ms.tree().kindOf(e) != ast.NodeKind.intLit then return true
 	if not ast.typeEntry(ms.types, reads: p.types, t: t).minVal.gt(ast.I128.i64Max()) then return true
-	let start = ms.tree().startOf(e) as Count
-	var written = ast.typeEntry(ms.types, reads: p.types, t: t).minVal.toString()
-	match ast.exprEnd(ms.tree(), e: e) 'end'
-		some(finish) then written = ms.tree().text.sliceBytes(start, endPos: finish).clone()
-		none then break
-	end 'end'
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errIntegerLiteralRange, msg: diag.unsignedLiteralWithoutAlias(written), errs: errs)
+	refuseUnsignedLiteral(c, p: p, ms: ms, e: e, errs: errs)
 	return false
 end 'literalIsSigned'
 
+// refuseUnsignedLiteral refuses the integer literal e, above i64.max, at the literal, as maxon refuses it.
+function refuseUnsignedLiteral(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errIntegerLiteralRange, msg: diag.unsignedLiteralWithoutAlias(exprText(ms.tree(), e: e)), errs: errs)
+end 'refuseUnsignedLiteral'
+
+// checkIntegerOp types an arithmetic, bitwise or shift operator on two integers.
 function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if not ast.isIntType(ms.types, reads: p.types, t: l) or not ast.isIntType(ms.types, reads: p.types, t: r) 'notInts'

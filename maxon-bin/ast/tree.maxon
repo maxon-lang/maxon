@@ -21,6 +21,19 @@ end 'Record'
 
 export typealias RecordList = Array with Record
 
+// GroupedNode is an expression written in pairs of grouping parentheses, depth of them: `((a))` is a in two. The parser
+// accepts any nesting, so the depth has no record's room and is held apart.
+export type GroupedNode
+	export var node as NodeID
+	export var depth as Count
+
+	export static function make(node NodeID, depth Count) returns GroupedNode
+		return GroupedNode{node: node, depth: depth}
+	end 'make'
+end 'GroupedNode'
+
+export typealias GroupedNodes = Array with GroupedNode
+
 export function isIdentByte(b Byte) returns bool
 	if b >= 65 and b <= 90 then return true
 	if b >= 97 and b <= 122 then return true
@@ -154,22 +167,70 @@ export type Tree
 	// inactiveNames are the names written in the branches of `#if` that the target leaves out, which no stage reads but the
 	// audits of unused declarations (check.moduleReferences): a name spelled there still keeps what it names.
 	export var inactiveNames as NameUses
+	// grouped holds the expressions written in grouping parentheses, in the order of their nodes.
+	export var grouped as GroupedNodes
 
 	export static function new(module diag.ModuleID, consumes text String) returns Tree
 		var recs = RecordList.create(0)
 		recs.push(Record.make(NodeKind.none, start: 0 as diag.U32))
 		var ls = U32List.create(0)
 		ls.push(0 as diag.U32)
-		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), refusedMembers: NodeIDList.create(0), inactiveNames: NameUses.create(0)}
+		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), refusedMembers: NodeIDList.create(0), inactiveNames: NameUses.create(0), grouped: GroupedNodes.create(0)}
 	end 'new'
 
 	// rewind drops the records, list words and strings made after the tree held as many as the counts: what the parse of a
 	// declaration that a syntax error ended made.
 	export function rewind(mutates self, recordCount Count, listCount Count, stringCount Count)
+		grouped.truncate(self.groupedFrom(nodeOf(recordCount)))
 		records.truncate(recordCount)
 		lists.truncate(listCount)
 		strings.truncate(stringCount)
 	end 'rewind'
+
+	function groupedFrom(id NodeID) returns Count
+		var low = 0 as Count
+		var high = grouped.count()
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			if (try grouped.get(middle) otherwise panic("grouped: index out of range")).node < id 'below'
+				low = table.successor(middle)
+			end 'below' else 'atOrAbove'
+				high = middle
+			end 'atOrAbove'
+		end 'search'
+		return low
+	end 'groupedFrom'
+
+	function holdsAt(at Count, id NodeID) returns bool
+		return at < grouped.count() and grouped.get(at).node == id
+	end 'holdsAt'
+
+	// groupingOf is how many pairs of grouping parentheses the expression id is written in.
+	export function groupingOf(id NodeID) returns Count
+		let at = self.groupedFrom(id)
+		if not self.holdsAt(at, id: id) then return 0 as Count
+		return (try grouped.get(at) otherwise panic("grouped: index out of range")).depth
+	end 'groupingOf'
+
+	export function group(mutates self, id NodeID)
+		let at = self.groupedFrom(id)
+		if self.holdsAt(at, id: id) 'deeper'
+			let depth = table.successor((try grouped.get(at) otherwise panic("grouped: index out of range")).depth)
+			(try grouped.get(at) otherwise panic("grouped: index out of range")).depth = depth
+		end 'deeper' else 'first'
+			grouped.insert(at, value: GroupedNode.make(id, depth: 1 as Count))
+		end 'first'
+	end 'group'
+
+	// regroup writes the node by, which the check makes in place of the expression replaced, in the parentheses that one is
+	// written in, so that its extent is still the text written there.
+	export function regroup(mutates self, replaced NodeID, by NodeID)
+		let depth = self.groupingOf(replaced)
+		if depth == 0 then return
+		let at = self.groupedFrom(by)
+		if self.holdsAt(at, id: by) then panic("regroup: the node {by} that the check made is written in parentheses of its own")
+		grouped.insert(at, value: GroupedNode.make(by, depth: depth))
+	end 'regroup'
 
 	export function refusesBody(id NodeID) returns bool
 		return refusedBodies.contains(id)

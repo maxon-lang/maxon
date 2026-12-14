@@ -266,8 +266,67 @@ export function equalsBefore(t Tree, value NodeID) returns diag.U32
 	return try (exprStart(t, e: value) - defaultEqualsToValue) as diag.U32 otherwise panic("a default starts before its '='")
 end 'equalsBefore'
 
-// exprStart is where the expression's first token starts, before any parenthesis around its first operand.
+// exprStart is where the expression starts as it is written: at the first of the grouping parentheses it stands in, or at its
+// first token. The lexer refuses a line break inside parentheses, so only blanks of a line stand between a grouping
+// parenthesis and what it holds: no comment, which runs to the line's end.
 export function exprStart(t Tree, e NodeID) returns Count
+	var at = innerStart(t, e: e)
+	for _ in 0 upto t.groupingOf(e) 'groups'
+		let opening = blanksBefore(t.text, at: at)
+		if opening == 0 or t.text.byteAt(opening - 1) != openParenByte then panic("ast: the {t.kindOf(e).name} {e} at {innerStart(t, e: e)} stands in a grouping parenthesis that is not before it")
+		at = opening - 1
+	end 'groups'
+	return at
+end 'exprStart'
+
+// exprEnd is past the expression as it is written, the grouping parentheses it stands in with it, or nothing for an expression
+// whose end it does not know: the read of an element that a destructuring makes up, which no text holds, a try that handles
+// its failure with a block, or a match written without a label on its `end`.
+export function exprEnd(t Tree, e NodeID) returns Option with Count
+	let found = innerEnd(t, e: e)
+	if not found.isSome() then return Option.none
+	return Option.some(groupedEnd(t, e: e, inner: found.unwrap()))
+end 'exprEnd'
+
+// groupedEnd is past the grouping parentheses that the expression e stands in, inner being past its own text.
+export function groupedEnd(t Tree, e NodeID, inner Count) returns Count
+	var at = inner
+	for _ in 0 upto t.groupingOf(e) 'groups'
+		let closing = blanksAfter(t.text, at: at)
+		if closing >= t.text.byteLength() or t.text.byteAt(closing) != closeParenByte then panic("ast: the {t.kindOf(e).name} {e} at {innerStart(t, e: e)} stands in a grouping parenthesis that is not after it")
+		at = table.successor(closing)
+	end 'groups'
+	return at
+end 'groupedEnd'
+
+// blanksBefore is at, back past the blanks of its line before it.
+function blanksBefore(text String, at Count) returns Count
+	var i = at
+	while i > 0 and isLineBlank(text.byteAt(i - 1)) 'blanks'
+		i = i - 1
+	end 'blanks'
+	return i
+end 'blanksBefore'
+
+// blanksAfter is at, past the blanks of its line from it.
+function blanksAfter(text String, at Count) returns Count
+	var i = at
+	while i < text.byteLength() and isLineBlank(text.byteAt(i)) 'blanks'
+		i = table.successor(i)
+	end 'blanks'
+	return i
+end 'blanksAfter'
+
+// innerExtent is the expression's own text, without the grouping parentheses it stands in, or nothing where exprEnd is.
+export function innerExtent(t Tree, e NodeID) returns Option with Extent
+	let found = innerEnd(t, e: e)
+	if not found.isSome() then return Option.none
+	return Option.some(Extent.make(textOffset(innerStart(t, e: e)), until: textOffset(found.unwrap())))
+end 'innerExtent'
+
+// innerStart is where the expression's own text starts, inside the grouping parentheses it stands in: its first operand's
+// as that operand is written.
+export function innerStart(t Tree, e NodeID) returns Count
 	let k = t.kindOf(e)
 	if k == NodeKind.binaryExpr then return exprStart(t, e: binaryExprL(t, id: e))
 	if k == NodeKind.castExpr then return exprStart(t, e: castExprE(t, id: e))
@@ -287,12 +346,10 @@ export function exprStart(t Tree, e NodeID) returns Count
 		return start - 1
 	end 'character'
 	return start
-end 'exprStart'
+end 'innerStart'
 
-// exprEnd is past the expression's last token, or nothing for an expression whose end it does not know: the read of an
-// element that a destructuring makes up, which no text holds, a try that handles its failure with a block, or a match written
-// without a label on its `end`.
-export function exprEnd(t Tree, e NodeID) returns Option with Count
+// innerEnd is past the expression's own text, inside the grouping parentheses it stands in, or nothing where exprEnd is.
+export function innerEnd(t Tree, e NodeID) returns Option with Count
 	let k = t.kindOf(e)
 	let start = t.startOf(e) as Count
 	return match k 'kind'
@@ -373,9 +430,9 @@ export function exprEnd(t Tree, e NodeID) returns Option with Count
 		pattern or
 		structField or
 		arg or
-		closureParam panic("exprEnd: the node {e} is a {k.name}, which is no expression")
+		closureParam panic("innerEnd: the node {e} is a {k.name}, which is no expression")
 	end 'kind'
-end 'exprEnd'
+end 'innerEnd'
 
 // floatLiteralEnd is past the float literal that starts at at, which a minus may open.
 function floatLiteralEnd(text String, at Count) returns Count
@@ -406,8 +463,16 @@ end 'closureEnd'
 
 // tryEnd is past the try e: what it covers where it passes its failure on, or what it takes the failure to.
 function tryEnd(t Tree, e NodeID) returns Option with Count
-	return match tryFailure(t, e: e) 'failure'
-		passes gives exprEnd(t, e: tryExprE(t, id: e))
+	let failure = tryFailure(t, e: e)
+	if not failure.handles() then return exprEnd(t, e: tryExprE(t, id: e))
+	return failureEnd(t, failure: failure)
+end 'tryEnd'
+
+// failureEnd is past what a try's handler takes the failure to, or nothing where it ignores the failure or is a block, whose
+// end the handler's node does not hold.
+export function failureEnd(t Tree, failure TryFailure) returns Option with Count
+	return match failure 'failure'
+		passes panic("ast: a try that passes its failure on has no handler to end")
 		value(fallback) gives exprEnd(t, e: fallback)
 		panics(call) gives exprEnd(t, e: call)
 		returns(ret) gives exprEnd(t, e: returnStmtValue(t, id: ret)) if returnStmtValue(t, id: ret) != 0 else Option.some(jumpEnd(t, s: ret))
@@ -417,7 +482,7 @@ function tryEnd(t Tree, e NodeID) returns Option with Count
 		ignores or
 		handler gives Option.none
 	end 'failure'
-end 'tryEnd'
+end 'failureEnd'
 
 // openingAfter is the first opening bracket at or after at, which starts the arguments of a panic or the fields of a struct
 // literal.
@@ -429,45 +494,12 @@ export function openingAfter(text String, at Count) returns Count
 	return i
 end 'openingAfter'
 
-// exprExtent is the bytes of the expression, with the parentheses that its first or last operand stands in when they hold
-// it whole, or nothing when its end is not known.
+// exprExtent is the bytes of the expression as it is written, the grouping parentheses it stands in with it, or nothing when
+// its end is not known.
 export function exprExtent(t Tree, e NodeID) returns Option with Extent
 	let found = exprEnd(t, e: e)
 	if not found.isSome() then return Option.none
-	var begin = exprStart(t, e: e)
-	var until = found.unwrap()
-	var unopened = 0 as Count
-	var unclosed = 0 as Count
-	var i = begin
-	while i < until 'balance'
-		let c = t.text.byteAt(i)
-		if c == openParenByte 'open'
-			unclosed = table.successor(unclosed)
-		end 'open' else if c == closeParenByte 'close'
-			if unclosed > 0 'paired'
-				unclosed = unclosed - 1
-			end 'paired' else 'unpaired'
-				unopened = table.successor(unopened)
-			end 'unpaired'
-		end 'close'
-		i = tokenEnd(t.text, at: i)
-	end 'balance'
-	while unopened > 0 'opens'
-		var back = begin
-		while back > 0 and isSpaceByte(t.text.byteAt(back - 1)) 'space'
-			back = back - 1
-		end 'space'
-		if back == 0 or t.text.byteAt(back - 1) != openParenByte then return Option.none
-		begin = back - 1
-		unopened = unopened - 1
-	end 'opens'
-	while unclosed > 0 'closes'
-		let next = skipSpace(t.text, at: until)
-		if next >= t.text.byteLength() or t.text.byteAt(next) != closeParenByte then return Option.none
-		until = table.successor(next)
-		unclosed = unclosed - 1
-	end 'closes'
-	return Option.some(Extent.make(textOffset(begin), until: textOffset(until)))
+	return Option.some(Extent.make(textOffset(exprStart(t, e: e)), until: textOffset(found.unwrap())))
 end 'exprExtent'
 
 // isOperand is whether the expression stands as an operand of an operator or the value of a cast, which is to say it is not
@@ -485,10 +517,7 @@ let operatorWords = "and or not xor mod shl shr as if else"
 let assignText = "="
 
 function operatorBefore(text String, at Count) returns bool
-	var i = at
-	while i > 0 and (text.byteAt(i - 1) == 32 or text.byteAt(i - 1) == 9) 'space'
-		i = i - 1
-	end 'space'
+	let i = blanksBefore(text, at: at)
 	if i == 0 then return false
 	let last = i - 1
 	if isWordByte(text.byteAt(last)) 'word'
@@ -506,10 +535,7 @@ function operatorBefore(text String, at Count) returns bool
 end 'operatorBefore'
 
 function continuesAfter(text String, at Count) returns bool
-	var i = at
-	while i < text.byteLength() and (text.byteAt(i) == 32 or text.byteAt(i) == 9) 'space'
-		i = i + 1
-	end 'space'
+	let i = blanksAfter(text, at: at)
 	if i >= text.byteLength() then return false
 	let c = text.byteAt(i)
 	if isWordByte(c) then return holdsWord(operatorWords, word: text.sliceBytes(i, endPos: wordEnd(text, at: i)))

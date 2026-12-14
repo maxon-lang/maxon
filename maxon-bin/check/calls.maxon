@@ -257,7 +257,8 @@ function callStaticSpelling(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		end 'ownLabel'
 	end 'firstLabel'
 	// The member starts where the type that names it does, so the call's extent, which a fix writes around, is its text.
-	let member = ast.newMemberExpr(ms.ownTree, start: ast.textOffset(ast.exprStart(ms.tree(), e: callee)))
+	let member = ast.newMemberExpr(ms.ownTree, start: ast.textOffset(ast.innerStart(ms.tree(), e: callee)))
+	ms.ownTree.regroup(callee, by: member)
 	ast.setMemberExprObj(ms.ownTree, id: member, value: receiver)
 	ast.setMemberExprNameRef(ms.ownTree, id: member, ref: ast.memberExprNameRef(ms.tree(), id: callee))
 	let restRef = ms.ownTree.pushList(rest)
@@ -358,7 +359,7 @@ function namesFunctionField(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if k != ast.NodeKind.nameExpr and k != ast.NodeKind.selfExpr then return false
 	var t = ast.noType
 	if k == ast.NodeKind.selfExpr 'self'
-		t = selfRecord(c, p: p, ms: ms)
+		t = selfRecord(p, ms: ms, fn: c.fn)
 	end 'self' else 'name'
 		let local = lookupLocal(c, name: ast.nameExprName(ms.tree(), id: obj))
 		if local == ast.noLocal then return false
@@ -975,18 +976,6 @@ end 'staticOwnerName'
 // toArrayMethod is a view's copy into an array of its own, which an array, a copy already, has as `clone()`.
 let toArrayMethod = "toArray"
 
-// arrayCopyFix writes `clone()` for the `toArray()` of an array: an array's copy, where a fix copied a slice's view twice,
-// once where it was made and once where it was read.
-function arrayCopyFix(mutates ms ast.ModuleState, p ast.Project, call ast.NodeID, content ast.TypeID) returns diag.Fix
-	let t = ms.tree()
-	let found = ast.exprEnd(t, e: call)
-	if not found.isSome() then return diag.Fix.none()
-	let until = found.unwrap()
-	let wrote = toArrayMethod.byteLength() + 2
-	if until < wrote then return diag.Fix.none()
-	return respelledCopyFix(ms, p: p, t: content, source: CopySource.respelled, begin: until - wrote, until: until, text: "{cloneMethod}()")
-end 'arrayCopyFix'
-
 // viewLacksArrayMethod is whether a method that a view of an array lacks is one an array of its elements has, push or
 // append among them: a slice's view, read-only, where the program changes the slice as maxon's copy.
 function viewLacksArrayMethod(p ast.Project, ms ast.ModuleState, content ast.TypeID, name String) returns bool
@@ -1037,7 +1026,8 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'stringAppend' else if name == toStringMethod and interpolatesItself(p, ms: ms, t: content) 'toString'
 		fix = toStringFix(ms.tree(), call: call)
 	end 'toString' else if name == toArrayMethod and ast.originOf(ms.types, reads: p.types, t: content) == p.builtins.arrayOrigin 'arrayCopy'
-		fix = arrayCopyFix(ms, p: p, call: call, content: content)
+		// An array's copy, where a fix copied a slice's view twice, once where it was made and once where it was read.
+		fix = respelledCopyFix(ms, p: p, t: content, source: CopySource.respelled, call: call, method: toArrayMethod, text: "{cloneMethod}()")
 	end 'arrayCopy' else if viewLacksArrayMethod(p, ms: ms, content: content, name: name) 'view'
 		fix = viewCopyFix(c, p: p, ms: ms, call: call)
 	end 'view' else 'library'

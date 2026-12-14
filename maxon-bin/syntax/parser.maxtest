@@ -104,3 +104,49 @@ test 'a module read in reverse order takes its files and the declarations of eac
 	table.assertEqStr(declNames(ordered(ast.SourceOrder.forward)), expected: "first Pair Pair.Left Pair.Right third fourth a.maxon b.maxon ", label: "forward")
 	table.assertEqStr(declNames(ordered(ast.SourceOrder.reversed)), expected: "fourth third Pair Pair.Left Pair.Right first b.maxon a.maxon ", label: "reversed")
 end 'a module read in reverse order takes its files and the declarations of each file in reverse, each with its members after it in order'
+
+// parsedClean is the parse of text, a module of one file that parses clean.
+function parsedClean(text String) returns ast.ParsedModule
+	return match consumes parsedOneFile(text, recovers: false) 'parsed'
+		ok(m) gives m
+		err(_, e) panic("the text was refused: {(try e.get(0) otherwise panic("e: index out of range")).format()}")
+		recovered(_, e) panic("a parse that does not recover recovered: {(try e.get(0) otherwise panic("e: index out of range")).format()}")
+	end 'parsed'
+end 'parsedClean'
+
+function extentText(tree ast.Tree, found Option with ast.Extent) returns String
+	return match found 'found'
+		some(x) gives tree.text.sliceBytes(x.begin as Count, endPos: x.until as Count).clone()
+		none gives panic("an expression whose end the extents do not know")
+	end 'found'
+end 'extentText'
+
+// writtenValues are the extents of the values of the constants of m, as written and inside their own parentheses, and those of
+// each first operand of a binary value.
+function writtenValues(m ast.ParsedModule) returns String
+	var texts = ""
+	for d in m.decls 'decls'
+		match d 'd'
+			constDecl(cd) then texts = "{texts}{valueTexts(m.tree, value: cd.value)}"
+			funcDecl or
+			typeDecl or
+			enumDecl or
+			unionDecl or
+			aliasDecl or
+			interfaceDecl or
+			extensionDecl panic("the text declares only constants")
+		end 'd'
+	end 'decls'
+	return texts
+end 'writtenValues'
+
+function valueTexts(tree ast.Tree, value ast.NodeID) returns String
+	var texts = "[{extentText(tree, found: ast.exprExtent(tree, e: value))}|{extentText(tree, found: ast.innerExtent(tree, e: value))}]"
+	if tree.kindOf(value) == ast.NodeKind.binaryExpr then texts = "{texts}{valueTexts(tree, value: ast.binaryExprL(tree, id: value))}"
+	return texts
+end 'valueTexts'
+
+test 'an expression extends over the grouping parentheses it stands in, and so does an operand it starts with'
+	let m = parsedClean("let sum = (a + b) * c\n\nlet twice = ((a))\n\nlet spaced = (a) + b\n")
+	table.assertEqStr(writtenValues(m), expected: "[(a + b) * c|(a + b) * c][(a + b)|a + b][a|a][((a))|a][(a) + b|(a) + b][(a)|a]", label: "values")
+end 'an expression extends over the grouping parentheses it stands in, and so does an operand it starts with'

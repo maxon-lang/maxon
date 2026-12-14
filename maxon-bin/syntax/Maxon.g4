@@ -46,7 +46,9 @@
 //                      token to its neighbours wherever it appears.
 //   ^x, x^             Join a literal or token to the one before or after it, here only: a call's `^'('`.
 //   x=elem{name}       An action: the hand-written parser method name takes the token the label stores before it is
-//                      stored, and may refuse it, as `declares` refuses a name that no declaration may take.
+//                      stored, and may refuse it, as `declares` refuses a name that no declaration may take. After a
+//                      rule it is called once the rule is parsed: with the rule's node in an alternative that builds no
+//                      node, as `grouped` counts the parentheses an expression is written in, and with nothing elsewhere.
 //   {name}?           A predicate: at the start of the only alternative of an optional group, the group is entered only where the
 //                      hand-written parser method name is also true, as `atHandlerBinding` decides what the tokens cannot; at the
 //                      start of an alternative of a set rule, that alternative is chosen only where it is true, and it does not
@@ -660,7 +662,7 @@ expr
     | closureExpr
     | typeQueryExpr
     | {atTuple}? tupleExpr
-    | '(' expr ')'
+    | '(' expr{grouped} ')'
     | obj=expr '.' name=(Name | Integer | Keyword)                   # MemberExpr
     | callee=expr ^'(' (args+=arg (',' args+=arg)*)? ')'               # CallExpr
     | head=expr 'from' value=expr                                    # FromExpr

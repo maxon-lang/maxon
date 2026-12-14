@@ -78,11 +78,12 @@ function braceOffset(c Checker, p ast.Project, ms ast.ModuleState, literal ast.N
 end 'braceOffset'
 
 // closingOffset is where the parenthesis closing a call stands, which is where maxon reports the payload that a union case
-// is given of the wrong type, but for one of a function type, which it reports at the name of the case as any argument.
+// is given of the wrong type, but for one of a function type, which it reports at the name of the case as any argument, and a
+// call of a UCD intrinsic that stops before its arguments do.
 function closingOffset(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns diag.U32
-	match ast.exprEnd(ms.tree(), e: call) 'end'
-		some(finish) then return try (finish - 1) as diag.U32 otherwise panic("a call ends past its module")
-		none then return exprOffset(c, p: p, ms: ms, node: call)
+	return match ast.innerEnd(ms.tree(), e: call) 'end'
+		some(finish) gives try (finish - 1) as diag.U32 otherwise panic("a call ends past its module")
+		none gives panic("check: a call whose end no text holds")
 	end 'end'
 end 'closingOffset'
 
@@ -600,8 +601,7 @@ function typeNamed(c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID
 	end 'selfName'
 	if not isQualifiedName(c, p: p, ms: ms, e: name) 'bare'
 		if lookupLocal(c, name: spelling) != ast.noLocal then return true
-		let rt = selfRecord(c, p: p, ms: ms)
-		if rt != ast.noType and ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: spelling).isSome() then return true
+		if isSelfFieldName(p, ms: ms, fn: c.fn, name: spelling) then return true
 	end 'bare'
 	let found = match consumes ast.nodeDecl(p, ms: ms, node: name as Count) 'bound'
 		some(ref) gives nominalTypeOf(p, ms: ms, ref: ref)

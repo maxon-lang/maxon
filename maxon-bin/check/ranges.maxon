@@ -77,6 +77,9 @@ type Ranges
 	// failed is whether the walk of the function or the value has met its error, which ends the walk.
 	export var failed as bool
 	export var fn as ast.FuncID
+	// declared is the declared function whose body holds fn: fn itself, or the one a closure is written in, or noFunc for a
+	// value.
+	export var declared as ast.FuncID
 	// base is the local whose slot is 0: the locals of fn are by their slot, their distance from it.
 	export var base as Count
 	export var slots as Count
@@ -112,7 +115,7 @@ type Ranges
 	export var tables as bool
 
 	static function make(modID diag.ModuleID, modIdx Count, consumes typing ast.Typing) returns Ranges
-		return Ranges{modID: modID, modIdx: modIdx, typing: typing, errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: BoolIntMap.new(), tables: true}
+		return Ranges{modID: modID, modIdx: modIdx, typing: typing, errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: BoolIntMap.new(), tables: true}
 	end 'make'
 
 	function boundAt(at Count) returns borrowed AccBound
@@ -233,6 +236,7 @@ end 'functionLocals'
 // nor a try around it reaches into it.
 function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID, behaviour bool)
 	let outerFn = r.fn
+	let outerDeclared = r.declared
 	let outerSt = r.st
 	let outerBehaviour = r.behaviour
 	let outerWritten = r.written.count()
@@ -246,6 +250,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	let outerLoops = r.scans.loops.count()
 	let outerEffects = r.scans.effects.count()
 	r.fn = fid
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isClosure then r.declared = fid
 	r.behaviour = behaviour
 	enterLocals(r)
 	let m = r.states.mark()
@@ -268,6 +273,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	rangeBlock(r, p: p, ms: ms, body: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef)
 	r.states.release(m)
 	r.fn = outerFn
+	r.declared = outerDeclared
 	r.st = outerSt
 	r.behaviour = outerBehaviour
 	r.base = outerBase
@@ -1056,7 +1062,7 @@ function rangeCheckTry(mutates r Ranges, p ast.Project, ms ast.ModuleState, ente
 	if r.handlerAt(covering).failures != entered.failures then return
 	var access = 0 as ast.NodeID
 	if r.handlerAt(covering).proofs != entered.proofs then access = r.handlerAt(covering).proven
-	checkFailFixed(r.modID, off: ms.tree().startOf(entered.site), code: diag.errNeedlessTry, msg: needlessTryText(ms.tree(), site: entered.site, access: access), fix: untryFix(ms.tree(), site: entered.site), errs: r.needless)
+	checkFailFixed(r.modID, off: ms.tree().startOf(entered.site), code: diag.errNeedlessTry, msg: needlessTryText(ms.tree(), site: entered.site, access: access), fix: untryFix(ms, p: p, fn: r.declared, site: entered.site), errs: r.needless)
 end 'rangeCheckTry'
 
 // rangeLeaveTry ends a try that rangeEnterTry added a handler for, and gives the handler.

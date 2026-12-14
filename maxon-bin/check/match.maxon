@@ -64,11 +64,17 @@ function lookupLocal(c Checker, name String) returns ast.LocalID
 	return ast.noLocal
 end 'lookupLocal'
 
-// selfRecord is the record that the method being checked belongs to, or none outside a method.
-function selfRecord(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeID
-	if c.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver then return ast.noType
-	return nominalRecordOrNone(p, ms: ms, t: c.owner)
+// selfRecord is the record that the method fn belongs to, or none where fn is no method.
+function selfRecord(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns ast.TypeID
+	if fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).hasReceiver then return ast.noType
+	return nominalRecordOrNone(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy)
 end 'selfRecord'
+
+// isSelfFieldName is whether name is a field of the record that the method fn belongs to.
+function isSelfFieldName(p ast.Project, ms ast.ModuleState, fn ast.FuncID, name String) returns bool
+	let rt = selfRecord(p, ms: ms, fn: fn)
+	return rt != ast.noType and ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: name).isSome()
+end 'isSelfFieldName'
 
 function nominalRecordOrNone(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
 	if t != ast.noType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.record then return t
@@ -78,7 +84,7 @@ end 'nominalRecordOrNone'
 // bindLocal makes a local of the code being checked, visible in the innermost scope, and lists it with the function's.
 function bindLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes entry ast.LocalEntry, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
 	let name = entry.name.clone()
-	let rt = selfRecord(c, p: p, ms: ms)
+	let rt = selfRecord(p, ms: ms, fn: c.fn)
 	if rt != ast.noType and ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: name).isSome() 'shadows'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.localShadowsSelfField(name, typeName: ast.typeEntry(ms.types, reads: p.types, t: rt).name), errs: errs)
 		return ast.noLocal

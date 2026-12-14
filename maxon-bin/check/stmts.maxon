@@ -276,7 +276,7 @@ function fieldReadOffName(tree ast.Tree, e ast.NodeID, s ast.NodeID) returns boo
 	while tree.kindOf(root) == ast.NodeKind.memberExpr 'down'
 		root = ast.memberExprObj(tree, id: root)
 	end 'down'
-	return tree.kindOf(root) == ast.NodeKind.nameExpr and ast.exprStart(tree, e: root) == tree.startOf(s) as Count
+	return tree.kindOf(root) == ast.NodeKind.nameExpr and ast.innerStart(tree, e: root) == tree.startOf(s) as Count
 end 'fieldReadOffName'
 
 function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
@@ -1196,7 +1196,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		var fix = diag.Fix.none()
 		let alias = operandAlias(c, p: p, ms: ms, e: initNode)
 		if typeIsAnonInt(ms.types, reads: p.types, t: t) and alias != ast.noType 'named'
-			fix = integerReturnFix(c.typing, p: p, ms: ms, e: initNode, target: alias)
+			fix = integerReturnFix(c.typing, p: p, ms: ms, fn: c.rootFn, e: initNode, target: alias)
 		end 'named'
 		checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: initNode), code: diag.errExpressionError, msg: diag.varStartsFromBareNumber(), fix: fix, errs: errs)
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
@@ -1254,14 +1254,7 @@ end 'admitWide'
 // at the literal, as maxon refuses the literal.
 function refuseUnadmittedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	for wide in c.wideLets 'lets'
-		if not wide.admitted 'unadmitted'
-			var text = ast.typeEntry(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: wide.literal)).minVal.toString()
-			match ast.exprEnd(ms.tree(), e: wide.literal) 'end'
-				some(finish) then text = ms.tree().text.sliceBytes(ms.tree().startOf(wide.literal) as Count, endPos: finish).clone()
-				none then break
-			end 'end'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: wide.literal), code: diag.errIntegerLiteralRange, msg: diag.unsignedLiteralWithoutAlias(text), errs: errs)
-		end 'unadmitted'
+		if not wide.admitted then refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
 	end 'lets'
 	c.wideLets.truncate(0)
 end 'refuseUnadmittedLets'

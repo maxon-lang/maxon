@@ -416,7 +416,7 @@ type Pgen
 				try assignToken(tg, e: e, call: call)
 			end 'label' else if el.action.isSome() 'action'
 				let tok = bind(call)
-				line("try p.{tsv.held(el.action, what: "action")}({tok})")
+				callAction(el.action, argument: tok)
 			end 'action' else 'pass'
 				pass(kind, desc: desc)
 			end 'pass'
@@ -428,14 +428,14 @@ type Pgen
 			let call = callOf(r)
 			if el.label.isSome() 'label'
 				try assignValue(tg, e: e, call: call)
+				callAction(el.action, argument: "")
 			end 'label' else 'unlabelled'
 				match tg 'target'
-					pass(variable, set) then passRule(r, call: call, variable: variable, set: set)
-					node(n) then line("_ = {call}")
-					helper(rule) then line("_ = {call}")
+					pass(variable, set) then passRule(r, call: call, variable: variable, set: set, action: el.action)
+					node or
+					helper then discardRule(call, action: el.action)
 				end 'target'
 			end 'unlabelled'
-			if el.action.isSome() then line("try p.{tsv.held(el.action, what: "action")}()")
 			return
 		end 'rule'
 		if el.kind() == ElemKind.predicate then return
@@ -465,11 +465,22 @@ type Pgen
 		choiceEnd(desc)
 	end 'once'
 
-	// passRule parses the rule r with call into a pass-through target's variable, of the set named.
-	function passRule(mutates self, r Count, call String, variable String, set String)
+	// passRule parses the rule r with call into a pass-through target's variable, of the set named. An alternative that builds
+	// no node has the child as its result, so its action takes the child's node.
+	function passRule(mutates self, r Count, call String, variable String, set String, action Option with String)
 		let v = bind(call)
+		callAction(action, argument: v)
 		assign(variable, value: convert(v, src: r, dst: set))
 	end 'passRule'
+
+	function discardRule(mutates self, call String, action Option with String)
+		line("_ = {call}")
+		callAction(action, argument: "")
+	end 'discardRule'
+
+	function callAction(mutates self, action Option with String, argument String)
+		if action.isSome() then line("try p.{tsv.held(action, what: "action")}({argument})")
+	end 'callAction'
 
 	// textGroup parses a labelled group of literals and tokens, which stores the text of the one it finds.
 	function textGroup(mutates self, e Count, tg Target) throws Problem
@@ -573,7 +584,7 @@ type Pgen
 		var value = call.clone()
 		if el.action.isSome() 'action'
 			let tok = bind(value)
-			line("try p.{tsv.held(el.action, what: "action")}({tok})")
+			callAction(el.action, argument: tok)
 			value = tok
 		end 'action'
 		if tg.isHelper() 'helper'

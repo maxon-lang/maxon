@@ -1123,14 +1123,7 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'
 		return Staged.done(TestResult.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}"))
 	end 'foreign'
-	if job.file.endsWith(fixCaseExtension) 'fix'
-		let stem = withoutSuffix(job.file, suffix: fixCaseExtension)
-		if job.file.endsWith(specFixCaseExtension) 'spec'
-			if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {options.target.name()}"))
-			return Staged.done(runSpecFixTest(job.file, expected: "{stem}{fixedExtension}", exe: exe, given: shared.blankOptions()))
-		end 'spec'
-		return Staged.done(runFixTest(job.file, expected: "{stem}{fixedExtension}", given: shared.blankOptions()))
-	end 'fix'
+	if job.file.endsWith(fixCaseExtension) then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: shared.blankOptions()))
 	if job.expect.buildCase 'build'
 		if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}"))
 		return Staged.done(runBuildCase(shared.scratches, dir: job.file, expect: job.expect, index: index, pins: options.pins))
@@ -1422,6 +1415,18 @@ function appliedSpecFix(text String, res FixResult, showOut bool) returns String
 	if showOut then print(res.out)
 	return syntax.applyEdits(text, edits: res.edits)
 end 'appliedSpecFix'
+
+// fixCaseResult is what the fix case at file comes to when run for target: its fix is held to the file beside it with the
+// fixed extension, and a case without that file fails, naming it.
+function fixCaseResult(file String, exe String, target ast.Target, given Options) returns TestResult
+	let expected = "{withoutSuffix(file, suffix: fixCaseExtension)}{fixedExtension}"
+	if not fileIsThere(expected) then return TestResult.failed("there is no {expected}, the text the fix of the case must make")
+	if file.endsWith(specFixCaseExtension) 'spec'
+		if target.name() != hostTarget().name() then return TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {target.name()}")
+		return runSpecFixTest(file, expected: expected, exe: exe, given: given)
+	end 'spec'
+	return runFixTest(file, expected: expected, given: given)
+end 'fixCaseResult'
 
 // runSpecFixTest is whether a run of `fix --choices` over the spec file at file makes the text of the file at expected, and a
 // second run over that changes nothing: one run reaches the fixpoint. exe is where a compile of a test may make its executable.
