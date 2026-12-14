@@ -202,10 +202,13 @@ owner you have already sent a `PING`:
 
 1. `message`: act on every message (table below); `ack` each one. A `metrics` finding is dealt with as
    "Watching the compiler's speed and memory" says.
-2. `main-red`: the wake has asked no worker; who fixes a red is yours to decide. A red lane on main is a `ci-red`
-   issue (the `fleet-worker` skill's `ci-red.md`): read the failing job, file it, and assign it ahead of everything
-   else — to the culprit, or to the worker best placed to fix it — and tell any other worker that meets it that it
-   has an owner. Main's CI is yours to watch, and
+2. `main-red`: the wake has asked no worker; who fixes a red is yours to decide (the `fleet-worker` skill's
+   `ci-red.md`). Read the failing job and give the red, ahead of everything else, to the culprit or to the worker
+   best placed to fix it. When that worker's open task takes it (its area, or the same mechanism), it joins the task
+   with no public issue, as any in-task finding does (the `file-issue` skill's step 0): send the worker a `CI-RED`
+   naming the run, the lane and the case, and label its fleet task `ci-red`, which tells the wake the red has an
+   owner; take the label off once the red's fix lands. Only a red no open task takes is filed as a `ci-red` issue
+   and assigned. Tell any other worker that meets it that it has an owner. Main's CI is yours to watch, and
    how a red is dealt with is your call: read the failing job's log first, then assign the fix, have the culprit
    revert its commit, or start a one-task cloud worker on it, whichever clears main soonest. CI holds
    up no landing: no worker waits for a run before it pushes, and `fleet.mjs done` checks none.

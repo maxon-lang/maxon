@@ -24,7 +24,8 @@ const ACCOUNT_NAME_KIND = 'account';
 const ACCOUNT_NAME_WIDTH = 12;
 const STATES = Object.values(STATE);
 const LIVENESS = { waiting: 'waiting', live: 'live', stale: 'stale', silent: 'silent' };
-const LABELS = { mailbox: 'mailbox', task: 'task', fleet: 'fleet' };
+// `ciRed` marks a red on main: a public issue when no open task takes it, or a fleet task that holds one as part of its work.
+const LABELS = { mailbox: 'mailbox', task: 'task', fleet: 'fleet', ciRed: 'ci-red' };
 // A fleet task names the public issues it works on as maxon#<n> in its title; its body names others it must not touch.
 const PUBLIC_ISSUE_REFERENCE = /maxon#(\d+)/g;
 const FLEET_ISSUE_TITLE = 'fleet';
@@ -1638,7 +1639,6 @@ function redMain() {
   return [{ headSha: commits[red].oid, url, suspects, afterRed }];
 }
 
-const CI_RED_LABEL = 'ci-red';
 const RUN_ID_IN_URL = /\/actions\/runs\/(\d+)/;
 
 const GATE_FAILED_STEP = /check failed at: (.+)$/;
@@ -1675,15 +1675,17 @@ function failures(runUrl) {
 }
 
 // While main stays red, every landing lands on a red main, and the next red verdict would name it a suspect of a red it
-// did not cause. A red whose failures all failed in the previous red verdict, while a ci-red issue is open, is that
-// red: its owner has it, and no landing is named a suspect. A failure seen anew, or a red with no open ci-red issue, names them.
+// did not cause. A red whose failures all failed in the previous red verdict, while a red has an owner (an open ci-red issue,
+// or an open fleet task labelled ci-red), is that red, and no landing is named a suspect. A failure seen anew, or a red with
+// no owner, names them.
 function redStillOwned(runUrl, previousRunUrl) {
   const now = failures(runUrl);
   const before = failures(previousRunUrl);
   if (now === null || before === null || now.size === 0) return false;
   if (![...now].every(failure => before.has(failure))) return false;
 
-  const open = JSON.parse(gh(['issue', 'list', '-R', PUBLIC_REPO, '--label', CI_RED_LABEL, '--state', 'open', '--json', 'number'],
+  if (openIssues(LABELS.ciRed).some(issue => issue.labels.some(label => label.name === LABELS.task))) return true;
+  const open = JSON.parse(gh(['issue', 'list', '-R', PUBLIC_REPO, '--label', LABELS.ciRed, '--state', 'open', '--json', 'number'],
     { repeat: REPEAT.safe }));
   return open.length > 0;
 }
@@ -1759,8 +1761,8 @@ function reportRed(run) {
   const red = `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}`;
   if (run.suspects.length === 0) {
     return run.afterRed
-      ? `${red}; the same red as the previous verdict (no new code commit, or the same lanes failing while a ci-red issue is open), whose owner already has it`
-      : `${red}; no code commit is new since the last green verdict, so a case failed by chance: read the failing job, and assign the flaky case as a ci-red`;
+      ? `${red}; the same red as the previous verdict (no new code commit, or the same lanes failing while a red has an owner), whose owner already has it`
+      : `${red}; no code commit is new since the last green verdict, so a case failed by chance: read the failing job, and give the flaky case an owner as a ci-red (orchestrator.md, \`main-red\`)`;
   }
 
   const { byWorker, unclaimed } = landers(run.suspects);
@@ -1768,7 +1770,7 @@ function reportRed(run) {
     ...[...byWorker.entries()].map(([id, shas]) => `${shas.join(' ')} by ${id}`),
     ...unclaimed.map(sha => `${sha} by no reporting worker`),
   ];
-  return `${red}; suspects ${suspects.join(', ')}. Read the failing job, decide whose it is, then file the ci-red issue (file-issue) and assign it ahead of everything, to the culprit or to the worker best placed to fix it`;
+  return `${red}; suspects ${suspects.join(', ')}. Read the failing job, decide whose it is, and give it to the culprit or the worker best placed to fix it, ahead of everything: inside that worker's open task (label the task ci-red, no public issue), or as a ci-red issue (file-issue) when no open task takes it`;
 }
 
 // A silent owner keeps its task: a session is often held by a permission dialog only the user can answer, so an unanswered
