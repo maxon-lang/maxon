@@ -1,7 +1,6 @@
-// The one start of a program by a runner of tests: spec-test, the corpus, fuzz, a build case and `maxon test` give every program it
-// starts the run's hash pins and arm the tracking of its descendants with a token of the run, so that what the program leaves
-// running is ended when it ends, named in frames on its standard error, taken out of what the program is compared on, and fails
-// it.
+// The one start of a program by a runner of tests (startedRun): spec-test, the corpus, fuzz, a build case and `maxon test` give
+// every program it starts the run's hash pins and end its process tree once it exits, so that what the program leaves running is
+// ended then, named, and fails it.
 
 // descendantsFramePrefix starts the line by which a program names a process it left running and ended, and
 // descendantsFrameTokenSeparator comes before the token of the run that started it: the frame that the runtime's end of the
@@ -13,7 +12,7 @@ let descendantsFrameTokenSeparator = "\t"
 let descendantsFrameTokenSeparatorInSource = "\\t"
 
 // trackDescendantsVariable arms a program's tracking of its descendants when its value starts with armedDescendantsMark; the
-// rest is the token its frames carry.
+// rest is the token its frames carry (childGateArmed).
 let trackDescendantsVariable = "MAXON_TRACK_DESCENDANTS"
 
 let armedDescendantsMark = "A"
@@ -130,25 +129,31 @@ function trackingToken(serial Count) returns String
 	return "{trackingTokenOwner()}{serial}"
 end 'trackingToken'
 
-// launchOverrides are what every program a runner starts has over the runner's environment: the run's hash pins, and the
-// tracking of its descendants armed with token.
-function launchOverrides(pins HashPins, token String) returns EnvMap
-	var overrides = EnvMap.create()
-	overrides.upsert(interp.hashSeedVariable.clone(), value: pins.seed.clone())
-	overrides.upsert(interp.hashTierVariable.clone(), value: pins.tier.clone())
-	overrides.upsert(trackDescendantsVariable.clone(), value: "{armedDescendantsMark}{token}")
-	return overrides
-end 'launchOverrides'
+// childGateArmed is whether a run arms its program's own exit gate with its token, beside the end of the program's tree at its
+// exit: on macOS alone, where that end reaches the process groups the run holds, and the groups the program holds only the
+// program can end. A runner on macOS starts only the host's own programs.
+function childGateArmed() returns bool
+	#if os(macOS)
+		return true
+	#else
+		return false
+	#endif
+end 'childGateArmed'
 
-// programOverrides are launchOverrides for the program the run numbers serial, then the assignments (NAME=VALUE) of the program
-// alone, which come last and so replace a pin; through WSL, WSLENV names them all too, since wsl.exe passes the Linux program
-// only the variables it names.
-function programOverrides(pins HashPins, serial Count, assignments StringArray, runner TargetRunner) returns EnvMap
-	var overrides = launchOverrides(pins, token: trackingToken(serial))
+// programOverrides are what a program a runner starts has over the runner's environment: the run's hash pins, the arm of its exit
+// gate with token where the run arms it (childGateArmed), then the assignments (NAME=VALUE) of the program alone, which come last
+// and so replace a pin; through WSL, WSLENV names them all too, since wsl.exe passes the Linux program only the variables it names.
+function programOverrides(pins HashPins, token String, assignments StringArray, runner TargetRunner) returns EnvMap
+	var overrides = EnvMap.create()
 	var names = StringArray.create(0)
+	overrides.upsert(interp.hashSeedVariable.clone(), value: pins.seed.clone())
 	names.push(interp.hashSeedVariable.clone())
+	overrides.upsert(interp.hashTierVariable.clone(), value: pins.tier.clone())
 	names.push(interp.hashTierVariable.clone())
-	names.push(trackDescendantsVariable.clone())
+	if childGateArmed() 'armed'
+		overrides.upsert(trackDescendantsVariable.clone(), value: "{armedDescendantsMark}{token}")
+		names.push(trackDescendantsVariable.clone())
+	end 'armed'
 	for assignment in assignments 'assignments'
 		let name = assignedName(assignment).clone()
 		overrides.upsert(name.clone(), value: assignedValue(assignment).clone())
@@ -268,48 +273,99 @@ union ExecutableRun
 	timedOut(report String)
 end 'ExecutableRun'
 
-// runExecutable runs the executable at exe with the arguments and the standard input, through the runner of its target, in
-// directory, or in the runner's working directory for inheritedDirectory, for no longer than deadlineMs, in the runner's
-// environment with programOverrides of the run's pins, the token of serial and the assignments (NAME=VALUE) of environment. The
-// deadline asks the executable for the dump of its runtime's state first (dumpGraceMs), so a program that hangs is reported with
-// it. runEnd, which only a test of the runner passes, ends the run as the deadline does, once the test has seen the program reach
-// a point.
+// runExecutable runs the executable at exe as startedRun does, under the token of serial, with the assignments (NAME=VALUE) of
+// environment. runEnd, which only a test of the runner passes, ends the run as the deadline does, once the test has seen the
+// program reach a point.
 function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count, runEnd Option with RunEnd.handle) returns ExecutableRun
-	let exePath = try FilePath.from(exe) otherwise return ExecutableRun.cannotStart("{exe} is not a path")
-	let started = runnerExecutable(runner, exe: exePath)
-	let startArguments = runnerArguments(runner, exe: exe, arguments: arguments)
-	let overrides = programOverrides(pins, serial: serial, assignments: environment, runner: runner)
-	return match input 'input'
-		text(bytes) gives collectedRun(started, arguments: startArguments, directory: directory, overrides: overrides, text: bytes, deadlineMs: deadlineMs, environment: environment, runEnd: runEnd)
-		fedAfter(anchor, fedLine) gives fedRun(started, arguments: startArguments, directory: directory, overrides: overrides, anchor: anchor, fedLine: fedLine, deadlineMs: deadlineMs, environment: environment, runEnd: runEnd)
-	end 'input'
+	let started = startedRun(exe, runner: runner, directory: directory, assignments: environment, arguments: arguments, input: input, deadlineMs: deadlineMs, pins: pins, token: trackingToken(serial), runEnd: runEnd)
+	return match consumes started 'started'
+		exited(status, stdout, stderr, left) gives programRan(status, stdout: stdout, stderr: stderr, left: left)
+		unstarted(reason) gives ExecutableRun.cannotStart(reason)
+		outlived(survivors, stdout, stderr) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: survivors, stdout: stdout, stderr: stderr))
+	end 'started'
 end 'runExecutable'
 
-// collectedRun runs what started starts, given text as its standard input, and collects its output.
-function collectedRun(started MxExecutable, arguments StringArray, directory String, overrides EnvMap, text String, deadlineMs Count, environment StringArray, runEnd Option with RunEnd.handle) returns ExecutableRun
-	var config = Configuration.create(started.clone(), workingDirectory: startDirectory(directory))
-	config.arguments = arguments.clone()
-	config.environment = Environment.inheritUpdating(overrides.clone())
+// StartedRun is how a program that startedRun started ended: by itself, with left the processes that the end of its tree at its
+// exit ended, a `<pid> <name>` each, and why that end did not end every one; before it ran, with why; or past its deadline, which
+// ended its tree, survivors what a tree that the end did not wholly end adds to the report.
+union StartedRun
+	exited(status TerminationStatus, stdout String, stderr String, left ast.StringList)
+	unstarted(reason String)
+	outlived(survivors String, stdout String, stderr String)
+end 'StartedRun'
+
+// startedRun is the one start of a program by a runner: the executable at exe, through runner, with the arguments and the
+// standard input, in directory, or in the runner's working directory for inheritedDirectory, in the runner's environment with
+// programOverrides of the pins, the token and the assignments, for no longer than deadlineMs. The deadline asks the program for
+// the dump of its runtime's state first (dumpGraceMs), so a program that hangs is reported with it. The program's whole tree is
+// ended once it exits: natively the moment the run sees it exit (endsTreeAtExit), and through WSL by its launcher, which names
+// each process it ended in a frame with the token (Wsl.maxonProgram's endToken).
+function startedRun(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, token String, runEnd Option with RunEnd.handle) returns StartedRun
+	let exePath = try FilePath.from(exe) otherwise return StartedRun.unstarted("{exe} is not a path")
+	let start = RunStart.make(runnerExecutable(runner, exe: exePath), arguments: runnerArguments(runner, exe: exe, arguments: arguments, endToken: token), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner)), deadlineMs: deadlineMs, runner: runner, token: token)
+	return match input 'input'
+		text(bytes) gives collectedRun(start, text: bytes, runEnd: runEnd)
+		fedAfter(anchor, fedLine) gives fedRun(start, anchor: anchor, fedLine: fedLine, runEnd: runEnd)
+	end 'input'
+end 'startedRun'
+
+// endsTreeAtExit is whether the run of runner ends the tree of what it starts at its exit (Configuration.endsTreeAtExit). Through
+// WSL the program's tree is the Linux one, which the launcher ends, and wsl.exe's tree holds WSL's own host process
+// (wslhost.exe), which outlives each wsl.exe and would be named as left by every program.
+function endsTreeAtExit(runner TargetRunner) returns bool
+	return match runner 'runner'
+		native gives true
+		wsl gives false
+	end 'runner'
+end 'endsTreeAtExit'
+
+// requireUnasked holds a run of runner whose result says no end of its tree at its exit was made to not having asked for one:
+// a run that asked and ended by itself was answered by that end.
+function requireUnasked(runner TargetRunner)
+	if endsTreeAtExit(runner) then panic("test: a run that ends its tree at its program's exit says no such end was made")
+end 'requireUnasked'
+
+// RunStart is what startedRun starts, whatever the program's standard input.
+type RunStart
+	var executable as MxExecutable
+	var arguments as StringArray
+	var directory as WorkingDirectory
+	var environment as Environment
+	var deadlineMs as Count
+	var runner as TargetRunner
+	var token as String
+
+	static function make(consumes executable MxExecutable, consumes arguments StringArray, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, token String) returns RunStart
+		return RunStart{executable: executable, arguments: arguments, directory: directory, environment: environment, deadlineMs: deadlineMs, runner: runner.clone(), token: token.clone()}
+	end 'make'
+end 'RunStart'
+
+// collectedRun runs start, given text as its standard input, and collects its output.
+function collectedRun(start RunStart, text String, runEnd Option with RunEnd.handle) returns StartedRun
+	var config = Configuration.create(start.executable.clone(), workingDirectory: start.directory.clone())
+	config.arguments = start.arguments.clone()
+	config.environment = start.environment.clone()
 	config.standardInput = InputSource.none if text == "" else InputSource.bytes(text.clone())
-	config.deadline = MxWaitDeadline.within(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
+	config.deadline = MxWaitDeadline.within(try start.deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
 	config.dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
 	config.runEnd = runEnd.clone()
+	config.endsTreeAtExit = endsTreeAtExit(start.runner)
 	let out = try config.run() otherwise (e) 'failed'
-		return unranOf(e, deadlineMs: deadlineMs, environment: environment)
+		return unranOf(e)
 	end 'failed'
-	return programRan(out.status, stdout: out.stdout, stderr: out.stderr, held: ast.StringList.create(0))
+	return exitedRun(start, status: out.status, stdout: out.stdout, stderr: out.stderr, treeEnd: out.exitTreeEnd, held: ast.StringList.create(0))
 end 'collectedRun'
 
-// fedRun runs what started starts with a standard input that gets fedLine once its standard output shows the line anchor, until
-// its output ends and it exits (the library's runChildFedAfterLine, as maxon's harness runs such a case).
-function fedRun(started MxExecutable, arguments StringArray, directory String, overrides EnvMap, anchor String, fedLine String, deadlineMs Count, environment StringArray, runEnd Option with RunEnd.handle) returns ExecutableRun
+// fedRun runs start with a standard input that gets fedLine once its standard output shows the line anchor, until it exits (the
+// library's runChildFedAfterLine, as maxon's harness runs such a case): the end of its tree at its exit ends what held its output.
+function fedRun(start RunStart, anchor String, fedLine String, runEnd Option with RunEnd.handle) returns StartedRun
 	let dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	let outcome = try runChildFedAfterLine(started, argv: arguments, workingDirectory: startDirectory(directory), environment: Environment.inheritUpdating(overrides.clone()), deadlineMs: deadlineMs as DurationMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: runEnd.clone()) otherwise (e) 'unstarted'
-		return unranOf(e, deadlineMs: deadlineMs, environment: environment)
+	let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.arguments, workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: start.deadlineMs as DurationMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner)) otherwise (e) 'unstarted'
+		return unranOf(e)
 	end 'unstarted'
 	return match consumes outcome 'outcome'
-		ran(report) gives fedEnded(report, deadlineMs: deadlineMs, environment: environment)
-		outputBroken(stream, reason, _) gives ExecutableRun.cannotStart("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
+		ran(report) gives fedEnded(start, report: report)
+		outputBroken(stream, reason, _) gives StartedRun.unstarted("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
 	end 'outcome'
 end 'fedRun'
 
@@ -320,22 +376,72 @@ function streamName(stream StdioStream) returns String
 	end 'stream'
 end 'streamName'
 
-// fedEnded is how a fed run that report tells of ended.
-function fedEnded(report ChildRunReport, deadlineMs Count, environment StringArray) returns ExecutableRun
+// fedEnded is how a fed run of start that report tells of ended.
+function fedEnded(start RunStart, report ChildRunReport) returns StartedRun
 	return match report.ending 'ending'
-		exited(code) gives programRan(TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, held: heldOpen(report.survivors))
-		deadline gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: survivorsNote(report.survivors), stdout: report.stdout, stderr: report.stderr))
-		reapedElsewhere gives ExecutableRun.cannotStart(statusLostReason)
-		waitFailed(refusal) gives refusedWait(refusal, deadlineMs: deadlineMs, environment: environment, stdout: report.stdout, stderr: report.stderr)
+		exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: heldOpen(report.survivors))
+		deadline gives StartedRun.outlived(survivorsNote(report.survivors), stdout: report.stdout.clone(), stderr: report.stderr.clone())
+		reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
+		waitFailed(refusal) gives refusedWait(refusal, stdout: report.stdout, stderr: report.stderr)
 	end 'ending'
 end 'fedEnded'
 
-function refusedWait(refusal WaitRefusal, deadlineMs Count, environment StringArray, stdout String, stderr String) returns ExecutableRun
+function refusedWait(refusal WaitRefusal, stdout String, stderr String) returns StartedRun
 	return match refusal 'refusal'
-		treeNotEnded(osError) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr))
-		ioFailed(reason) gives ExecutableRun.cannotStart(ioFailedReason(reason))
+		treeNotEnded(osError) gives StartedRun.outlived(outlivedNote(osError), stdout: stdout.clone(), stderr: stderr.clone())
+		ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
 	end 'refusal'
 end 'refusedWait'
+
+// exitedRun is the run of start whose program ended by itself: treeEnd is what the end of its tree at its exit did, and held what
+// held its output open past that end. Through WSL, the frames of what the launcher ended are taken out of its standard error into
+// the same list.
+function exitedRun(start RunStart, status TerminationStatus, stdout String, stderr String, treeEnd ExitTreeEnd, held ast.StringList) returns StartedRun
+	var left = ast.StringList.create(0)
+	var kept = stderr.clone()
+	match start.runner 'runner'
+		native then break
+		wsl then kept = launcherFramesTakenOut(stderr, token: start.token, left: left)
+	end 'runner'
+	match treeEnd 'treeEnd'
+		notAsked then requireUnasked(start.runner)
+		ended(processes) then pushProcesses(left, processes: processes)
+		notEnded(processes, reason) then pushUnended(left, processes: processes, reason: reason)
+	end 'treeEnd'
+	for entry in held 'held'
+		left.push(entry.clone())
+	end 'held'
+	return StartedRun.exited(status.clone(), stdout: stdout.clone(), stderr: kept, left: left)
+end 'exitedRun'
+
+// launcherFramesTakenOut is the standard error of a program that WSL's launcher ran with token, without the frames of what the
+// launcher ended once the program had ended, which go to left.
+function launcherFramesTakenOut(stderr String, token String, mutates left ast.StringList) returns String
+	let launched = Wsl.leftRunning(stderr, token: token)
+	pushProcesses(left, processes: launched.left)
+	return launched.stderr.clone()
+end 'launcherFramesTakenOut'
+
+// pushProcesses adds a `<pid> <name>` entry of each process an end ended to left, as the frames of a program's own end name them.
+function pushProcesses(mutates left ast.StringList, processes DescendantProcessArray)
+	for ended in processes 'processes'
+		left.push("{ended.pid} {ended.name}")
+	end 'processes'
+end 'pushProcesses'
+
+// pushUnended adds the processes an end that could not end every one ended to left, and then why it could not, so that the run
+// fails naming the reason.
+function pushUnended(mutates left ast.StringList, processes DescendantProcessArray, reason DescendantsEndError)
+	pushProcesses(left, processes: processes)
+	left.push(unendedEntry(reason))
+end 'pushUnended'
+
+function unendedEntry(reason DescendantsEndError) returns String
+	return match reason 'reason'
+		unlisted gives "what the host could not list of its tree, which the end of the tree at its exit did not end"
+		survived(pid) gives "{pid}, which still ran five seconds after the end of its tree at its exit killed it"
+	end 'reason'
+end 'unendedEntry'
 
 // heldOpen is what held a fed program's output open after it exited, which the end of the run ended: a process it left running.
 function heldOpen(survivors SurvivorEnd) returns ast.StringList
@@ -373,29 +479,29 @@ function ioFailedReason(reason String) returns String
 	return "SubprocessError.ioFailed: the pipes to the program could not be made or read ({reason})"
 end 'ioFailedReason'
 
-// programRan is the run of a program that ended by itself: one whose standard error holds frames of this run, or whose output a
-// process held open after it (held), left those processes running, and any other ran.
-function programRan(status TerminationStatus, stdout String, stderr String, held ast.StringList) returns ExecutableRun
+// programRan is the run of a program that ended by itself: one whose standard error holds frames of this run (its own exit gate's,
+// childGateArmed), or whose tree's end at its exit ended processes (left), left those processes running, and any other ran.
+function programRan(status TerminationStatus, stdout String, stderr String, left ast.StringList) returns ExecutableRun
 	var framed = framesTakenOut(stderr)
-	for entry in held 'held'
+	for entry in left 'left'
 		framed.left.push(entry.clone())
-	end 'held'
+	end 'left'
 	if framed.left.count() > 0 then return ExecutableRun.leftRunning(framed.left)
 	return ExecutableRun.ran(ProgramOutput.make(status.clone(), stdout: stdout.clone(), stderr: framed.text.clone()))
 end 'programRan'
 
 // unranOf is the run of a program whose start or wait failed with e.
-function unranOf(e MxSubprocessError, deadlineMs Count, environment StringArray) returns ExecutableRun
+function unranOf(e MxSubprocessError) returns StartedRun
 	return match e 'kind'
-		timeout(_, stdout, stderr) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: "", stdout: stdout, stderr: stderr))
-		treeNotEnded(_, stdout, stderr, osError) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr))
-		executableNotFound gives ExecutableRun.cannotStart("SubprocessError.executableNotFound: the system found no such program")
-		spawnFailed(reason) gives ExecutableRun.cannotStart("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
-		busy gives ExecutableRun.cannotStart("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
-		ioFailed(reason) gives ExecutableRun.cannotStart(ioFailedReason(reason))
-		detachRefused gives ExecutableRun.cannotStart("SubprocessError.detachRefused")
-		inputTooLarge gives ExecutableRun.cannotStart("SubprocessError.inputTooLarge")
-		statusLost gives ExecutableRun.cannotStart(statusLostReason)
+		timeout(_, stdout, stderr) gives StartedRun.outlived("", stdout: stdout.clone(), stderr: stderr.clone())
+		treeNotEnded(_, stdout, stderr, osError) gives StartedRun.outlived(outlivedNote(osError), stdout: stdout.clone(), stderr: stderr.clone())
+		executableNotFound gives StartedRun.unstarted("SubprocessError.executableNotFound: the system found no such program")
+		spawnFailed(reason) gives StartedRun.unstarted("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
+		busy gives StartedRun.unstarted("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
+		ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
+		detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
+		inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
+		statusLost gives StartedRun.unstarted(statusLostReason.clone())
 	end 'kind'
 end 'unranOf'
 

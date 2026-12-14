@@ -1,5 +1,5 @@
 // The library's Wsl writes the line (the corpus case of Wsl's command lines holds its quoting); the runner starts every x64 Linux
-// executable through it, as a Maxon program.
+// executable through it, as a Maxon program, in the launcher's ending form with the run's token.
 test 'wsl runs the program through its launcher in one shell command line'
 	var arguments = StringArray.create(0)
 	arguments.push("")
@@ -7,12 +7,12 @@ test 'wsl runs the program through its launcher in one shell command line'
 	arguments.push("it's")
 	arguments.push("$x")
 	arguments.push("\\")
-	let got = runnerArguments(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: arguments)
+	let got = runnerArguments(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: arguments, endToken: "42-7")
 	var wanted = StringArray.create(0)
 	wanted.push("--exec")
 	wanted.push("/bin/sh")
 	wanted.push("-c")
-	wanted.push("exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch')\" '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
+	wanted.push("exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-end')\" '42-7' '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
 	if got.count() != wanted.count() then panic("runners: wsl is started with {got.count()} arguments when it should be {wanted.count()}")
 	for i in 0 upto wanted.count() 'arguments'
 		if got.get(i) != wanted.get(i) then panic("runners: argument {i} of wsl is {got.get(i)} when it should be {wanted.get(i)}")
@@ -23,7 +23,7 @@ test 'a native run starts the executable with its own arguments alone'
 	var arguments = StringArray.create(0)
 	arguments.push("")
 	arguments.push("a b")
-	let got = runnerArguments(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: arguments)
+	let got = runnerArguments(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: arguments, endToken: "42-7")
 	if got.count() != 2 then panic("runners: a native run has {got.count()} arguments when it should have 2")
 	if got.get(0) != "" or got.get(1) != "a b" then panic("runners: a native run's arguments are not the program's")
 end 'a native run starts the executable with its own arguments alone'
@@ -78,12 +78,12 @@ end 'heldRun'
 
 let runnerUse = "runner-runs"
 
-// runOnce compiles source as name in a temporary directory of its own, runs it natively for no longer than deadlineMs, and removes
-// the directory.
-function runOnce(name String, source String, deadlineMs Count, what String) returns ExecutableRun
+// runOnce compiles source as name for target in a temporary directory of its own, runs it through runner for no longer than
+// deadlineMs, and removes the directory.
+function runOnce(name String, source String, deadlineMs Count, what String, target ast.Target, runner TargetRunner) returns ExecutableRun
 	var made = TestDirectory.make(runnerUse, of: name)
-	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
-	let run = runSource(shared, dir: made.path, name: name, source: source, target: hostTarget(), runner: TargetRunner.native, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
+	let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
+	let run = runSource(shared, dir: made.path, name: name, source: source, target: target, runner: runner, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
 	made.ended()
 	return run
 end 'runOnce'
@@ -215,27 +215,91 @@ test 'an interpreted run that fails names the pins it ran under, and its rerun c
 	if again != printed then panic("runners: the rerun under the note's pins printed\n{again}where the failed run printed\n{printed}")
 end 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
 
-// leaverSource starts a sleeper detached and ends without waiting for it.
-let leaverSource = "function main() returns ExitCode\n\t#if os(Windows)\n\t\tvar config = Configuration.create(MxExecutable.name(\"ping\"))\n\t\tconfig.arguments.push(\"-n\")\n\t\tconfig.arguments.push(\"60\")\n\t\tconfig.arguments.push(\"127.0.0.1\")\n\t#else\n\t\tvar config = Configuration.create(MxExecutable.path(try FilePath.from(\"/bin/sleep\") otherwise panic(\"/bin/sleep is not a path\")))\n\t\tconfig.arguments.push(\"60\")\n\t#endif\n\t_ = try config.runDetached() otherwise return 1\n\treturn 0\nend 'main'\n"
+// sleeperStatements give a program `sleeper` and `sleeperArguments`, a program that runs for a minute on every system.
+let sleeperStatements = "\t#if os(Windows)\n\t\tlet sleeper = MxExecutable.name(\"ping\")\n\t\tvar sleeperArguments = StringArray.create(0)\n\t\tsleeperArguments.push(\"-n\")\n\t\tsleeperArguments.push(\"60\")\n\t\tsleeperArguments.push(\"127.0.0.1\")\n\t#else\n\t\tlet sleeper = MxExecutable.path(try FilePath.from(\"/bin/sleep\") otherwise panic(\"/bin/sleep is not a path\"))\n\t\tvar sleeperArguments = StringArray.create(0)\n\t\tsleeperArguments.push(\"60\")\n\t#endif\n"
 
-// leaverDeadlineMs is long enough for the program to start its sleeper and for the tracking to end it.
+// leaverSource starts a sleeper detached and ends by ending, a statement, without waiting for it.
+function leaverSource(ending String) returns String
+	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\t_ = try config.runDetached() otherwise return 1\n\t{ending}\nend 'main'\n"
+end 'leaverSource'
+
+// holderSource starts a sleeper that shares its standard output and error, lets go of it, and panics: the sleeper holds the run's
+// pipes open past the program's exit.
+function holderSource() returns String
+	return "function main() returns ExitCode\n{sleeperStatements}\tvar holder = try StreamingSubprocess.spawnTraceable(sleeper, arguments: sleeperArguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1\n\tholder.release()\n\tpanic(\"the holder's parent panics with its sleeper holding its output\")\nend 'main'\n"
+end 'holderSource'
+
+let returnsEnding = "return 0"
+
+let panicsEnding = "panic(\"the leaver panics with its sleeper running\")"
+
+let exitsEnding = "Process.exit(3)"
+
+// leaverDeadlineMs is long enough for the program to start its sleeper and for the run to end it, and far shorter than the
+// sleeper's minute, so a run that waits for a holder of its output ends at it.
 let leaverDeadlineMs = 10000 as Count
 
-test 'a program that leaves a process running is reported naming it, and the process has ended'
-	let running = match consumes runOnce("leaver", source: leaverSource, deadlineMs: leaverDeadlineMs, what: "the program that leaves a sleeper") 'run'
+// leftSleeper is the one entry of a run of what that left a sleeper running, which the run must have reported.
+function leftSleeper(consumes run ExecutableRun, what String) returns String
+	let running = match consumes run 'run'
 		leftRunning(running) gives running
-		ran or
-		cannotStart or
-		timedOut gives panic("runners: a program that left a sleeper running is not reported as leaving it")
+		ran(out) gives panic("runners: {what} is not reported as leaving its sleeper; it exited {programExitCode(out)}, stderr: {out.stderr}")
+		cannotStart(reason) gives panic("runners: {what} did not start: {reason}")
+		timedOut(report) gives panic("runners: {what} ran to its deadline: {report}")
 	end 'run'
-	if running.count() != 1 then panic("runners: a program that left one sleeper is reported leaving {running.count()}: {running.joined(separator: ", ")}")
-	let entry = running.get(0)
+	if running.count() != 1 then panic("runners: {what} left one sleeper and is reported leaving {running.count()}: {running.joined(separator: ", ")}")
+	let entry = running.get(0).clone()
+	let report = leftRunningReport(caseReportSubject, entries: running)
+	if not report.startsWith("the case left 1 process running: {entry}; ") then panic("runners: the report of {what} is {report}")
+	return entry
+end 'leftSleeper'
+
+// requireEndedSleeper holds the run of what to having reported its one sleeper, which has ended.
+function requireEndedSleeper(consumes run ExecutableRun, what String)
+	let entry = leftSleeper(run, what: what)
 	let pidEnd = match consumes findText(entry, needle: " ") 'space'
 		some(at) gives at
 		none gives panic("runners: the entry {entry} names no process")
 	end 'space'
 	let pid = try Count.fromString(entry.sliceBytes(0, endPos: pidEnd)) otherwise panic("runners: the entry {entry} starts with no process id")
-	if Process.isAlive(pid as Pid) then panic("runners: the sleeper {entry} is still running after the run that left it")
-	let report = leftRunningReport(caseReportSubject, entries: running)
-	if not report.startsWith("the case left 1 process running: {entry}; ") then panic("runners: the report of a left sleeper is {report}")
+	if Process.isAlive(pid as Pid) then panic("runners: the sleeper {entry} of {what} is still running after the run that left it")
+end 'requireEndedSleeper'
+
+function leaverRun(name String, source String, what String) returns ExecutableRun
+	return runOnce(name, source: source, deadlineMs: leaverDeadlineMs, what: what, target: hostTarget(), runner: TargetRunner.native)
+end 'leaverRun'
+
+test 'a program that leaves a process running is reported naming it, and the process has ended'
+	let what = "the program that leaves a sleeper"
+	requireEndedSleeper(leaverRun("leaver", source: leaverSource(returnsEnding), what: what), what: what)
 end 'a program that leaves a process running is reported naming it, and the process has ended'
+
+test 'a program that panics after it starts a process is reported naming it, and the process has ended'
+	let what = "the program that panics leaving a sleeper"
+	requireEndedSleeper(leaverRun("panicker", source: leaverSource(panicsEnding), what: what), what: what)
+end 'a program that panics after it starts a process is reported naming it, and the process has ended'
+
+test 'a program that ends through Process.exit after it starts a process is reported naming it, and the process has ended'
+	let what = "the program that exits leaving a sleeper"
+	requireEndedSleeper(leaverRun("exiter", source: leaverSource(exitsEnding), what: what), what: what)
+end 'a program that ends through Process.exit after it starts a process is reported naming it, and the process has ended'
+
+test 'a program whose leftover holds its output is reported naming it before its deadline'
+	let what = "the program whose sleeper holds its output"
+	requireEndedSleeper(leaverRun("holder", source: holderSource(), what: what), what: what)
+end 'a program whose leftover holds its output is reported naming it before its deadline'
+
+// Through WSL the Linux program's tree is its launcher's, which ends what the program left once it has ended and names each
+// in a frame; the Linux process is not one this host can ask of.
+test 'a Linux program that panics after it starts a process is reported through WSL naming it'
+	let target = match consumes targetNamed("x64-linux") 'target'
+		some(t) gives t
+		none gives panic("runners: x64-linux is no target of the compiler")
+	end 'target'
+	let choice = runnerFor(target).runner()
+	if not choice.isSome() then return
+	let runner = choice.unwrap()
+	let what = "the Linux program that panics leaving a sleeper"
+	let entry = leftSleeper(runOnce("wsl-panicker", source: leaverSource(panicsEnding), deadlineMs: leaverDeadlineMs, what: what, target: target, runner: runner), what: what)
+	if not entry.endsWith(" sleep") then panic("runners: {what} is reported leaving {entry}, not its sleeper")
+end 'a Linux program that panics after it starts a process is reported through WSL naming it'

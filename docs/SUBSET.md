@@ -3754,14 +3754,16 @@ exits with the runtime's leak code, 99 (maxon's runtime has 101); a leak names n
 only test of such a process is LEAKED, and with more each test that passed is run again alone and is LEAKED when it leaks
 alone; a test that failed keeps its verdict, and when no test leaks alone and every one passed, every one is LEAKED, with
 maxon's report that names the tests of the process. Each launch is given a token (`--descendant-token=`, the runner's process id,
-a dash and the time) and `MAXON_TRACK_DESCENDANTS=A<token>`, which arms the runtime's tracking of the process's descendants
-(`runtime/Process.maxon`); after each test the dispatcher ends what the test left running (`Process.endDescendants`) and writes a
-frame of each, `@@maxon-spec@@!<pid> <name>`, a tab and the token, and the count in the test's end marker, and the runtime's end of
-the process writes the frames of what is left once `main` has returned. The runner takes the frames that carry this run's token
-out of the output (maxon's `StderrAudit`; one with no token or another run's is a child's output that a test echoed): a test that
-left a process fails with maxon's `the test left N process(es) running: ...; wait for every process it starts before it ends`, one
-whose frames and count disagree fails with maxon's count report, and processes left at the end of a process whose tests all
-passed are traced as a leak is, by running each test alone. Every launch is given the run's hash pins too, `MAXON_HASH_SEED` (the
+a dash and the time), and on macOS `MAXON_TRACK_DESCENDANTS=A<token>`, which arms the runtime's end of the process groups the
+process holds once it ends (`runtime/Process.maxon`); after each test the dispatcher ends what the test left running
+(`Process.endDescendants`) and writes a frame of each, `@@maxon-spec@@!<pid> <name>`, a tab and the token, and the count in the
+test's end marker. The launch ends the process's tree the moment it sees the process exit, however it ended
+(`Configuration.endsTreeAtExit`, `launch.maxon`'s `startedRun`), and names each process it ended. The runner takes the frames that
+carry this run's token out of the output (maxon's `StderrAudit`; one with no token or another run's is a child's output that a test
+echoed): a test that left a process fails with maxon's `the test left N process(es) running: ...; wait for every process it starts
+before it ends`, one whose frames and count disagree fails with maxon's count report, what the end at the exit named goes to the
+test that began and never ended (one that took the process down, which is CRASHED with the report), and processes left at the end
+of a process whose tests all passed are traced as a leak is, by running each test alone. Every launch is given the run's hash pins too, `MAXON_HASH_SEED` (the
 one the runner's environment pins, or 16 hexadecimal digits drawn for the run) and `MAXON_HASH_TIER` (the one it names, or `aes`
 where the processor has AES and else `software`), which the executable honours (`--hash-env`), and each failure's report ends with
 them, as maxon's does (`HashPins`; in `--json`, `hashSeed` and `hashTier`). Each launch has two scratch directories, empty when it

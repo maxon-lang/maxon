@@ -119,9 +119,10 @@ public type ChildRunReport
 	public let stdout as String
 	public let stderr as String
 	public let elapsedMs as clock.DurationMs
+	public let exitTreeEnd as ExitTreeEnd
 
-	public static function create(consumes ending ChildEnd, consumes survivors SurvivorEnd, consumes stdout String, consumes stderr String, elapsedMs clock.DurationMs) returns Self
-		return Self{ending: ending, survivors: survivors, stdout: stdout, stderr: stderr, elapsedMs: elapsedMs}
+	public static function create(consumes ending ChildEnd, consumes survivors SurvivorEnd, consumes stdout String, consumes stderr String, elapsedMs clock.DurationMs, consumes exitTreeEnd ExitTreeEnd = ExitTreeEnd.notAsked) returns Self
+		return Self{ending: ending, survivors: survivors, stdout: stdout, stderr: stderr, elapsedMs: elapsedMs, exitTreeEnd: exitTreeEnd}
 	end 'create'
 end 'ChildRunReport'
 
@@ -130,8 +131,8 @@ public union FedChildOutcome
 	outputBroken(stream StdioStream, reason String, report ChildRunReport)
 end 'FedChildOutcome'
 
-public function runChildFedAfterLine(exe MxExecutable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs clock.DurationMs, endsWhen RunEndsWhen, tailSilenceMs clock.DurationMs, tailCapMs clock.DurationMs, anchor String, feed String, dumpGrace MxWaitDeadline = MxWaitDeadline.none, runEnd core.Option with RunEnd.handle = core.Option.none) returns FedChildOutcome throws MxSubprocessError
-	var child = try StreamingSubprocess.spawnWithEnvironment(exe, arguments: argv, workingDirectory: workingDirectory, environment: environment)
+public function runChildFedAfterLine(exe MxExecutable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs clock.DurationMs, endsWhen RunEndsWhen, tailSilenceMs clock.DurationMs, tailCapMs clock.DurationMs, anchor String, feed String, dumpGrace MxWaitDeadline = MxWaitDeadline.none, runEnd core.Option with RunEnd.handle = core.Option.none, endsTreeAtExit bool = false) returns FedChildOutcome throws MxSubprocessError
+	var child = try StreamingSubprocess.spawnTraceable(exe, arguments: argv, workingDirectory: workingDirectory, environment: environment, traced: false, endsTreeAtExit: endsTreeAtExit)
 	child.setDumpGrace(dumpGrace)
 	child.setRunEnd(runEnd)
 	var pump = try ChildPump.of(child) otherwise (e) 'outputNotTaken'
@@ -143,10 +144,12 @@ public function runChildFedAfterLine(exe MxExecutable, argv StringArray, working
 	let started = Clock.nowMs()
 	let ending = awaitChildEnd(pump, child: child, into: capture, feed: stdinFeed, started: started, deadlineMs: deadlineMs, endsWhen: endsWhen)
 	let elapsedMs = Clock.elapsedMs(started)
+	// The conclusion releases the child, after which its handle answers nothing of the end at its exit.
+	let exitTreeEnd = try child.exitTreeEnd() otherwise panic("runChildFedAfterLine: the child is released only by its conclusion")
 	let survivors = concludeChild(pump, child: child, into: capture, ending: ending, tailSilenceMs: tailSilenceMs, tailCapMs: tailCapMs)
 	let stdout = exchange(capture.stdout, value: "")
 	let stderr = exchange(capture.stderr, value: "")
-	let report = ChildRunReport.create(ending, survivors: survivors, stdout: stdout, stderr: stderr, elapsedMs: elapsedMs)
+	let report = ChildRunReport.create(ending, survivors: survivors, stdout: stdout, stderr: stderr, elapsedMs: elapsedMs, exitTreeEnd: exitTreeEnd)
 	return fedOutcomeOf(report, health: capture.health)
 end 'runChildFedAfterLine'
 

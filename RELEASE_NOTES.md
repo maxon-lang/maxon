@@ -287,6 +287,13 @@ release's version as its heading when the release is cut.
 - `ProcessPriorityError` has a fourth case, `unexplained`, which `Process.setPriority` throws when the runtime gives an answer
   that is none of the others; a `match` that names every case of `ProcessPriorityError` no longer covers it.
   Fix: add an arm for `ProcessPriorityError.unexplained`.
+- On Linux and Windows `maxon test`, `corpus`, `spec-test`, `fuzz --native` and the build cases no longer set
+  `MAXON_TRACK_DESCENDANTS` for the programs they run, so a program they run gets no end of what it left running from its own
+  runtime: each runner ends the program's whole process tree once it exits, however it ended, and names each process it ended.
+  On macOS they still set it. A program of one's own that relied on being run with it gets no such end on those hosts, and
+  `MxCollectedOutput.create` takes a seventh argument, `exitTreeEnd`.
+  Fix: run the program with `Configuration.endsTreeAtExit` set and read `exitTreeEnd` from its result, or have the program call
+  `Process.endDescendantsForExit()` before `main` returns; pass `exitTreeEnd: ExitTreeEnd.notAsked` to `MxCollectedOutput.create`.
 
 ### Fixed
 

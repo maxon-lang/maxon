@@ -346,7 +346,7 @@ armed=0 alive=true listed=false named=false onlyOne=false ended=true
 <!-- test: process-descendants.a-first-call-lists-everything-the-program-started-before-it -->
 <!-- process: own -->
 The program runs itself as a probe whose environment carries no armed token, the shape of a program run outside
-the harness. The probe starts a detached sleeper, then runs itself as an orphaner that detaches a second sleeper
+the harness, or by it on Linux and Windows, where it ends the program's tree at its exit and arms nothing. The probe starts a detached sleeper, then runs itself as an orphaner that detaches a second sleeper
 and exits. Only then does the probe call `Process.endDescendants()` for the first time: it lists the first
 sleeper, which was started before the call, and the second, whose parent had ended before the call. On macOS the
 second leads a session of its own and its parent has ended, so the call does not find it, and the probe ends it by
@@ -452,8 +452,8 @@ exit=0 found=1 direct=true orphan=false ended=true
 
 <!-- test: process-descendants.an-armed-case-that-leaves-a-sleeper-reports-it-in-a-framed-line -->
 <!-- process: own -->
-The program runs itself as a child with `MAXON_TRACK_DESCENDANTS=A<token>`. The child detaches a long sleeper
-and returns 0. Its exit gate finds the sleeper, ends it, and writes one framed line to its stderr naming it and
+The program runs itself as a child with `MAXON_TRACK_DESCENDANTS=A<token>`, as the harness arms a case on macOS
+and any program may arm one on every host. The child detaches a long sleeper and returns 0. Its exit gate finds the sleeper, ends it, and writes one framed line to its stderr naming it and
 ending with a tab and the token the child was armed with; the exit code stays 0.
 ```maxon
 let EndsWithinMs = 30000

@@ -857,7 +857,8 @@ naming it, rather than at its deadline. It is Go's `exec.Cmd.Wait` with `WaitDel
 the child holds once the child has exited, with no grace: the run ends that process instead of waiting for it, and says which
 it was. A deadline or `RunEnd` that ended the tree first leaves it nothing to do (`notAsked`), and the run is still a
 `timeout`. On macOS a process that leads a session of its own is outside the run's tree, so a detach of the child is left
-running and not named. `false` leaves what the child started running, as Go does.
+running and not named. `false` leaves what the child started running, as Go does. `runChildFedAfterLine` takes
+`endsTreeAtExit` too, and its report's `exitTreeEnd` answers it.
 
 ### RunEnd
 

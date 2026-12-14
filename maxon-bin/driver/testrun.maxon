@@ -1307,10 +1307,16 @@ type Launch
 	var problem as String
 	// leftovers are the entries the process left in its scratch directories, a line each.
 	var leftovers as ast.StringList
+	// exitLeft are the processes that the end of the process's tree at its exit ended (startedRun).
+	var exitLeft as ast.StringList
 
 	static function make(how Count, consumes stderr String, consumes problem String) returns Launch
-		return Launch{how: how, exitCode: 0, stderr: stderr, problem: problem, leftovers: ast.StringList.create(0)}
+		return Launch{how: how, exitCode: 0, stderr: stderr, problem: problem, leftovers: ast.StringList.create(0), exitLeft: ast.StringList.create(0)}
 	end 'make'
+
+	static function exited(exitCode Count, consumes stderr String, consumes exitLeft ast.StringList) returns Launch
+		return Launch{how: 0, exitCode: exitCode, stderr: stderr, problem: "", leftovers: ast.StringList.create(0), exitLeft: exitLeft}
+	end 'exited'
 
 	// leaked is whether the process ran and reported a memory leak by its exit code, maxon's isLeakDetectedExit.
 	function leaked() returns bool
@@ -1412,8 +1418,7 @@ function scratchLeftoverReport(headline String, leftovers ast.StringList) return
 end 'scratchLeftoverReport'
 
 // launchTests starts the executable of tests once for the tests at indices, maxon's launchSelected: with the selection, the
-// token its frames carry, the hash pins, and the variable that arms the tracking of its descendants with that token, so that
-// what it leaves running when it ends is named too.
+// token its frames carry and the hash pins, its tree ended at its exit, so that what it leaves running when it ends is named too.
 function launchTests(plan LaunchPlan, indices Indices) returns Launch
 	var select = ""
 	for index in indices 'each'
@@ -1432,40 +1437,21 @@ function launchTests(plan LaunchPlan, indices Indices) returns Launch
 end 'launchTests'
 
 // runLaunch runs the executable of tests once with the selection, the token, the hash pins, the scratch directories and the
-// path of this compiler.
+// path of this compiler (startedRun).
 function runLaunch(plan LaunchPlan, select String, token String, outside String, inside String) returns Launch
 	var arguments = StringArray.create(0)
 	arguments.push("--{testSelectOption}={select}")
 	arguments.push("--{descendantTokenOption}={token}")
-	var overrides = launchOverrides(plan.pins, token: token)
-	overrides.upsert(TestScratch.outsideCheckoutVariable.clone(), value: outside.clone())
-	overrides.upsert(TestScratch.insideProjectVariable.clone(), value: inside.clone())
-	overrides.upsert(TestCompiler.variable.clone(), value: checkout.runningImage().toString())
-	let exe = plan.exe.clone()
-	let path = try FilePath.from(exe) otherwise return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{exe} is not a path")
-	var config = Configuration.create(MxExecutable.path(path))
-	config.arguments = arguments
-	config.environment = Environment.inheritUpdating(overrides)
-	config.deadline = MxWaitDeadline.within(try plan.timeoutMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
-	try 'run'
-		let out = config.run()
-		var ran = Launch.make(0, stderr: out.stderr.clone(), problem: "")
-		ran.exitCode = out.exitCode() as Count
-		return ran
-	end 'run' otherwise (e) 'failed'
-		match e 'kind'
-			timeout then return Launch.make(1, stderr: "", problem: "")
-			treeNotEnded then return Launch.make(1, stderr: "", problem: "")
-			executableNotFound then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the system found no such program")
-			spawnFailed then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the system refused to start the program")
-			busy then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the system found the file busy")
-			ioFailed then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the pipes to the program could not be made or read")
-			detachRefused then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the system refused to detach the program")
-			inputTooLarge then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the program's input is too large")
-			statusLost then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the program's exit status was lost")
-		end 'kind'
-	end 'failed'
-	panic("test: the launch of {exe} ended in no case of its error")
+	var assignments = StringArray.create(0)
+	assignments.push("{TestScratch.outsideCheckoutVariable}{assignedValueSeparator}{outside}")
+	assignments.push("{TestScratch.insideProjectVariable}{assignedValueSeparator}{inside}")
+	assignments.push("{TestCompiler.variable}{assignedValueSeparator}{checkout.runningImage().toString()}")
+	let started = startedRun(plan.exe, runner: TargetRunner.native, directory: inheritedDirectory, assignments: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: plan.timeoutMs, pins: plan.pins, token: token, runEnd: Option.none)
+	return match consumes started 'started'
+		exited(status, _, stderr, left) gives Launch.exited(status.code() as Count, stderr: stderr, exitLeft: left)
+		unstarted(reason) gives Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{reason}")
+		outlived gives Launch.make(1, stderr: "", problem: "")
+	end 'started'
 end 'runLaunch'
 
 function protocolNumber(text String) returns Option with Count
@@ -1566,16 +1552,37 @@ type StreamWalk
 			stray.push(kept)
 		end 'stray'
 	end 'line'
+
+	// exitEnded gives what the end of the process's tree at its exit ended to the test that began and never ended, which took the
+	// process down with what it started, or else to what the process left once its last test had ended. It runs after close.
+	function exitEnded(mutates self, entries ast.StringList)
+		if entries.count() == 0 then return
+		let count = observed.count()
+		if count > 0 and not observed.get(count - 1).ended 'crashed'
+			let at = count - 1
+			var crashed = observed.get(at).clone()
+			for entry in entries 'entries'
+				crashed.left.push(entry.clone())
+			end 'entries'
+			observed.set(at, value: crashed)
+			return
+		end 'crashed'
+		for entry in entries 'ended'
+			leftAtExit.push(entry.clone())
+		end 'ended'
+	end 'exitEnded'
 end 'StreamWalk'
 
-function walkStream(stderr String) returns StreamWalk
+// walkStream walks a launch's standard error, then gives what the end of its tree at its exit ended to the walk (exitEnded).
+function walkStream(launch Launch) returns StreamWalk
 	var walk = StreamWalk.new()
-	let pieces = stderr.split("\n")
+	let pieces = launch.stderr.split("\n")
 	for i in 0 upto pieces.count() 'lines'
 		if i == pieces.count() - 1 and pieces.get(i) == "" then break 'lines'
 		walk.line(pieces.get(i))
 	end 'lines'
 	walk.close()
+	walk.exitEnded(launch.exitLeft)
 	return walk
 end 'walkStream'
 
@@ -1609,7 +1616,7 @@ function executeShard(plan LaunchPlan, group TestGroup, indices Indices) returns
 			end 'each'
 			break 'untilAnswered'
 		end 'deadline'
-		let walk = walkStream(launch.stderr)
+		let walk = walkStream(launch)
 		let stray = launch.problem.clone() if launch.how == 2 else walk.stray.joined(separator: "\n")
 		var unobserved = Indices.create(0)
 		var settled = UnitResults.create(0)
@@ -1654,7 +1661,8 @@ function resultFor(group TestGroup, observation Observed, stray String) returns 
 	result.threwLine = observation.threwLine
 	let output = observation.lines.joined(separator: "\n")
 	if not observation.ended 'crashed'
-		result.output = output.clone() if observation.lines.count() > 0 else stray.clone()
+		let crashOutput = output.clone() if observation.lines.count() > 0 else stray.clone()
+		result.output = crashOutput if observation.left.count() == 0 else withReport(crashOutput, report: leftRunningReport(testReportSubject, entries: observation.left))
 		return result
 	end 'crashed'
 	// A test writes at most one of the two records that end it: the test boundary's of a TestFailure, or the threw record of
@@ -1671,15 +1679,20 @@ function resultFor(group TestGroup, observation Observed, stray String) returns 
 		return result
 	end 'disagrees'
 	if observation.left.count() > 0 'leftProcesses'
-		let report = leftRunningReport(testReportSubject, entries: observation.left)
 		result.outcome = UnitOutcome.failed
-		result.output = report.clone() if output == "" else "{output}\n{report}"
+		result.output = withReport(output, report: leftRunningReport(testReportSubject, entries: observation.left))
 		return result
 	end 'leftProcesses'
 	result.outcome = UnitOutcome.passed if observation.passed else UnitOutcome.failed
 	result.output = output.clone()
 	return result
 end 'resultFor'
+
+// withReport is a test's output with a report on a line of its own after it.
+function withReport(output String, report String) returns String
+	if output == "" then return report.clone()
+	return "{output}\n{report}"
+end 'withReport'
 
 function everyResultPassed(results UnitResults) returns bool
 	for result in results 'results'
@@ -1790,7 +1803,10 @@ end 'entriesLeftAlone'
 
 function leftWhenRunAlone(launch Launch) returns Option with ProcessFault
 	if testVerdictOf(launch.exitCode) != TestVerdict.passed then return Option.none
-	let frames = framesTakenOut(launch.stderr).left.clone()
+	var frames = framesTakenOut(launch.stderr).left.clone()
+	for entry in launch.exitLeft 'exitLeft'
+		frames.push(entry.clone())
+	end 'exitLeft'
 	if frames.count() == 0 then return Option.none
 	return Option.some(ProcessFault.leftProcesses(frames))
 end 'leftWhenRunAlone'
