@@ -32,8 +32,9 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    tip when main gained more than rows of the self compile times). The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's job on
    main; run it yourself only for what CI cannot see.
 5. **Push fast-forward.** A refused push means main moved: rebase, run the focused gate again, push.
-6. **Report** (below), then watch your commit's CI run. A red run is fixed forward at once by whoever landed it;
-   when the fault is another machine's (a Windows fault found from the Mac), say so to the coordinating session at once.
+6. **Report** (below), and go on with your work: never wait for, watch or poll your commit's CI run. The coordinating
+   session watches main's CI. A red run is fixed forward at once by whoever landed it, once it names their landing a
+   suspect; when the fault is another machine's (a Windows fault found from the Mac), say so to the coordinating session at once.
 
 ## The landing rounds
 
