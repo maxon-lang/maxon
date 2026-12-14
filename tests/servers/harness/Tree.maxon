@@ -13,31 +13,49 @@ end 'TreeFile'
 
 public typealias TreeFileArray = Array with TreeFile
 
-// An expectation is written once for every host: the staged directory, which differs from run to run, reads `<TREE>`, and the path
-// that continues it reads with `/`. Every other backslash of an output stays: it is an escape of the text, not a separator.
+let JsonEscapedPathSeparator = "\\\\"
+
+// An expectation is written once for every host: the staged directory, which differs from run to run, reads `<TREE>`, and every
+// path of the output, absolute or relative, reads with `/`. Only path text is rewritten: in a line that is a JSON document a
+// separator is the escaped pair `\\` and every other escape stays, and elsewhere a backslash outside a run of path bytes stays.
 public function normalizedOutput(raw String, staged FilePath) returns String
 	let plain = withoutCarriageReturns(raw)
 	let spelled = "{staged}"
-	let jsonEscaped = spelled.replace(WindowsPathSeparator, with: "{WindowsPathSeparator}{WindowsPathSeparator}")
+	let jsonEscaped = spelled.replace(WindowsPathSeparator, with: JsonEscapedPathSeparator)
 	let named = plain.replace(jsonEscaped, with: TreePlaceholder).replace(spelled, with: TreePlaceholder)
+	let wholeIsJson = isJsonDocument(named)
 	var portable = ""
 	var first = true
-	for piece in named.split(TreePlaceholder) 'eachPiece'
-		portable = piece.clone() if first else "{portable}{TreePlaceholder}{portablePathRun(piece)}"
+	for line in named.split(LineFeed) 'eachLine'
+		let separator = JsonEscapedPathSeparator if wholeIsJson or isJsonDocument(line) else WindowsPathSeparator
+		let portableLine = portablePathRuns(line, separator: separator)
+		portable = portableLine if first else "{portable}{LineFeed}{portableLine}"
 		first = false
-	end 'eachPiece'
+	end 'eachLine'
 	return portable
 end 'normalizedOutput'
 
-// portablePathRun spells the leading run of text that continues a path, up to the first byte that cannot be part of one, with `/`.
-function portablePathRun(text String) returns String
-	var runEnd = 0 as Count
-	while runEnd < text.byteLength() and not endsPathRun(text.byteAt(runEnd)) 'eachByte'
-		runEnd = runEnd + 1
+function isJsonDocument(text String) returns bool
+	_ = try Json.parse(text) otherwise return false
+	return true
+end 'isJsonDocument'
+
+// portablePathRuns spells every maximal run of bytes that can be part of a path with `/` where it holds the separator.
+function portablePathRuns(text String, separator String) returns String
+	var portable = ""
+	var runStart = 0 as Count
+	var at = 0 as Count
+	while at < text.byteLength() 'eachByte'
+		if endsPathRun(text.byteAt(at)) 'runEnds'
+			let run = text.sliceBytes(runStart, endPos: at).replace(separator, with: PortablePathSeparator)
+			portable = "{portable}{run}{text.sliceBytes(at, endPos: at + 1)}"
+			runStart = at + 1
+		end 'runEnds'
+		at = at + 1
 	end 'eachByte'
-	let run = text.sliceBytes(0, endPos: runEnd).replace(WindowsPathSeparator, with: PortablePathSeparator)
-	return "{run}{text.sliceBytes(runEnd, endPos: text.byteLength())}"
-end 'portablePathRun'
+	let lastRun = text.sliceBytes(runStart, endPos: text.byteLength()).replace(separator, with: PortablePathSeparator)
+	return "{portable}{lastRun}"
+end 'portablePathRuns'
 
 function endsPathRun(byte Byte) returns bool
 	return byte == ' ' or byte == '\t' or byte == '\n' or byte == '"' or byte == '\'' or byte == '<' or byte == '>' or byte == '|' or byte == '*' or byte == '?'
