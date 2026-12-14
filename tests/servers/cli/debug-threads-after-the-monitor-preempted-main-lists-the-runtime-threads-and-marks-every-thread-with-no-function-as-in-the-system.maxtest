@@ -1,4 +1,4 @@
-let MonitorThreadsCaseDirName = "cli-debug-threads-after-the-monitor-preempted-main"
+let MonitorThreadsCaseDirName = "cli-debug-threads-after-the-monitor-preempted-a-spinner"
 
 let MonitorThreadsBatchFlag = "--batch"
 
@@ -6,38 +6,29 @@ let MonitorThreadsOneProcessorFlag = "--env=MAXON_MAX_PROCS=1"
 
 let MonitorThreadsStopTimeoutFlag = "--stop-timeout=30"
 
-let MonitorThreadsReleasedMarker = "print(\"released"
-
 let MonitorThreadsMainFunction = "export::main"
-
-// monitorThreadsSource spins in main, with no call in its loop, until a green thread sets a word of a shared segment that both map.
-// With one processor that thread runs only once the monitor has preempted main, so the monitor has certainly run when main goes
-// on to the line the session breaks at. The segment is dropped before that line, which withdraws its name.
-function monitorThreadsSource() returns String
-	return ["function release(name String) returns Count", "\tlet segment = try SharedSegment.create(name, bytes: 8) otherwise panic(\"the flag cannot be mapped\")", "\ttry segment.writeWord(0, value: 1) otherwise panic(\"the flag cannot be set\")", "\treturn 1", "end 'release'", "", "function spinUntilReleased(name String)", "\tlet segment = try SharedSegment.create(name, bytes: 8) otherwise panic(\"the flag cannot be mapped\")", "\ttry segment.writeWord(0, value: 0) otherwise panic(\"the flag cannot be cleared\")", "\tlet released = async release(name)", "\tvar spins = 0 as Count", "\twhile (try segment.readWord(0) otherwise panic(\"the flag cannot be read\")) == 0 'spin'", "\t\tspins = (try spins + 1 otherwise 0) mod 1000003", "\tend 'spin'", "\t_ = await released", "end 'spinUntilReleased'", "", "function main() returns ExitCode", "\tspinUntilReleased(\"mx293-\{Process.id()\}\")", "\tprint(\"released\\n\")", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
-end 'monitorThreadsSource'
 
 // A program the monitor has preempted lists, beside the thread the session stopped, the monitor's own thread and the workers: each
 // is in the runtime's code, or in a system call that the runtime made, and a thread that no function of the image is found for
-// stands in the system. The stopped thread's row names the program's frame it stands in, as it does of a thread that never
-// went into the system.
+// stands in the system. The program is the spinner of the preemption case: on one processor main wakes from its sleep only once
+// the monitor has stopped the service that spins, so the monitor has certainly run when main stops at its print. The stopped
+// thread's row names the program's frame it stands in, as it does of a thread that never went into the system.
 test 'threads of a program the monitor has preempted lists the stopped thread in main, another thread in the runtime, and each thread with no function in the system'
 	if not (try harness.sessionsRun()) then return
-	let executable = harness.debuggeeIn(MonitorThreadsCaseDirName, source: monitorThreadsSource())
+	let executable = harness.debuggeeIn(MonitorThreadsCaseDirName, source: PreemptedSpinnerSource)
 	let caseDir = harness.testScratchDir().join(MonitorThreadsCaseDirName)
-	let releasedLine = sourceLineStarting(monitorThreadsSource(), text: MonitorThreadsReleasedMarker)
-	let ran = harness.spawnCompiler([harness.DebugCommandName, MonitorThreadsBatchFlag, "--commands=break {releasedLine};run;threads", MonitorThreadsOneProcessorFlag, MonitorThreadsStopTimeoutFlag, "{executable}"], staged: caseDir)
+	let printLine = preemptedPrintLine()
+	let ran = harness.spawnCompiler([harness.DebugCommandName, MonitorThreadsBatchFlag, "--commands=break {printLine};run;threads", MonitorThreadsOneProcessorFlag, MonitorThreadsStopTimeoutFlag, "{executable}"], staged: caseDir)
 	harness.discardStagedDir(caseDir)
 	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
 	let listings = eventLines(ran.stdout, start: ThreadsEventStart)
 	try Expect.equal(listings.count(), expected: 1, message: "the session lists its threads once: {ran.stdout}")
-	let os = osRows(listings.get(0))
 	var stoppedRows = 0 as Count
 	var runtimeRows = 0 as Count
-	for row in os 'rows'
+	for row in osRows(listings.get(0)) 'rows'
 		if row.stopped 'stopped'
 			stoppedRows = stoppedRows + 1
-			try Expect.isTrue(row.hasFunction and row.name == MonitorThreadsMainFunction and row.line == releasedLine and not row.runtime, message: "the stopped thread stands in main at line {releasedLine}: {row.describe()}")
+			try Expect.isTrue(row.hasFunction and row.name == MonitorThreadsMainFunction and row.line == printLine and not row.runtime, message: "the stopped thread stands in main at line {printLine}: {row.describe()}")
 		end 'stopped'
 		if row.runtime and row.hasFunction then runtimeRows = runtimeRows + 1
 		if not row.hasFunction then try Expect.isTrue(row.system, message: "a thread with no function stands in the system: {row.describe()}")

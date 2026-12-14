@@ -1,29 +1,28 @@
 // CodeHost is a program whose code is its first codeEnd bytes at address 0 (main's 16 unless a test says), which read as nops
 // and take every write, whose other memory is the words of its stack, and whose threads' registers cannot be read: every other
-// operation of a host is one these tests never ask for. framed is whether its system keeps frame records. A scripted host
-// answers the calls of a step as well, where every other panics on them: its waits give the events in order, each thread
-// showing the registers its event gives it from then on, and then time out; its threads hold, move and step, counted in
-// stepsBegun.
+// operation of a host is one these tests never ask for. A scripted host answers the calls of a step as well, where every other
+// panics on them: its waits give the events in order, each thread showing the registers its event gives it from then on, and
+// then time out; its threads hold, move and step, counted in stepsBegun, and a thread has the context slot the test gave it.
 type CodeHost implements DebugHost
 	var stack as WordMemory
 	var codeEnd as Count
-	var framed as bool
+	var slots as ThreadSlots
 	var scripted as bool
 	var events as ScriptedEvents
 	var shown as ShownThreads
 	var stepsBegun as Count
 
 	static function new() returns CodeHost
-		return CodeHost.over(WordMemory.of(0, words: project.CountList.create(0)), framed: false)
+		return CodeHost.over(WordMemory.of(0, words: project.CountList.create(0)))
 	end 'new'
 
-	static function over(consumes stack WordMemory, framed bool) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: mainCodeBytes, framed: framed, scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0}
+	static function over(consumes stack WordMemory) returns CodeHost
+		return CodeHost{stack: stack, codeEnd: mainCodeBytes, slots: ThreadSlots.create(0), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0}
 	end 'over'
 
 	// stepping is a scripted host whose code is its first codeEnd bytes, over a stack, whose threads show the registers given.
 	static function stepping(consumes events ScriptedEvents, consumes shown ShownThreads, consumes stack WordMemory, codeEnd Count) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: codeEnd, framed: true, scripted: true, events: events, shown: shown, stepsBegun: 0}
+		return CodeHost{stack: stack, codeEnd: codeEnd, slots: ThreadSlots.create(0), scripted: true, events: events, shown: shown, stepsBegun: 0}
 	end 'stepping'
 
 	function readMemory(address Count, count Count) returns Option with ByteArray
@@ -123,8 +122,12 @@ type CodeHost implements DebugHost
 		return threads
 	end 'threadList'
 
+	// contextSlotOf is the slot a thread's context is in, where the test set one, and none for a thread with none.
 	function contextSlotOf(thread Count, key Count) returns Option with Count
 		if not scripted then panic("a thread's context slot was read")
+		for s in slots 'slots'
+			if s.thread == thread then return Option.some(s.slot)
+		end 'slots'
 		return Option.none
 	end 'contextSlotOf'
 
@@ -152,6 +155,18 @@ end 'CodeHost'
 let mainCodeBytes = 16 as Count
 
 let nop = 0x90 as Byte
+
+// ThreadSlot is the address of the thread-local slot that holds a thread's context.
+type ThreadSlot
+	var thread as Count
+	var slot as Count
+
+	static function make(thread Count, slot Count) returns ThreadSlot
+		return ThreadSlot{thread: thread, slot: slot}
+	end 'make'
+end 'ThreadSlot'
+
+typealias ThreadSlots = Array with ThreadSlot
 
 // ShownThread is a thread of a scripted host and the registers it shows.
 type ShownThread
@@ -182,7 +197,7 @@ typealias ScriptedEvents = Array with ScriptedEvent
 function breakpointSession() returns DebugSession with CodeHost
 	var w = mainSidecarWriter()
 	w.addFile("main.maxon")
-	w.addLine(0, fileId: 0, line: 1, column: 1, flags: mxdbg.MxdbgLineFlagLineEntry)
+	addLineEntry(w, codeOffset: 0, line: 1)
 	addOverMain(w, name: "limit", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
 	addOverMain(w, name: "spilled", kind: mxdbg.MxdbgLocKind.register, value: 3, typeId: 0, flags: 0)
 	return DebugSession.make(DebugEngine.make(CodeHost.new(), reader: readSidecar(w), textRva: 0, budgetMs: 1000))
@@ -394,7 +409,7 @@ function landingText(landing StepLanding) returns String
 end 'landingText'
 
 test 'a step from outside rt.sigreturn that lands in it is diverted, to the pc and stack pointer of the context it was delivered'
-	let engine = DebugEngine.make(CodeHost.over(signalStack(), framed: true), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
+	let engine = DebugEngine.make(CodeHost.over(signalStack()), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
 	let fromSpin = StepInFlight.make(stepper, pc: spinPc, standing: true)
 	let diverted = landingText(engine.stepLanding(fromSpin, registers: spinAt(divertedLanding, sp: stackBase)))
 	if diverted != "diverted to {spinPc} at sp {spinSp}" then panic("a step from spin that landed in rt.sigreturn is {diverted}")
@@ -425,7 +440,7 @@ function nestedSignalStack() returns WordMemory
 end 'nestedSignalStack'
 
 test 'a step two signals divert together resumes at the context the first was delivered, below the trampoline entry of the second'
-	let engine = DebugEngine.make(CodeHost.over(nestedSignalStack(), framed: true), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
+	let engine = DebugEngine.make(CodeHost.over(nestedSignalStack()), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
 	let landed = stoppedRegisters(ast.TargetArch.arm64, pc: divertedLanding, sp: stackBase, fp: spinFp, link: staleLink, context: nestedUcontextAt)
 	let landing = landingText(engine.stepLanding(StepInFlight.make(stepper, pc: spinPc, standing: true), registers: landed))
 	if landing != "diverted to {spinPc} at sp {spinSp}" then panic("a step from spin that two signals diverted is {landing}")
