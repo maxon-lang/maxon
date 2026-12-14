@@ -322,12 +322,16 @@ end 'endsBeforeIn'
 function heldAtIn(all StringArray, owner String, name String, later String) returns bool
 	let laterStart = firstStart(rangesIn(all, owner: owner, name: later))
 	if not laterStart.isSome() then return false
-	let start = laterStart.unwrap()
+	return holdsAt(all, owner: owner, name: name, at: laterStart.unwrap())
+end 'heldAtIn'
+
+// holdsAt is whether a record of the local name of export::owner holds at the code at.
+function holdsAt(all StringArray, owner String, name String, at Count) returns bool
 	for r in rangesIn(all, owner: owner, name: name) 'held'
-		if r.start <= start and start < r.stop then return true
+		if r.start <= at and at < r.stop then return true
 	end 'held'
 	return false
-end 'heldAtIn'
+end 'holdsAt'
 
 // noRecordsOverlap is whether, in every function of the dump, no two located records of a local of one word and one inlined
 // body overlap.
@@ -506,40 +510,149 @@ end 'value'
 
 let exitEvent = "\{\"event\":\"exit\",\"code\":0\}"
 
+let localsFile = "locals.maxon"
+
+// LocalsLines are the lines of the locals program its sessions stop on, found by their statements in its source so that an
+// edit of the program moves them: across's bare line, where a is printed, and the line after it, named's first two
+// statements, and main's line that calls them.
+type LocalsLines
+	var across as Count
+	var acrossNext as Count
+	var named as Count
+	var namedNext as Count
+	var caller as Count
+
+	static function of(source String) returns LocalsLines
+		return LocalsLines{across: lineOf(source, marker: "let h ="), acrossNext: lineOf(source, marker: "let i ="), named: lineOf(source, marker: "let pair ="), namedNext: lineOf(source, marker: "let greeting ="), caller: lineOf(source, marker: "print(\"\{across(5)\}")}
+	end 'of'
+end 'LocalsLines'
+
+// LineRow is a row of a dump's line table: the code it starts at, its place `<file>:<line>:<column>`, and whether control
+// enters its line there.
+type LineRow
+	var at as Count
+	var place as String
+	var entry as bool
+
+	static function make(at Count, consumes place String, entry bool) returns LineRow
+		return LineRow{at: at, place: place, entry: entry}
+	end 'make'
+end 'LineRow'
+
+typealias LineRows = Array with LineRow
+
+let lineTableHeader = "  line table ("
+
+let lineRowOpen = "    0x"
+
+let lineEntryTag = "line-entry"
+
+// lineRows are the rows of the line table of a dump.
+function lineRows(dump String) returns LineRows
+	var rows = LineRows.create(0)
+	var inside = false
+	for line in dump.lines() 'lines'
+		if line.startsWith(lineTableHeader) 'table'
+			inside = true
+			continue 'lines'
+		end 'table'
+		if not inside then continue 'lines'
+		if not line.startsWith(lineRowOpen) then break 'lines'
+		let gap = indexFrom(line, needle: "  ", from: lineRowOpen.byteLength())
+		if not gap.isSome() then panic("gate: a line table's row with no place: {line}")
+		let placeStart = gap.unwrap()
+		let at = hexValue(line, from: lineRowOpen.byteLength(), to: placeStart)
+		if not at.isSome() then panic("gate: a line table's row whose offset is not hexadecimal: {line}")
+		let rest = line.sliceBytes(try placeStart + 2 otherwise panic("gate: an offset past memory"), endPos: line.byteLength()).clone()
+		let place = match consumes indexFrom(rest, needle: "  [", from: 0) 'tags'
+			some(tagsAt) gives rest.sliceBytes(0, endPos: tagsAt).clone()
+			none gives rest.clone()
+		end 'tags'
+		rows.push(LineRow.make(at.unwrap(), place: place, entry: rest.contains(lineEntryTag)))
+	end 'lines'
+	return rows
+end 'lineRows'
+
+// placeAt is the place of the row that the code at at, in the range, is on: the last row of the range that starts at or before
+// it.
+function placeAt(rows LineRows, at Count, range CodeRange) returns Option with String
+	var found = Option.none as Option with String
+	var start = range.lo
+	for row in rows 'rows'
+		if row.at < start or row.at > at or row.at >= range.hi then continue 'rows'
+		start = row.at
+		found = Option.some(row.place.clone())
+	end 'rows'
+	return found
+end 'placeAt'
+
+// lineEntryIn is where control first enters the line of localsFile in the range.
+function lineEntryIn(rows LineRows, line Count, range CodeRange) returns Option with Count
+	for row in rows 'rows'
+		if row.entry and row.at >= range.lo and row.at < range.hi and onLine(row.place, line: line) then return Option.some(row.at)
+	end 'rows'
+	return Option.none
+end 'lineEntryIn'
+
+function onLine(place String, line Count) returns bool
+	return place.contains("{localsFile}:{line}:")
+end 'onLine'
+
+// localsStops holds the dump of the locals program built for t to where its sessions stop, on every target, those no host's
+// debugger serves among them: a breakpoint on named stops inside it on its first statement's line, and a is held where
+// control enters across's bare line.
+function localsStops(suite Suite, exe String, lines LocalsLines, t String) throws sys.Failure
+	let dump = try dumpedPart(suite, exe: exe, parts: ["functions", "lines"])
+	let rows = lineRows(dump)
+	let what = "the locals program built for {t}"
+	let namedLine = try functionLineIn(dump, name: "export::named", what: what)
+	let named = lineRange(namedLine, indent: functionIndent, what: "function")
+	let breakpoint = functionBreakpoint(namedLine, range: named)
+	let stop = placeAt(rows, at: breakpoint, range: named)
+	if breakpoint >= named.hi or not stop.isSome() then throw sys.fail("debug info: a breakpoint on named in {what} stops at {hexText(breakpoint)}, outside its code and line rows [{hexText(named.lo)}, {hexText(named.hi)})")
+	let place = stop.unwrap()
+	if not onLine(place, line: lines.named) then throw sys.fail("debug info: a breakpoint on named in {what} stops at {hexText(breakpoint)}, on {place}, not on its first statement's line {lines.named}")
+	let across = lineRange(try functionLineIn(dump, name: "export::across", what: what), indent: functionIndent, what: "function")
+	let entry = lineEntryIn(rows, line: lines.across, range: across)
+	if not entry.isSome() then throw sys.fail("debug info: control enters no line {lines.across} of across in {what}")
+	let enters = entry.unwrap()
+	if not holdsAt(dump.lines(), owner: "across", name: "a", at: enters) then throw sys.fail("debug info: no record of a in across holds at {hexText(enters)}, where control enters line {lines.across} and the session prints a, in {what}")
+end 'localsStops'
+
 // sessionSteps drive the batch session of the locals program: a breakpoint on a bare line and one on a function, the
 // backtrace, a scalar local in a register and one in a frame slot, a step over a line, a String local, a record's fields, a
 // step out of a frame and the run to the program's exit.
-function sessionSteps() returns SessionSteps
+function sessionSteps(lines LocalsLines) returns SessionSteps
 	var all = SessionSteps.create(0)
-	all.push(breakAt(20, owner: "across", file: "locals.maxon"))
-	all.push(breakSetAt("named", owner: "named", file: "locals.maxon", line: 32))
-	all.push(SessionStep.make("run", event: startsLine(["{stopped("breakpoint", owner: "across")}\"file\":\"locals.maxon\",\"line\":20,", "\"current\":true", "\"backtrace\":[\{\"frame\":0,\"function\":\"export::across\"", "\{\"frame\":1,\"function\":\"export::main\""])))
+	all.push(breakAt(lines.across, owner: "across", file: localsFile))
+	all.push(breakSetAt("named", owner: "named", file: localsFile, line: lines.named))
+	all.push(SessionStep.make("run", event: startsLine(["{stopped("breakpoint", owner: "across")}\"file\":\"{localsFile}\",\"line\":{lines.across},", "\"current\":true", "\"backtrace\":[\{\"frame\":0,\"function\":\"export::across\"", "\{\"frame\":1,\"function\":\"export::main\""])))
 	all.push(SessionStep.make("print a", event: value("a", typeName: "", kind: "IntRanged", display: "6")))
-	all.push(SessionStep.make("next", event: Expect.lineStarts("{stopped("step", owner: "across")}\"file\":\"locals.maxon\",\"line\":21,")))
+	all.push(SessionStep.make("next", event: Expect.lineStarts("{stopped("step", owner: "across")}\"file\":\"{localsFile}\",\"line\":{lines.acrossNext},")))
 	all.push(SessionStep.make("print h", event: value("h", typeName: "", kind: "IntRanged", display: "13")))
-	all.push(SessionStep.make("continue", event: Expect.lineStarts("{stopped("breakpoint", owner: "named")}\"file\":\"locals.maxon\",\"line\":32,")))
+	all.push(SessionStep.make("continue", event: Expect.lineStarts("{stopped("breakpoint", owner: "named")}\"file\":\"{localsFile}\",\"line\":{lines.named},")))
 	all.push(SessionStep.make("locals", event: Expect.lineStarts("\{\"event\":\"locals\",\"function\":\"export::named\",\"locals\":[\{\"name\":\"text\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"x\\\" (len=1)\"\}")))
-	all.push(SessionStep.make("next", event: Expect.lineStarts("{stopped("step", owner: "named")}\"file\":\"locals.maxon\",\"line\":33,")))
+	all.push(SessionStep.make("next", event: Expect.lineStarts("{stopped("step", owner: "named")}\"file\":\"{localsFile}\",\"line\":{lines.namedNext},")))
 	all.push(SessionStep.make("print pair.name", event: value("pair.name", typeName: "String", kind: "String", display: "\\\"x\\\" (len=1)")))
 	all.push(SessionStep.make("print pair.left", event: value("pair.left", typeName: "Count", kind: "IntRanged", display: "4")))
 	all.push(SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::named\"", "\{\"frame\":1,\"function\":\"export::main\""])))
-	all.push(SessionStep.make("finish", event: Expect.lineStarts("{stopped("step", owner: "main")}\"file\":\"locals.maxon\",\"line\":38,")))
+	all.push(SessionStep.make("finish", event: Expect.lineStarts("{stopped("step", owner: "main")}\"file\":\"{localsFile}\",\"line\":{lines.caller},")))
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
 end 'sessionSteps'
 
 // conversationLines are what the conversational session must print, in maxon's text, for conversationInput.
-function conversationLines() returns Expects
+function conversationLines(lines LocalsLines) returns Expects
 	var all = Expects.create(0)
-	all.push(Expect.contains("breakpoint set at locals.maxon:32 in export::named (1 site(s))"))
-	all.push(Expect.contains("stopped (breakpoint) at locals.maxon:32 in export::named"))
-	all.push(Expect.lineStarts("-> 32\t"))
+	all.push(Expect.contains("breakpoint set at {localsFile}:{lines.named} in export::named (1 site(s))"))
+	all.push(Expect.contains("stopped (breakpoint) at {localsFile}:{lines.named} in export::named"))
+	all.push(Expect.lineStarts("-> {lines.named}\t"))
 	all.push(Expect.contains("locals of export::named:"))
 	all.push(Expect.lineStarts("    text : String = \"x\" (len=1)"))
-	all.push(Expect.contains("stopped (step) at locals.maxon:33 in export::named"))
+	all.push(Expect.contains("stopped (step) at {localsFile}:{lines.namedNext} in export::named"))
 	all.push(Expect.lineEnds("pair.left : Count = 4"))
-	all.push(Expect.contains("  #0 export::named at locals.maxon:33"))
-	all.push(Expect.lineStarts("  #1 export::main at locals.maxon:"))
+	all.push(Expect.contains("  #0 export::named at {localsFile}:{lines.namedNext}"))
+	all.push(Expect.lineStarts("  #1 export::main at {localsFile}:"))
 	all.push(Expect.contains("error: 'bogus' is not a debugger command"))
 	all.push(Expect.lineStarts("the program exited with code 0"))
 	return all
@@ -723,6 +836,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try sys.writeText(at, text: try sys.readText(FilePath.joinedSpelling(checks, name: "{debugProgramPrefix}{name}.maxon")))
 			programs.push(at)
 		end 'programs'
+		let localsLines = LocalsLines.of(try sys.readText(FilePath.joinedSpelling(root, name: localsFile)))
 		for name in ["arithmetic", "array-methods", "generics"] 'corpus'
 			programs.push(FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "run"), name: "{name}.maxon"))
 		end 'corpus'
@@ -746,14 +860,16 @@ type DebugInfoCheck implements sys.DirectoryWork
 				flags.push("--target={t}")
 				try sameExecutable(suite, root: root, source: p, flags: flags, name: name)
 			end 'programs'
-			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "locals-{t}.exe"), expected: localsExpected(), what: "the locals of the program built for {t}")
+			let localsExe = FilePath.joinedSpelling(root, name: "locals-{t}.exe")
+			try requireDumpHolds(suite, exe: localsExe, expected: localsExpected(), what: "the locals of the program built for {t}")
+			try localsStops(suite, exe: localsExe, lines: localsLines, t: t)
 			try paramsHeld(suite, exe: FilePath.joinedSpelling(root, name: "params-{t}.exe"), t: t)
 			try imageOffsetsSymbolize(suite, exe: FilePath.joinedSpelling(root, name: "overflow-{t}.exe"))
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "holdings-{t}.exe"), expected: holdingsExpected(), what: "the holdings of the program built for {t}")
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "constants-{t}.exe"), expected: constantsExpected(), what: "the constants of the program built for {t}")
 		end 'targets'
 		if debugServedTargets.contains(suite.host.target) 'session'
-			try debuggerSession(suite, session: hostBuilt(suite, root: root, stem: "locals"))
+			try debuggerSession(suite, session: hostBuilt(suite, root: root, stem: "locals"), lines: localsLines)
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "holdings"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps())
 			try outputSessions(suite, root: root)
@@ -996,14 +1112,9 @@ function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
 	let rva = textRva(layout)
 	if not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
 	let name = "export::{paramsLoop}"
-	let marker = "{functionIndent}{name}{rangeOpen}"
-	for line in dump.lines() 'lines'
-		if not line.startsWith(marker) then continue 'lines'
-		let range = lineRange(line, indent: functionIndent, what: "function")
-		try arm64EntryOnly(try sys.readBytes(exe), rva: rva.unwrap(), range: range, breakpoint: functionBreakpoint(line, range: range), what: "{name} of {exe}")
-		return
-	end 'lines'
-	throw sys.fail("debug info: the dump of {exe} has no {name}: {firstBytes(dump, count: 400)}")
+	let line = try functionLineIn(dump, name: name, what: exe)
+	let range = lineRange(line, indent: functionIndent, what: "function")
+	try arm64EntryOnly(try sys.readBytes(exe), rva: rva.unwrap(), range: range, breakpoint: functionBreakpoint(line, range: range), what: "{name} of {exe}")
 end 'paramsHeld'
 
 // paramsSteps break on paramsLoop, run and go on: the session stops there once, and the program then exits.
@@ -1230,15 +1341,16 @@ end 'sameExecutable'
 
 // debuggerSession runs the batch session of the locals program on x64 Windows, then the conversational one, whose standard
 // output alone is read.
-function debuggerSession(suite Suite, session String) throws sys.Failure
-	try batchEvents(suite, session: session, steps: sessionSteps())
-	try inputSession(suite, session: session)
+function debuggerSession(suite Suite, session String, lines LocalsLines) throws sys.Failure
+	let steps = sessionSteps(lines)
+	try batchEvents(suite, session: session, steps: steps)
+	try inputSession(suite, session: session, steps: steps)
 	var args = StringArray.create(0)
 	args.push("debug")
 	args.push(session.clone())
 	let out = try sys.ranWithInput("", env: suite.env, name: suite.compiler, args: args, input: conversationInput)
 	if not out.succeeded then throw sys.fail("debug info: the conversational session of {session} fails ({out.ending}): {out.standardOutput}")
-	for expected in conversationLines() 'lines'
+	for expected in conversationLines(lines) 'lines'
 		if not expected.holds(out.standardOutput) then throw Difference.make("the answer of the conversational session of {session}", expected: expected.text(), actual: noLineHoldsIt).failure(out.standardOutput)
 	end 'lines'
 end 'debuggerSession'
@@ -2394,17 +2506,29 @@ function startIn(suite Suite, exe String, name String) returns Count throws sys.
 	return start.unwrap()
 end 'startIn'
 
-// functionStart is the start of the function of the name in a dump of the functions, `    <name>  [0x<hex>, ...`.
+// functionStart is the start of the function of the name in a dump of the functions.
 function functionStart(dump String, name String) returns Option with Count
+	let line = functionLine(dump, name: name)
+	if not line.isSome() then return Option.none
+	let range = rangeAt(line.unwrap(), from: functionIndent.byteLength())
+	if not range.isSome() then return Option.none
+	return Option.some(range.unwrap().lo)
+end 'functionStart'
+
+// functionLine is the line of the function of the name in a dump of the functions, `    <name>  [0x<hex>, ...`.
+function functionLine(dump String, name String) returns Option with String
 	let marker = "{functionIndent}{name}{rangeOpen}"
 	for line in dump.lines() 'lines'
-		if not line.startsWith(marker) then continue 'lines'
-		let range = rangeAt(line, from: functionIndent.byteLength())
-		if not range.isSome() then return Option.none
-		return Option.some(range.unwrap().lo)
+		if line.startsWith(marker) then return Option.some(line.clone())
 	end 'lines'
 	return Option.none
-end 'functionStart'
+end 'functionLine'
+
+function functionLineIn(dump String, name String, what String) returns String throws sys.Failure
+	let line = functionLine(dump, name: name)
+	if not line.isSome() then throw sys.fail("debug info: the dump of {what} has no {name}: {firstBytes(dump, count: 400)}")
+	return line.unwrap()
+end 'functionLineIn'
 
 let parkedReady = "\{\"event\":\"ready\",\"state\":\"parked\"\}"
 
@@ -2459,8 +2583,7 @@ end 'sessionDifference'
 
 // inputSession holds the batch session that reads its commands from standard input (--commands=-) to the events of the one
 // that lists them, and help to its event.
-function inputSession(suite Suite, session String) throws sys.Failure
-	let steps = sessionSteps()
+function inputSession(suite Suite, session String, steps SessionSteps) throws sys.Failure
 	var input = ""
 	for s in steps 'steps'
 		input = "{input}{s.command}\n"

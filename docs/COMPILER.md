@@ -2825,7 +2825,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds every parameter word of `maxon-bin`, and
   on each target of the params program (`tests/check/debug-info-params.maxon`), to a record where a breakpoint on its
   function stops, holds the dump of a program's locals to a register, a frame
-  slot, a String's second word and a record's fields on each target, on x64 Windows holds a batch session of that program
+  slot, a String's second word and a record's fields on each target, holds the dump of that program on each target to where
+  its sessions stop (a breakpoint on a function inside it on its first statement's line, and a local held where control
+  enters the line its session breaks on and prints it; each line found in the program's source by its statement), on x64 Windows holds a batch session of that program
   to its events (a breakpoint on a line and on a function, the backtrace, a local in a register and one in a slot, a step
   over a line, a String local, a record's fields, a step out and the run to the exit; and, for a program that writes both streams and reads its input, an `output` event for each line in the order written, all before the `ready` of the ended program, and, with its commands written on standard input while the session runs, no line between the `ready` of `detach` and the end of the input, which brings the detached program's last lines and its exit) and a conversation, fed from a file, to maxon's text of a breakpoint, a stop, its locals, a field, the frames, an unknown command and the program's end, and symbolizes the `rip=` of a stack overflow on x64
   Windows, x64 Linux and arm64 Linux to its line. A second program (the holdings program, `tests/check/debug-info-holdings.maxon`, which `tools/gate/suites/debuginfo.maxon` builds)
