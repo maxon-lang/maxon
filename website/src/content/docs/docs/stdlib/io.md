@@ -782,7 +782,8 @@ names, and starts in the Windows working directory as WSL translates it.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Wsl.executable()` | `MxExecutable` | `wsl.exe`, by name. |
-| `Wsl.maxonProgram(program, arguments:)` | `StringArray` | The arguments that run the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`. The program starts as its runtime's launcher (`runtime/README.md`, `linux_reaper.maxon`), which starts it again as the program and ends as it ends. WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. Throws `WslError.noDrive` for a path with no drive. |
+| `Wsl.maxonProgram(program, arguments:, endToken: Option with String = Option.none)` | `StringArray` | The arguments that run the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`. The program starts as its runtime's launcher (`runtime/README.md`, `linux_reaper.maxon`), which starts it again as the program and ends as it ends. WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, which its deadline, its `RunEnd` and `endsTreeAtExit` end, so the launcher ends them: given `endToken`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with the token, which `Wsl.leftRunning` takes out; the token is one of the launcher's arguments. Whether or not it has a token, when WSL hangs up on the launcher, as it does once `wsl.exe` has ended (a deadline of the Windows run ends it), the launcher ends the program's whole tree, the program among it. Throws `WslError.noDrive` for a path with no drive. |
+| `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | The standard error of a program that `maxonProgram` ran with `endToken: Option.some(token)`, split: `stderr` is every byte the program wrote, and `left` (a `DescendantProcessArray`) each process the launcher ended, its id and its name. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token, and may follow output the program wrote on that line; a frame with another token, or none, is the program's own output and stays. |
 | `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Only a Maxon program can be its own launcher, so this program is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
 | `Wsl.readiness()` | `WslReadiness` | Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution, waits up to 60 s for it to exit, ends the probe's process tree (`wsl.exe` leaves `wslhost.exe` running in it) and judges the exit code with `readinessOf`. `unstarted(error)` when `wsl.exe` does not start or does not exit within the wait. |
 | `Wsl.readinessOf(exitCode)` | `WslReadiness` | What a probe's exit code says: `ready` for 0, and `noDistribution(exitCode)` for any other, as `wsl.exe` exits on a host with no distribution installed. |
@@ -833,6 +834,7 @@ assign the fields you need, then run it.
 | `deadline` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
 | `dumpGrace` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
 | `runEnd` | `Option with` [`RunEnd`](#runend)`.handle` | `none` |
+| `endsTreeAtExit` | `bool` | `false` |
 | `platformOptions` | `PlatformOptions` | `PlatformOptions.defaults()` |
 
 | Method | Returns | Description |
@@ -846,6 +848,16 @@ child; `windowsHideWindow` gives the child a console of its own, which has no wi
 A child of a program that has no console (a service, a GUI program, an agent's tool) and a detached child always get such a
 console, so no child, and no console program it starts, opens a window. `windowsCreateNewProcessGroup` makes the child lead a
 process group of its own.
+
+`endsTreeAtExit` ends the child's whole process tree the moment the run sees the child exit, before its output has ended, the
+tree a deadline ends (a Linux run's reaper's descendants, the Windows job, the process groups the run holds on macOS:
+[MxSubprocessError](#mxsubprocesserror)). The result's `exitTreeEnd` ([Results](#results)) names each process of the tree that
+still ran then, each ended, so a process the child left holding a pipe of the run ends with it, and the run returns at once,
+naming it, rather than at its deadline. It is Go's `exec.Cmd.Wait` with `WaitDelay`, which closes the pipes a process outside
+the child holds once the child has exited, with no grace: the run ends that process instead of waiting for it, and says which
+it was. A deadline or `RunEnd` that ended the tree first leaves it nothing to do (`notAsked`), and the run is still a
+`timeout`. On macOS a process that leads a session of its own is outside the run's tree, so a detach of the child is left
+running and not named. `false` leaves what the child started running, as Go does.
 
 ### RunEnd
 
@@ -934,7 +946,7 @@ holds open and the pipes of other spawns in progress at the same moment stay wit
 ### Results
 
 `MxCollectedOutput` has public fields and a factory, `MxCollectedOutput.create(status, stdout:, stderr:, pid:,
-durationMs:)`:
+durationMs:, usage:, exitTreeEnd:)`:
 
 | Field / method | Type | Description |
 |----------------|------|-------------|
@@ -942,6 +954,8 @@ durationMs:)`:
 | `stdout`, `stderr` | `String` | Collected output (empty unless collected) |
 | `pid` | `int(0 to u64.max)` | The child's process id |
 | `durationMs` | `DurationMs` | Wall time the run took |
+| `usage` | `ProcessUse` | What the child used, as the reap that took it measured it: its processor time and its peak resident memory, each `unsupported` where the system gave none |
+| `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`) |
 | `succeeded()` | `bool` | Exited with code 0 |
 | `exitCode()` | `int(0 to u32.max)` | The raw code |
 
@@ -951,6 +965,19 @@ union TerminationStatus
 	signalled(code ExitInt)
 end 'TerminationStatus'
 ```
+
+```maxon
+union ExitTreeEnd
+	notAsked
+	ended(left DescendantProcessArray)
+	notEnded(left DescendantProcessArray, reason DescendantsEndError)
+end 'ExitTreeEnd'
+```
+
+`notAsked` is a run that did not ask for the end, or whose deadline or `RunEnd` ended its tree first; `ended` names every process
+of the tree that still ran when the child exited, each ended; `notEnded` names those it ended and why it could not end every one,
+as `Process.endDescendants()` throws: `unlisted` where the host could not list the tree, and `survived(pid)` where one still ran
+five seconds after its kill.
 
 On Linux and macOS a child that a signal killed is `signalled(signal)`, carrying the signal number; every other
 end is `exited(code)`. A Windows child that ended abnormally is `exited` with its NTSTATUS code. `isSuccess()`
@@ -1134,7 +1161,7 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `StreamingSubprocess.spawn(executable, arguments:)` | `StreamingSubprocess` | `MxSubprocessError` | Spawn in the parent's working directory. |
 | `StreamingSubprocess.spawnWithCwd(executable, arguments:, workingDirectory WorkingDirectory)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory. |
 | `StreamingSubprocess.spawnWithEnvironment(executable, arguments:, workingDirectory WorkingDirectory, environment Environment)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory and an environment. |
-| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe)` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`, each standard stream a pipe unless the last three say otherwise (below). With `traced`, the child is created for a debugger, which this process becomes: on Windows it is the calling thread's debuggee, and on macOS its task is created suspended at its entry until a debugger takes it (`MachTask.attach`) and resumes it, and the child ends if this process ends before the resume, even when this process ignores SIGHUP; on Linux `traced` throws `spawnFailed`. The three stream choices work on every host. |
+| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false)` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`, each standard stream a pipe unless the three stream parameters say otherwise (below). With `traced`, the child is created for a debugger, which this process becomes: on Windows it is the calling thread's debuggee, and on macOS its task is created suspended at its entry until a debugger takes it (`MachTask.attach`) and resumes it, and the child ends if this process ends before the resume, even when this process ignores SIGHUP; on Linux `traced` throws `spawnFailed`. The three stream choices work on every host. `endsTreeAtExit` ends the child's whole process tree the moment a `wait`, a `poll` or `release` sees the child exit, as `Configuration.endsTreeAtExit` does, and `exitTreeEnd()` answers what it ended. |
 | `processId()` | `Pid` | `MxSubprocessError` | The child's operating-system process id. Throws once the handle is released. |
 | `writeStdinLine(line String)` | — | `MxSubprocessError` | Write `line` and a newline, NUL bytes included. Throws `ioFailed` when the write fails, including a write to a child that has exited or closed its stdin. |
 | `writeStdin(text String)` | — | `MxSubprocessError` | Write `text` exactly as given, NUL bytes included, for a framed protocol. Throws as `writeStdinLine`. |
@@ -1146,6 +1173,7 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
 | `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
+| `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, [Results](#results)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `setDumpGrace(grace MxWaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `setRunEnd(runEnd Option with RunEnd.handle)` | — | — | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. |

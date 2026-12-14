@@ -1246,6 +1246,559 @@ timed out true, detached grandchild ended with the child's tree true
 timed out true, detached grandchild ended with the child's tree false
 ```
 
+<!-- test: subprocess-a-run-that-ends-its-tree-at-the-childs-exit-ends-and-names-what-the-child-left -->
+**A RUN THAT ENDS ITS TREE AT ITS CHILD'S EXIT ENDS EVERY PROCESS THE CHILD LEFT RUNNING, AND NAMES IT.** A
+`Configuration` whose `endsTreeAtExit` is set ends the child's whole process tree the moment it sees the child exit,
+however the child ended, and the result's `exitTreeEnd` is `ended` with each process it ended. A run that does not ask for
+it leaves what the child started running, and its `exitTreeEnd` is `notAsked`. The tree is the one a deadline ends: on
+Windows the run's job, which a detached process stays in, and on Linux the run's reaper's descendants. On macOS it is the
+process groups the run holds, and a detached process leads a session of its own, so the end at the exit leaves it there
+(#660's stated limit, which a deadline shares).
+
+The case runs itself four ways. The child detaches a sleeper, prints its id and ends: by returning, or by a panic. The
+parent runs it flagged twice, once each way, and unflagged once, and then asks the sleeper's process whether it has
+ended. A sleeper that is still running is ended by its id, and its end waited for, so no process outlives the case.
+```maxon
+let sleeperLifeMs = 30000
+
+let endBoundMs = 5000
+
+let sleeperMode = "sleeper"
+
+let childMode = "child"
+
+let panickingMode = "panicking"
+
+function argumentsFor(mode String) returns StringArray
+	var argv = StringArray.create(0)
+	argv.push(mode.clone())
+	return argv
+end 'argumentsFor'
+
+// startSleeper is the child: it detaches a sleeper, prints its id and ends, by a panic where it panics.
+function startSleeper(me MxExecutable, panics bool) returns ExitCode
+	var config = Configuration.create(me.clone())
+	config.arguments = argumentsFor(sleeperMode)
+	let pid = try config.runDetached() otherwise return 3
+	print("{pid}\n")
+	if panics then panic("the child panics once its sleeper runs")
+	return 0
+end 'startSleeper'
+
+function holds(left DescendantProcessArray, pid Pid) returns bool
+	for entry in left 'entries'
+		if entry.pid == pid then return true
+	end 'entries'
+	return false
+end 'holds'
+
+function endText(found ExitTreeEnd, pid Pid) returns String
+	return match found 'found'
+		notAsked gives "not asked"
+		ended(left) gives "ended {left.count()}, the sleeper among them {holds(left, pid: pid)}"
+		notEnded(left, _) gives "not ended, {left.count()} named"
+	end 'found'
+end 'endText'
+
+// endedOrLeft says whether the sleeper has ended; one that has not is ended by its own kill, so that no process outlives the case.
+function endedOrLeft(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise return true
+	let ended = try handle.hasEnded() otherwise panic("the sleeper's end could not be asked")
+	if not ended 'left'
+		try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the sleeper that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function verdict(me MxExecutable, label String, mode String, endsTreeAtExit bool) returns String
+	var config = Configuration.create(me.clone())
+	config.arguments = argumentsFor(mode)
+	config.endsTreeAtExit = endsTreeAtExit
+	let ran = try config.run() otherwise panic("the run of the {label} threw")
+	let pid = try Pid.fromString(ran.stdout.trim()) otherwise panic("the {label} printed no sleeper's id: {ran.stdout}")
+	return "{label}: success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: pid)}, the sleeper has ended {endedOrLeft(pid)}"
+end 'verdict'
+
+function main() returns ExitCode
+	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == sleeperMode 'sleeper'
+		sleep(sleeperLifeMs)
+		return 0
+	end 'sleeper'
+	if mode == childMode then return startSleeper(me, panics: false)
+	if mode == panickingMode then return startSleeper(me, panics: true)
+	print("{verdict(me, label: "flagged child", mode: childMode, endsTreeAtExit: true)}\n")
+	print("{verdict(me, label: "flagged panicking child", mode: panickingMode, endsTreeAtExit: true)}\n")
+	print("{verdict(me, label: "unflagged child", mode: childMode, endsTreeAtExit: false)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+flagged child: success true, ended 1, the sleeper among them true, the sleeper has ended true
+flagged panicking child: success false, ended 1, the sleeper among them true, the sleeper has ended true
+unflagged child: success true, not asked, the sleeper has ended false
+```
+```Stdout:arm64-macos
+flagged child: success true, ended 0, the sleeper among them false, the sleeper has ended false
+flagged panicking child: success false, ended 0, the sleeper among them false, the sleeper has ended false
+unflagged child: success true, not asked, the sleeper has ended false
+```
+
+<!-- test: subprocess-a-run-that-ends-its-tree-at-the-childs-exit-returns-before-a-holder-of-its-pipe-ends -->
+**A PROCESS THAT HOLDS THE RUN'S PIPE PAST THE CHILD'S EXIT ENDS THERE, AND THE RUN RETURNS AT ONCE, NAMING IT.**
+Without the end at the exit, a run collects until its output streams end, so a process the child left holding them
+holds the run until its deadline, which then throws `timeout`. With `endsTreeAtExit` that process is ended as the run sees
+the child exit, the streams end, and the run returns the child's own status, the holder named in `exitTreeEnd`. The child
+is a shell that leaves a sleep holding its standard output (on Windows, this program run again, which leaves a holder
+that shares its standard output and error); the run's deadline is far past the end.
+```maxon
+let holderLifeMs = 30000
+
+let deadlineMs = 20000
+
+let endBoundMs = 5000
+
+let holderMode = "holder"
+
+let childMode = "child"
+
+function argumentsFor(mode String) returns StringArray
+	var argv = StringArray.create(0)
+	argv.push(mode.clone())
+	return argv
+end 'argumentsFor'
+
+// startHolder is the child on Windows: it starts a holder that shares its standard output and error, lets go of it, prints its
+// id and ends.
+function startHolder(me MxExecutable) returns ExitCode
+	var holder = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(holderMode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
+	let pid = try holder.processId() otherwise return 4
+	holder.release()
+	print("{pid}\n")
+	return 0
+end 'startHolder'
+
+function heldRun(me MxExecutable) returns Configuration
+	#if os(Windows)
+		var config = Configuration.create(me.clone())
+		config.arguments = argumentsFor(childMode)
+	#else
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is no path")))
+		config.arguments.push("-c")
+		config.arguments.push("sleep 30 & echo $!")
+	#endif
+	config.deadline = MxWaitDeadline.within(deadlineMs)
+	config.endsTreeAtExit = true
+	return config
+end 'heldRun'
+
+function holds(left DescendantProcessArray, pid Pid) returns bool
+	for entry in left 'entries'
+		if entry.pid == pid then return true
+	end 'entries'
+	return false
+end 'holds'
+
+function endText(found ExitTreeEnd, pid Pid) returns String
+	return match found 'found'
+		notAsked gives "not asked"
+		ended(left) gives "ended {left.count()}, the holder among them {holds(left, pid: pid)}"
+		notEnded(left, _) gives "not ended, {left.count()} named"
+	end 'found'
+end 'endText'
+
+// endedOrLeft says whether the holder has ended; one that has not is ended by its own kill, so that no process outlives the case.
+function endedOrLeft(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise return true
+	let ended = try handle.hasEnded() otherwise panic("the holder's end could not be asked")
+	if not ended 'left'
+		try handle.kill() otherwise panic("the holder that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the holder that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function main() returns ExitCode
+	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == holderMode 'holder'
+		sleep(holderLifeMs)
+		return 0
+	end 'holder'
+	if mode == childMode then return startHolder(me)
+	let ran = try heldRun(me).run() otherwise panic("the run held by the holder threw")
+	let pid = try Pid.fromString(ran.stdout.trim()) otherwise panic("the child printed no holder's id: {ran.stdout}")
+	print("success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: pid)}, the holder has ended {endedOrLeft(pid)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+success true, ended 1, the holder among them true, the holder has ended true
+```
+
+<!-- test: subprocess-a-run-that-a-deadline-or-a-run-end-ended-is-a-timeout-whether-or-not-it-ends-its-tree-at-the-exit -->
+**A DEADLINE OR A `RunEnd` THAT ENDED THE TREE FIRST LEAVES THE END AT THE EXIT NOTHING TO DO.** The run of a child
+that outlives its deadline, or whose `RunEnd` has ended, is a `timeout` whether or not it asks to end its tree at the
+child's exit: the end that the deadline or the `RunEnd` made is the run's end. The child sleeps far past both.
+```maxon
+let lingerMs = 30000
+
+let deadlineMs = 1000
+
+let lingeringMode = "lingering"
+
+function lingeringRun(me MxExecutable) returns Configuration
+	var config = Configuration.create(me.clone())
+	config.arguments.push(lingeringMode)
+	config.endsTreeAtExit = true
+	return config
+end 'lingeringRun'
+
+function timedOut(config Configuration) returns bool
+	var timedOut = false
+	try config.run() otherwise (e) 'ended'
+		timedOut = e.timedOut()
+	end 'ended'
+	return timedOut
+end 'timedOut'
+
+function main() returns ExitCode
+	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == lingeringMode 'lingering'
+		sleep(lingerMs)
+		return 0
+	end 'lingering'
+	var deadlined = lingeringRun(me)
+	deadlined.deadline = MxWaitDeadline.within(deadlineMs)
+	print("deadline: timed out {timedOut(deadlined)}\n")
+	let runEnd = spawn RunEnd.create()
+	_ = try await runEnd.handle.end() otherwise false
+	var ended = lingeringRun(me)
+	ended.runEnd = Option.some(runEnd.handle)
+	print("run end: timed out {timedOut(ended)}\n")
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+deadline: timed out true
+run end: timed out true
+```
+
+<!-- test: subprocess-a-streaming-child-that-ends-its-tree-at-its-exit-names-what-it-left -->
+**A STREAMING CHILD SPAWNED WITH `endsTreeAtExit` ENDS ITS TREE WHEN ITS EXIT IS SEEN.** `exitTreeEnd()` answers what
+that end did once a `wait` or a poll has seen the exit: `ended` with the processes it ended. It answers `notAsked` for a
+child spawned without the flag, and for one whose tree a `wait`'s deadline or `endTree()` ended first. On macOS the
+detached sleeper leads a session of its own, outside the groups the run holds, and the end leaves it (#660's stated
+limit). A sleeper that is still running is ended by its id, so no process outlives the case.
+```maxon
+let sleeperLifeMs = 30000
+
+let endBoundMs = 5000
+
+let deadlineMs = 500
+
+let sleeperMode = "sleeper"
+
+let childMode = "child"
+
+let lingeringMode = "lingering"
+
+let quickMode = "quick"
+
+function argumentsFor(mode String) returns StringArray
+	var argv = StringArray.create(0)
+	argv.push(mode.clone())
+	return argv
+end 'argumentsFor'
+
+function spawned(me MxExecutable, mode String, endsTreeAtExit bool) returns StreamingSubprocess throws MxSubprocessError
+	return try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(mode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, endsTreeAtExit: endsTreeAtExit)
+end 'spawned'
+
+function startSleeper(me MxExecutable) returns ExitCode
+	var config = Configuration.create(me.clone())
+	config.arguments = argumentsFor(sleeperMode)
+	let pid = try config.runDetached() otherwise return 3
+	print("{pid}\n")
+	return 0
+end 'startSleeper'
+
+function holds(left DescendantProcessArray, pid Pid) returns bool
+	for entry in left 'entries'
+		if entry.pid == pid then return true
+	end 'entries'
+	return false
+end 'holds'
+
+function endText(found ExitTreeEnd, pid Pid) returns String
+	return match found 'found'
+		notAsked gives "not asked"
+		ended(left) gives "ended {left.count()}, the sleeper among them {holds(left, pid: pid)}"
+		notEnded(left, _) gives "not ended, {left.count()} named"
+	end 'found'
+end 'endText'
+
+function endedOrLeft(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise return true
+	let ended = try handle.hasEnded() otherwise panic("the sleeper's end could not be asked")
+	if not ended 'left'
+		try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the sleeper that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function textOf(read LineOrEnd) returns String
+	return match read 'read'
+		line(text) gives text.clone()
+		ended gives "<ended>"
+	end 'read'
+end 'textOf'
+
+function exited(poll ExitPoll) returns bool
+	return match poll 'seen'
+		running gives false
+		reapedElsewhere or
+		exited gives true
+	end 'seen'
+end 'exited'
+
+function atExit(me MxExecutable) returns String throws MxSubprocessError
+	var child = try spawned(me, mode: childMode, endsTreeAtExit: true)
+	var reader = try child.takeStdout()
+	let line = textOf(try reader.readLine() otherwise panic("the child's stdout is readable"))
+	let pid = try Pid.fromString(line.trim()) otherwise panic("the child printed no sleeper's id: {line}")
+	let code = try child.wait()
+	let found = try child.exitTreeEnd()
+	child.release()
+	return "exit: code {code}, {endText(found, pid: pid)}, the sleeper has ended {endedOrLeft(pid)}"
+end 'atExit'
+
+function afterDeadline(me MxExecutable) returns String throws MxSubprocessError
+	var child = try spawned(me, mode: lingeringMode, endsTreeAtExit: true)
+	var timedOut = false
+	try child.wait(MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
+		timedOut = e.timedOut()
+	end 'expired'
+	let found = try child.exitTreeEnd()
+	child.release()
+	return "deadline: timed out {timedOut}, {endText(found, pid: 0)}"
+end 'afterDeadline'
+
+function afterEndTree(me MxExecutable) returns String throws MxSubprocessError
+	var child = try spawned(me, mode: lingeringMode, endsTreeAtExit: true)
+	_ = child.endTree()
+	let gone = exited(child.pollExit())
+	let found = try child.exitTreeEnd()
+	child.release()
+	return "end: exited {gone}, {endText(found, pid: 0)}"
+end 'afterEndTree'
+
+function unflagged(me MxExecutable) returns String throws MxSubprocessError
+	var child = try spawned(me, mode: quickMode, endsTreeAtExit: false)
+	let code = try child.wait()
+	let found = try child.exitTreeEnd()
+	child.release()
+	return "unflagged: code {code}, {endText(found, pid: 0)}"
+end 'unflagged'
+
+function main() returns ExitCode
+	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == sleeperMode 'sleeper'
+		sleep(sleeperLifeMs)
+		return 0
+	end 'sleeper'
+	if mode == lingeringMode 'lingering'
+		sleep(sleeperLifeMs)
+		return 0
+	end 'lingering'
+	if mode == quickMode then return 0
+	if mode == childMode then return startSleeper(me)
+	print("{try atExit(me) otherwise return 3}\n")
+	print("{try afterDeadline(me) otherwise return 4}\n")
+	print("{try afterEndTree(me) otherwise return 5}\n")
+	print("{try unflagged(me) otherwise return 6}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+exit: code 0, ended 1, the sleeper among them true, the sleeper has ended true
+deadline: timed out true, not asked
+end: exited true, not asked
+unflagged: code 0, not asked
+```
+```Stdout:arm64-macos
+exit: code 0, ended 0, the sleeper among them false, the sleeper has ended false
+deadline: timed out true, not asked
+end: exited true, not asked
+unflagged: code 0, not asked
+```
+
+<!-- test: subprocess-wsl-s-launcher-ends-the-tree-its-program-left-and-on-a-hangup-the-whole-tree -->
+<!-- unsupported-targets: x64-windows, arm64-macos -->
+**WSL'S LAUNCHER ENDS WHAT ITS PROGRAM LEFT RUNNING WHEN `Wsl.maxonProgram` GIVES IT A TOKEN, AND ITS WHOLE TREE WHEN WSL
+HANGS UP ON IT.** A Windows program runs a Maxon program built for Linux through `wsl.exe` and the program's own runtime,
+started as its launcher (`Wsl.maxonProgram`). The Windows run's tree is `wsl.exe`'s, and the Linux processes are outside
+it, so the launcher, the subreaper of the program's tree, ends them: given `endToken`, once the program has ended, with a
+frame of each at the end of the program's standard error, which `Wsl.leftRunning` takes out; and on the hangup that WSL
+sends it once `wsl.exe` has ended, which a deadline of the Windows run does, the whole tree, the program first among them.
+
+The case runs on Linux the shell's line that `Wsl.maxonProgram` gives `wsl.exe`, with its own path in place of the
+Windows one. The program starts a grandchild, which leads a group of its own, and a detached sleeper, prints their ids and
+writes a line on its standard error; then it ends, or sleeps until the hangup the case sends its launcher.
+```maxon
+let sleeperLifeMs = 30000
+
+let endBoundMs = 5000
+
+let endToken = "launch-4242"
+
+let placeholderPath = "C:\\maxon-placeholder"
+
+let placeholderWord = "'/mnt/c/maxon-placeholder'"
+
+let saidLine = "the program wrote this\n"
+
+let sleeperMode = "sleeper"
+
+let programMode = "program"
+
+let lingeringMode = "lingering"
+
+function argumentsFor(mode String) returns StringArray
+	var argv = StringArray.create(0)
+	argv.push(mode.clone())
+	return argv
+end 'argumentsFor'
+
+// startLeftovers is the program: it starts a grandchild and detaches a sleeper, prints their ids, writes a line on its standard
+// error, and ends, or lingers until it is ended.
+function startLeftovers(me MxExecutable, lingers bool) returns ExitCode
+	var grandchild = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(sleeperMode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
+	let grandchildId = try grandchild.processId() otherwise return 4
+	grandchild.release()
+	var detached = Configuration.create(me.clone())
+	detached.arguments = argumentsFor(sleeperMode)
+	let sleeperId = try detached.runDetached() otherwise return 5
+	print("{grandchildId} {sleeperId}\n")
+	printError(saidLine)
+	if lingers then sleep(sleeperLifeMs)
+	return 0
+end 'startLeftovers'
+
+// launchArguments is what /bin/sh is given to run the line that wsl.exe runs for this program (Wsl.maxonProgram), with the
+// program's own path in place of the placeholder's.
+function launchArguments(path String, mode String, token Option with String) returns StringArray
+	let words = try Wsl.maxonProgram(placeholderPath, arguments: argumentsFor(mode), endToken: token) otherwise panic("the placeholder has a drive")
+	let line = try words.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
+	var argv = StringArray.create(0)
+	argv.push("-c")
+	argv.push(line.replace(placeholderWord, with: "'{path}'"))
+	return argv
+end 'launchArguments'
+
+function idAt(ids StringArray, index Count) returns Pid
+	let text = try ids.get(index) otherwise panic("the program printed two ids")
+	return try Pid.fromString(text.trim()) otherwise panic("the program printed no id: {text}")
+end 'idAt'
+
+function holds(left DescendantProcessArray, pid Pid) returns bool
+	for entry in left 'entries'
+		if entry.pid == pid then return true
+	end 'entries'
+	return false
+end 'holds'
+
+// endedOrLeft says whether a process has ended; one that has not is ended by its own kill, so that no process outlives the case.
+function endedOrLeft(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise return true
+	let ended = try handle.hasEnded() otherwise panic("the end of process {pid} could not be asked")
+	if not ended 'left'
+		try handle.kill() otherwise panic("process {pid} refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("process {pid} was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function textOf(read LineOrEnd) returns String
+	return match read 'read'
+		line(text) gives text.clone()
+		ended gives "<ended>"
+	end 'read'
+end 'textOf'
+
+function ending(shell MxExecutable, path String) returns String
+	var config = Configuration.create(shell.clone())
+	config.arguments = launchArguments(path, mode: programMode, token: Option.some(endToken))
+	let ran = try config.run() otherwise panic("the launcher's run threw")
+	let ids = ran.stdout.trim().split(" ")
+	let grandchild = idAt(ids, index: 0)
+	let sleeper = idAt(ids, index: 1)
+	let found = Wsl.leftRunning(ran.stderr, token: endToken)
+	return "ending: success {ran.succeeded()}, left {found.left.count()}, the grandchild among them {holds(found.left, pid: grandchild)}, the sleeper among them {holds(found.left, pid: sleeper)}, the rest of the stderr is the program's {found.stderr == saidLine}, ended {endedOrLeft(grandchild)} {endedOrLeft(sleeper)}"
+end 'ending'
+
+function hangup(shell MxExecutable, path String) returns String throws MxSubprocessError
+	var launcher = try StreamingSubprocess.spawn(shell.clone(), arguments: launchArguments(path, mode: lingeringMode, token: Option.none))
+	var reader = try launcher.takeStdout()
+	let ids = textOf(try reader.readLine() otherwise panic("the program's stdout is readable")).split(" ")
+	let grandchild = idAt(ids, index: 0)
+	let sleeper = idAt(ids, index: 1)
+	let launcherId = try launcher.processId()
+	let handle = try Process.open(launcherId) otherwise panic("the launcher opens")
+	try handle.signal(Signal.hangup) otherwise panic("the launcher takes a hangup")
+	handle.close()
+	_ = try launcher.wait() otherwise 0
+	launcher.release()
+	return "hangup: ended {endedOrLeft(grandchild)} {endedOrLeft(sleeper)}"
+end 'hangup'
+
+function main() returns ExitCode
+	let path = try Process.executablePath() otherwise return 2
+	let me = MxExecutable.path(path.clone())
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == sleeperMode 'sleeper'
+		sleep(sleeperLifeMs)
+		return 0
+	end 'sleeper'
+	if mode == programMode then return startLeftovers(me, lingers: false)
+	if mode == lingeringMode then return startLeftovers(me, lingers: true)
+	let shell = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 6)
+	print("{ending(shell, path: path.toString())}\n")
+	print("{try hangup(shell, path: path.toString()) otherwise return 7}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+ending: success true, left 2, the grandchild among them true, the sleeper among them true, the rest of the stderr is the program's true, ended true true
+hangup: ended true true
+```
+
 <!-- test: subprocess-a-detached-launch-of-a-directory-is-access-denied-not-a-job-refusal -->
 A detached launch whose executable is a directory is refused by the operating system as access denied, and
 `runDetached()` throws `spawnFailed` with that refusal as its reason. Only a job that does not allow breakaway

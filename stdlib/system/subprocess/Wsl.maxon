@@ -15,12 +15,19 @@ public type Wsl
 	/// The arguments of `wsl.exe` that run the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with
 	/// `arguments`. The program starts as its runtime's launcher, which starts it again as the program and ends as it ends: WSL's
 	/// `Relay`, which can lose what a process wrote last when it reaps it among the orphans it adopted, then has the launcher alone
-	/// as its child, and every orphan of the program's tree is the launcher's. Throws `WslError.noDrive` for a path with no drive.
-	public static function maxonProgram(program String, arguments StringArray) returns StringArray throws WslError
+	/// as its child, and every orphan of the program's tree is the launcher's. The launcher ends the program's whole tree when WSL
+	/// hangs up on it, as it does once `wsl.exe` has ended (a deadline's end of the Windows run). Given `endToken`, the launcher
+	/// also ends every process the program left running once the program has ended, as a run with `Configuration.endsTreeAtExit`
+	/// does, and writes a frame of each, with the token, at the end of the program's standard error, which `Wsl.leftRunning` takes
+	/// out. Throws `WslError.noDrive` for a path with no drive.
+	public static function maxonProgram(program String, arguments StringArray, endToken core.Option with String = core.Option.none) returns StringArray throws WslError
 		let path = wslPosixQuoted(try Wsl.path(program))
 		var words = StringArray.create(0)
 		words.push(path.clone())
-		words.push(wslLauncherMarker)
+		match endToken 'ending'
+			some(token) then words.push("{wslEndingLauncherMarker} {wslPosixQuoted(token)}")
+			none then words.push(wslLauncherMarker)
+		end 'ending'
 		words.push(path)
 		for argument in arguments 'arguments'
 			words.push(wslPosixQuoted(argument))
@@ -39,6 +46,41 @@ public type Wsl
 		end 'arguments'
 		return wslExecLine(words)
 	end 'distributionProgram'
+
+	/// The standard error of a Maxon program that `maxonProgram` ran with `endToken`, with the frames of the processes its launcher
+	/// ended taken out: `stderr` is the rest, byte for byte what the program wrote, and `left` the processes, each its id and its
+	/// name. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token; one that carries another token,
+	/// or none, is the program's own output and stays.
+	public static function leftRunning(stderr String, token String) returns WslLeftRunning
+		let frameEnd = "{wslFrameTokenSeparator}{token}"
+		let fixedLength = wslFramePrefix.byteLength() + frameEnd.byteLength()
+		var kept = ByteArray.create(0)
+		var report = ByteArray.create(0)
+		let length = stderr.byteLength()
+		var lineStart = 0 as Count
+		while lineStart < length 'lines'
+			var lineStop = lineStart
+			while lineStop < length and stderr.byteAt(lineStop) != wslNewlineByte 'bytes'
+				lineStop = lineStop + 1
+			end 'bytes'
+			let next = lineStop + 1 if lineStop < length else lineStop
+			let line = stderr.sliceBytes(lineStart, endPos: lineStop)
+			var keptStop = next
+			if line.contains(wslFramePrefix) and line.endsWith(frameEnd) 'framed'
+				let at = (try line.findLast(wslFramePrefix) otherwise panic("Wsl.leftRunning: a line that holds a frame's prefix")).bytePos()
+				let frame = line.sliceBytes(at, endPos: line.byteLength())
+				if frame.byteLength() >= fixedLength 'frame'
+					let nameStop = try frame.byteLength() - frameEnd.byteLength() otherwise panic("Wsl.leftRunning: a frame is longer than its end")
+					report.append(frame.sliceBytes(wslFramePrefix.byteLength(), endPos: nameStop).toByteArray())
+					report.push(wslNewlineByte)
+					keptStop = try lineStart + at otherwise panic("Wsl.leftRunning: a frame past the standard error")
+				end 'frame'
+			end 'framed'
+			kept.append(stderr.sliceBytes(lineStart, endPos: keptStop).toByteArray())
+			lineStart = next
+		end 'lines'
+		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()))
+	end 'leftRunning'
 
 	/// Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution
 	/// (`distributionProgram`) within `wslProbeDeadlineMs` and judges the run (`readinessOf`). A host where `wsl.exe` is
@@ -75,6 +117,17 @@ public type Wsl
 		return "{wslMountRoot}{letter}{rest.replace("\\", with: "/")}"
 	end 'path'
 end 'Wsl'
+
+/// The standard error of a Maxon program whose tree WSL's launcher ended (`Wsl.leftRunning`): `stderr` without the frames, and
+/// `left`, each process the launcher ended once the program had ended.
+public type WslLeftRunning
+	public let stderr as String
+	public let left as process.DescendantProcessArray
+
+	public static function create(stderr String, consumes left process.DescendantProcessArray) returns WslLeftRunning
+		return WslLeftRunning{stderr: stderr.clone(), left: left}
+	end 'create'
+end 'WslLeftRunning'
 
 /// What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program.
 /// - `ready` — it ran the probe and the probe exited 0.
@@ -115,6 +168,17 @@ let wslShellExec = "exec"
 // wslLauncherMarker is the shell's word of the runtime's marker of its launcher, the control byte 0x01 and `maxon-launch`
 // (runtime/linux_reaper.maxon): the shell inside the distribution makes the byte, which never crosses wsl.exe's command line.
 let wslLauncherMarker = "\"$(printf '\\001maxon-launch')\""
+
+// wslEndingLauncherMarker is the word of the marker of the launcher's ending form, whose word after it is the token of its frames.
+let wslEndingLauncherMarker = "\"$(printf '\\001maxon-launch-end')\""
+
+// The frame of a process that the launcher ended (runtime/Process.maxon, framePrefix and frameTokenSeparator), maxon's: one line of
+// the standard error each.
+let wslFramePrefix = "@@maxon-spec@@!"
+
+let wslFrameTokenSeparator = "\t"
+
+let wslNewlineByte = 0x0A as Byte
 
 // WSL mounts each Windows drive under wslMountRoot, at its letter in lower case.
 let wslMountRoot = "/mnt/"

@@ -109,6 +109,38 @@ end 'DescendantProcess'
 
 public typealias DescendantProcessArray = Array with DescendantProcess
 
+// descendantsInReport is the processes of the `<pid> <name>` lines of a report between two of its bytes: an end of the descendants',
+// and the end of a run's tree at its child's exit (the subprocess module's ExitTreeEnd).
+export function descendantsInReport(report ByteArray, from ElementIndex, to ElementIndex) returns DescendantProcessArray
+	var found = DescendantProcessArray.create(0)
+	var lineStart = from
+	for index in from upto to 'eachByte'
+		let byte = try report.get(index) otherwise panic("Process.endDescendants: byte {index} of a report that ends at byte {to} is inside the buffer")
+		if byte == DescendantNewline 'endOfLine'
+			found.push(descendantOf(report, from: lineStart, to: index))
+			lineStart = index + 1
+		end 'endOfLine'
+	end 'eachByte'
+	return found
+end 'descendantsInReport'
+
+function descendantOf(report ByteArray, from ElementIndex, to ElementIndex) returns DescendantProcess
+	var pid = 0 as Pid
+	var at = from
+	while at < to 'digits'
+		let byte = try report.get(at) otherwise panic("Process.endDescendants: byte {at} of a report line is inside the buffer")
+		at = at + 1
+		if byte == DescendantSpace then break
+		pid = try pid * DescendantDecimalBase + (byte as Pid) - DescendantDigitZero otherwise panic("out of range")
+	end 'digits'
+	var name = ByteArray.create(0)
+	while at < to 'name'
+		name.push(try report.get(at) otherwise panic("Process.endDescendants: byte {at} of a report line is inside the buffer"))
+		at = at + 1
+	end 'name'
+	return DescendantProcess.create(pid, name: String.from(name))
+end 'descendantOf'
+
 /// Information about the currently-running process.
 extension Process
 	/// Sets the process's scheduling priority, for every thread it has and the threads and processes it starts after. A level
@@ -187,38 +219,8 @@ extension Process
 		if needed > DescendantReportBytes 'truncated'
 			panic("Process.endDescendants: the report needs {needed} bytes and holds {DescendantReportBytes}; every descendant has been ended")
 		end 'truncated'
-		return descendantsIn(report, byteCount: needed as ElementIndex)
+		return descendantsInReport(report, from: 0, to: needed as ElementIndex)
 	end 'descendantsAnswered'
-
-	static function descendantsIn(report ByteArray, byteCount ElementIndex) returns DescendantProcessArray
-		var found = DescendantProcessArray.create(0)
-		var lineStart = 0 as ElementIndex
-		for index in 0 upto byteCount 'eachByte'
-			let byte = try report.get(index) otherwise panic("Process.endDescendants: byte {index} of a {byteCount}-byte report is inside the buffer")
-			if byte == DescendantNewline 'endOfLine'
-				found.push(descendantOf(report, from: lineStart, to: index))
-				lineStart = index + 1
-			end 'endOfLine'
-		end 'eachByte'
-		return found
-	end 'descendantsIn'
-
-	static function descendantOf(report ByteArray, from ElementIndex, to ElementIndex) returns DescendantProcess
-		var pid = 0 as Pid
-		var at = from
-		while at < to 'digits'
-			let byte = try report.get(at) otherwise panic("Process.endDescendants: byte {at} of a report line is inside the buffer")
-			at = at + 1
-			if byte == DescendantSpace then break
-			pid = try pid * DescendantDecimalBase + (byte as Pid) - DescendantDigitZero otherwise panic("out of range")
-		end 'digits'
-		var name = ByteArray.create(0)
-		while at < to 'name'
-			name.push(try report.get(at) otherwise panic("Process.endDescendants: byte {at} of a report line is inside the buffer"))
-			at = at + 1
-		end 'name'
-		return DescendantProcess.create(pid, name: String.from(name))
-	end 'descendantOf'
 
 	/// This process's environment, one `NAME=VALUE` entry per element, in the order the OS reports them.
 	/// Throws `environmentUnreadable` when the host hands over no environment.

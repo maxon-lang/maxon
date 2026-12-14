@@ -1,9 +1,15 @@
 // Wsl's command lines: each argument is one single-quoted word of the shell, whatever bytes it holds; a Maxon program is started
-// through its runtime's launcher and a program of the distribution's own is not; a Windows path is read the same on every host.
+// through its runtime's launcher, given an end token in its arguments, and a program of the distribution's own is not; a Windows
+// path is read the same on every host. Wsl.leftRunning takes out of a standard error the frames that carry the token, at the end
+// of a line or after output on it, and leaves every other byte.
 //> --exec /bin/sh -c exec 'p' '' 'a b' 'it'\''s' ''\''' '$HOME `id` $(id)' 'a\b\' 'two
 //> lines "q"'
 //> --exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch')" '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-end')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
 //> --exec /bin/sh -c exec 'cat' '/tmp/a b'
+//> [out\nmid-line @@maxon-spec@@!9 other\tnot-tok\nlast]
+//> 7 sleep
+//> 8 a b
 //> /mnt/d/a/b/c
 //> /mnt/e/
 //> no drive: \\server\share
@@ -40,7 +46,13 @@ function main() returns ExitCode
 	show(try Wsl.maxonProgram("C:\\Dev\\out dir/prog", arguments: one) otherwise panic("a path with a drive was refused"))
 	var file = StringArray.create(0)
 	file.push("/tmp/a b")
+	show(try Wsl.maxonProgram("C:\\Dev\\out dir/prog", arguments: one, endToken: Option.some("tok'1")) otherwise panic("a path with a drive was refused"))
 	show(Wsl.distributionProgram("cat", arguments: file))
+	let found = Wsl.leftRunning("out\nmid-line @@maxon-spec@@!7 sleep\ttok'1\n@@maxon-spec@@!9 other\tnot-tok\n@@maxon-spec@@!8 a b\ttok'1\nlast", token: "tok'1")
+	print("[{found.stderr.replace("\n", with: "\\n").replace("\t", with: "\\t")}]\n")
+	for entry in found.left 'left'
+		print("{entry.pid} {entry.name}\n")
+	end 'left'
 	showPath("D:\\a\\b/c")
 	showPath("e:\\")
 	showPath("\\\\server\\share")

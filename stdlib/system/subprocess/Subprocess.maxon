@@ -95,6 +95,7 @@ enum SpawnFlag
 	outputInherit = 0x80
 	errorsOntoOutput = 0x100
 	errorsInherit = 0x200
+	endsTreeAtExit = 0x800
 end 'SpawnFlag'
 
 /// What a streaming child's standard input is: a pipe the caller writes, none (the null device, whose first read sees end of
@@ -119,8 +120,8 @@ public enum StreamingErrorOutput
 	inherit
 end 'StreamingErrorOutput'
 
-function streamingFlagsOf(traced bool, input StreamingInput, output StreamingOutput, errors StreamingErrorOutput) returns SpawnFlagsValue
-	let tracedBit = SpawnFlag.traced.rawValue if traced else 0
+function streamingFlagsOf(traced bool, input StreamingInput, output StreamingOutput, errors StreamingErrorOutput, endsTreeAtExit bool) returns SpawnFlagsValue
+	let tracedBit = (SpawnFlag.traced.rawValue if traced else 0) or exitEndFlag(endsTreeAtExit)
 	let inputBit = match input 'input'
 		pipe gives 0
 		none gives SpawnFlag.inputNone.rawValue
@@ -474,6 +475,61 @@ end 'TreeEndCause'
 // Collected output
 // =============================================================================
 
+/// What the end of a run's tree at its child's exit did (`Configuration.endsTreeAtExit`, `StreamingSubprocess.spawnTraceable`'s
+/// `endsTreeAtExit`): `notAsked` where the run did not ask for it, or where the run's deadline or its `RunEnd` ended the tree first;
+/// `ended` with every process of the tree that was still running when the child exited, each ended; or `notEnded` with those it
+/// ended and why it could not end every one (the host could not list the tree, or one still ran five seconds after its kill).
+/// @category System
+public union ExitTreeEnd
+	notAsked
+	ended(left process.DescendantProcessArray)
+	notEnded(left process.DescendantProcessArray, reason process.DescendantsEndError)
+end 'ExitTreeEnd'
+
+// exitEndFlag is the spawn flag of a run whose tree is ended at its child's exit, where it asks for that.
+function exitEndFlag(endsTreeAtExit bool) returns SpawnFlagsValue
+	return SpawnFlag.endsTreeAtExit.rawValue if endsTreeAtExit else 0
+end 'exitEndFlag'
+
+// The room of the report of an end at a child's exit, and what the runtime answers in place of its length (subprocessLeftRunning): no
+// such end was made, and the two failures of an end of the descendants, read as signed words, where the report holds the id of the
+// process that ran on and the length of the lines before them.
+let LeftReportBytes = 65536
+
+let LeftNotAskedAnswer = -3
+
+let LeftUnlistedAnswer = -1
+
+let LeftSurvivedAnswer = -2
+
+let LeftUnendedOffset = 0
+
+let LeftLinesLengthOffset = 8
+
+let LeftLinesOffset = 16
+
+// exitTreeEndOf is what the end of the tree at the exit of a child's run did, read before the child's handle is released.
+function exitTreeEndOf(handle FullRangeInt) returns ExitTreeEnd
+	var report = ByteArray.create(LeftReportBytes)
+	let needed = __Builtins.subprocessLeftRunning(handle, report.managed, LeftReportBytes)
+	if needed == LeftNotAskedAnswer then return ExitTreeEnd.notAsked
+	if needed >= 0 then return ExitTreeEnd.ended(leftIn(report, from: 0, length: needed))
+	if needed != LeftUnlistedAnswer and needed != LeftSurvivedAnswer then panic("exitTreeEndOf: the runtime answered {needed}, which is no answer of its report")
+	let unended = try report.readWord64(LeftUnendedOffset) otherwise panic("exitTreeEndOf: the report's buffer holds the id of the process that ran on")
+	let lines = try report.readWord64(LeftLinesLengthOffset) otherwise panic("exitTreeEndOf: the report's buffer holds the length of its lines")
+	let left = leftIn(report, from: LeftLinesOffset, length: lines as FullRangeInt)
+	if needed == LeftUnlistedAnswer then return ExitTreeEnd.notEnded(left, reason: process.DescendantsEndError.unlisted)
+	return ExitTreeEnd.notEnded(left, reason: process.DescendantsEndError.survived(unended as Pid))
+end 'exitTreeEndOf'
+
+// leftIn is the processes of the lines of an end's report that start at a byte and are a length long, which the report's room holds
+// whole: the runtime ended every one of them whether or not their lines fit.
+function leftIn(report ByteArray, from ElementIndex, length FullRangeInt) returns process.DescendantProcessArray
+	let to = try from + (try length as ElementIndex otherwise panic("exitTreeEndOf: a report of {length} bytes")) otherwise panic("exitTreeEndOf: a report of {length} bytes from byte {from}")
+	if to > LeftReportBytes then panic("exitTreeEndOf: the report needs {to} bytes and holds {LeftReportBytes}; every process it names has been ended")
+	return process.descendantsInReport(report, from: from, to: to as ElementIndex)
+end 'leftIn'
+
 /// Result of a synchronous (or awaited-async) run that captured its output.
 public type MxCollectedOutput
 	public var status as TerminationStatus
@@ -484,9 +540,12 @@ public type MxCollectedOutput
 	/// What the child used, as the reap that took it measured it (an addition beyond maxon): its processor time and its peak
 	/// resident memory, each `unsupported` where the system gave none.
 	public var usage as process.ProcessUse
+	/// What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`): `notAsked` for a run that did not ask
+	/// for it.
+	public var exitTreeEnd as ExitTreeEnd
 
-	public static function create(status TerminationStatus, stdout String, stderr String, pid Pid, durationMs clock.DurationMs, consumes usage process.ProcessUse) returns MxCollectedOutput
-		return MxCollectedOutput{status: status.clone(), stdout: stdout.clone(), stderr: stderr.clone(), pid: pid, durationMs: durationMs, usage: usage}
+	public static function create(status TerminationStatus, stdout String, stderr String, pid Pid, durationMs clock.DurationMs, consumes usage process.ProcessUse, consumes exitTreeEnd ExitTreeEnd) returns MxCollectedOutput
+		return MxCollectedOutput{status: status.clone(), stdout: stdout.clone(), stderr: stderr.clone(), pid: pid, durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd}
 	end 'create'
 
 	/// True iff `status.isSuccess()` — exited cleanly with code 0.
@@ -654,6 +713,12 @@ public type Configuration
 	public var dumpGrace as MxWaitDeadline
 	/// The handle of the `RunEnd` whose end ends the run as its deadline would. `none`, the default, has none.
 	public var runEnd = core.Option.none as core.Option with RunEnd.handle
+	/// Whether the run ends its child's whole process tree the moment it sees the child exit, before the output streams end: each
+	/// process of the tree still running then is ended, and named in the result's `exitTreeEnd`, so a process that holds a pipe of
+	/// the run ends it at once rather than at its deadline. The tree is the one the deadline ends (a Linux run's reaper's
+	/// descendants, the Windows job, the process groups the run holds on macOS). A deadline or `RunEnd` that ended the tree first
+	/// leaves it nothing to do, and the run is still a `timeout`. `false`, the default, leaves what the child started running.
+	public var endsTreeAtExit = false
 	public var platformOptions as PlatformOptions
 
 	/// Build a Configuration with sensible defaults: empty argv, the given working directory, inherited
@@ -706,7 +771,7 @@ public type MxSubprocess
 		let stdinTriple = stdinTripleFromSource(config.standardInput)
 		let stdoutTriple = outputTripleFromDestination(config.standardOutput)
 		let stderrTriple = outputTripleFromDestination(config.standardError)
-		let flags = attachedFlagsFor(config.platformOptions)
+		let flags = attachedFlagsFor(config.platformOptions) or exitEndFlag(config.endsTreeAtExit)
 		let handle = __Builtins.subprocessSpawn(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
 		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath)
 		let pid = __Builtins.subprocessGetPid(handle)
@@ -727,13 +792,14 @@ public type MxSubprocess
 		let stderrManaged = __Builtins.subprocessResultStderr(result)
 		let durationMs = __Builtins.subprocessResultDurationMs(result)
 		let usage = usageOfResult(result)
+		let exitTreeEnd = exitTreeEndOf(handle) if config.endsTreeAtExit else ExitTreeEnd.notAsked
 		let stdout = String.init(stdoutManaged)
 		let stderr = String.init(stderrManaged)
 		__Builtins.subprocessResultRelease(result)
 		__Builtins.subprocessReleaseHandle(handle)
 		let statusKind = try ResultStatusKind.fromRawValue(statusKindRaw) otherwise panic("MxSubprocess.runConfiguration: runtime returned unexpected statusKind raw={statusKindRaw}")
 		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, osError: osError)
-		return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage)
+		return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd)
 	end 'runConfiguration'
 
 	/// Spawn detached. Uses the same 15-arg layout as `subprocessSpawn` with
@@ -766,7 +832,7 @@ end 'MxSubprocess'
 public typealias StdioKindValue = int(0 to 4)
 
 // Spawn-flags bitfield: the OR of SpawnFlag's bits.
-typealias SpawnFlagsValue = int(0 to 0x3ff)
+typealias SpawnFlagsValue = int(0 to 0xfff)
 
 /// Carries the (kind, data, limit) triple passed to subprocessSpawn for one
 /// stdio stream. The limit field is meaningful only for `collect`; for other
@@ -1249,11 +1315,13 @@ public type StreamingSubprocess is noncopyable
 	/// child's id (`MachTask.attach`) and resumes it; on Linux `traced` throws `spawnFailed`. `standardInput` `none` gives the child the null device, whose
 	/// first read sees end of input; `standardError` `ontoOutput` makes the child's stderr a duplicate of its stdout, so the
 	/// two arrive in the order written. A stream that is not a pipe cannot be taken (`takeStdout`, `takeStderr`) and a
-	/// write to an input that is not one throws `ioFailed`. The options work on every host.
-	public static function spawnTraceable(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe) returns StreamingSubprocess throws MxSubprocessError
+	/// write to an input that is not one throws `ioFailed`. The options work on every host. `endsTreeAtExit` ends the child's whole
+	/// process tree the moment a `wait`, a `poll` or `release` sees the child exit, as `Configuration.endsTreeAtExit` does, and
+	/// `exitTreeEnd` answers what it ended.
+	public static function spawnTraceable(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false) returns StreamingSubprocess throws MxSubprocessError
 		let operands = try SpawnOperands.prepare(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment)
 		// Streaming spawns never detach: the parent has to keep the pipes open.
-		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError)
+		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError, endsTreeAtExit: endsTreeAtExit)
 		let rawHandle = __Builtins.subprocessSpawnStreaming(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), flags, operands.environment.block.addressableBytes(), operands.environment.source)
 		if rawHandle == SpawnFailedAnswer or rawHandle == StartTreeNotEndedAnswer then throw startFailure(rawHandle, launchPath: operands.executablePath)
 		// rawHandle is the wide builtin return; -1 and -3 are excluded above, so the
@@ -1377,6 +1445,13 @@ public type StreamingSubprocess is noncopyable
 		if rc == ReapedElsewhereAnswer then throw MxSubprocessError.statusLost("", stderr: "")
 		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of an exit code, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer}, {WaitRunEndedAnswer}, {WaitRunEndSurvivedAnswer} and {ReapedElsewhereAnswer}")
 	end 'wait'
+
+	/// What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`), once a `wait` or a `poll` has seen
+	/// the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline or `RunEnd` ended the tree first.
+	public function exitTreeEnd() returns ExitTreeEnd throws MxSubprocessError
+		try requireLive()
+		return exitTreeEndOf(try handle as FullRangeInt otherwise panic("out of range"))
+	end 'exitTreeEnd'
 
 	/// End the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and return once the
 	/// child itself is gone. The child may already have exited: what it left running is the tree. On Windows and Linux the tree is

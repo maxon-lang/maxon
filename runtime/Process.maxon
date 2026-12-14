@@ -315,6 +315,8 @@ end 'descendantsEndDeadline'
 // (holdSleep). A green thread sleeps in a blocking call, so that its processor runs the party that lets it go.
 function endHold(greenThread bool, hold Count)
 	let scheduler = schedulerOfThread()
+	// WSL's launcher ends its tree with no scheduler, where no test holds anything.
+	if scheduler == noScheduler then return
 	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return
 	testHoldsChange(scheduler, clear: 0, add: testEndHeld)
 	if greenThread then enterBlocking()
@@ -368,18 +370,24 @@ function hostSeal(tracking Count, armed bool)
 	_ = osSetEnvironmentVariable(trackVariable, value: "{inertMark}{token}")
 end 'hostSeal'
 
-// descendantsAtExit runs the gate of a tracking that a token armed, once main has returned, then on macOS settles the held zombies,
+// descendantsAtExit runs the gate of a tracking that a token armed once main has returned, then on macOS settles the held zombies,
 // after the gate since its ends can leave a held zombie's group with no other member (heldZombiesAtExit).
 function descendantsAtExit(scheduler Count)
-	let tracking = __Raw.loadAcquire(scheduler, offset: schedDescendantsOffset)
-	if tracking != trackOff 'tracked'
-		let gate = __Raw.loadWord(tracking, offset: trackGateOffset)
-		if gate != 0 then _ = __Raw.callCode1(gate, arg1: tracking)
-	end 'tracked'
+	descendantsGateAtExit(scheduler)
 	#if os(macOS)
 		heldZombiesAtExit(scheduler)
 	#endif
 end 'descendantsAtExit'
+
+// descendantsGateAtExit runs the gate of a tracking that a token armed, once: exitProgram runs it too on macOS, after a main that
+// returned has, and a fatal error inside the gate ends the program through exitProgram again. It calls nothing that can end the
+// program, so that exitProgram stays out of a cycle of direct calls, whose stack depth the link refuses (wipeStack's).
+function descendantsGateAtExit(scheduler Count)
+	let tracking = __Raw.loadAcquire(scheduler, offset: schedDescendantsOffset)
+	if tracking == trackOff then return
+	let gate = __Raw.atomicExchange(tracking, offset: trackGateOffset, value: 0)
+	if gate != 0 then _ = __Raw.callCode1(gate, arg1: tracking)
+end 'descendantsGateAtExit'
 
 // descendantsGate ends what the process left running and writes a framed line of each to standard error, in one write each so
 // that a child writing to the same stream cannot split it; the exit code is the program's. It runs on the thread that ends the process
@@ -393,15 +401,7 @@ function descendantsGate(tracking Count) returns Count
 		runtimeFatal("the descendants could not be listed")
 	end 'failed'
 	if needed > gateReportBytes then runtimeFatal("the report does not fit 64 KiB")
-	let token = stringOfBytes(__Raw.loadWord(tracking, offset: trackTokenOffset), length: __Raw.loadWord(tracking, offset: trackTokenLengthOffset))
-	var lineStart = 0 as Count
-	for at in 0 upto needed 'bytes'
-		if __Raw.loadByte(report, offset: at) == reportNewline 'line'
-			let line = stringOfBytes(__Raw.wrappingAdd(report, right: lineStart), length: __Raw.wrappingSub(at, right: lineStart))
-			writeHandle(standardError(), text: "{framePrefix}{line}{frameTokenSeparator}{token}\n")
-			lineStart = __Raw.wrappingAdd(at, right: 1)
-		end 'line'
-	end 'bytes'
+	writeFramedLines(standardError(), report: report, length: needed, token: __Raw.loadWord(tracking, offset: trackTokenOffset), tokenLength: __Raw.loadWord(tracking, offset: trackTokenLengthOffset))
 	freeUncounted(report)
 	return 0
 end 'descendantsGate'
@@ -1339,16 +1339,49 @@ function foundReport(found Count, report Count, capacity Count) returns Count
 	for i in 1 upto foundCount(found) 'entries'
 		if not foundRoleIs(found, index: i, role: roleEnded) then continue 'entries'
 		let entry = foundEntry(found, index: i)
-		let line = "{__Raw.loadWord(entry, offset: foundPidOffset)} {stringOfBytes(__Raw.wrappingAdd(entry, right: foundNameOffset), length: __Raw.loadWord(entry, offset: foundNameLengthOffset))}\n"
-		let length = __Raw.stringLength(line)
+		let pid = __Raw.loadWord(entry, offset: foundPidOffset)
+		let digits = decimalLength(pid, unsigned: true)
+		let nameLength = __Raw.loadWord(entry, offset: foundNameLengthOffset)
+		let nameAt = __Raw.wrappingAdd(digits, right: 1)
+		let length = __Raw.wrappingAdd(__Raw.wrappingAdd(nameAt, right: nameLength), right: 1)
 		let stop = __Raw.wrappingAdd(needed, right: length)
 		if stop <= capacity 'fits'
-			copyBytes(__Raw.stringBytes(line), target: __Raw.wrappingAdd(report, right: needed), count: length)
+			let line = __Raw.wrappingAdd(report, right: needed)
+			writeDecimal(line, n: pid, unsigned: true, length: digits)
+			__Raw.storeByte(line, offset: digits, value: reportSpace)
+			copyBytes(__Raw.wrappingAdd(entry, right: foundNameOffset), target: __Raw.wrappingAdd(line, right: nameAt), count: nameLength)
+			__Raw.storeByte(line, offset: __Raw.wrappingSub(length, right: 1), value: reportNewline)
 		end 'fits'
 		needed = stop
 	end 'entries'
 	return needed
 end 'foundReport'
+
+// writeFramedLines writes each line of the first length bytes of an end's report to a handle, framed as maxon's harness reads a
+// process left running (framePrefix, the line, frameTokenSeparator, the token, a newline), each frame in one write so that a process
+// writing to the same stream cannot split it: the gate at a program's exit, and WSL's launcher at its program's.
+function writeFramedLines(handle Count, report Count, length Count, token Count, tokenLength Count)
+	let prefixLength = __Raw.stringLength(framePrefix)
+	let separatorLength = __Raw.stringLength(frameTokenSeparator)
+	var lineStart = 0 as Count
+	for at in 0 upto length 'bytes'
+		if __Raw.loadByte(report, offset: at) == reportNewline 'line'
+			let lineLength = __Raw.wrappingSub(at, right: lineStart)
+			let separatorAt = __Raw.wrappingAdd(prefixLength, right: lineLength)
+			let tokenAt = __Raw.wrappingAdd(separatorAt, right: separatorLength)
+			let frameLength = __Raw.wrappingAdd(__Raw.wrappingAdd(tokenAt, right: tokenLength), right: 1)
+			let frame = allocUncounted(frameLength)
+			copyBytes(__Raw.stringBytes(framePrefix), target: frame, count: prefixLength)
+			copyBytes(__Raw.wrappingAdd(report, right: lineStart), target: __Raw.wrappingAdd(frame, right: prefixLength), count: lineLength)
+			copyBytes(__Raw.stringBytes(frameTokenSeparator), target: __Raw.wrappingAdd(frame, right: separatorAt), count: separatorLength)
+			copyBytes(token, target: __Raw.wrappingAdd(frame, right: tokenAt), count: tokenLength)
+			__Raw.storeByte(frame, offset: __Raw.wrappingSub(frameLength, right: 1), value: reportNewline)
+			writeHandleBytes(handle, data: frame, length: frameLength)
+			freeUncounted(frame)
+			lineStart = __Raw.wrappingAdd(at, right: 1)
+		end 'line'
+	end 'bytes'
+end 'writeFramedLines'
 
 #if os(Linux) or os(macOS)
 	let probeSignal = 0 as Count
@@ -1580,7 +1613,9 @@ end 'foundReport'
 
 	// walkRecord makes the count of the processes that a walk examined the last end's (schedDescendantExaminedOffset), which a test reads.
 	function walkRecord(walk Count)
-		__Raw.storeRelease(schedulerOfThread(), offset: schedDescendantExaminedOffset, value: idsCount(__Raw.loadWord(walk, offset: walkSeenOffset)))
+		let scheduler = schedulerOfThread()
+		if scheduler == noScheduler then return
+		__Raw.storeRelease(scheduler, offset: schedDescendantExaminedOffset, value: idsCount(__Raw.loadWord(walk, offset: walkSeenOffset)))
 	end 'walkRecord'
 
 	// walkNote counts a process that the walk examined, once.
@@ -1994,20 +2029,21 @@ end 'foundReport'
 		end 'stopping'
 		var complete = 0 as Count
 		var unended = 0 as Count
-		foundRelease(endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), deadline: deadline, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended)))
+		foundRelease(endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), greenThread: true, deadline: deadline, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended)))
 		if complete != 0 then return 0
 		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
 		return processEndTreeSurvived
 	end 'hostEndOpenTree'
 
-	// endBelow ends the tree of the open process of a record, walked from its id (endWalked, on a green thread), the root killed too where
-	// killRoot, stores at two addresses whether the end was complete and the id of the first process that ran on, and gives the list of
-	// what it found, which the caller releases (foundRelease).
-	function endBelow(record Count, leavers bool, killRoot bool, leads bool, deadline Count, completeAddress Count, unendedAddress Count) returns Count
+	// endBelow ends the tree of the open process of a record, walked from its id (endWalked, on a green thread where greenThread, and
+	// else on a thread of its own: WSL's launcher, which has no scheduler), the root killed too where killRoot, stores at two addresses
+	// whether the end was complete and the id of the first process that ran on, and gives the list of what it found, which the caller
+	// releases (foundRelease).
+	function endBelow(record Count, leavers bool, killRoot bool, leads bool, greenThread bool, deadline Count, completeAddress Count, unendedAddress Count) returns Count
 		let pid = wordAt(record, offset: openPidOffset)
 		let walk = walkNew(pid)
 		let root = record if killRoot else noMember
-		let found = endWalked(0, walk: walk, found: foundNew(pid, record: record), leavers: leavers, greenThread: true, deadline: deadline, root: root, leads: leads, completeAddress: completeAddress, unendedAddress: unendedAddress)
+		let found = endWalked(0, walk: walk, found: foundNew(pid, record: record), leavers: leavers, greenThread: greenThread, deadline: deadline, root: root, leads: leads, completeAddress: completeAddress, unendedAddress: unendedAddress)
 		walkRecord(walk)
 		walkRelease(walk)
 		return found
@@ -2428,20 +2464,25 @@ end 'foundReport'
 	// file is there, and kept for the life of the process (schedDescendantWalkOffset), which a test sets to walkByListing to walk the other.
 	function hostWalksChildren() returns bool
 		let scheduler = schedulerOfThread()
+		// WSL's launcher ends its tree with no scheduler to keep the way in: it walks once, and decides it for that walk.
+		if scheduler == noScheduler then return childrenFilesThere() == walkByChildren
 		let decided = __Raw.loadAcquire(scheduler, offset: schedDescendantWalkOffset)
 		if decided != walkUndecided then return decided == walkByChildren
+		_ = __Raw.compareExchange(scheduler, offset: schedDescendantWalkOffset, expected: walkUndecided, desired: childrenFilesThere())
+		return __Raw.loadAcquire(scheduler, offset: schedDescendantWalkOffset) == walkByChildren
+	end 'hostWalksChildren'
+
+	// childrenFilesThere is the way of a walk that the host allows: walkByChildren where this process's own file of its main thread's
+	// children is there, and walkByListing where it is not.
+	function childrenFilesThere() returns Count
 		let own = osProcessId()
 		let path = cStringOf("/proc/{own}/task/{own}/children")
 		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
 		freeUncounted(path)
-		var way = walkByListing
-		if not failed(fd) 'there'
-			closeFd(fd)
-			way = walkByChildren
-		end 'there'
-		_ = __Raw.compareExchange(scheduler, offset: schedDescendantWalkOffset, expected: walkUndecided, desired: way)
-		return __Raw.loadAcquire(scheduler, offset: schedDescendantWalkOffset) == walkByChildren
-	end 'hostWalksChildren'
+		if failed(fd) then return walkByListing
+		closeFd(fd)
+		return walkByChildren
+	end 'childrenFilesThere'
 
 	// childrenFileBytes is the room of one read of a children file: the kernel gives a page of it a read.
 	let childrenFileBytes = 4096 as Count

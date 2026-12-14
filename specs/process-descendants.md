@@ -557,6 +557,113 @@ end 'main'
 exit=0 framed=1 listed=true tokened=true ended=true
 ```
 
+<!-- test: process-descendants.an-armed-case-that-panics-or-exits-on-macos-reports-its-sleeper-in-a-framed-line -->
+<!-- process: own -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux -->
+On macOS a process's tree is the process groups it holds, which nothing can find once it has exited, so an armed program
+runs its exit gate however it ends: when it panics and when it calls `Process.exit`, as when `main` returns. The program
+runs itself as a child with `MAXON_TRACK_DESCENDANTS=A<token>`, twice. The child starts a long sleeper, which leads a group
+the child holds, lets go of it, and then panics, or exits with code 3. Its gate finds the sleeper, ends it and writes one
+framed line naming it, with the token. A program that a signal kills runs no gate, and what it held is left running: #660's
+stated limit of macOS, where no exact tree outlives the process that holds it.
+```maxon
+let EndsWithinMs = 30000
+
+let SleeperLifeMs = 30000
+
+let PollMs = 50
+
+let ExitedCode = 3
+
+let TrackVariable = "MAXON_TRACK_DESCENDANTS"
+
+let ArmedValue = "A4242"
+
+let ArmedToken = "4242"
+
+let FramePrefix = "@@maxon-spec@@!"
+
+let TokenSeparator = "\t"
+
+let SleeperMode = "sleeper"
+
+let PanickingMode = "panicking"
+
+let ExitingMode = "exiting"
+
+function argumentsFor(mode String) returns StringArray
+	var argv = StringArray.create(0)
+	argv.push(mode.clone())
+	return argv
+end 'argumentsFor'
+
+// startSleeper is the child: it starts a sleeper, prints its id, lets go of it, and ends by a panic or by Process.exit.
+function startSleeper(me MxExecutable, panics bool) returns ExitCode
+	var sleeper = try StreamingSubprocess.spawn(me.clone(), arguments: argumentsFor(SleeperMode)) otherwise return 2
+	let pid = try sleeper.processId() otherwise return 3
+	sleeper.release()
+	print("{pid}\n")
+	if panics then panic("the armed child panics with its sleeper running")
+	Process.exit(ExitedCode)
+end 'startSleeper'
+
+// framedText is how many framed lines a standard error holds that end with the token, and whether one names the process of an id.
+function framedText(text String, pid Pid) returns String
+	var count = 0 as Count
+	var named = false
+	for line in text.split("\n") 'eachLine'
+		if line.startsWith(FramePrefix) and line.endsWith("{TokenSeparator}{ArmedToken}") 'framed'
+			count = try count + 1 otherwise panic("more frames than a count holds")
+			let fields = line.replace(FramePrefix, with: "").split(" ")
+			let digits = try fields.get(0) otherwise continue
+			if digits == "{pid}" then named = true
+		end 'framed'
+	end 'eachLine'
+	return "framed={count} named={named}"
+end 'framedText'
+
+function endedWithin(pid Pid) returns bool
+	var waitedMs = 0 as DurationMs
+	while Process.isAlive(pid) and waitedMs < EndsWithinMs 'untilEnded'
+		sleep(PollMs)
+		waitedMs = waitedMs + PollMs
+	end 'untilEnded'
+	return not Process.isAlive(pid)
+end 'endedWithin'
+
+function armedRun(me MxExecutable, mode String) returns String
+	var overrides = EnvMap.create()
+	overrides.upsert(TrackVariable, value: ArmedValue)
+	var config = Configuration.create(me.clone())
+	config.arguments = argumentsFor(mode)
+	config.environment = Environment.inheritUpdating(overrides)
+	let child = try config.run() otherwise panic("the armed {mode} child's run threw")
+	let pid = try Pid.fromString(child.stdout.trim()) otherwise panic("the {mode} child printed no sleeper's id: {child.stdout}")
+	return "{mode}: exit={child.status.code()} {framedText(child.stderr, pid: pid)} ended={endedWithin(pid)}"
+end 'armedRun'
+
+function main() returns ExitCode
+	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == SleeperMode 'sleeper'
+		sleep(SleeperLifeMs)
+		return 0
+	end 'sleeper'
+	if mode == PanickingMode then return startSleeper(me, panics: true)
+	if mode == ExitingMode then return startSleeper(me, panics: false)
+	print("{armedRun(me, mode: PanickingMode)}\n")
+	print("{armedRun(me, mode: ExitingMode)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+panicking: exit=1 framed=1 named=true ended=true
+exiting: exit=3 framed=1 named=true ended=true
+```
+
 <!-- test: process-descendants.an-armed-case-that-waits-for-its-child-reports-nothing -->
 <!-- process: own -->
 The armed child starts a short detached process and polls it until it has ended, so nothing is left to find at

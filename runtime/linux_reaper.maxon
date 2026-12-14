@@ -14,7 +14,11 @@
 // began without reading the output left in its pipes, and so loses the program's last writes. As Relay's one child, and the
 // subreaper of the program's tree, the launcher leaves Relay nothing to reap before the program has written and ended. It passes
 // every signal it is sent but SIGCHLD to the program, and ends once the program has, as it ended: by its exit code, or by its
-// signal.
+// signal. It ends the program's whole tree, the program first among them, on SIGHUP, which WSL sends it when wsl.exe has ended
+// (a deadline's end of the Windows run): the processes of the tree that lead groups of their own would get no hangup, and would
+// outlive the run. Started with the marker's third form, whose argument after it is a token, it ends its program's tree once the
+// program has ended, as a run that ends its tree at its child's exit does (endsTreeAtExit), and writes a frame of each process it
+// ended, with the token, to the program's error stream, which it keeps for that: the library's Wsl.leftRunning takes them out.
 //
 // Both run before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
 // allocUncounted only.
@@ -88,8 +92,25 @@
 
 	let launcherName = "maxon-launch"
 
-	// The launcher's argument vector: its name, the marker, then the program's own vector, whose first word is the program's path.
+	let endingLauncherName = "maxon-launch-end"
+
+	// The launcher's argument vector: its name, the marker, then the program's own vector, whose first word is the program's path; in
+	// the ending form the token comes between the marker and the program's vector.
 	let launchProgramIndex = 2 as Count
+
+	let launchTokenIndex = 2 as Count
+
+	let endingLaunchProgramIndex = 3 as Count
+
+	// noToken is the token of a launch that reports nothing.
+	let noToken = 0 as Count
+
+	// What the launcher writes on the error stream where the end of its program's tree was not complete, past its frames.
+	let launchUnlistedMessage = "maxon-launch: the processes of the program's tree could not all be listed, and some may still run\n"
+
+	let launchSurvivedPrefix = "maxon-launch: process "
+
+	let launchSurvivedSuffix = " of the program's tree still ran after its end\n"
 
 	// The exit of a binary given a marker without what its form needs, with one fixed message: no fallback to a normal start.
 	let reaperRefusedMessage = "maxon-reaper: the reserved first argument of a Linux run's reaper was given without the run's two fds; a program is never started with it\n"
@@ -110,8 +131,8 @@
 
 	let launchFailedEnd = "\n"
 
-	// errnoDigitsBytes is the room of the decimal digits of a word.
-	let errnoDigitsBytes = 20 as Count
+	// wordDigitsBytes is the room of the decimal digits of a word.
+	let wordDigitsBytes = 20 as Count
 
 	// The signals the launcher keeps blocked and reads from a signalfd: every one, SIGCHLD its own and the others its program's.
 	let everySignal = 0xFFFFFFFFFFFFFFFF as Count
@@ -156,7 +177,8 @@
 		if startWord(0) <= reaperMarkerIndex then return
 		let marker = startWord(1 + reaperMarkerIndex)
 		if isMarker(marker, name: reaperName) then serveRun()
-		if isMarker(marker, name: launcherName) then serveLaunch()
+		if isMarker(marker, name: launcherName) then serveLaunch(launchProgramIndex)
+		if isMarker(marker, name: endingLauncherName) then serveLaunch(endingLaunchProgramIndex)
 	end 'reaperAtStart'
 
 	// The bytes of a process's arguments that runReaperOf reads: room for a reaper's name and the marker, each with its terminator.
@@ -453,52 +475,108 @@
 		return not failed(answered) and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == child
 	end 'childEnded'
 
-	// serveLaunch is the launcher's life: it names itself, becomes the subreaper of what it starts, makes the signalfd of every signal,
-	// takes its own streams for the program's, starts the program with every signal blocked in itself alone, gives up every fd it
-	// holds of the program's but the signalfd, and serves the program (launchLoop). A program that did not execute ends it as a shell's
-	// exec does, with the path named on the error stream it was given.
-	function serveLaunch()
-		if startWord(0) <= launchProgramIndex then refuse(launcherRefusedMessage)
-		let path = startWord(1 + launchProgramIndex)
+	// serveLaunch is the launcher's life, its program's vector from an index of its own: it names itself, becomes the subreaper of what
+	// it starts, makes the signalfd of every signal, takes its own streams for the program's, starts the program with every signal
+	// blocked in itself alone, gives up every fd it holds of the program's but the signalfd, and the program's error stream where the
+	// ending form keeps it, and serves the program (launchLoop). A program that did not execute ends it as a shell's exec does, with
+	// the path named on the error stream it was given.
+	function serveLaunch(programIndex Count)
+		if startWord(0) <= programIndex then refuse(launcherRefusedMessage)
+		let path = startWord(1 + programIndex)
 		let run = startedRecord(launcherName)
 		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
 		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd)
 		let untaken = takeStreams(run, given: ownStreams)
 		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd)
-		let program = startReaped(run, path: path, at: launchProgramIndex, kept: everySignal)
+		let program = startReaped(run, path: path, at: programIndex, kept: everySignal)
 		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd))
-		quietOwnFds(run, relay: signals, program: noFd)
-		launchLoop(run, program: program, signals: signals)
+		let ending = programIndex == endingLaunchProgramIndex
+		let errors = childStream(run, stream: stderrFd) if ending else noFd
+		quietOwnFds(run, relay: signals, program: errors)
+		launchLoop(run, program: program, signals: signals, errors: errors, token: startWord(1 + launchTokenIndex) if ending else noToken)
 	end 'serveLaunch'
 
 	// launchFailed says on the fd of errors that the launcher could not execute the program at path, with the errno, and exits as a
 	// shell's exec does.
 	function launchFailed(path Count, errno Count, errors Count)
-		writeHandleBytes(errors, data: __Raw.stringBytes(launchFailedPrefix), length: __Raw.stringLength(launchFailedPrefix))
+		writeHandle(errors, text: launchFailedPrefix)
 		writeHandleBytes(errors, data: path, length: cLength(path))
-		writeHandleBytes(errors, data: __Raw.stringBytes(launchFailedErrno), length: __Raw.stringLength(launchFailedErrno))
-		let digits = __Raw.frameBuffer(errnoDigitsBytes)
-		let length = decimalLength(errno, unsigned: true)
-		writeDecimal(digits, n: errno, unsigned: true, length: length)
-		writeHandleBytes(errors, data: digits, length: length)
-		writeHandleBytes(errors, data: __Raw.stringBytes(launchFailedEnd), length: __Raw.stringLength(launchFailedEnd))
+		writeHandle(errors, text: launchFailedErrno)
+		writeHandleDecimal(errors, n: errno)
+		writeHandle(errors, text: launchFailedEnd)
 		exitProcess(launchNotFoundExitCode if errno == linuxEnoent else launchUnexecutedExitCode)
 	end 'launchFailed'
 
-	// launchLoop serves the program until it has ended, and then ends the launcher as it ended (endAsProgram). Each wake reaps every
-	// other child and passes on each signal but SIGCHLD that the launcher was sent: the program is reaped only here, so the id it is
-	// sent to is still its own.
-	function launchLoop(run Count, program Count, signals Count)
+	// launchLoop serves the program until it has ended, and then ends the launcher as it ended (endAsProgram), once the ending form
+	// has ended the tree the program left and reported it with its token. Each wake reaps every other child and passes on each signal
+	// but SIGCHLD and SIGHUP that the launcher was sent: the program is reaped only here, so the id it is sent to is still its own. A
+	// SIGHUP ends the whole tree, which nobody reads a report of any more.
+	function launchLoop(run Count, program Count, signals Count, errors Count, token Count)
 		let info = fieldAt(run, offset: runRelayRecordOffset)
+		var reporting = token
 		while true 'serve'
-			if childEnded(program, info: info, options: noWaitOptions, usage: noUsage) then endAsProgram(run, status: waitStatusOfSiginfo(info))
+			if childEnded(program, info: info, options: noWaitOptions, usage: noUsage) 'ended'
+				let status = waitStatusOfSiginfo(info)
+				if reporting != noToken then launchTreeEnded(errors, token: reporting)
+				endAsProgram(run, status: status)
+			end 'ended'
 			_ = reapOthers(program)
 			let got = __Raw.syscall3(linuxSysRead, arg1: signals, arg2: info, arg3: linuxSiginfoBytes)
 			if failed(got) and not interrupted(got) then panic("the launcher's signalfd refused a read")
 			let signal = __Raw.loadWord32(info, offset: linuxSignalfdSignoOffset)
-			if got == linuxSiginfoBytes and signal != linuxSigchld then _ = signalProcess(program, signal: signal)
+			if got == linuxSiginfoBytes and signal == linuxSighup 'hungUp'
+				launchTreeEnded(noFd, token: noToken)
+				reporting = noToken
+			end 'hungUp' else if got == linuxSiginfoBytes and signal != linuxSigchld 'passed'
+				_ = signalProcess(program, signal: signal)
+			end 'passed'
 		end 'serve'
 	end 'launchLoop'
+
+	// launchTreeEnded ends every process below the launcher, the subreaper of the program's tree, by the walk that ends a Linux run's
+	// tree from its reaper (endBelow, by the thread's own sleep: the launcher has no scheduler), and, given a token, writes a frame of
+	// each process it ended to the error stream of errors (writeFramedLines), then a line where the end was not complete.
+	function launchTreeEnded(errors Count, token Count)
+		var opened = 0 as Count
+		let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(opened))
+		if own == noMember 'unopened'
+			if token != noToken then launchEndIncomplete(errors, unended: 0)
+			return
+		end 'unopened'
+		var complete = 0 as Count
+		var unended = 0 as Count
+		let found = endBelow(own, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
+		if token != noToken 'report'
+			let length = foundReport(found, report: 0, capacity: 0)
+			let report = allocUncounted(__Raw.wrappingAdd(length, right: 1))
+			_ = foundReport(found, report: report, capacity: length)
+			writeFramedLines(errors, report: report, length: length, token: token, tokenLength: cLength(token))
+			freeUncounted(report)
+			if complete == 0 then launchEndIncomplete(errors, unended: unended)
+		end 'report'
+		foundRelease(found)
+		memberRelease(own)
+	end 'launchTreeEnded'
+
+	// launchEndIncomplete says on the error stream that the end of the program's tree was not complete: the id of the process that
+	// still ran after it, or that the tree could not be listed.
+	function launchEndIncomplete(errors Count, unended Count)
+		if unended == 0 'unlisted'
+			writeHandle(errors, text: launchUnlistedMessage)
+			return
+		end 'unlisted'
+		writeHandle(errors, text: launchSurvivedPrefix)
+		writeHandleDecimal(errors, n: unended)
+		writeHandle(errors, text: launchSurvivedSuffix)
+	end 'launchEndIncomplete'
+
+	// writeHandleDecimal writes n in decimal to a handle, allocating nothing, as the launcher must.
+	function writeHandleDecimal(handle Count, n Count)
+		let digits = __Raw.frameBuffer(wordDigitsBytes)
+		let length = decimalLength(n, unsigned: true)
+		writeDecimal(digits, n: n, unsigned: true, length: length)
+		writeHandleBytes(handle, data: digits, length: length)
+	end 'writeHandleDecimal'
 
 	// endAsProgram ends the launcher as its program ended, which WSL reports for it: with its exit code, or by the signal that ended
 	// it, with no core file of the launcher's.

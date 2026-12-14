@@ -213,9 +213,17 @@ enum ProgramEnd
 end 'ProgramEnd'
 
 // exitProgram is the one door a program's own end goes through. The exit claim comes first, on every system, so that two
-// threads that end the program at once run the hooks one at a time.
+// threads that end the program at once run the hooks one at a time. On macOS a process's tree is the process groups it holds, which
+// nothing can find once it has exited, so every end of a program whose harness armed its tracking runs the gate of its descendants
+// here: a panic's, a fatal error's and Process.exit's too. A program killed by a signal runs none, and what it held is left running
+// (#660's stated limit). Linux and Windows run the gate where main returns alone: the harness's own end reaches what a program that
+// ended otherwise left, which the run's reaper or job holds.
 function exitProgram(code Count, ending ProgramEnd)
 	takeExitClaim(__Raw.threadContext())
+	#if os(macOS)
+		let scheduler = schedulerOfThread()
+		if scheduler != noScheduler then descendantsGateAtExit(scheduler)
+	#endif
 	var last = code
 	if ending == ProgramEnd.exited then last = boundsTestsAtExit(code)
 	let status = match ending 'status'
