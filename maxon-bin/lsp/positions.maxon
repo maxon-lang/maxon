@@ -11,8 +11,6 @@ let UnitsOfASupplementaryCharacter = 2 as Coordinate
 // Coordinate is a zero-based line, or a character of a line counted in UTF-16 code units, as the protocol counts them.
 export typealias Coordinate = int(0 to u32.max)
 
-typealias LineStarts = Array with Count
-
 // TextPosition is a place in a document as the protocol names it.
 export type TextPosition
 	export var line as Coordinate
@@ -37,29 +35,22 @@ end 'Span'
 // line and a count of the UTF-16 code units before it on its line, and the other way round.
 export type LineIndex
 	var text as String
-	var starts as LineStarts
+	var lines as ast.LineTable
 
 	export static function of(text String) returns LineIndex
-		var starts = LineStarts.create(0)
-		starts.push(0)
-		for at in 0 upto text.byteLength() 'bytes'
-			if text.byteAt(at) == LineFeedByte then starts.push(at + 1)
-		end 'bytes'
-		return LineIndex{text: text.clone(), starts: starts}
+		return LineIndex{text: text.clone(), lines: ast.LineTable.ofText(text)}
 	end 'of'
 
 	// lineStart is the byte that begins the zero-based line, the end of the text past its last line.
 	export function lineStart(line Count) returns Count
-		if line >= starts.count() then return text.byteLength()
-		return starts.get(line)
+		if line >= lines.count() then return text.byteLength()
+		return lines.startAt(line)
 	end 'lineStart'
 
 	// lineEnd is the byte of the line feed that ends the zero-based line, or the end of the text on the last line.
 	export function lineEnd(line Count) returns Count
-		if line >= starts.count() then return text.byteLength()
-		let next = line + 1
-		if next >= starts.count() then return text.byteLength()
-		return try starts.get(next) - 1 otherwise panic("LineIndex: a line after the first starts after a line feed")
+		if line >= lines.count() then return text.byteLength()
+		return lines.endAt(line)
 	end 'lineEnd'
 
 	// placeOf is the byte at the zero-based line and byte column, which a column past the end of the text places at that end.
@@ -70,8 +61,7 @@ export type LineIndex
 
 	// lineOf is the zero-based line the byte at is on.
 	export function lineOf(at Count) returns Count
-		let (after, _) = starts.binarySearchBy(function(start Count) gives Ordering.lessThan if start <= at else Ordering.greaterThan)
-		return try after - 1 otherwise panic("LineIndex.lineOf: the first line starts at byte 0")
+		return lines.indexOf(at)
 	end 'lineOf'
 
 	// positionOf is the position of the byte at, which a byte inside a character places at the character's start.

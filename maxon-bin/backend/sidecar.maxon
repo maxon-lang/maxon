@@ -150,42 +150,43 @@ type SourcePlace
 	static function at(p ast.Project, shells ShellSources, m Count, offset diag.U32, firstFile project.CountList) returns SourcePlace
 		let first = try firstFile.get(m) otherwise panic("firstFile: index out of range")
 		match shells.slotOf(m) 'shell'
-			some(slot) then return SourcePlace.inText(shells.textAt(slot), files: shells.filesAt(slot), first: first, offset: offset)
+			some(slot) then return SourcePlace.inText(shells.linesAt(slot), files: shells.filesAt(slot), first: first, offset: offset)
 			none then break
 		end 'shell'
 		if p.moduleAt(m).files.count() == 0 then return SourcePlace.none()
-		return SourcePlace.inText(p.moduleAt(m).tree.text, files: p.moduleAt(m).files, first: first, offset: offset)
+		return SourcePlace.inText(p.moduleAt(m).tree.lineTable, files: p.moduleAt(m).files, first: first, offset: offset)
 	end 'at'
 
 	static function none() returns SourcePlace
 		return SourcePlace{file: mxdbg.MxdbgNoSourceFile, line: 0, column: 0}
 	end 'none'
 
-	// inText is the place of offset in a module's text, made of files, the first of which is the sidecar's file first.
-	static function inText(text String, files ast.FileSpanList, first Count, offset diag.U32) returns SourcePlace
+	// inText is the place of offset in a module's text, made of files and of the table lines, the first of which is the
+	// sidecar's file first.
+	static function inText(lines ast.LineTable, files ast.FileSpanList, first Count, offset diag.U32) returns SourcePlace
 		let j = ast.findFileIndex(files, offset: offset)
-		let at = ast.locateInFile(text, files: files, file: j, offset: offset)
+		let at = ast.locateInFile(lines, files: files, file: j, offset: offset)
 		return SourcePlace{file: mxdbg.mxdbgWord(try first + j otherwise panic("backend: a file past memory")), line: mxdbg.mxdbgWord(at.line), column: mxdbg.mxdbgWord(at.col)}
 	end 'inText'
 end 'SourcePlace'
 
-// ShellSources are the texts of the modules of p that are shells, with their files' names and the digest of their source and
+// ShellSources are the line tables of the modules of p that are shells, with their files' names and the digest of their source and
 // none of its text: the runtime whose unit the build cache held (loadedRuntime) or that a runner shares (ast.dropBody). Each is
 // read again from its files, as its parse would join them, which must still be the source its unit was made from.
 type ShellSources
 	var modules as project.CountList
-	var texts as ast.StringList
+	var lines as Array with ast.LineTable
 	var files as Array with ast.FileSpanList
 
 	static function of(p ast.Project) returns ShellSources
-		var shells = ShellSources{modules: project.CountList.create(0), texts: ast.StringList.create(0), files: Array.create(0)}
+		var shells = ShellSources{modules: project.CountList.create(0), lines: Array.create(0), files: Array.create(0)}
 		for m in 0 upto p.moduleCount() 'modules'
 			if isShell(p.moduleAt(m)) then shells.read(p.moduleAt(m), m: m, order: p.sourceOrder)
 		end 'modules'
 		return shells
 	end 'of'
 
-	// read adds the text of the shell module, of index m, read from its files.
+	// read adds the lines of the shell module, of index m, read from its files.
 	function read(mutates self, module ast.Module, m Count, order ast.SourceOrder)
 		var walk = project.Walk.new()
 		var read = ast.StringList.create(0)
@@ -203,7 +204,7 @@ type ShellSources
 		end 'changed'
 		var joined = ast.JoinedFiles.of(module.filePaths, texts: read, order: order)
 		modules.push(m)
-		texts.push(exchange(joined.text, value: ""))
+		lines.push(ast.LineTable.of(joined.text, files: joined.files))
 		files.push(exchange(joined.files, value: ast.FileSpanList.create(0)))
 	end 'read'
 
@@ -214,9 +215,9 @@ type ShellSources
 		return Option.none
 	end 'slotOf'
 
-	function textAt(slot Count) returns borrowed String
-		return try texts.get(slot) otherwise panic("ShellSources.texts: an index past the end")
-	end 'textAt'
+	function linesAt(slot Count) returns borrowed ast.LineTable
+		return try lines.get(slot) otherwise panic("ShellSources.lines: an index past the end")
+	end 'linesAt'
 
 	function filesAt(slot Count) returns borrowed ast.FileSpanList
 		return try files.get(slot) otherwise panic("ShellSources.files: an index past the end")

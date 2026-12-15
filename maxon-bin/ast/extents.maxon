@@ -83,13 +83,13 @@ export function isClosing(c Byte) returns bool
 end 'isClosing'
 
 // skipSpace is the first byte at or after at that is neither white space nor inside a comment.
-export function skipSpace(text String, at Count) returns Count
+export function skipSpace(t Tree, at Count) returns Count
 	var i = at
-	while i < text.byteLength() 'space'
-		if isSpaceByte(text.byteAt(i)) 'blank'
+	while i < t.text.byteLength() 'space'
+		if isSpaceByte(t.text.byteAt(i)) 'blank'
 			i = i + 1
-		end 'blank' else if startsComment(text, at: i) 'comment'
-			i = commentSpanEnd(text, at: i)
+		end 'blank' else if startsComment(t.text, at: i) 'comment'
+			i = commentSpanEnd(t, at: i)
 		end 'comment' else 'code'
 			return i
 		end 'code'
@@ -105,11 +105,11 @@ end 'startsComment'
 
 // commentSpanEnd is past the comment that starts at at: a line comment ends where its line does, and a block comment, which does
 // not nest, after its first `*/` (the lexer's BlockComment), or at the end of the text where it is unclosed.
-function commentSpanEnd(text String, at Count) returns Count
-	if text.byteAt(table.successor(at)) == slashByte then return lineEnd(text, at: at)
+function commentSpanEnd(t Tree, at Count) returns Count
+	if t.text.byteAt(table.successor(at)) == slashByte then return t.lineTable.endOf(at)
 	var i = table.successor(table.successor(at))
-	while i < text.byteLength() 'block'
-		if text.byteAt(i) == starByte and table.successor(i) < text.byteLength() and text.byteAt(table.successor(i)) == slashByte then return table.successor(table.successor(i))
+	while i < t.text.byteLength() 'block'
+		if t.text.byteAt(i) == starByte and table.successor(i) < t.text.byteLength() and t.text.byteAt(table.successor(i)) == slashByte then return table.successor(table.successor(i))
 		i = i + 1
 	end 'block'
 	return i
@@ -145,18 +145,18 @@ end 'floatEnd'
 
 // quotedEnd is past the literal whose text starts at from and that the byte close ends, or at the newline that leaves it
 // unclosed. A string's (interpolates) holds interpolations; a byte string's and a character's do not.
-function quotedEnd(text String, from Count, close Byte, interpolates bool) returns Count
+function quotedEnd(t Tree, from Count, close Byte, interpolates bool) returns Count
 	var i = from
-	let n = text.byteLength()
+	let n = t.text.byteLength()
 	while i < n 'chars'
-		let c = text.byteAt(i)
+		let c = t.text.byteAt(i)
 		if c == backslashByte 'escape'
 			i = table.successor(i)
-			if i < n and not endsQuotedLiteral(text.byteAt(i)) then i = table.successor(i)
+			if i < n and not endsQuotedLiteral(t.text.byteAt(i)) then i = table.successor(i)
 		end 'escape' else if c == close 'close'
 			return table.successor(i)
 		end 'close' else if interpolates and c == openBraceByte 'interpolation'
-			i = bracketEnd(text, at: i, finish: n, closes: true)
+			i = bracketEnd(t, at: i, finish: n, closes: true)
 		end 'interpolation' else if endsQuotedLiteral(c) 'unclosed'
 			return i
 		end 'unclosed' else 'plain'
@@ -167,8 +167,8 @@ function quotedEnd(text String, from Count, close Byte, interpolates bool) retur
 end 'quotedEnd'
 
 // stringEnd is past the string literal whose opening quote is at at, with the interpolations in it.
-function stringEnd(text String, at Count) returns Count
-	return quotedEnd(text, from: table.successor(at), close: quoteByte, interpolates: true)
+function stringEnd(t Tree, at Count) returns Count
+	return quotedEnd(t, from: table.successor(at), close: quoteByte, interpolates: true)
 end 'stringEnd'
 
 // labelEnd is past the quoted label whose opening apostrophe is at at.
@@ -185,34 +185,25 @@ end 'labelEnd'
 // block it leaves, or a return with no value.
 export function jumpEnd(t Tree, s NodeID) returns Count
 	let word = wordEnd(t.text, at: t.startOf(s) as Count)
-	let next = skipSpace(t.text, at: word)
+	let next = skipSpace(t, at: word)
 	if next < t.text.byteLength() and t.text.byteAt(next) == apostropheByte then return labelEnd(t.text, at: next)
 	return word
 end 'jumpEnd'
 
-// lineEnd is the newline that ends the line at at, or the end of the text.
-export function lineEnd(text String, at Count) returns Count
-	var i = at
-	while i < text.byteLength() and text.byteAt(i) != newlineByte 'line'
-		i = i + 1
-	end 'line'
-	return i
-end 'lineEnd'
-
 // closesOuter is whether a bracket from from until until closes one that opens before from: whether from stands inside
 // brackets that close by until.
-export function closesOuter(text String, from Count, until Count) returns bool
+export function closesOuter(t Tree, from Count, until Count) returns bool
 	var depth = 0 as Count
 	var i = from
 	while i < until 'tokens'
-		let c = text.byteAt(i)
+		let c = t.text.byteAt(i)
 		if isOpening(c) 'open'
 			depth = table.successor(depth)
 		end 'open' else if isClosing(c) 'close'
 			if depth == 0 then return true
 			depth = table.predecessor(depth)
 		end 'close'
-		i = tokenEnd(text, at: i)
+		i = tokenEnd(t, at: i)
 	end 'tokens'
 	return false
 end 'closesOuter'
@@ -238,50 +229,36 @@ end 'lineHolding'
 export function logicalLineBegin(t Tree, at Count) returns Count
 	let held = lineHolding(t, at: at)
 	if held.isSome() then return held.unwrap().begin as Count
-	return lineBegin(t.text, at: at)
+	return t.lineTable.startOf(at)
 end 'logicalLineBegin'
 
-// logicalLineEnd is the newline that ends the line that holds at as the lexer reads lines, or the end of the text.
+// logicalLineEnd is the newline that ends the line that holds at as the lexer reads lines, or the end of its file.
 export function logicalLineEnd(t Tree, at Count) returns Count
 	let held = lineHolding(t, at: at)
 	if held.isSome() then return held.unwrap().until as Count
-	return lineEnd(t.text, at: at)
+	return t.lineTable.endOf(at)
 end 'logicalLineEnd'
 
-// logicalLineAfter is where the line after the one that holds at starts as the lexer reads lines, or the end of the text.
+// logicalLineAfter is where the line after the one that holds at starts as the lexer reads lines, or the end of its file.
 export function logicalLineAfter(t Tree, at Count) returns Count
-	let finish = logicalLineEnd(t, at: at)
-	if finish < t.text.byteLength() and t.text.byteAt(finish) == newlineByte then return table.successor(finish)
-	return finish
+	let held = lineHolding(t, at: at)
+	// A line's end is also where the next file starts when its file has no final newline, so the line is found by its
+	// last byte, which code always is.
+	if held.isSome() then return t.lineTable.afterOf(table.predecessor(held.unwrap().until as Count))
+	return t.lineTable.afterOf(at)
 end 'logicalLineAfter'
-
-// lineBegin is where the line that holds at starts.
-export function lineBegin(text String, at Count) returns Count
-	var i = at
-	while i > 0 and text.byteAt(i - 1) != newlineByte 'line'
-		i = i - 1
-	end 'line'
-	return i
-end 'lineBegin'
-
-// lineAfter is where the line after the one that holds at starts, or the end of the text.
-export function lineAfter(text String, at Count) returns Count
-	let finish = lineEnd(text, at: at)
-	if finish < text.byteLength() then return table.successor(finish)
-	return finish
-end 'lineAfter'
 
 // trailsComment is whether code stands on the line that holds at before a comment that ends the line: a comment alone on its
 // line does not, and nor does a `//` inside a string, a label or a character.
-export function trailsComment(text String, at Count) returns bool
-	let finish = lineEnd(text, at: at)
-	var i = lineBegin(text, at: at)
+export function trailsComment(t Tree, at Count) returns bool
+	let finish = t.lineTable.endOf(at)
+	var i = t.lineTable.startOf(at)
 	var code = false
 	while i < finish 'tokens'
-		let c = text.byteAt(i)
-		if c == slashByte and table.successor(i) < finish and text.byteAt(table.successor(i)) == slashByte then return code
+		let c = t.text.byteAt(i)
+		if c == slashByte and table.successor(i) < finish and t.text.byteAt(table.successor(i)) == slashByte then return code
 		if not isLineBlank(c) then code = true
-		i = tokenEnd(text, at: i)
+		i = tokenEnd(t, at: i)
 	end 'tokens'
 	return false
 end 'trailsComment'
@@ -297,32 +274,32 @@ end 'isIndent'
 // tokenEnd is past the token at at: a string, a byte string, a label or a character, a comment, a word or one byte. A
 // bracket the lexer reads inside a token is inside the token here too, so that the brackets this counts balance on each
 // line of a module that parsed (bracketEnd, boundPlace).
-function tokenEnd(text String, at Count) returns Count
-	let c = text.byteAt(at)
-	if c == quoteByte then return stringEnd(text, at: at)
+function tokenEnd(t Tree, at Count) returns Count
+	let c = t.text.byteAt(at)
+	if c == quoteByte then return stringEnd(t, at: at)
 	// A label, a test name and a character are one token of the lexer's, and a character may hold an escaped apostrophe.
-	if c == apostropheByte then return quotedEnd(text, from: table.successor(at), close: apostropheByte, interpolates: false)
-	if startsComment(text, at: at) then return commentSpanEnd(text, at: at)
+	if c == apostropheByte then return quotedEnd(t, from: table.successor(at), close: apostropheByte, interpolates: false)
+	if startsComment(t.text, at: at) then return commentSpanEnd(t, at: at)
 	if not isWordByte(c) then return table.successor(at)
-	let word = wordEnd(text, at: at)
-	if c == byteStringPrefixByte and word == table.successor(at) and word < text.byteLength() and text.byteAt(word) == quoteByte 'byteString'
-		return quotedEnd(text, from: table.successor(word), close: quoteByte, interpolates: false)
+	let word = wordEnd(t.text, at: at)
+	if c == byteStringPrefixByte and word == table.successor(at) and word < t.text.byteLength() and t.text.byteAt(word) == quoteByte 'byteString'
+		return quotedEnd(t, from: table.successor(word), close: quoteByte, interpolates: false)
 	end 'byteString'
 	return word
 end 'tokenEnd'
 
 // closingEnd is past the bracket that closes the one at at, skipping strings, labels and comments.
-function closingEnd(text String, at Count) returns Count
-	return bracketEnd(text, at: at, finish: text.byteLength(), closes: true)
+function closingEnd(t Tree, at Count) returns Count
+	return bracketEnd(t, at: at, finish: t.text.byteLength(), closes: true)
 end 'closingEnd'
 
 // bracketEnd scans the tokens from at to finish, skipping strings, labels and comments and counting brackets: where closes,
 // it is past the bracket that brings the depth back to none, and otherwise the comma at depth none; finish where neither is.
-function bracketEnd(text String, at Count, finish Count, closes bool) returns Count
+function bracketEnd(t Tree, at Count, finish Count, closes bool) returns Count
 	var depth = 0 as Count
 	var i = at
 	while i < finish 'tokens'
-		let c = text.byteAt(i)
+		let c = t.text.byteAt(i)
 		if isOpening(c) 'open'
 			depth = table.successor(depth)
 		end 'open' else if isClosing(c) 'close'
@@ -331,23 +308,23 @@ function bracketEnd(text String, at Count, finish Count, closes bool) returns Co
 		end 'close' else if not closes and depth == 0 and c == commaByte 'comma'
 			return i
 		end 'comma'
-		i = tokenEnd(text, at: i)
+		i = tokenEnd(t, at: i)
 	end 'tokens'
 	return finish
 end 'bracketEnd'
 
 // typeEnd is past the type written at at: a name, which may be qualified, an int range, and the type arguments after with.
-function typeEnd(text String, at Count) returns Count
-	let start = skipSpace(text, at: at)
-	if start < text.byteLength() and text.byteAt(start) == openParenByte then return closingEnd(text, at: start)
-	var i = dottedEnd(text, at: start)
-	if text.sliceBytes(start, endPos: i) == Primitive.integer.word() 'range'
-		let open = skipSpace(text, at: i)
-		if open < text.byteLength() and text.byteAt(open) == openParenByte then return closingEnd(text, at: open)
+function typeEnd(t Tree, at Count) returns Count
+	let start = skipSpace(t, at: at)
+	if start < t.text.byteLength() and t.text.byteAt(start) == openParenByte then return closingEnd(t, at: start)
+	var i = dottedEnd(t.text, at: start)
+	if t.text.sliceBytes(start, endPos: i) == Primitive.integer.word() 'range'
+		let open = skipSpace(t, at: i)
+		if open < t.text.byteLength() and t.text.byteAt(open) == openParenByte then return closingEnd(t, at: open)
 	end 'range'
-	let after = skipSpace(text, at: i)
-	let word = wordEnd(text, at: after)
-	if text.sliceBytes(after, endPos: word) == withWord then return typeEnd(text, at: word)
+	let after = skipSpace(t, at: i)
+	let word = wordEnd(t.text, at: after)
+	if t.text.sliceBytes(after, endPos: word) == withWord then return typeEnd(t, at: word)
 	return i
 end 'typeEnd'
 
@@ -427,24 +404,24 @@ export function innerEnd(t Tree, e NodeID) returns Option with Count
 		condExpr gives exprEnd(t, e: condExprElse(t, id: e))
 		fromExpr gives exprEnd(t, e: fromExprValue(t, id: e))
 		rangeExpr gives exprEnd(t, e: rangeExprHigh(t, id: e))
-		castExpr gives Option.some(typeEnd(t.text, at: wordEnd(t.text, at: start)))
-		memberExpr gives Option.none if t.text.byteAt(start) != dotByte else Option.some(wordEnd(t.text, at: skipSpace(t.text, at: table.successor(start))))
+		castExpr gives Option.some(typeEnd(t, at: wordEnd(t.text, at: start)))
+		memberExpr gives Option.none if t.text.byteAt(start) != dotByte else Option.some(wordEnd(t.text, at: skipSpace(t, at: table.successor(start))))
 		callExpr or
 		collectionLitExpr or
-		tupleExpr gives Option.some(closingEnd(t.text, at: start))
-		floatLit gives Option.some(floatLiteralEnd(t.text, at: start))
-		intLit gives Option.some(intLiteralEnd(t.text, at: start))
+		tupleExpr gives Option.some(closingEnd(t, at: start))
+		floatLit gives Option.some(floatLiteralEnd(t, at: start))
+		intLit gives Option.some(intLiteralEnd(t, at: start))
 		// A name ends where its word does, unless it is a qualified one, which starts at its module's name and is the member's
 		// (Tree.becomeName): a local's name before a member or a method (`words.filter(...)`) is the name alone.
 		nameExpr gives Option.some(wordEnd(t.text, at: start) if t.text.sliceBytes(start, endPos: wordEnd(t.text, at: start)) == nameExprName(t, id: e) else dottedEnd(t.text, at: start))
 		selfExpr or
 		boolLit gives Option.some(dottedEnd(t.text, at: start))
 		strLit or
-		byteStrLit gives Option.some(tokenEnd(t.text, at: start))
-		charLit gives Option.some(quotedEnd(t.text, from: start, close: apostropheByte, interpolates: false))
+		byteStrLit gives Option.some(tokenEnd(t, at: start))
+		charLit gives Option.some(quotedEnd(t, from: start, close: apostropheByte, interpolates: false))
 		panicExpr or
 		structLitExpr or
-		typeQueryExpr gives Option.some(closingEnd(t.text, at: openingAfter(t.text, at: start)))
+		typeQueryExpr gives Option.some(closingEnd(t, at: openingAfter(t, at: start)))
 		matchExpr gives matchEnd(t, core: matchExprMatch(t, id: e))
 		closureExpr gives closureEnd(t, e: e)
 		tryExpr gives tryEnd(t, e: e)
@@ -501,15 +478,15 @@ export function innerEnd(t Tree, e NodeID) returns Option with Count
 end 'innerEnd'
 
 // floatLiteralEnd is past the float literal that starts at at, which a minus may open.
-function floatLiteralEnd(text String, at Count) returns Count
-	if text.byteAt(at) == minusByte then return floatEnd(text, at: skipSpace(text, at: table.successor(at)))
-	return floatEnd(text, at: at)
+function floatLiteralEnd(t Tree, at Count) returns Count
+	if t.text.byteAt(at) == minusByte then return floatEnd(t.text, at: skipSpace(t, at: table.successor(at)))
+	return floatEnd(t.text, at: at)
 end 'floatLiteralEnd'
 
 // intLiteralEnd is past the integer literal that starts at at, which a minus may open.
-function intLiteralEnd(text String, at Count) returns Count
-	if text.byteAt(at) == minusByte then return dottedEnd(text, at: skipSpace(text, at: table.successor(at)))
-	return dottedEnd(text, at: at)
+function intLiteralEnd(t Tree, at Count) returns Count
+	if t.text.byteAt(at) == minusByte then return dottedEnd(t.text, at: skipSpace(t, at: table.successor(at)))
+	return dottedEnd(t.text, at: at)
 end 'intLiteralEnd'
 
 // matchEnd is past the label of the `end` that closes the match whose core is core, or nothing where the `end` has none, which
@@ -552,10 +529,10 @@ end 'failureEnd'
 
 // openingAfter is the first opening bracket at or after at, which starts the arguments of a panic or the fields of a struct
 // literal.
-export function openingAfter(text String, at Count) returns Count
+export function openingAfter(t Tree, at Count) returns Count
 	var i = at
-	while i < text.byteLength() and not isOpening(text.byteAt(i)) 'scan'
-		i = tokenEnd(text, at: i)
+	while i < t.text.byteLength() and not isOpening(t.text.byteAt(i)) 'scan'
+		i = tokenEnd(t, at: i)
 	end 'scan'
 	return i
 end 'openingAfter'
@@ -703,39 +680,39 @@ let commaByte = 44 as Byte
 // finish, its line as the lexer reads it: after the last bound of param's constraint, after the last constraint of the where
 // clause, or at the end of the header when there is no where clause. A header that ends in a comment, after which nothing can
 // be written, has none.
-export function boundPlace(text String, at Count, finish Count, param String) returns Option with BoundPlace
+export function boundPlace(t Tree, at Count, finish Count, param String) returns Option with BoundPlace
 	var clause = finish
 	var depth = 0 as Count
 	var i = at
 	while i < finish 'header'
-		let c = text.byteAt(i)
-		let next = tokenEnd(text, at: i)
-		if c == slashByte and next == finish and table.successor(i) < finish and text.byteAt(table.successor(i)) == slashByte 'comment'
+		let c = t.text.byteAt(i)
+		let next = tokenEnd(t, at: i)
+		if c == slashByte and next == finish and table.successor(i) < finish and t.text.byteAt(table.successor(i)) == slashByte 'comment'
 			return Option.none
 		end 'comment'
 		if isOpening(c) 'open'
 			depth = table.successor(depth)
 		end 'open' else if isClosing(c) 'close'
 			depth = try depth - 1 otherwise panic("a bracket of a declaration's header closes none that it opened: the brackets of a line that parsed balance")
-		end 'close' else if depth == 0 and text.sliceBytes(i, endPos: next) == whereWord 'where'
+		end 'close' else if depth == 0 and t.text.sliceBytes(i, endPos: next) == whereWord 'where'
 			clause = i
 			break 'header'
 		end 'where'
 		i = next
 	end 'header'
 	if clause == finish 'noClause'
-		return Option.some(BoundPlace.make(spaceBefore(text, at: finish, from: at), form: BoundForm.newClause))
+		return Option.some(BoundPlace.make(spaceBefore(t.text, at: finish, from: at), form: BoundForm.newClause))
 	end 'noClause'
-	var part = skipSpace(text, at: wordEnd(text, at: clause))
+	var part = skipSpace(t, at: wordEnd(t.text, at: clause))
 	while part < finish 'constraints'
-		let partEnd = bracketEnd(text, at: part, finish: finish, closes: false)
-		if text.sliceBytes(part, endPos: wordEnd(text, at: part)) == param 'own'
-			return Option.some(BoundPlace.after(spaceBefore(text, at: partEnd, from: part), from: part))
+		let partEnd = bracketEnd(t, at: part, finish: finish, closes: false)
+		if t.text.sliceBytes(part, endPos: wordEnd(t.text, at: part)) == param 'own'
+			return Option.some(BoundPlace.after(spaceBefore(t.text, at: partEnd, from: part), from: part))
 		end 'own'
 		if partEnd == finish then break 'constraints'
-		part = skipSpace(text, at: table.successor(partEnd))
+		part = skipSpace(t, at: table.successor(partEnd))
 	end 'constraints'
-	return Option.some(BoundPlace.make(spaceBefore(text, at: finish, from: at), form: BoundForm.newConstraint))
+	return Option.some(BoundPlace.make(spaceBefore(t.text, at: finish, from: at), form: BoundForm.newConstraint))
 end 'boundPlace'
 
 // wordBefore is where the last whole word before at that is word starts: a keyword the tree keeps no node of.

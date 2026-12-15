@@ -162,18 +162,18 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	ms.funcs.openEntry(fid).paramTypes = types
 	ms.funcs.openEntry(fid).paramsKnown = true
 	if failedSince(errs, mark: mark) 'badParams'
-		ms.funcs.openEntry(fid).params = specs
+		ms.funcs.openEntry(fid).setParams(specs)
 		reportHiddenReturn(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
 		return
 	end 'badParams'
 	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
 	var err = ast.noType if failedSince(errs, mark: mark) else errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, specs: specs, requirement: false, errs: errs)
 	if f.testName != "" and f.throwsRef == 0 then err = testFailureType(p, ms: ms)
-	ms.funcs.openEntry(fid).params = specs
+	ms.funcs.openEntry(fid).setParams(specs)
 	if failedSince(errs, mark: mark) then return
 	let result = ast.parseResultConv(f.resultMode)
 	ms.funcs.openEntry(fid).result = result
-	if defersReply(c, p: p, ms: ms, f: f, nt: nt, ret: ret) 'deferred'
+	if defersReply(c, p: p, ms: ms, f: f, fid: fid, nt: nt, ret: ret) 'deferred'
 		// Its senders await what the header declares; the function itself answers through its Reply.
 		ms.funcs.openEntry(fid).deferredTy = ret
 		ms.funcs.openEntry(fid).deferredErrTy = err
@@ -247,23 +247,18 @@ end 'conformanceRequires'
 // that declares it ('Equatable.equals'), or none. Its own declaration and the extensions the module from sees say which
 // interfaces it implements.
 function requirementNamed(p ast.Project, ms ast.ModuleState, from diag.ModuleID, nt ast.TypeID, name String) returns Option with String
-	return match consumes requiringInterface(p, ms: ms, conforms: ast.seenInterfaces(p, ms: ms, from: from, t: nt), name: name) 'required'
-		some(iface) gives Option.some("{ast.typeName(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface))}.{name}")
-		none gives Option.none
-	end 'required'
+	let req = try firstRequirement(p, ms: ms, ifaces: ast.seenInterfaces(p, ms: ms, from: from, t: nt), name: name) otherwise return Option.none
+	return Option.some("{ast.typeName(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: req.iface))}.{name}")
 end 'requirementNamed'
 
-// requiringInterface is the interface that declares the requirement of the name of an interface among conforms, as the
-// requirement names it, or none.
-function requiringInterface(p ast.Project, ms ast.ModuleState, conforms ast.TypeIDList, name String) returns Option with ast.TypeID
-	for i in 0 upto conforms.count() 'interfaces'
-		let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: conforms.get(i))
-		for r in 0 upto reqs.count() 'requirements'
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(r).sig).name == name then return Option.some(reqs.get(r).iface)
-		end 'requirements'
+// firstRequirement is the first requirement of the name among those of the interfaces ifaces, and misses where none has one.
+function firstRequirement(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDList, name String) returns ast.Requirement throws ast.MissingMember
+	for iface in ifaces 'interfaces'
+		let named = ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: name)
+		if named.count() > 0 then return named.get(0).clone()
 	end 'interfaces'
-	return Option.none
-end 'requiringInterface'
+	throw ast.MissingMember.noneNamed
+end 'firstRequirement'
 
 function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
@@ -279,7 +274,7 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return
 	end 'dup'
 	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
-	ms.types.openEntry(nt).methods.push(ast.MethodRef.make(m.name.clone(), func: fid))
+	ms.types.openEntry(nt).addMethod(ast.MethodRef.make(m.name.clone(), func: fid))
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor then ms.types.openEntry(nt).dropFunc = fid
 	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, declared: declared, errs: errs)
 end 'addMethod'
@@ -452,7 +447,7 @@ end 'mainFuncOf'
 
 // declarePolicy records the policy of the message fid of the type nt, or refuses it: the type the annotation names, or the
 // type of the field of nt it names.
-function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates errs diag.ErrorList)
+function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates numbers ShedNumberings, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: f.id)
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
 	var policy = ast.noType
@@ -519,7 +514,7 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	ms.funcs.openEntry(fid).policy = policy
 	ms.funcs.openEntry(fid).pendingSlot = slot
 	ms.funcs.openEntry(fid).policyField = field
-	if shedding then numberShedPolicy(p, ms: ms, fid: fid, nt: nt, policy: policy, field: field)
+	if shedding then numberShedPolicy(ms, numbers: numbers, fid: fid, nt: nt, policy: policy, field: field)
 end 'declarePolicy'
 
 // policyTypeOf is the policy type that '@policy T' names: a generic policy written bare, as the library's are, is the
@@ -546,22 +541,44 @@ function namedOrigin(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns a
 	end 'named'
 end 'namedOrigin'
 
-// numberShedPolicy gives the message fid its shedding policy's number among its type's, from 1 in source order, which a
-// kind before it that names the same policy (the same field, or the same type) already has.
-function numberShedPolicy(p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, nt ast.TypeID, policy ast.TypeID, field Count)
-	var number = ast.noShedPolicy
-	var most = ast.noShedPolicy
-	for m in ast.typeEntry(ms.types, reads: p.types, t: nt).methods 'methods'
-		let other = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).clone()
-		if other.shedPolicy == ast.noShedPolicy then continue 'methods'
-		if other.shedPolicy > most then most = other.shedPolicy
-		if other.policyField == field and (field != ast.noPolicyField or other.policy == policy) 'same'
-			number = other.shedPolicy
-		end 'same'
-	end 'methods'
-	if number == ast.noShedPolicy then number = table.successor(most)
-	ms.funcs.openEntry(fid).shedPolicy = number
+// numberShedPolicy gives the message fid its shedding policy's number among its type's (ShedNumbering).
+function numberShedPolicy(mutates ms ast.ModuleState, mutates numbers ShedNumberings, fid ast.FuncID, nt ast.TypeID, policy ast.TypeID, field Count)
+	var numbering = match consumes numbers.remove(nt as Count) 'held'
+		some(held) gives held
+		none gives ShedNumbering.new()
+	end 'held'
+	ms.funcs.openEntry(fid).shedPolicy = numbering.numberOf(policy, field: field)
+	numbers.insert(nt as Count, value: numbering)
 end 'numberShedPolicy'
+
+typealias ShedNumberMap = table.IntMap with Count
+
+// ShedNumbering numbers the shedding policies of one type's messages, from 1 in source order: a kind before it that names
+// the same policy, the same field or, where no field holds it, the same type, has already given it its number.
+type ShedNumbering
+	var most as Count
+	var byField as ShedNumberMap
+	var byPolicy as ShedNumberMap
+
+	static function new() returns ShedNumbering
+		return ShedNumbering{most: ast.noShedPolicy, byField: ShedNumberMap.new(), byPolicy: ShedNumberMap.new()}
+	end 'new'
+
+	function numberOf(mutates self, policy ast.TypeID, field Count) returns Count
+		if field != ast.noPolicyField then return shedNumberIn(byField, key: field, most: most)
+		return shedNumberIn(byPolicy, key: policy as Count, most: most)
+	end 'numberOf'
+end 'ShedNumbering'
+
+typealias ShedNumberings = table.IntMap with ShedNumbering
+
+function shedNumberIn(mutates byKey ShedNumberMap, key Count, mutates most Count) returns Count
+	var slot as Count
+	if byKey.find(key, slot: slot) then return byKey.valueAt(slot)
+	most = table.successor(most)
+	byKey.insert(key, value: most)
+	return most
+end 'shedNumberIn'
 
 // PendingSendError is the error of the send of a message that a type reference named, `Sink.take.sendError`, before the module's
 // headers were all declared, when no one knows yet whether the message's kind takes a value that cannot be dropped: its type is
@@ -756,7 +773,7 @@ function declareSendError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	for param in f.params 'params'
 		payload.push(ast.CaseFieldInfo.make(param.name.clone(), ty: param.ty))
 	end 'params'
-	ms.types.openEntry(made).cases.push(ast.CaseInfo.make(ast.serviceStoppedCaseName.clone(), payload: payload, hasRaw: false, rawValue: ast.I128.zero()))
+	ms.types.openEntry(made).addCase(ast.CaseInfo.make(ast.serviceStoppedCaseName.clone(), payload: payload, hasRaw: false, rawValue: ast.I128.zero()))
 	ms.funcs.openEntry(fid).sendErrTy = made
 	c.capKnown = LackMap.new()
 end 'declareSendError'

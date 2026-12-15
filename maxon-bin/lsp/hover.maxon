@@ -88,7 +88,7 @@ end 'textObject'
 function describe(p ast.Project, referent Referent) returns String
 	var described as String
 	match consumes placeOf(p, referent: referent) 'place'
-		some(place) then described = withProse(codeOf(declaredSignature(p, referent: referent, place: place)), prose: docCommentAbove(p, place: place))
+		some(place) then described = withProse(codeOf(declaredSignature(p, referent: referent, place: place)), prose: docCommentAbove(moduleOf(p, id: place.module).tree, at: place.at))
 		none then described = codeOf(builtinSignature(p, referent: referent))
 	end 'place'
 	return withProse(withProse(described, prose: factsOf(p, referent: referent)), prose: roleOf(p, referent: referent))
@@ -106,7 +106,7 @@ end 'withProse'
 // declaredSignature is the line of the source that declares the referent at place; a local adds its type, which its
 // declaration may leave to the check.
 function declaredSignature(p ast.Project, referent Referent, place Place) returns String
-	let written = lineAt(moduleOf(p, id: place.module).tree.text, at: place.at)
+	let written = lineAt(moduleOf(p, id: place.module).tree, at: place.at)
 	return match referent 'referent'
 		local(module, local) gives localSignature(p, entry: p.typingAt(moduleIndex(module)).localAt(local as Count), written: written)
 		declaration or
@@ -306,14 +306,14 @@ function receiverMoves(conv ast.Convention) returns String
 end 'receiverMoves'
 
 // lineAt is the line of text that holds the byte at, from its first word to its end.
-function lineAt(text String, at Count) returns String
-	let begin = firstWordOfLine(text, at: at)
-	return text.sliceBytes(begin, endPos: ast.lineEnd(text, at: at)).clone()
+function lineAt(t ast.Tree, at Count) returns String
+	let begin = firstWordOfLine(t, at: at)
+	return t.text.sliceBytes(begin, endPos: t.lineTable.endOf(at)).clone()
 end 'lineAt'
 
-function firstWordOfLine(text String, at Count) returns Count
-	var begin = ast.lineBegin(text, at: at)
-	while begin < at and isIndentByte(text.byteAt(begin)) 'indent'
+function firstWordOfLine(t ast.Tree, at Count) returns Count
+	var begin = t.lineTable.startOf(at)
+	while begin < at and isIndentByte(t.text.byteAt(begin)) 'indent'
 		begin = begin + 1
 	end 'indent'
 	return begin
@@ -323,16 +323,16 @@ function isIndentByte(b Byte) returns bool
 	return b == SpaceByte or b == TabByte
 end 'isIndentByte'
 
-// docCommentAbove is the comment on the lines right above the declaration at place, each line without its slashes and the
-// space after them; a comment that ends a line of code documents nothing.
-function docCommentAbove(p ast.Project, place Place) returns String
-	let text = moduleOf(p, id: place.module).tree.text.clone()
+// docCommentAbove is the comment on the lines of its file right above the declaration at at in the module whose tree is t,
+// each line without its slashes and the space after them; a comment that ends a line of code documents nothing.
+function docCommentAbove(t ast.Tree, at Count) returns String
 	var lines = ast.StringList.create(0)
-	var line = ast.lineBegin(text, at: place.at)
-	while line > 0 'lines'
-		let above = ast.lineBegin(text, at: line - 1)
-		let begin = firstWordOfLine(text, at: line - 1)
-		let comment = text.sliceBytes(begin, endPos: line - 1)
+	var line = t.lineTable.startOf(at)
+	while not t.lineTable.isFirstOfFile(line) 'lines'
+		let above = t.lineTable.lineAbove(line)
+		let aboveEnd = try line - 1 otherwise panic("docCommentAbove: a line of a file but its first starts after a newline")
+		let begin = firstWordOfLine(t, at: aboveEnd)
+		let comment = t.text.sliceBytes(begin, endPos: aboveEnd)
 		if not comment.startsWith(CommentLead) then break 'lines'
 		lines.push(commentProse(comment).clone())
 		line = above

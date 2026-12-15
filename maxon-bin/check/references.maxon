@@ -134,9 +134,6 @@ let qualifierDot = "."
 
 let keySeparator = "\t"
 
-// nodeKeySpan is more than any node of a module, so that a module and a node make one key (nodeKey).
-let nodeKeySpan = 4294967296 as Count
-
 // visibleWords open a member that another module sees, and memberWords one that it does not, where they open a line of a type's
 // body; any other line there is a case.
 let visibleWords = ast.StringList from ["export ", "public "]
@@ -152,6 +149,22 @@ export typealias Marks = Array with bool
 // DeclOrdinals are places of declarations among a list of them.
 typealias DeclOrdinals = Array with Count
 
+// RefSite is where a name is written: the declaration of the module that holds it (hasFrom, from) and where it stands on
+// that declaration's surface, which together are all that a TopRef records of the place.
+type RefSite
+	var hasFrom as bool
+	var from as Count
+	var surface as Exposure
+
+	static function make(hasFrom bool, from Count, surface Exposure) returns RefSite
+		return RefSite{hasFrom: hasFrom, from: from, surface: surface}
+	end 'make'
+
+	function key() returns String
+		return "{hasFrom}{keySeparator}{from}{keySeparator}{surface.name}"
+	end 'key'
+end 'RefSite'
+
 // ReferenceWalk is the module whose references moduleReferences reads, and the declarations it holds, by node, so that a name
 // is given the top-level declaration it is written in.
 type ReferenceWalk
@@ -160,15 +173,19 @@ type ReferenceWalk
 	var ordinals as DeclOrdinals
 	var refs as TopRefList
 	var seen as table.StringMap with bool
+	// walked are the types addType walked, by the key of the site and the type: every name a type leads to is recorded alike
+	// from one site, so a type that many sites of one declaration name is walked once there.
+	var walked as table.StringMap with bool
 	var text as String
+	var lines as ast.LineTable
 	var kinds as Array with ast.DeclKind
 	// extensionNames are the names (methodOfExtension) of the methods of the extensions of the modules in scanned, by
-	// nodeKey.
+	// nodeWideKey of the module and the method.
 	var extensionNames as table.IntMap with String
 	var scanned as table.IntMap with bool
 
-	static function new(module diag.ModuleID, consumes text String) returns ReferenceWalk
-		return ReferenceWalk{module: module, starts: ast.U32List.create(0), ordinals: DeclOrdinals.create(0), refs: TopRefList.create(0), seen: table.StringMap.new(), text: text, kinds: Array.create(0), extensionNames: table.IntMap.new(), scanned: table.IntMap.new()}
+	static function new(module diag.ModuleID, consumes text String, consumes lines ast.LineTable) returns ReferenceWalk
+		return ReferenceWalk{module: module, starts: ast.U32List.create(0), ordinals: DeclOrdinals.create(0), refs: TopRefList.create(0), seen: table.StringMap.new(), walked: table.StringMap.new(), text: text, lines: lines, kinds: Array.create(0), extensionNames: table.IntMap.new(), scanned: table.IntMap.new()}
 	end 'new'
 
 	// enclosing is the declaration whose nodes hold node: the last of the module's declarations that starts at or before it.
@@ -178,25 +195,33 @@ type ReferenceWalk
 		return Option.some(try ordinals.get(table.predecessor(low as Count)) otherwise panic("check: a declaration past the ordinals"))
 	end 'enclosing'
 
-	function addDecl(mutates self, p ast.Project, at diag.U32, ref ast.DeclRef, demands bool)
-		if ref.module == diag.stdlibID then return
-		self.addNamed(at, declaredIn: p.moduleAt(ast.modIndex(ref.module)).path, name: ast.declName(p, ref: ref), demands: demands)
-	end 'addDecl'
-
-	// addNamed names, from at, the declaration name of the module at the path declaredIn, and the declaration that nests it,
-	// which `Owner.member` writes; the name stands on its declaration's surface where it demands any (demands).
-	function addNamed(mutates self, at diag.U32, declaredIn String, name String, demands bool)
+	// siteAt is the site of a name written at at, which stands on its declaration's surface where it demands any (demands).
+	function siteAt(at diag.U32, demands bool) returns RefSite
 		let from = self.enclosing(at)
 		let hasFrom = from.isSome()
 		let ordinal = from.unwrap() if hasFrom else 0 as Count
 		var surface = Exposure.inside
-		if demands and hasFrom then surface = exposureOf(text, at: at as Count, kind: try kinds.get(ordinal) otherwise panic("check: a declaration past the kinds"))
-		let key = "{hasFrom}{keySeparator}{ordinal}{keySeparator}{surface.name}{keySeparator}{declaredIn}{keySeparator}{name}"
+		if demands and hasFrom 'surface'
+			let kind = try kinds.get(ordinal) otherwise panic("check: a declaration past the kinds")
+			surface = exposureOf(text, begin: lines.startOf(at as Count), kind: kind)
+		end 'surface'
+		return RefSite.make(hasFrom, from: ordinal, surface: surface)
+	end 'siteAt'
+
+	function addDecl(mutates self, p ast.Project, site RefSite, ref ast.DeclRef)
+		if ref.module == diag.stdlibID then return
+		self.addNamed(site, declaredIn: p.moduleAt(ast.modIndex(ref.module)).path, name: ast.declName(p, ref: ref))
+	end 'addDecl'
+
+	// addNamed names, from site, the declaration name of the module at the path declaredIn, and the declaration that nests it,
+	// which `Owner.member` writes.
+	function addNamed(mutates self, site RefSite, declaredIn String, name String)
+		let key = "{site.key()}{keySeparator}{declaredIn}{keySeparator}{name}"
 		if seen.has(key) then return
 		seen.insert(key, value: true)
-		refs.push(TopRef.make(hasFrom, from: ordinal, module: declaredIn.clone(), name: name.clone(), surface: surface))
+		refs.push(TopRef.make(site.hasFrom, from: site.from, module: declaredIn.clone(), name: name.clone(), surface: site.surface))
 		match consumes ownerName(name) 'owner'
-			some(owner) then self.addNamed(at, declaredIn: declaredIn, name: owner, demands: demands)
+			some(owner) then self.addNamed(site, declaredIn: declaredIn, name: owner)
 			none then return
 		end 'owner'
 	end 'addNamed'
@@ -210,8 +235,9 @@ type ReferenceWalk
 		for name in names 'names'
 			let word = text.sliceBytes(name.start as Count, endPos: name.endOffset()).clone()
 			let qualifier = qualifierBefore(text, at: name.start as Count)
+			let site = self.siteAt(name.start, demands: false)
 			if qualifier.count() == 0 'bare'
-				self.addNamed(name.start, declaredIn: path, name: word, demands: false)
+				self.addNamed(site, declaredIn: path, name: word)
 				continue 'names'
 			end 'bare'
 			var rest = ast.StringList.create(0)
@@ -220,37 +246,40 @@ type ReferenceWalk
 			end 'words'
 			rest.push(word.clone())
 			match consumes ast.qualifiedDeclRef(p, module: module, head: qualifier.get(0), rest: rest) 'declared'
-				some(ref) then self.addDecl(p, at: name.start, ref: ref, demands: false)
-				none then self.addNamed(name.start, declaredIn: path, name: "{qualifier.joined(separator: qualifierDot)}{qualifierDot}{word}", demands: false)
+				some(ref) then self.addDecl(p, site: site, ref: ref)
+				none then self.addNamed(site, declaredIn: path, name: "{qualifier.joined(separator: qualifierDot)}{qualifierDot}{word}")
 			end 'declared'
 		end 'names'
 	end 'addInactive'
 
-	// addType names, from node, the declaration of the type t and of every type argument of it.
-	function addType(mutates self, p ast.Project, ms ast.ModuleState, at diag.U32, t ast.TypeID)
+	// addType names, from site, the declaration of the type t and of every type argument of it.
+	function addType(mutates self, p ast.Project, ms ast.ModuleState, site RefSite, t ast.TypeID)
 		if t == ast.noType then return
+		let key = "{site.key()}{keySeparator}{t}"
+		if walked.has(key) then return
+		walked.insert(key, value: true)
 		let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
-		if entry.hasDecl then self.addDecl(p, at: at, ref: entry.decl, demands: true)
+		if entry.hasDecl then self.addDecl(p, site: site, ref: entry.decl)
 		let origin = ast.originOf(ms.types, reads: p.types, t: t)
-		if origin != t then self.addType(p, ms: ms, at: at, t: origin)
+		if origin != t then self.addType(p, ms: ms, site: site, t: origin)
 		for arg in entry.typeArgs.clone() 'args'
-			self.addType(p, ms: ms, at: at, t: arg)
+			self.addType(p, ms: ms, site: site, t: arg)
 		end 'args'
 	end 'addType'
 
-	// addFunc names, from node, the declaration of the function f: its own, or its owner's for a method.
-	function addFunc(mutates self, p ast.Project, ms ast.ModuleState, at diag.U32, f ast.FuncID)
+	// addFunc names, from site, the declaration of the function f: its own, or its owner's for a method.
+	function addFunc(mutates self, p ast.Project, ms ast.ModuleState, site RefSite, f ast.FuncID)
 		if f == ast.noFunc then return
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 		if entry.isClosure then return
-		if entry.hasDecl then self.addDecl(p, at: at, ref: entry.decl, demands: true)
+		if entry.hasDecl then self.addDecl(p, site: site, ref: entry.decl)
 		if not entry.hasDecl and entry.module != diag.stdlibID 'method'
 			match consumes self.extensionMethod(p, declaredBy: entry.module, node: entry.nodeID) 'extension'
-				some(name) then self.addNamed(at, declaredIn: p.moduleAt(ast.modIndex(entry.module)).path, name: name, demands: true)
+				some(name) then self.addNamed(site, declaredIn: p.moduleAt(ast.modIndex(entry.module)).path, name: name)
 				none then break
 			end 'extension'
 		end 'method'
-		self.addType(p, ms: ms, at: at, t: entry.ownerTy)
+		self.addType(p, ms: ms, site: site, t: entry.ownerTy)
 	end 'addFunc'
 
 	// extensionMethod is the name of the method declared at node in the module declaredBy where an extension declares it (methodOfExtension).
@@ -266,22 +295,22 @@ type ReferenceWalk
 				end 'extension'
 			end 'decls'
 		end 'scan'
-		return extensionNames.copied(nodeKey(m as Count, node: node))
+		return extensionNames.copied(ast.nodeWideKey(m as Count, low: node as Count))
 	end 'extensionMethod'
 
 	function addExtensionNames(mutates self, m Count, t ast.Tree, xd ast.ExtensionDecl)
 		for method in xd.methods 'methods'
-			extensionNames.insert(nodeKey(m, node: method.id), value: methodOfExtension(t, xd: xd, method: method))
+			extensionNames.insert(ast.nodeWideKey(m, low: method.id as Count), value: methodOfExtension(t, xd: xd, method: method))
 		end 'methods'
 	end 'addExtensionNames'
 
-	function addCall(mutates self, p ast.Project, ms ast.ModuleState, at diag.U32, call ast.CallInfo)
-		self.addFunc(p, ms: ms, at: at, f: call.fn)
-		self.addFunc(p, ms: ms, at: at, f: call.method)
-		self.addType(p, ms: ms, at: at, t: call.receiverTy)
-		self.addType(p, ms: ms, at: at, t: call.unionTy)
+	function addCall(mutates self, p ast.Project, ms ast.ModuleState, site RefSite, call ast.CallInfo)
+		self.addFunc(p, ms: ms, site: site, f: call.fn)
+		self.addFunc(p, ms: ms, site: site, f: call.method)
+		self.addType(p, ms: ms, site: site, t: call.receiverTy)
+		self.addType(p, ms: ms, site: site, t: call.unionTy)
 		for arg in call.typeArgs 'args'
-			self.addType(p, ms: ms, at: at, t: arg)
+			self.addType(p, ms: ms, site: site, t: arg)
 		end 'args'
 	end 'addCall'
 end 'ReferenceWalk'
@@ -292,7 +321,7 @@ end 'ReferenceWalk'
 export function moduleReferences(p ast.Project, ms ast.ModuleState) returns ModuleReferences
 	let m = ast.modIndex(ms.module)
 	let module = p.moduleAt(m)
-	var walk = ReferenceWalk.new(ms.module, text: module.tree.text.clone())
+	var walk = ReferenceWalk.new(ms.module, text: module.tree.text.clone(), lines: module.tree.lineTable.clone())
 	var decls = TopDeclList.create(0)
 	for (ordinal, decl) in module.decls.enumerated() 'decls'
 		decls.push(topDecl(p, t: module.tree, decl: decl, inLibrary: module.tier.isLibrary))
@@ -308,40 +337,40 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 	walk.addInactive(p, names: module.tree.inactiveNames, path: module.path)
 	let resolution = p.resolutionAt(m)
 	for i in 0 upto resolution.decls.capacity() 'resolved'
-		if table.mapSlotOccupied(resolution.decls.stateAt(i)) then walk.addDecl(p, at: keyStart(module.tree, key: resolution.decls.keyAt(i)), ref: resolution.decls.valueAt(i), demands: true)
+		if table.mapSlotOccupied(resolution.decls.stateAt(i)) then walk.addDecl(p, site: walk.siteAt(keyStart(module.tree, key: resolution.decls.keyAt(i)), demands: true), ref: resolution.decls.valueAt(i))
 	end 'resolved'
 	for member in resolution.memberRefs 'members'
-		walk.addDecl(p, at: module.tree.startOf(member.node), ref: member.owner, demands: true)
+		walk.addDecl(p, site: walk.siteAt(module.tree.startOf(member.node), demands: true), ref: member.owner)
 	end 'members'
 	let typing = p.typingAt(m)
 	for i in 0 upto typing.names.capacity() 'names'
 		if not table.mapSlotOccupied(typing.names.stateAt(i)) then continue 'names'
-		let at = keyStart(module.tree, key: typing.names.keyAt(i))
+		let site = walk.siteAt(keyStart(module.tree, key: typing.names.keyAt(i)), demands: true)
 		let info = typing.names.valueAt(i)
-		if info.hasDecl then walk.addDecl(p, at: at, ref: info.decl, demands: true)
-		if info.kind == ast.NameKind.nameFunc then walk.addFunc(p, ms: ms, at: at, f: info.func)
+		if info.hasDecl then walk.addDecl(p, site: site, ref: info.decl)
+		if info.kind == ast.NameKind.nameFunc then walk.addFunc(p, ms: ms, site: site, f: info.func)
 	end 'names'
 	for i in 0 upto typing.members.capacity() 'members'
 		if not table.mapSlotOccupied(typing.members.stateAt(i)) then continue 'members'
-		let at = keyStart(module.tree, key: typing.members.keyAt(i))
+		let site = walk.siteAt(keyStart(module.tree, key: typing.members.keyAt(i)), demands: true)
 		let info = typing.members.valueAt(i)
-		if info.hasMethod then walk.addFunc(p, ms: ms, at: at, f: info.method)
-		walk.addType(p, ms: ms, at: at, t: info.ownerTy)
+		if info.hasMethod then walk.addFunc(p, ms: ms, site: site, f: info.method)
+		walk.addType(p, ms: ms, site: site, t: info.ownerTy)
 		for arg in info.typeArgs 'args'
-			walk.addType(p, ms: ms, at: at, t: arg)
+			walk.addType(p, ms: ms, site: site, t: arg)
 		end 'args'
 	end 'members'
 	addCalls(walk, p: p, ms: ms, t: module.tree, calls: typing.calls)
 	addCalls(walk, p: p, ms: ms, t: module.tree, calls: typing.hooks)
 	for i in 0 upto typing.iterations.capacity() 'iterations'
 		if not table.mapSlotOccupied(typing.iterations.stateAt(i)) then continue 'iterations'
-		let at = keyStart(module.tree, key: typing.iterations.keyAt(i))
+		let site = walk.siteAt(keyStart(module.tree, key: typing.iterations.keyAt(i)), demands: true)
 		for call in typing.iterations.valueAt(i).calls() 'calls'
-			walk.addCall(p, ms: ms, at: at, call: call)
+			walk.addCall(p, ms: ms, site: site, call: call)
 		end 'calls'
 	end 'iterations'
 	for i in 0 upto typing.structLits.capacity() 'literals'
-		if table.mapSlotOccupied(typing.structLits.stateAt(i)) then walk.addType(p, ms: ms, at: keyStart(module.tree, key: typing.structLits.keyAt(i)), t: typing.structLits.valueAt(i).ty)
+		if table.mapSlotOccupied(typing.structLits.stateAt(i)) then walk.addType(p, ms: ms, site: walk.siteAt(keyStart(module.tree, key: typing.structLits.keyAt(i)), demands: true), t: typing.structLits.valueAt(i).ty)
 	end 'literals'
 	let refs = exchange(walk.refs, value: TopRefList.create(0))
 	return ModuleReferences.make(ms.module, path: module.path.clone(), decls: decls, refs: refs, unread: unreadLocals(p, ms: ms, t: module.tree, typing: typing))
@@ -422,7 +451,7 @@ end 'keyStart'
 
 function addCalls(mutates walk ReferenceWalk, p ast.Project, ms ast.ModuleState, t ast.Tree, calls ast.NodeCallMap)
 	for i in 0 upto calls.capacity() 'calls'
-		if table.mapSlotOccupied(calls.stateAt(i)) then walk.addCall(p, ms: ms, at: keyStart(t, key: calls.keyAt(i)), call: calls.valueAt(i))
+		if table.mapSlotOccupied(calls.stateAt(i)) then walk.addCall(p, ms: ms, site: walk.siteAt(keyStart(t, key: calls.keyAt(i)), demands: true), call: calls.valueAt(i))
 	end 'calls'
 end 'addCalls'
 
@@ -462,7 +491,7 @@ end 'insertStart'
 function topDecl(p ast.Project, t ast.Tree, decl ast.Decl, inLibrary bool) returns TopDecl
 	let start = t.startOf(decl.nodeID()) as Count
 	let entered = decl.testName() != "" or (decl.kind() == ast.DeclKind.funcDecl and (decl.name() == p.entry.name or offersTarget(p, name: decl.name(), marked: decl.level() != ast.Visibility.unexported))) or (inLibrary and anchors(decl))
-	return placedDecl(t.text, name: decl.name(), kind: decl.kind(), level: decl.level(), entered: entered, start: start, until: declarationUntil(t, begin: ast.logicalLineBegin(t, at: start)))
+	return placedDecl(t, name: decl.name(), kind: decl.kind(), level: decl.level(), entered: entered, start: start, until: declarationUntil(t, begin: ast.logicalLineBegin(t, at: start)))
 end 'topDecl'
 
 // anchors is whether decl is a module's anchor (ast.isModuleAnchor).
@@ -483,19 +512,19 @@ end 'anchors'
 // function of its own (methodOfExtension), which E3092 audits as it does a free function.
 function addMethodDecls(mutates decls TopDeclList, mutates kinds Array with ast.DeclKind, t ast.Tree, xd ast.ExtensionDecl, inLibrary bool)
 	for method in xd.methods 'methods'
-		let until = ast.lineAfter(t.text, at: t.startOf(method.endRef) as Count)
-		decls.push(placedDecl(t.text, name: methodOfExtension(t, xd: xd, method: method), kind: ast.DeclKind.funcDecl, level: ast.visibilityOf(method.visibility), entered: inLibrary and ast.reachedThroughBuiltin(method.name), start: t.startOf(method.id) as Count, until: until))
+		let until = t.lineTable.afterOf(t.startOf(method.endRef) as Count)
+		decls.push(placedDecl(t, name: methodOfExtension(t, xd: xd, method: method), kind: ast.DeclKind.funcDecl, level: ast.visibilityOf(method.visibility), entered: inLibrary and ast.reachedThroughBuiltin(method.name), start: t.startOf(method.id) as Count, until: until))
 		kinds.push(ast.DeclKind.funcDecl)
 	end 'methods'
 end 'addMethodDecls'
 
 // placedDecl is the declaration whose first line holds start and whose lines end at until, as the audits judge it (TopDecl).
-function placedDecl(text String, consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, start Count, until Count) returns TopDecl
-	let begin = ast.lineBegin(text, at: start)
-	let lead = ast.skipSpace(text, at: begin)
+function placedDecl(t ast.Tree, consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, start Count, until Count) returns TopDecl
+	let begin = t.lineTable.startOf(start)
+	let lead = ast.skipSpace(t, at: begin)
 	var exportUntil = lead
-	if startsWith(text, at: lead, word: exportWord) then exportUntil = ast.skipSpace(text, at: try lead + exportWord.byteLength() otherwise panic("check: a declaration past a module"))
-	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(text, at: start)), exportBegin: ast.textOffset(lead), exportUntil: ast.textOffset(exportUntil), linesBegin: ast.textOffset(commentedBegin(text, begin: begin)), linesUntil: ast.textOffset(until))
+	if startsWith(t.text, at: lead, word: exportWord) then exportUntil = ast.skipSpace(t, at: try lead + exportWord.byteLength() otherwise panic("check: a declaration past a module"))
+	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: ast.textOffset(lead), exportUntil: ast.textOffset(exportUntil), linesBegin: ast.textOffset(commentedBegin(t, begin: begin)), linesUntil: ast.textOffset(until))
 end 'placedDecl'
 
 // extensionOf is decl where it is an extension.
@@ -515,13 +544,9 @@ end 'extensionOf'
 // methodOfExtension is the name of the method of the extension xd of the module whose tree is t: the type the extension's first
 // line names, a dot and the method's name.
 function methodOfExtension(t ast.Tree, xd ast.ExtensionDecl, method ast.FuncDecl) returns String
-	let target = nameStart(t.text, at: t.startOf(xd.id) as Count)
+	let target = nameStart(t, at: t.startOf(xd.id) as Count)
 	return "{t.text.sliceBytes(target, endPos: ast.wordEnd(t.text, at: target))}{qualifierDot}{method.name}"
 end 'methodOfExtension'
-
-function nodeKey(m Count, node ast.NodeID) returns Count
-	return try m * nodeKeySpan + (node as Count) otherwise panic("check: a module past the node keys")
-end 'nodeKey'
 
 // ownerName is the name of the declaration that nests the one named name (isNested), the name before its last dot, or none for
 // one that no declaration nests.
@@ -536,22 +561,22 @@ end 'ownerName'
 
 // nameStart is where the name of the declaration that starts at at starts, past its modifiers and its keyword: a name may be a
 // word that is reserved elsewhere, as `from`.
-function nameStart(text String, at Count) returns Count
+function nameStart(t ast.Tree, at Count) returns Count
 	var begin = at
-	var after = ast.wordEnd(text, at: begin)
-	while leaderWords.contains(text.sliceBytes(begin, endPos: after)) 'leaders'
-		begin = ast.skipSpace(text, at: after)
-		after = ast.wordEnd(text, at: begin)
+	var after = ast.wordEnd(t.text, at: begin)
+	while leaderWords.contains(t.text.sliceBytes(begin, endPos: after)) 'leaders'
+		begin = ast.skipSpace(t, at: after)
+		after = ast.wordEnd(t.text, at: begin)
 	end 'leaders'
 	return begin
 end 'nameStart'
 
-// commentedBegin is where the comment lines directly above the line at begin start, or begin where there are none.
-function commentedBegin(text String, begin Count) returns Count
+// commentedBegin is where the comment lines of its file directly above the line at begin start, or begin where there are none.
+function commentedBegin(t ast.Tree, begin Count) returns Count
 	var at = begin
-	while at > 0 'lines'
-		let above = ast.lineBegin(text, at: at - 1)
-		if not startsWith(text, at: above, word: commentStart) then return at
+	while not t.lineTable.isFirstOfFile(at) 'lines'
+		let above = t.lineTable.lineAbove(at)
+		if not startsWith(t.text, at: above, word: commentStart) then return at
 		at = above
 	end 'lines'
 	return at
@@ -571,7 +596,7 @@ function declarationUntil(t ast.Tree, begin Count) returns Count
 		if not block and not indents(t.text, at: at) then break 'lines'
 		at = ast.logicalLineAfter(t, at: at)
 	end 'lines'
-	if at < t.text.byteLength() and ast.lineEnd(t.text, at: at) == at then at = ast.lineAfter(t.text, at: at)
+	if at < t.text.byteLength() and t.lineTable.endOf(at) == at then at = t.lineTable.afterOf(at)
 	return at
 end 'declarationUntil'
 
@@ -611,11 +636,10 @@ function dropsNothing(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns b
 	return kind == ast.TypeKind.primBool or kind == ast.TypeKind.intRange or kind == ast.TypeKind.constInt or kind == ast.TypeKind.floatRange or kind == ast.TypeKind.constFloat or kind == ast.TypeKind.primCharacter or kind == ast.TypeKind.enumTy
 end 'dropsNothing'
 
-// exposureOf is where the name at at, in a declaration of kind, stands on its surface (Exposure): its own first lines start in
+// exposureOf is where a name on the line that starts at begin, in a declaration of kind, stands on its surface (Exposure): its own first lines start in
 // the first column, and in the body of a type, an interface's requirement and a case are seen as the declaration is, and a
 // member it marks visible as the member is.
-function exposureOf(text String, at Count, kind ast.DeclKind) returns Exposure
-	let begin = ast.lineBegin(text, at: at)
+function exposureOf(text String, begin Count, kind ast.DeclKind) returns Exposure
 	var first = begin
 	while first < text.byteLength() and text.byteAt(first) == tabByte 'indent'
 		first = table.successor(first)
@@ -888,7 +912,7 @@ end 'deletedFix'
 // one is bound to `_`, the one change keeping the program's meaning where dropping it at once releases nothing, and one the
 // author chooses otherwise. A kept value, or a local with no verdict, gets none.
 function unreadFix(module diag.ModuleID, local UnreadLocal, verdicts VerdictValues) returns diag.Fix
-	let verdict = verdicts.copied(nodeKey(ast.modIndex(module), node: local.statement))
+	let verdict = verdicts.copied(ast.nodeWideKey(ast.modIndex(module), low: local.statement as Count))
 	if not verdict.isSome() then return diag.Fix.none()
 	return match verdict.unwrap() 'value'
 		erased gives deletedLinesFix(module, begin: local.linesBegin, until: local.linesUntil) if local.alone else diag.Fix.none()
@@ -899,11 +923,11 @@ end 'unreadFix'
 
 typealias VerdictValues = table.IntMap with UnreadValue
 
-// verdictValues are the values of verdicts by their statements (nodeKey), the first verdict's where two judge one statement.
+// verdictValues are the values of verdicts by their statements (nodeWideKey), the first verdict's where two judge one statement.
 function verdictValues(verdicts UnreadVerdicts) returns VerdictValues
 	var values = VerdictValues.new()
 	for verdict in verdicts 'verdicts'
-		let key = nodeKey(ast.modIndex(verdict.module), node: verdict.statement)
+		let key = ast.nodeWideKey(ast.modIndex(verdict.module), low: verdict.statement as Count)
 		if not values.has(key) then values.insert(key, value: verdict.value)
 	end 'verdicts'
 	return values

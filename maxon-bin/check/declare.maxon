@@ -541,12 +541,10 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		end 'copyable'
 		return
 	end 'clone'
-	for sig in ast.typeEntry(ms.types, reads: p.types, t: it).sigs 'each'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name == m.name 'exists'
-			checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateRequirement(m.name, interfaceName: ast.typeEntry(ms.types, reads: p.types, t: it).name), errs: errs)
-			return
-		end 'exists'
-	end 'each'
+	if ast.typeEntry(ms.types, reads: p.types, t: it).hasSig(m.name) 'exists'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateRequirement(m.name, interfaceName: ast.typeEntry(ms.types, reads: p.types, t: it).name), errs: errs)
+		return
+	end 'exists'
 	var fn = ast.FuncEntry.make(m.name.clone(), visibility: "", module: c.modID, nodeID: m.id)
 	fn.selfConv = ast.parseConvention(m.receiver)
 	fn.isStatic = m.isStatic
@@ -554,8 +552,10 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	fn.ownerTy = it
 	let selfTy = ast.typeEntry(ms.types, reads: p.types, t: it).selfParam
 	let mark = errs.count()
-	paramSpecs(c, p: p, ms: ms, params: m.params, selfTy: selfTy, specs: fn.params, errs: errs)
+	var specs = ast.ParamSpecList.create(0)
+	paramSpecs(c, p: p, ms: ms, params: m.params, selfTy: selfTy, specs: specs, errs: errs)
 	if failedSince(errs, mark: mark) then return
+	fn.setParams(specs)
 	for i in 0 upto fn.params.count() 'types'
 		fn.paramTypes.push(fn.params.get(i).ty)
 	end 'types'
@@ -567,7 +567,8 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if failedSince(errs, mark: mark) then return
 	fn.throwsUndeclared = m.throwsRef != 0 and fn.errTy == ast.noType
 	fn.result = ast.parseResultConv(m.resultMode)
-	ms.types.openEntry(it).sigs.push(ast.allocFunc(ms.funcs, module: c.modID, f: fn))
+	let sig = ast.allocFunc(ms.funcs, module: c.modID, f: fn)
+	ms.types.openEntry(it).addSig(ast.MethodRef.make(m.name.clone(), func: sig))
 end 'declareSignature'
 
 // requiresBuiltinClone is whether the requirement m of the interface it is `function clone() returns Self`, which the

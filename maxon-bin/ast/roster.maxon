@@ -1,0 +1,208 @@
+// rosterScanLimit is the widest roster that finds a name by a scan. Past it the roster keeps a map from name to position, so
+// that naming every member of a wide declaration stays linear in its width.
+let rosterScanLimit = 32 as Count
+
+typealias RosterPositions = table.StringMap with Count
+
+// A RosterMember is a member of a declaration that a MemberRoster names.
+export interface RosterMember
+	function rosterName() returns borrowed String
+end 'RosterMember'
+
+// A RosterStore is what a roster holds: nothing until its first name, since every type and function entry has rosters and
+// most stay empty, and a map of positions only past rosterScanLimit.
+union RosterStore
+	empty
+	listed(names StringList)
+	mapped(names StringList, positions RosterPositions)
+end 'RosterStore'
+
+// A MemberRoster is a declaration's member names in order: the one place a member is found by its name. Its map is built
+// as names are pushed, never on a read, since the type table is read from many threads. A repeated name keeps its first
+// position.
+export type MemberRoster
+	var store as RosterStore
+
+	export static function new() returns MemberRoster
+		return MemberRoster{store: RosterStore.empty}
+	end 'new'
+
+	export static function of(members Array with T) uses T returns MemberRoster where T implements RosterMember
+		var r = MemberRoster.new()
+		for m in members 'members'
+			r.push(m.rosterName())
+		end 'members'
+		return r
+	end 'of'
+
+	export function count() returns Count
+		return match store 'store'
+			empty gives 0
+			listed(names) gives names.count()
+			mapped(names, _) gives names.count()
+		end 'store'
+	end 'count'
+
+	export function push(mutates self, name String)
+		store = match consumes exchange(store, value: RosterStore.empty) 'store'
+			empty gives grown(StringList.create(0), name: name)
+			listed(names) gives grown(names, name: name)
+			mapped(names, positions) gives mappedWith(names, positions: positions, name: name)
+		end 'store'
+	end 'push'
+
+	export function pushMethods(mutates self, methods FuncDeclList, isStatic bool)
+		for m in methods 'methods'
+			if m.isStatic == isStatic then push(m.name)
+		end 'methods'
+	end 'pushMethods'
+
+	export function positionOfName(name String) returns Count throws MissingMember
+		match store 'store'
+			empty then throw MissingMember.noneNamed
+			listed(names) then return try scannedPosition(names, name: name)
+			mapped(_, positions) then return try mappedPosition(positions, name: name)
+		end 'store'
+	end 'positionOfName'
+
+	export function contains(name String) returns bool
+		_ = try positionOfName(name) otherwise return false
+		return true
+	end 'contains'
+end 'MemberRoster'
+
+function grown(consumes names StringList, name String) returns RosterStore
+	var list = names
+	list.push(name.clone())
+	if list.count() <= rosterScanLimit then return RosterStore.listed(list)
+	var positions = RosterPositions.new()
+	for at in 0 upto list.count() 'names'
+		keepPosition(positions, names: list, at: at)
+	end 'names'
+	return RosterStore.mapped(list, positions: positions)
+end 'grown'
+
+function mappedWith(consumes names StringList, consumes positions RosterPositions, name String) returns RosterStore
+	var list = names
+	var map = positions
+	list.push(name.clone())
+	keepPosition(map, names: list, at: list.count() - 1)
+	return RosterStore.mapped(list, positions: map)
+end 'mappedWith'
+
+function keepPosition(mutates map RosterPositions, names StringList, at Count)
+	let name = try names.get(at) otherwise panic("ast: a roster position past its names")
+	var slot as Count
+	if map.find(name, slot: slot) then return
+	map.insert(name.clone(), value: at)
+end 'keepPosition'
+
+function mappedPosition(map RosterPositions, name String) returns Count throws MissingMember
+	var slot as Count
+	if map.find(name, slot: slot) then return map.valueAt(slot)
+	throw MissingMember.noneNamed
+end 'mappedPosition'
+
+function scannedPosition(names StringList, name String) returns Count throws MissingMember
+	for at in 0 upto names.count() 'names'
+		if names.get(at) == name then return at
+	end 'names'
+	throw MissingMember.noneNamed
+end 'scannedPosition'
+
+// MissingMember is what a lookup of a member by name throws where no member of the roster has the name.
+export enum MissingMember implements Error
+	noneNamed
+end 'MissingMember'
+
+extension FieldInfo implements RosterMember
+	function rosterName() returns borrowed String
+		return name
+	end 'rosterName'
+end 'FieldInfo'
+
+extension CaseInfo implements RosterMember
+	function rosterName() returns borrowed String
+		return name
+	end 'rosterName'
+end 'CaseInfo'
+
+extension CaseFieldInfo implements RosterMember
+	function rosterName() returns borrowed String
+		return name
+	end 'rosterName'
+end 'CaseFieldInfo'
+
+extension MethodRef implements RosterMember
+	function rosterName() returns borrowed String
+		return name
+	end 'rosterName'
+end 'MethodRef'
+
+extension ParamSpec implements RosterMember
+	function rosterName() returns borrowed String
+		return name
+	end 'rosterName'
+end 'ParamSpec'
+
+extension ConstDecl implements RosterMember
+	function rosterName() returns borrowed String
+		return name
+	end 'rosterName'
+end 'ConstDecl'
+
+extension EnumCaseDecl implements RosterMember
+	function rosterName() returns borrowed String
+		return name
+	end 'rosterName'
+end 'EnumCaseDecl'
+
+extension UnionCaseDecl implements RosterMember
+	function rosterName() returns borrowed String
+		return name
+	end 'rosterName'
+end 'UnionCaseDecl'
+
+// DeclMembers are the members that a name qualified by a type, an enum or a union reaches, as its declaration writes them:
+// its static lets, and its static functions or its cases.
+export type DeclMembers
+	export var statics as MemberRoster
+	export var members as MemberRoster
+
+	static function of(d Decl) returns DeclMembers
+		return match d 'k'
+			typeDecl(td) gives DeclMembers{statics: MemberRoster.of(td.statics), members: staticMethods(td.methods)}
+			enumDecl(ed) gives DeclMembers{statics: MemberRoster.of(ed.statics), members: MemberRoster.of(ed.cases)}
+			unionDecl(ud) gives DeclMembers{statics: MemberRoster.of(ud.statics), members: MemberRoster.of(ud.cases)}
+			interfaceDecl(_) gives DeclMembers.none()
+			funcDecl(_) gives DeclMembers.none()
+			constDecl(_) gives DeclMembers.none()
+			aliasDecl(_) gives DeclMembers.none()
+			extensionDecl(_) gives DeclMembers.none()
+		end 'k'
+	end 'of'
+
+	static function none() returns DeclMembers
+		return DeclMembers{statics: MemberRoster.new(), members: MemberRoster.new()}
+	end 'none'
+
+	static function staticMethods(methods FuncDeclList) returns MemberRoster
+		var r = MemberRoster.new()
+		r.pushMethods(methods, isStatic: true)
+		return r
+	end 'staticMethods'
+end 'DeclMembers'
+
+// DeclMembersByDecl are the members of the declarations a pass asks about, by declKey, each built on the pass's first ask.
+export typealias DeclMembersByDecl = table.IntMap with DeclMembers
+
+// declMembersSlot is the slot of byDecl that holds the members of the declaration at ref.
+export function declMembersSlot(mutates byDecl DeclMembersByDecl, p Project, ref DeclRef) returns Count
+	let key = declKey(ref)
+	var slot as Count
+	if byDecl.find(key, slot: slot) then return slot
+	byDecl.insert(key, value: DeclMembers.of(moduleDecl(p, ref: ref)))
+	var kept as Count
+	if byDecl.find(key, slot: kept) then return kept
+	panic("ast: the members of a declaration are not kept once built")
+end 'declMembersSlot'

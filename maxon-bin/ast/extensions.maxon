@@ -768,8 +768,7 @@ end 'WidenedResults'
 // widenedResults is the part of a Widening its requirements give: for each requirement of want, the interface instance
 // that t's declaration of wantOrig binds as bindings, what the method gives where the table boxes it.
 function widenedResults(p Project, mutates ms ModuleState, t TypeID, wantOrig TypeID, bindings TypeIDList, want TypeID) returns WidenedResults
-	var haveReqs = RequirementList.create(0)
-	collectRequirements(ms.types, reads: p.types, iface: wantOrig, bindings: bindings, out: haveReqs)
+	let haveReqs = requirementsBound(ms.types, reads: p.types, iface: wantOrig, bindings: bindings)
 	let wantReqs = requirementsOf(ms.types, reads: p.types, iface: want)
 	var results = TypeIDList.create(0)
 	var heldAt = TypeIDList.create(0)
@@ -954,10 +953,78 @@ end 'requirementAt'
 // An instance of a generic interface reads them from its declaration. Their order is the order of the methods in the
 // table of an interface value, so a call through one and the table agree on where each method is.
 export function requirementsOf(tt TypeSlot, reads TypeTable, iface TypeID) returns RequirementList
-	var out = RequirementList.create(0)
-	collectRequirements(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface), out: out)
-	return out
+	return requirementsBound(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface))
 end 'requirementsOf'
+
+// requirementsBound are the requirements of iface where its associated types stand for bindings.
+function requirementsBound(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList) returns RequirementList
+	var chain = InterfaceLinks.create(0)
+	chainFrom(tt, reads: reads, iface: iface, bindings: bindings, out: chain)
+	var out = RequirementList.create(0)
+	for link in chain 'links'
+		for sig in typeEntry(tt, reads: reads, t: link.origin).sigs 'own'
+			out.push(Requirement.make(link.iface, sig: sig.func, bindings: cloneTypeArgs(link.bindings)))
+		end 'own'
+	end 'links'
+	return out
+end 'requirementsBound'
+
+// requirementsNamed are the requirements of iface called name, in the order of requirementsOf: one, or none, or more where
+// an interface declares again a requirement of one it extends.
+export function requirementsNamed(tt TypeSlot, reads TypeTable, iface TypeID, name String) returns RequirementList
+	var out = RequirementList.create(0)
+	for link in interfaceChain(tt, reads: reads, iface: iface) 'links'
+		let at = try typeEntry(tt, reads: reads, t: link.origin).findSig(name) otherwise continue 'links'
+		out.push(Requirement.make(link.iface, sig: typeEntry(tt, reads: reads, t: link.origin).sigAt(at).func, bindings: cloneTypeArgs(link.bindings)))
+	end 'links'
+	return out
+end 'requirementsNamed'
+
+// requirementCount is how many requirements iface has: the slots of the table of a value of it.
+export function requirementCount(tt TypeSlot, reads TypeTable, iface TypeID) returns Count
+	var count = 0 as Count
+	for link in interfaceChain(tt, reads: reads, iface: iface) 'links'
+		count = try count + typeEntry(tt, reads: reads, t: link.origin).sigs.count() otherwise panic("ast: an interface of more requirements than a count holds")
+	end 'links'
+	return count
+end 'requirementCount'
+
+// requirementSlot is the place of the requirement sig in the table of a value of the interface iface.
+export function requirementSlot(ft FuncSlot, funcReads FuncTable, tt TypeSlot, reads TypeTable, iface TypeID, sig FuncID) returns Count
+	let name = funcEntry(ft, funcReads: funcReads, f: sig).name.clone()
+	var before = 0 as Count
+	for link in interfaceChain(tt, reads: reads, iface: iface) 'links'
+		let at = try typeEntry(tt, reads: reads, t: link.origin).placeOfSig(sig, sigName: name) otherwise 'later'
+			before = try before + typeEntry(tt, reads: reads, t: link.origin).sigs.count() otherwise panic("ast: a slot past a count")
+			continue 'links'
+		end 'later'
+		return try before + at otherwise panic("ast: a slot past a count")
+	end 'links'
+	panic("a call through a value of '{typeName(tt, reads: reads, t: iface)}' names a method that it does not require")
+end 'requirementSlot'
+
+// InterfaceLink is an interface whose own requirements a table of an interface value holds: the interface as the chain reached
+// it, its declaration, and what its associated types stand for there.
+type InterfaceLink
+	var iface as TypeID
+	var origin as TypeID
+	var bindings as TypeIDList
+
+	static function make(iface TypeID, origin TypeID, consumes bindings TypeIDList) returns Self
+		return Self{iface: iface, origin: origin, bindings: bindings}
+	end 'make'
+end 'InterfaceLink'
+
+typealias InterfaceLinks = Array with InterfaceLink
+
+// interfaceChain is iface and the interfaces it extends, each declaration once, in the order of the table of a value of
+// iface: an interface, then each interface it extends, depth first. An instance of a generic interface reads them from its
+// declaration.
+function interfaceChain(tt TypeSlot, reads TypeTable, iface TypeID) returns InterfaceLinks
+	var out = InterfaceLinks.create(0)
+	chainFrom(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface), out: out)
+	return out
+end 'interfaceChain'
 
 // requirementSelfParam is the type that 'Self' is in the requirement, the one of the interface that declares it.
 export function requirementSelfParam(tt TypeSlot, reads TypeTable, req Requirement) returns TypeID
@@ -977,17 +1044,18 @@ export function writingRequirement(ft FuncSlot, funcReads FuncTable, tt TypeSlot
 	return noFunc
 end 'writingRequirement'
 
-function collectRequirements(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates out RequirementList)
+// chainFrom adds iface and the interfaces it extends to out, past those out holds: a declaration reached again, by two
+// interfaces that extend it, adds nothing, since its first reach added it and every interface it extends.
+function chainFrom(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates out InterfaceLinks)
 	let orig = originOf(tt, reads: reads, t: iface)
-	for sig in typeEntry(tt, reads: reads, t: orig).sigs 'own'
-		if not requirementIndex(out, sig: sig).isSome() 'new'
-			out.push(Requirement.make(iface, sig: sig, bindings: cloneTypeArgs(bindings)))
-		end 'new'
-	end 'own'
+	for link in out 'seen'
+		if link.origin == orig then return
+	end 'seen'
+	out.push(InterfaceLink.make(iface, origin: orig, bindings: cloneTypeArgs(bindings)))
 	for parent in typeEntry(tt, reads: reads, t: orig).conforms 'parents'
-		collectRequirements(tt, reads: reads, iface: originOf(tt, reads: reads, t: parent), bindings: inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent), out: out)
+		chainFrom(tt, reads: reads, iface: originOf(tt, reads: reads, t: parent), bindings: inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent), out: out)
 	end 'parents'
-end 'collectRequirements'
+end 'chainFrom'
 
 // inheritedBindings are what the associated types of an interface that the interface child extends stand for where child's
 // own stand for bindings. parent is how child holds it (its conforms): at the types its 'extends' clause binds, each of
@@ -1011,22 +1079,6 @@ export function inheritedBindings(tt TypeSlot, reads TypeTable, child TypeID, bi
 	end 'each'
 	return out
 end 'inheritedBindings'
-
-// requirementIndex is the place of the requirement sig among reqs, or none.
-export function requirementIndex(reqs RequirementList, sig FuncID) returns Option with Count
-	for i in 0 upto reqs.count() 'each'
-		if reqs.get(i).sig == sig then return Option.some(i)
-	end 'each'
-	return Option.none
-end 'requirementIndex'
-
-// requirementSlot is the place of the requirement sig in the table of a value of the interface iface.
-export function requirementSlot(tt TypeSlot, reads TypeTable, iface TypeID, sig FuncID) returns Count
-	match consumes requirementIndex(requirementsOf(tt, reads: reads, iface: iface), sig: sig) 'slot'
-		some(i) then return i
-		none then panic("a call through a value of '{typeName(tt, reads: reads, t: iface)}' names a method that it does not require")
-	end 'slot'
-end 'requirementSlot'
 
 // namedCount is how many modules the module names, and namedModule the one at index: the module's own resolution is read
 // in the task's state, another's in the project.

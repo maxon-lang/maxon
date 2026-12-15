@@ -24,14 +24,86 @@ function funcSymbol(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.
 	return "{ownerName}.{name}"
 end 'funcSymbol'
 
+// ParamNames is what names a call's parameters: a roster its declaration keeps, read in place, so that no call builds one
+// for a callee as wide as it may be.
+union ParamNames
+	declared(fn ast.FuncID)
+	payload(owner ast.TypeID, caseIndex Count)
+	single(form FormParam)
+	unnamed
+
+	function count(p ast.Project, ms ast.ModuleState) returns Count
+		return match self 'names'
+			declared(fn) gives ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramRoster().count()
+			payload(owner, caseIndex) gives caseOf(p, ms: ms, owner: owner, caseIndex: caseIndex).payloadRoster().count()
+			single(_) gives 1
+			unnamed gives 0
+		end 'names'
+	end 'count'
+
+	function positionOf(label String, p ast.Project, ms ast.ModuleState) returns Count throws ast.MissingMember
+		match self 'names'
+			declared(fn) then return try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramRoster().positionOfName(label)
+			payload(owner, caseIndex) then return try caseOf(p, ms: ms, owner: owner, caseIndex: caseIndex).payloadRoster().positionOfName(label)
+			single(form) then return try form.positionOf(label)
+			unnamed then throw ast.MissingMember.noneNamed
+		end 'names'
+	end 'positionOf'
+end 'ParamNames'
+
+// Arguments is what a call's arguments are given to: a function's parameters, or a union case's payloads, one of which that
+// does not fit is refused at close, the parenthesis that closes the construction, as maxon does. The call finds close once for
+// all its payloads, since finding it scans the call's text.
+union Arguments
+	parameters
+	payloads(close diag.U32)
+
+	function ofCase() returns bool
+		return match self 'arguments'
+			parameters gives false
+			payloads(_) gives true
+		end 'arguments'
+	end 'ofCase'
+
+	function caseClose() returns diag.U32
+		return match self 'arguments'
+			parameters gives panic("check: a function's argument is refused where it stands, not at the close of a case")
+			payloads(close) gives close
+		end 'arguments'
+	end 'caseClose'
+end 'Arguments'
+
+// FormParam is the one parameter of a built-in form whose call the checker types itself, with no declaration to name it.
+enum FormParam
+	printed
+	posted
+	placed
+
+	function paramName() returns String
+		return match self 'form'
+			printed gives "text"
+			posted gives "message"
+			placed gives positionalName.clone()
+		end 'form'
+	end 'paramName'
+
+	function positionOf(label String) returns Count throws ast.MissingMember
+		if label != paramName() then throw ast.MissingMember.noneNamed
+		return 0
+	end 'positionOf'
+end 'FormParam'
+
+// caseOf is the case at caseIndex of the union owner, as its origin declares it, which an instance's names are.
+function caseOf(p ast.Project, ms ast.ModuleState, owner ast.TypeID, caseIndex Count) returns borrowed ast.CaseInfo
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).caseAt(caseIndex)
+end 'caseOf'
+
 // argSlot is the parameter that the index-th argument given stands for: one without a label by its place, every other by its
-// label. It is none for a label that names no parameter.
-function argSlot(index Count, label String, specs ast.ParamSpecList) returns Option with Count
+// label among names. It is none for a label that names no parameter.
+function argSlot(index Count, label String, names ParamNames, p ast.Project, ms ast.ModuleState) returns Option with Count
 	if label == "" then return Option.some(index)
-	for j in 0 upto specs.count() 'each'
-		if specs.get(j).name == label then return Option.some(j)
-	end 'each'
-	return Option.none
+	let at = try names.positionOf(label, p: p, ms: ms) otherwise return Option.none
+	return Option.some(at)
 end 'argSlot'
 
 // firstLabelFix drops the label of the first argument where the argument then binds the parameter the label named: an
@@ -86,7 +158,9 @@ function refusesUnlabelledSurplus(c Checker, p ast.Project, ms ast.ModuleState, 
 end 'refusesUnlabelledSurplus'
 
 // orderArgs puts a call's arguments in the order of the parameters, which labels name after the first. receivers is 1 for a method called on a value, which maxon counts as an argument in the arity message.
-function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+// names names specs, whose count it must agree with.
+function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, names ParamNames, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+	if names.count(p, ms: ms) != specs.count() then panic("check: the call of {callee} has {specs.count()} parameters and {names.count(p, ms: ms)} names")
 	ordered = ast.NodeIDList.create(0)
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	let total = ms.tree().listLen(argsRef)
@@ -125,7 +199,7 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallArgMissingLabel, msg: diag.argMissingLabel(), errs: errs)
 				return false
 			end 'unlabelled'
-			let found = argSlot(seen, label: label, specs: specs)
+			let found = argSlot(seen, label: label, names: names, p: p, ms: ms)
 			if not found.isSome() 'unknown'
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallUnknownArgLabel, msg: diag.argUnknownLabel(callee, label: label), errs: errs)
 				return false
@@ -155,9 +229,9 @@ end 'orderArgs'
 // arguments come from them. An argument with no type and no error of its own, a call of a function whose declaration was
 // refused, leaves the call unjudged: its type arguments cannot be told from what is unknown, and the refusal is reported where
 // the function was declared.
-function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
-	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
+	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
 	var untyped = false
 	for i in 0 upto ordered.count() 'each'
 		if ordered.get(i) == 0 then continue 'each'
@@ -169,16 +243,16 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'checkedArgs'
 
 // bindArgs orders a call's arguments and checks each against its parameter, typing it first unless it was typed already.
-function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, receivers Count, argsChecked bool, payload bool, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, receivers Count, argsChecked bool, arguments Arguments, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
-	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
-	_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: argsChecked, payload: payload, errs: errs)
+	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
+	_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: argsChecked, arguments: arguments, errs: errs)
 	return not failedSince(errs, mark: mark)
 end 'bindArgs'
 
 // orderWithDefaults is orderArgs for a call whose arguments are then typed, which records the defaults the call runs.
-function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
-	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
+function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
 	if c.hasUses then recordFollowedCall(c, p: p, ms: ms, call: call, fn: fn, specs: specs)
 	return true
 end 'orderWithDefaults'
@@ -195,7 +269,7 @@ end 'checkArgExpecting'
 
 // bindOrdered checks each of a call's arguments, in the order of the parameters, against its parameter, typing it first
 // unless it was typed already, and tells whether every one passed.
-function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, ordered ast.NodeIDList, argsChecked bool, payload bool, mutates errs diag.ErrorList) returns bool
+function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, ordered ast.NodeIDList, argsChecked bool, arguments Arguments, mutates errs diag.ErrorList) returns bool
 	var passed = true
 	for i in 0 upto specs.count() 'each'
 		if (try ordered.get(i) otherwise panic("ordered: index out of range")) == 0 'defaulted'
@@ -212,7 +286,7 @@ function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				return false
 			end 'failed'
 		end 'type'
-		if not coerceArgGoesOn(c, p: p, ms: ms, call: call, value: try ordered.get(i) otherwise panic("ordered: index out of range"), callee: callee, spec: specs.get(i), payload: payload, passed: passed, errs: errs) then return false
+		if not coerceArgGoesOn(c, p: p, ms: ms, call: call, value: try ordered.get(i) otherwise panic("ordered: index out of range"), callee: callee, spec: specs.get(i), arguments: arguments, passed: passed, errs: errs) then return false
 	end 'each'
 	return passed
 end 'bindOrdered'
@@ -233,8 +307,8 @@ end 'checkCallerLine'
 // coerceArgGoesOn checks one argument against its parameter, clearing passed where it does not fit, and tells whether the
 // call's other arguments are checked: past a value refused for its value alone, as maxon's range analysis refuses each, and
 // not past one of the wrong type, at which maxon stops the call.
-function coerceArgGoesOn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec, payload bool, mutates passed bool, mutates errs diag.ErrorList) returns bool
-	if coerceArg(c, p: p, ms: ms, call: call, value: value, callee: callee, spec: spec, payload: payload, errs: errs) then return true
+function coerceArgGoesOn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec, arguments Arguments, mutates passed bool, mutates errs diag.ErrorList) returns bool
+	if coerceArg(c, p: p, ms: ms, call: call, value: value, callee: callee, spec: spec, arguments: arguments, errs: errs) then return true
 	passed = false
 	return refusesByValueOnly(p, ms: ms, src: ast.nodeType(c.typing, node: value), target: spec.ty)
 end 'coerceArgGoesOn'
@@ -264,10 +338,8 @@ function takesElement(c Checker, p ast.Project, ms ast.ModuleState, call ast.Nod
 	if fn == ast.noFunc or c.typing.calls.expect(call as Count, what: "call").intrinsic == ast.Intrinsic.intrNone 'declared'
 		return false
 	end 'declared'
-	for declared in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params 'each'
-		if declared.name == spec.name then return typeHasKind(p, ms: ms, t: declared.ty, kind: ast.TypeKind.typeParam)
-	end 'each'
-	return false
+	let at = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramRoster().positionOfName(spec.name) otherwise return false
+	return typeHasKind(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramAt(at).ty, kind: ast.TypeKind.typeParam)
 end 'takesElement'
 
 // refusesUnwritable reports an argument of a type other than its 'mutates' parameter's that is no place the callee could
@@ -325,7 +397,7 @@ end 'builtinsOperand'
 // coerceArg checks an argument against its parameter, which a 'mutates' or 'sets' parameter takes exactly, and a let
 // parameter takes the contents of a frozen value for. Any other parameter is given a copy of them, which fix writes,
 // where they can be copied.
-function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec, payload bool, mutates errs diag.ErrorList) returns bool
+function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec, arguments Arguments, mutates errs diag.ErrorList) returns bool
 	let t = ast.nodeType(c.typing, node: value)
 	// maxon refuses a float operand of an intrinsic of __Builtins by one sentence for the whole surface, at its name (E3005),
 	// where any other function's integer parameter refuses a float as a lossy conversion (E3009).
@@ -403,13 +475,13 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		// An array given to a let parameter of a view of its elements lends a view of the whole array (ir.wholeView).
 		return true
 	end 'view'
-	if payload and ast.holdsView(ms.types, reads: p.types, t: spec.ty) 'viewPayload'
+	if arguments.ofCase() and ast.holdsView(ms.types, reads: p.types, t: spec.ty) 'viewPayload'
 		let msg = "the payload '{spec.name}' holds a view of an array, which a union case would keep in a box of its own that may outlive what it borrows; keep the view in a local or in a record's field"
 		failAt(c, p: p, ms: ms, node: value, code: diag.errBorrowEscapes, msg: msg, errs: errs)
 		return false
 	end 'viewPayload'
-	if payload and not typeHasKind(p, ms: ms, t: spec.ty, kind: ast.TypeKind.funcTy) 'payload'
-		return coerce(c, p: p, ms: ms, node: value, at: closingOffset(c, p: p, ms: ms, call: call), src: t, target: spec.ty, wrong: Mismatch.expectedGot, errs: errs)
+	if arguments.ofCase() and not typeHasKind(p, ms: ms, t: spec.ty, kind: ast.TypeKind.funcTy) 'payload'
+		return coerce(c, p: p, ms: ms, node: value, at: arguments.caseClose(), src: t, target: spec.ty, wrong: Mismatch.expectedGot, errs: errs)
 	end 'payload'
 	return coerce(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, target: spec.ty, wrong: Mismatch.argument(argumentLabel(spec.name), element: takesElement(c, p: p, ms: ms, call: call, spec: spec)), errs: errs)
 end 'coerceArg'
@@ -722,7 +794,7 @@ function verifyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.recorded = ast.NodeIDList.create(0)
 	let mark = errs.count()
 	var ordered as ast.NodeIDList
-	let bound = bindArgs(c, p: p, ms: ms, call: pending.callNode, callee: pending.calleeName, fn: pending.fnID, specs: pending.params, receivers: 0, argsChecked: true, payload: false, ordered: ordered, errs: errs)
+	let bound = bindArgs(c, p: p, ms: ms, call: pending.callNode, callee: pending.calleeName, fn: pending.fnID, names: ParamNames.declared(pending.fnID), specs: pending.params, receivers: 0, argsChecked: true, arguments: Arguments.parameters, ordered: ordered, errs: errs)
 	keepVerifiedUses(c)
 	c.dead = wasDead
 	c.boundedFn = wasBounded

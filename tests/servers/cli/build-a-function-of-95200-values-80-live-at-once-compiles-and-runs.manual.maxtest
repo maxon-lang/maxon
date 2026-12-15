@@ -1,0 +1,64 @@
+typealias UnitTally = int(0 to 100000)
+
+typealias UnitValue = int(0 to u32.max)
+
+typealias UnitSum = int(0 to u64.max)
+
+let RegallocCaseDirName = "cli-build-a-function-of-95200-values-80-live-at-once"
+
+let Units = 1190 as UnitTally
+
+let ValuesPerUnit = 80 as UnitTally
+
+let Low16 = 0xFFFF as UnitValue
+
+let ValueMultiplier = 40503 as UnitValue
+
+let PathLengthMask = 0xFF
+
+let FixtureHeader = "typealias Word = int(0 to u32.max)\n\nfunction work(seed Word) returns Word\n\tvar total = seed\n"
+
+let FixtureFooter = "\treturn total\nend 'work'\n\nfunction main() returns ExitCode\n\tlet spelled = try Process.environmentVariable(\"PATH\") otherwise \"\"\n\tprint(\"\{work((spelled.byteLength() and 0xFF) as Word)\}\")\n\treturn 0\nend 'main'\n"
+
+// fixtureSource is one function of Units units: each defines ValuesPerUnit values from the running total and sums them back into it, so that all of a unit's values are live at once.
+function fixtureSource() returns String
+	var pieces = StringArray.create(0)
+	pieces.push(FixtureHeader.clone())
+	for unit in 0 upto Units 'eachUnit'
+		for k in 0 upto ValuesPerUnit 'eachValue'
+			pieces.push("\tlet a{unit}_{k} = ((total and 0xFFFF) + {k}) * {ValueMultiplier}\n")
+		end 'eachValue'
+		var sum = "\ttotal = (total"
+		for k in 0 upto ValuesPerUnit 'eachSummand'
+			sum = "{sum} + a{unit}_{k}"
+		end 'eachSummand'
+		pieces.push("{sum}) and 0xFFFF\n")
+	end 'eachUnit'
+	pieces.push(FixtureFooter.clone())
+	return pieces.joined(separator: "")
+end 'fixtureSource'
+
+// expectedAnswer is what the program prints, computed here from the same units.
+function expectedAnswer() returns UnitValue
+	let spelled = try Process.environmentVariable("PATH") otherwise ""
+	var total = (spelled.byteLength() and PathLengthMask) as UnitValue
+	for _ in 0 upto Units 'eachUnit'
+		let low = total and Low16
+		var sum = 0 as UnitSum
+		for k in 0 upto ValuesPerUnit 'eachValue'
+			sum = sum + ((low + (k as UnitValue)) * ValueMultiplier) as UnitSum
+		end 'eachValue'
+		total = (((total as UnitSum) + sum) and (Low16 as UnitSum)) as UnitValue
+	end 'eachUnit'
+	return total
+end 'expectedAnswer'
+
+test 'a function of 95,200 values, 80 live at once, builds, runs and computes the right answer'
+	let program = harness.stagedProgram(RegallocCaseDirName, source: fixtureSource())
+	let caseDir = try program.parent() otherwise panic("the gate could not run — a staged program sits in a directory: {program.path}")
+	let executable = harness.buildStagedSource(program, staged: caseDir, what: "the function of {Units * ValuesPerUnit} values")
+	let ran = harness.spawnIn(Executable.path(executable), arguments: StringArray.create(0), staged: caseDir, what: "the program of {Units * ValuesPerUnit} values")
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the program exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(ran.stdout.trim(), expected: "{expectedAnswer()}", message: "the program computed the wrong answer.")
+	harness.discardStagedDir(caseDir)
+end 'a function of 95,200 values, 80 live at once, builds, runs and computes the right answer'

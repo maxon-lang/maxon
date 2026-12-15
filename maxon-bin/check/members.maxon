@@ -24,7 +24,7 @@ function declareRecordMembers(mutates c Checker, p ast.Project, mutates ms ast.M
 		var info = ast.FieldInfo.make(f.name.clone(), ty: ft, isVar: f.isVar, exported: level != ast.Visibility.unexported, hasDefault: f.defaultRef != 0, defaultExpr: f.defaultRef, index: ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count())
 		info.level = level
 		info.brand = brandOfFieldTypeRef(p, ms: ms, tr: f.typeRef, t: ft)
-		ms.types.openEntry(tid).fields.push(info)
+		ms.types.openEntry(tid).addFieldInfo(info)
 	end 'each'
 end 'declareRecordMembers'
 
@@ -68,9 +68,11 @@ type RawState
 	var explicit as bool
 	// expr is the expression of the case read last when it is a value, and 0 otherwise.
 	var expr as ast.NodeID
+	// seen is the literal raw values of the cases read so far, each keyed by its integer or float bits and its text.
+	var seen as VisitMap
 
 	static function new() returns RawState
-		return RawState{kind: ast.RawKind.integer, started: false, next: ast.I128.zero(), value: ast.I128.zero(), text: "", explicit: false, expr: 0 as ast.NodeID}
+		return RawState{kind: ast.RawKind.integer, started: false, next: ast.I128.zero(), value: ast.I128.zero(), text: "", explicit: false, expr: 0 as ast.NodeID, seen: VisitMap.new()}
 	end 'new'
 end 'RawState'
 
@@ -89,7 +91,7 @@ end 'rawKindOf'
 // refuses a literal that is not of the kind the first case settled or that another case of the type has. A value that is no
 // literal is typed by the constants stage, which compares it with the others there, so it makes every case a value. It gives
 // whether it did not refuse.
-function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeID, raw ast.NodeID, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
+function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, raw ast.NodeID, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
 	st.explicit = raw != 0
 	let kind = rawKindOf(p, ms: ms, raw: raw)
 	let valued = kind == ast.RawKind.value or (st.started and st.kind == ast.RawKind.value)
@@ -126,13 +128,13 @@ function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, tid ast.T
 		st.text = ""
 	end 'valueKind'
 	if valued then return true
-	for case in ast.typeEntry(ms.types, reads: p.types, t: tid).cases 'rawDup'
-		let other = case.clone()
-		if other.rawValue.eq(st.value) and other.rawText == st.text 'same'
-			checkFail(c.modID, off: off, code: diag.errEnumDuplicateRawValue, msg: diag.duplicateRawValue(shown), errs: errs)
-			return false
-		end 'same'
-	end 'rawDup'
+	let key = "{st.value.toString()}:{st.text}"
+	var slot as Count
+	if st.seen.find(key, slot: slot) 'same'
+		checkFail(c.modID, off: off, code: diag.errEnumDuplicateRawValue, msg: diag.duplicateRawValue(shown), errs: errs)
+		return false
+	end 'same'
+	st.seen.insert(key, value: true)
 	return true
 end 'readRaw'
 
@@ -141,7 +143,7 @@ function pushRawCase(p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, 
 	var info = ast.CaseInfo.make(name, payload: payload, hasRaw: st.explicit, rawValue: st.value.clone())
 	info.rawText = st.text.clone()
 	info.rawExpr = st.expr
-	ms.types.openEntry(tid).cases.push(info)
+	ms.types.openEntry(tid).addCase(info)
 	ms.types.openEntry(tid).rawKind = st.kind
 	if st.explicit and st.kind != ast.RawKind.value then ms.types.openEntry(tid).hasExplicitRaw = true
 end 'pushRawCase'
@@ -158,7 +160,7 @@ function declareEnumMembers(mutates c Checker, p ast.Project, mutates ms ast.Mod
 			checkFail(c.modID, off: off, code: diag.errEnumDuplicateCase, msg: diag.duplicateEnumCase(cs.name), errs: errs)
 			return
 		end 'dup'
-		if not readRaw(c, p: p, ms: ms, tid: tid, raw: cs.raw, off: off, st: st, errs: errs) then return
+		if not readRaw(c, p: p, ms: ms, raw: cs.raw, off: off, st: st, errs: errs) then return
 		pushRawCase(p, ms: ms, tid: tid, name: cs.name.clone(), payload: ast.CaseFieldList.create(0), st: st)
 	end 'each'
 end 'declareEnumMembers'
@@ -188,7 +190,7 @@ function declareUnionMembers(mutates c Checker, p ast.Project, mutates ms ast.Mo
 			field.brand = brandOfTypeRef(p, ms: ms, tr: f.typeRef, t: t)
 			payload.push(field)
 		end 'fields'
-		if not readRaw(c, p: p, ms: ms, tid: tid, raw: cs.raw, off: offsetOf(c, p: p, ms: ms, node: cs.id), st: st, errs: errs) 'refused'
+		if not readRaw(c, p: p, ms: ms, raw: cs.raw, off: offsetOf(c, p: p, ms: ms, node: cs.id), st: st, errs: errs) 'refused'
 			return
 		end 'refused'
 		pushRawCase(p, ms: ms, tid: tid, name: cs.name.clone(), payload: payload, st: st)

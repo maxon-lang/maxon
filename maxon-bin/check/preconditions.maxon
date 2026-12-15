@@ -45,10 +45,8 @@ end 'declareSigPreconditions'
 
 // sigNamed is the requirement called name that the interface it declares, or noFunc where its declaration was refused.
 function sigNamed(p ast.Project, ms ast.ModuleState, it ast.TypeID, name String) returns ast.FuncID
-	for sig in ast.typeEntry(ms.types, reads: p.types, t: it).sigs 'sigs'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name == name then return sig
-	end 'sigs'
-	return ast.noFunc
+	let at = try ast.typeEntry(ms.types, reads: p.types, t: it).findSig(name) otherwise return ast.noFunc
+	return ast.typeEntry(ms.types, reads: p.types, t: it).sigAt(at).func
 end 'sigNamed'
 
 // markStatingInterfaces marks each interface of the module that a requirement of it, or of an interface it extends, states a
@@ -197,11 +195,9 @@ end 'statesOwn'
 
 // ifaceRequirement is the requirement called name of the interface iface, or of one it extends, or noFunc.
 function ifaceRequirement(p ast.Project, ms ast.ModuleState, iface ast.TypeID, name String) returns ast.FuncID
-	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
-	for r in 0 upto reqs.count() 'requirements'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(r).sig).name == name then return reqs.get(r).sig
-	end 'requirements'
-	return ast.noFunc
+	let named = ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: name)
+	if named.count() == 0 then return ast.noFunc
+	return named.get(0).sig
 end 'ifaceRequirement'
 
 // meetRequirement gives fid, a method of the module that meets the requirement sig of the interface iface, the requirement's
@@ -372,18 +368,16 @@ function lowerPlace(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.Nod
 	let k = t.kindOf(e)
 	if k == ast.NodeKind.nameExpr 'name'
 		let name = ast.nameExprName(t, id: e)
-		for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count() 'params'
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).name == name 'param'
-				return Option.some(ast.RequireSide.placed(ast.RequireRoot.requireParam, param: i, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).ty))
-			end 'param'
-		end 'params'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver 'selfField'
-			match consumes fieldSide(p, ms: ms, holder: receiverSide(p, ms: ms, fid: fid), name: name) 'field'
-				some(side) then return Option.some(side)
-				none then break
-			end 'field'
-		end 'selfField'
-		return constantSide(p, ms: ms, e: e)
+		let i = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramRoster().positionOfName(name) otherwise 'notParam'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver 'selfField'
+				match consumes fieldSide(p, ms: ms, holder: receiverSide(p, ms: ms, fid: fid), name: name) 'field'
+					some(side) then return Option.some(side)
+					none then break
+				end 'field'
+			end 'selfField'
+			return constantSide(p, ms: ms, e: e)
+		end 'notParam'
+		return Option.some(ast.RequireSide.placed(ast.RequireRoot.requireParam, param: i, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).ty))
 	end 'name'
 	if k == ast.NodeKind.selfExpr and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver then return Option.some(receiverSide(p, ms: ms, fid: fid))
 	if k == ast.NodeKind.memberExpr 'member'

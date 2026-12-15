@@ -56,7 +56,8 @@ function fromNameOfCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'generic' else 'plain'
 		let callee = "{nameOfType(p, ms: ms, t: nt)}.{fromNameMethod}"
 		let specs = payloadSpecs(p, ms: ms, ut: nt, caseIndex: caseIndex)
-		_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: false, payload: true, errs: errs)
+		let arguments = Arguments.payloads(closingOffset(c, p: p, ms: ms, call: call))
+		_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: false, arguments: arguments, errs: errs)
 	end 'plain'
 	if failedSince(errs, mark: mark) then return ast.noType
 	return constructCase(c, p: p, ms: ms, call: call, ut: nt, caseIndex: caseIndex, ordered: ordered, bound: not generic, errs: errs)
@@ -64,12 +65,9 @@ end 'fromNameOfCase'
 
 // fromNameLookup types the call of the lookup of the name its one argument gives, among the cases without a payload.
 function fromNameLookup(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	var specs = ast.ParamSpecList.create(0)
-	specs.push(ast.ParamSpec.make(positionalName.clone(), ty: p.builtins.stringTy, conv: ast.Convention.convLet))
-	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: lookupFunction(c, p: p, ms: ms, call: call, nt: nt, name: fromNameMethod, given: p.builtins.stringTy, intrinsic: ast.Intrinsic.intrEnumFromName), receiverTy: ast.noType)
-	info.paramSpecs = specs
-	info.intrinsic = ast.Intrinsic.intrEnumFromName
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromNameMethod}", info: info, receivers: 0, argsChecked: false, sends: false, errs: errs) then return ast.noType
+	let info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: fromNameMethod, given: p.builtins.stringTy, intrinsic: ast.Intrinsic.intrEnumFromName)
+	let lookup = info.fn
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromNameMethod}", info: info, names: ParamNames.declared(lookup), receivers: 0, argsChecked: false, sends: false, errs: errs) then return ast.noType
 	return nt
 end 'fromNameLookup'
 
@@ -117,9 +115,9 @@ end 'suppliedLookupMeets'
 function callEnumFromRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if not hasRawLookup(p, ms: ms, t: nt) then return refuseFromRawValue(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
 	var specs = ast.ParamSpecList.create(0)
-	specs.push(ast.ParamSpec.make(positionalName.clone(), ty: ast.noType, conv: ast.Convention.convLet))
+	specs.push(ast.ParamSpec.make(FormParam.placed.paramName(), ty: ast.noType, conv: ast.Convention.convLet))
 	var ordered as ast.NodeIDList
-	if not orderArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromRawValueMethod}", specs: specs, receivers: 0, ordered: ordered, errs: errs) then return ast.noType
+	if not orderArgs(c, p: p, ms: ms, call: call, callee: "{nameOfType(p, ms: ms, t: nt)}.{fromRawValueMethod}", names: ParamNames.single(FormParam.placed), specs: specs, receivers: 0, ordered: ordered, errs: errs) then return ast.noType
 	var result = ast.noType
 	for arg in ordered 'argument'
 		result = typeRawValueArgument(c, p: p, ms: ms, call: call, nt: nt, arg: arg, ordered: ordered, errs: errs)
@@ -140,25 +138,27 @@ function typeRawValueArgument(mutates c Checker, p ast.Project, mutates ms ast.M
 	if not requireConstantNamesCase(c, p: p, ms: ms, call: call, nt: nt, kind: kind, given: given, errs: errs) 'namesNoCase'
 		return ast.noType
 	end 'namesNoCase'
-	let lookup = lookupFunction(c, p: p, ms: ms, call: call, nt: nt, name: fromRawValueMethod, given: given, intrinsic: ast.Intrinsic.intrEnumFromRawValue)
-	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: lookup, receiverTy: ast.noType)
-	info.paramSpecs.push(ast.ParamSpec.make(positionalName.clone(), ty: given, conv: ast.Convention.convLet))
-	info.intrinsic = ast.Intrinsic.intrEnumFromRawValue
+	var info = lookupCall(c, p: p, ms: ms, call: call, nt: nt, name: fromRawValueMethod, given: given, intrinsic: ast.Intrinsic.intrEnumFromRawValue)
 	info.ordered = ordered.clone()
 	c.typing.calls.insert(call as Count, value: info)
 	return nt
 end 'typeRawValueArgument'
 
-// lookupFunction is the function that the call at node is a call of: the lookup name of the enum or the union nt, which takes
-// an argument of the type given, lowers to the intrinsic and throws what no case answers to. The module makes one for each
-// name, type and argument type, which every such call shares, so that its link name (ast.funcLinkNameIn) is its own.
-function lookupFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, name String, given ast.TypeID, intrinsic ast.Intrinsic) returns ast.FuncID
+// lookupCall is the call at node of the lookup name of the enum or the union nt, which takes an argument of the type given,
+// lowers to the intrinsic and throws what no case answers to. The module makes one function for each name, type and argument
+// type, which every such call shares, so that its link name (ast.funcLinkNameIn) is its own.
+function lookupCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, name String, given ast.TypeID, intrinsic ast.Intrinsic) returns ast.CallInfo
 	let key = "{name} {nt as Count} {given as Count}"
-	if c.lookups.has(key) then return try c.lookups.get(key) otherwise panic("check: a lookup the map has is missing from it")
-	let fid = makeLookupFunction(c, p: p, ms: ms, call: call, nt: nt, name: name, given: given, intrinsic: intrinsic)
-	c.lookups.insert(key, value: fid)
-	return fid
-end 'lookupFunction'
+	if not c.lookups.has(key) 'made'
+		let made = makeLookupFunction(c, p: p, ms: ms, call: call, nt: nt, name: name, given: given, intrinsic: intrinsic)
+		c.lookups.insert(key.clone(), value: made)
+	end 'made'
+	let fid = try c.lookups.get(key) otherwise panic("check: a lookup the map has is missing from it")
+	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: fid, receiverTy: ast.noType)
+	info.paramSpecs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.clone()
+	info.intrinsic = intrinsic
+	return info
+end 'lookupCall'
 
 function makeLookupFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, name String, given ast.TypeID, intrinsic ast.Intrinsic) returns ast.FuncID
 	var fn = ast.FuncEntry.make(name.clone(), visibility: publicVisibility.clone(), module: c.modID, nodeID: call)
@@ -168,7 +168,7 @@ function makeLookupFunction(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	fn.errTy = p.builtins.enumLookupErrorTy
 	fn.intrinsic = intrinsic
 	fn.paramTypes.push(given)
-	fn.params.push(ast.ParamSpec.make(positionalName.clone(), ty: given, conv: ast.Convention.convLet))
+	fn.addParam(ast.ParamSpec.make(positionalName.clone(), ty: given, conv: ast.Convention.convLet))
 	return ast.allocFunc(ms.funcs, module: c.modID, f: fn)
 end 'makeLookupFunction'
 

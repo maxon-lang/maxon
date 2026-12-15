@@ -964,7 +964,8 @@ extension CaseInfo
 		let theRawValue = I128.cacheLoad(r)
 		let theRawText = r.text()
 		let theRawExpr = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
-		return CaseInfo{name: theName, payload: thePayload, hasRaw: theHasRaw, rawValue: theRawValue, rawText: theRawText, rawExpr: theRawExpr}
+		let thePayloadNames = MemberRoster.of(thePayload)
+		return CaseInfo{name: theName, payload: thePayload, hasRaw: theHasRaw, rawValue: theRawValue, rawText: theRawText, rawExpr: theRawExpr, payloadNames: thePayloadNames}
 	end 'cacheLoad'
 end 'CaseInfo'
 
@@ -1311,7 +1312,8 @@ extension FuncEntry
 		let theFacts = FuncFacts.cacheLoad(r)
 		let theThrowsUndeclared = r.flag()
 		let thePreconditions = loadArrayOfRequireTerm(r)
-		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, policy: thePolicy, policyWritten: thePolicyWritten, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, deferredTy: theDeferredTy, deferredErrTy: theDeferredErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, widens: theWidens, widenedFrom: theWidenedFrom, refused: theRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions}
+		let theParamNames = MemberRoster.of(theParams)
+		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, policy: thePolicy, policyWritten: thePolicyWritten, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, deferredTy: theDeferredTy, deferredErrTy: theDeferredErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, bodyRef: theBodyRef, endNode: theEndNode, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, widens: theWidens, widenedFrom: theWidenedFrom, refused: theRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
 	end 'cacheLoad'
 end 'FuncEntry'
 
@@ -2889,7 +2891,8 @@ extension Tree
 		let theInactiveNames = NameUses.create(0)
 		let theGrouped = loadArrayOfGroupedNode(r)
 		let theLines = loadArrayOfLineSpan(r)
-		return Tree{module: theModule, text: theText, records: theRecords, lists: theLists, strings: theStrings, refusedBodies: theRefusedBodies, abandoned: theAbandoned, refusedMembers: theRefusedMembers, inactiveNames: theInactiveNames, grouped: theGrouped, lines: theLines}
+		let theLineTable = LineTable.empty()
+		return Tree{module: theModule, text: theText, records: theRecords, lists: theLists, strings: theStrings, refusedBodies: theRefusedBodies, abandoned: theAbandoned, refusedMembers: theRefusedMembers, inactiveNames: theInactiveNames, grouped: theGrouped, lines: theLines, lineTable: theLineTable}
 	end 'cacheLoad'
 end 'Tree'
 
@@ -2915,12 +2918,13 @@ function storeTypeEntry(mutates w table.CacheWriter, v TypeEntry)
 	storeArrayOfParamBound(w, v: v.bounds)
 	storeArrayOfRegionWord(w, v: v.regionBounds)
 	w.word64(v.paramOwner as Word64)
+	w.word64(v.paramPlace as Word64)
 	storeArrayOfFieldInfo(w, v: v.fields)
 	storeArrayOfCaseInfo(w, v: v.cases)
 	w.flag(v.hasExplicitRaw)
 	w.word8(v.rawKind.ordinal as Word64)
 	storeArrayOfMethodRef(w, v: v.methods)
-	storeArrayOfFuncID(w, v: v.sigs)
+	storeArrayOfMethodRef(w, v: v.sigs)
 	w.word64(v.boundIface as Word64)
 	w.word64(v.dropFunc as Word64)
 	w.word64(v.selfParam as Word64)
@@ -2959,12 +2963,13 @@ extension TypeEntry
 		let theBounds = loadArrayOfParamBound(r)
 		let theRegionBounds = loadArrayOfRegionWord(r)
 		let theParamOwner = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theParamPlace = r.word64() as Count
 		let theFields = loadArrayOfFieldInfo(r)
 		let theCases = loadArrayOfCaseInfo(r)
 		let theHasExplicitRaw = r.flag()
 		let theRawKind = try RawKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored RawKind is out of its range")
 		let theMethods = loadArrayOfMethodRef(r)
-		let theSigs = loadArrayOfFuncID(r)
+		let theSigs = loadArrayOfMethodRef(r)
 		let theBoundIface = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theDropFunc = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		let theSelfParam = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
@@ -2978,7 +2983,11 @@ extension TypeEntry
 		let theFamily = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theRefused = r.flag()
 		let theThreadBound = r.flag()
-		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, statesPreconditions: theStatesPreconditions, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, fields: theFields, cases: theCases, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, mayBorrow: theMayBorrow, family: theFamily, refused: theRefused, threadBound: theThreadBound}
+		let theFieldRoster = MemberRoster.of(theFields)
+		let theCaseRoster = MemberRoster.of(theCases)
+		let theMethodRoster = MemberRoster.of(theMethods)
+		let theSigRoster = MemberRoster.of(theSigs)
+		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, statesPreconditions: theStatesPreconditions, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, mayBorrow: theMayBorrow, family: theFamily, refused: theRefused, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
 	end 'cacheLoad'
 end 'TypeEntry'
 

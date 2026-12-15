@@ -715,21 +715,19 @@ function functionSource(p ast.Project, ms ast.ModuleState, fid ast.FuncID) retur
 	if owner.files.count() == 0 then return SourceRange.none()
 	let start = owner.tree.startOf(node)
 	let file = ast.findFileIndex(owner.files, offset: start)
-	return declaredSource(owner.tree.text, module: module, start: start as Count, fileEnd: owner.fileAt(file).endOff as Count)
+	return declaredSource(owner.tree, module: module, start: start as Count, fileEnd: owner.fileAt(file).endOff as Count)
 end 'functionSource'
 
-// declaredSource is functionSource of a declaration that starts at start of text, in a file that ends at fileEnd.
-function declaredSource(text String, module diag.ModuleID, start Count, fileEnd Count) returns SourceRange
-	var lineStart = start
-	while lineStart > 0 and text.byteAt(lineStart - 1) != newlineByte 'back'
-		lineStart = lineStart - 1
-	end 'back'
-	let lineEnd = endOfLine(text, at: lineStart, finish: fileEnd)
-	let tabs = indentOf(text, at: lineStart, lineEnd: lineEnd)
-	let content = afterModifiers(text, at: try lineStart + tabs otherwise panic("debug: a line past memory"), lineEnd: lineEnd)
-	if not isFunctionHeader(text, at: content) then return SourceRange.none()
+// declaredSource is functionSource of a declaration that starts at start of the module whose tree is t, in a file that ends
+// at fileEnd.
+function declaredSource(t ast.Tree, module diag.ModuleID, start Count, fileEnd Count) returns SourceRange
+	let lineStart = t.lineTable.startOf(start)
+	let lineEnd = t.lineTable.endOf(lineStart)
+	let tabs = indentOf(t.text, at: lineStart, lineEnd: lineEnd)
+	let content = afterModifiers(t.text, at: try lineStart + tabs otherwise panic("debug: a line past memory"), lineEnd: lineEnd)
+	if not isFunctionHeader(t.text, at: content) then return SourceRange.none()
 	let after = table.successor(lineEnd)
-	var finish = bodyEnd(text, after: after, finish: fileEnd, tabs: tabs)
+	var finish = bodyEnd(t.text, after: after, finish: fileEnd, tabs: tabs)
 	if finish == after then finish = fileEnd
 	return SourceRange.make(module, start: try lineStart as diag.U32 otherwise panic("debug: an offset past 32 bits"), finish: try finish as diag.U32 otherwise panic("debug: an offset past 32 bits"))
 end 'declaredSource'

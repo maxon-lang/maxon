@@ -34,42 +34,156 @@ export function declaresName(p Project, modID diag.ModuleID, name String) return
 	return moduleWithId(p, modID: modID).names.has(name)
 end 'declaresName'
 
-export function locateTextOffset(text String, files FileSpanList, offset diag.U32) returns ErrorLocation
+export function locateTextOffset(lines LineTable, files FileSpanList, offset diag.U32) returns ErrorLocation
 	if files.count() == 0 then return ErrorLocation.make("<stdlib>", line: 0 as Count, col: 0 as Count)
-	return locateInFile(text, files: files, file: findFileIndex(files, offset: offset), offset: offset)
+	return locateInFile(lines, files: files, file: findFileIndex(files, offset: offset), offset: offset)
 end 'locateTextOffset'
 
 // locateInFile is the line and column of an offset in the file of the index, which is where a lexer or a parser that
-// knows its file is: at the end of a file, the offset is also where the next one starts.
-export function locateInFile(text String, files FileSpanList, file Count, offset diag.U32) returns ErrorLocation
+// knows its file is: at the end of a file, the offset is also where the next one starts. lines is the table of the text
+// that files place.
+export function locateInFile(lines LineTable, files FileSpanList, file Count, offset diag.U32) returns ErrorLocation
 	var target = offset as Count
 	let beginPos = (try files.get(file) otherwise panic("files: index out of range")).start as Count
-	var endPos = (try files.get(file) otherwise panic("files: index out of range")).endOff as Count
-	let textLen = text.byteLength()
-	if endPos > textLen then endPos = textLen
+	let endPos = (try files.get(file) otherwise panic("files: index out of range")).endOff as Count
 	if target < beginPos then target = beginPos
 	if target > endPos then target = endPos
-	// The line is the last whose start is at or before target; the first starts at beginPos.
-	var lo = 0 as Count
-	var hi = (try files.get(file) otherwise panic("files: index out of range")).lineStarts.count()
-	while hi > lo and hi - lo > 1 'search'
-		let mid = lo + (hi - lo) / 2
-		if (try files.get(file) otherwise panic("files: index out of range")).lineStartAt(mid) <= target 'atOrBefore'
-			lo = mid
-		end 'atOrBefore' else 'after'
-			hi = mid
-		end 'after'
-	end 'search'
-	let line = table.successor(lo)
-	let col = try (target - (try files.get(file) otherwise panic("files: index out of range")).lineStartAt(lo)) + 1 otherwise panic("positions: an offset before its line")
+	let at = lines.indexInFile(file, at: target)
+	let line = table.successor(try at - lines.firstOfFile(file) otherwise panic("positions: a line before its file's first"))
+	let col = try (target - lines.startAt(at)) + 1 otherwise panic("positions: an offset before its line")
 	return ErrorLocation.make((try files.get(file) otherwise panic("files: index out of range")).path.clone(), line: line, col: col)
 end 'locateInFile'
+
+// LineTable is where each line of a text made of files starts, file by file: a file's first line starts at the file's
+// start whatever the file before it ends with, so that no line runs across two files. It is the one record of where a
+// line of a module's text starts.
+export type LineTable
+	var starts as LineStarts
+	// firsts are the places in starts of the files' first lines, in the order of the files. A file that ends with a newline
+	// has a last line that starts at its end, where the next file's first line starts too.
+	var firsts as LineIndices
+	// ends are where the files end, in the order of the files.
+	var ends as LineStarts
+
+	export static function empty() returns LineTable
+		return LineTable{starts: LineStarts.create(0), firsts: LineIndices.create(0), ends: LineStarts.create(0)}
+	end 'empty'
+
+	// of is the table of text, whose files are files in the order of the text.
+	export static function of(text String, files FileSpanList) returns LineTable
+		var made = empty()
+		for file in files 'files'
+			made.addFile(text, begin: file.start as Count, until: file.endOff as Count)
+		end 'files'
+		return made
+	end 'of'
+
+	// ofText is the table of text as one file.
+	export static function ofText(text String) returns LineTable
+		var made = empty()
+		made.addFile(text, begin: 0, until: text.byteLength())
+		return made
+	end 'ofText'
+
+	function addFile(mutates self, text String, begin Count, until Count)
+		firsts.push(starts.count())
+		ends.push(until)
+		starts.push(begin)
+		for pos in begin upto until 'bytes'
+			if text.byteAt(pos) == newlineByte then starts.push(pos + 1)
+		end 'bytes'
+	end 'addFile'
+
+	export function count() returns Count
+		return starts.count()
+	end 'count'
+
+	// indexOf is the place in the table of the line that holds at: of the lines that start at at, the last file's.
+	export function indexOf(at Count) returns Count
+		let (after, _) = starts.binarySearchBy(function(start Count) gives Ordering.lessThan if start <= at else Ordering.greaterThan)
+		return try after - 1 otherwise panic("LineTable: no line starts at or before {at}")
+	end 'indexOf'
+
+	export function startAt(index Count) returns Count
+		return try starts.get(index) otherwise panic("LineTable: a line past the last")
+	end 'startAt'
+
+	// startOf is where the line that holds at starts.
+	export function startOf(at Count) returns Count
+		return startAt(indexOf(at))
+	end 'startOf'
+
+	// endOf is where the line that holds at ends: at its newline, or at the end of its file where it is the file's last.
+	export function endOf(at Count) returns Count
+		return endAt(indexOf(at))
+	end 'endOf'
+
+	// afterOf is where the line after the one that holds at starts, or the end of its file where it is the file's last.
+	export function afterOf(at Count) returns Count
+		let index = indexOf(at)
+		let next = table.successor(index)
+		if continuesFile(next) then return startAt(next)
+		return fileEndAt(index)
+	end 'afterOf'
+
+	// endAt is where the line of the index ends: at its newline, or at the end of its file where it is the file's last.
+	export function endAt(index Count) returns Count
+		let next = table.successor(index)
+		if continuesFile(next) then return try startAt(next) - 1 otherwise panic("LineTable: a line after a file's first starts after a newline")
+		return fileEndAt(index)
+	end 'endAt'
+
+	// continuesFile is whether the line of the index is a line of the file of the line before it.
+	function continuesFile(index Count) returns bool
+		return index < starts.count() and not isFirstIndex(index)
+	end 'continuesFile'
+
+	// fileEndAt is where the file of the line of the index ends.
+	function fileEndAt(index Count) returns Count
+		let (after, _) = firsts.binarySearchBy(function(first Count) gives Ordering.lessThan if first <= index else Ordering.greaterThan)
+		return try ends.get(try after - 1 otherwise panic("LineTable: a line before the first file's")) otherwise panic("LineTable: a file past the last")
+	end 'fileEndAt'
+
+	// isFirstOfFile is whether the line that holds at is its file's first.
+	export function isFirstOfFile(at Count) returns bool
+		return isFirstIndex(indexOf(at))
+	end 'isFirstOfFile'
+
+	function isFirstIndex(index Count) returns bool
+		let (low, _) = firsts.binarySearchBy(function(first Count) gives Ordering.lessThan if first < index else Ordering.greaterThan)
+		return low < firsts.count() and firsts.get(low) == index
+	end 'isFirstIndex'
+
+	// lineAbove is where the line above the one that holds at starts, in the same file: the line that holds at is not its
+	// file's first (isFirstOfFile).
+	export function lineAbove(at Count) returns Count
+		if isFirstOfFile(at) then panic("LineTable: no line of the file is above the one at {at}")
+		return startAt(try indexOf(at) - 1 otherwise panic("LineTable: no line is above the first"))
+	end 'lineAbove'
+
+	function firstOfFile(file Count) returns Count
+		return try firsts.get(file) otherwise panic("LineTable: a file past the last")
+	end 'firstOfFile'
+
+	// indexInFile is the place of the line of the file of the index that holds at, which is in the file or at its end.
+	function indexInFile(file Count, at Count) returns Count
+		let index = indexOf(at)
+		let next = table.successor(file)
+		if next >= firsts.count() then return index
+		let lastOfFile = try firstOfFile(next) - 1 otherwise panic("LineTable: a file's lines before its first")
+		return index if index <= lastOfFile else lastOfFile
+	end 'indexInFile'
+end 'LineTable'
+
+typealias LineStarts = Array with Count
+
+typealias LineIndices = Array with Count
 
 export function locateModuleOffset(m Module, offset diag.U32) returns ErrorLocation
 	if m.id == diag.stdlibID or m.files.count() == 0 'synth'
 		return ErrorLocation.make("<stdlib>", line: 0 as Count, col: 0 as Count)
 	end 'synth'
-	return locateTextOffset(m.tree.text, files: m.files, offset: offset)
+	return locateTextOffset(m.tree.lineTable, files: m.files, offset: offset)
 end 'locateModuleOffset'
 
 // panicLocation is where a panic of the program is, as maxon's runtime names it: the last component of the file's path and

@@ -131,7 +131,8 @@ function answerCompletion(mutates session Session, call jsonrpc.Call) returns js
 		none then return jsonrpc.Reply.nothing()
 	end 'open'
 	let document = session.openedAt(at)
-	match consumes speculativeTextOf(document.text, at: document.lines().byteOf(position)) 'speculative'
+	let lines = document.lines()
+	match consumes speculativeTextOf(document.text, lines: lines, at: lines.byteOf(position)) 'speculative'
 		some(text) then session.speculate(call, i: at, text: text)
 		none then return completionReply(OfferedList.create(0))
 	end 'speculative'
@@ -141,7 +142,7 @@ end 'answerCompletion'
 // speculativeTextOf is the text with the line of the byte at written as the placeholder read of the receiver before the dot
 // that the cursor follows, or the member name it is in; none where no dot is there, or nothing on the line before the dot
 // can be its receiver.
-function speculativeTextOf(text String, at Count) returns Option with String
+function speculativeTextOf(text String, lines LineIndex, at Count) returns Option with String
 	var start = at
 	while start > 0 and ast.isIdentByte(text.byteAt(start - 1)) 'member'
 		start = start - 1
@@ -150,12 +151,12 @@ function speculativeTextOf(text String, at Count) returns Option with String
 	let dot = start - 1
 	let receiver = receiverStart(text, dot: dot)
 	if receiver == dot then return Option.none
-	let lineBegin = ast.lineBegin(text, at: dot)
+	let lineBegin = lines.lineStart(lines.lineOf(dot))
 	var indentEnd = lineBegin
 	while indentEnd < receiver and text.byteAt(indentEnd) == TabByte 'indent'
 		indentEnd = indentEnd + 1
 	end 'indent'
-	let lineEnd = ast.lineEnd(text, at: dot)
+	let lineEnd = lines.lineEnd(lines.lineOf(dot))
 	return Option.some("{text.sliceBytes(0, endPos: indentEnd)}_ = {text.sliceBytes(receiver, endPos: dot)}.{CompletionPlaceholder}{text.sliceBytes(lineEnd, endPos: text.byteLength())}")
 end 'speculativeTextOf'
 

@@ -1,5 +1,15 @@
 export typealias NodeID = int(0 to 4294967295)
 
+// nodeSpan is one more than the widest NodeID.
+let nodeSpan = 4294967296 as Count
+
+// nodeWideKey packs high and low into one key, where low may be as wide as a NodeID: a node with an index among its items,
+// or a module with one of its nodes. A member index is never packed narrower than its declaration's nodes can count.
+export function nodeWideKey(high Count, low Count) returns Count
+	if low >= nodeSpan then panic("ast: a key's low part {low} is past a NodeID's width")
+	return try high * nodeSpan + low otherwise panic("ast: a key's high part {high} is past the keys")
+end 'nodeWideKey'
+
 export typealias U16 = int(0 to 65535)
 
 export typealias U32List = Array with diag.U32
@@ -189,13 +199,15 @@ export type Tree
 	// lines are the module's code lines in the order of the text, every one the lexer read, a directive's and those of the
 	// branches the target leaves out included: the one record of where a line that brackets span starts and ends.
 	export var lines as LineSpans
+	// lineTable is where every line of text starts, blank and comment lines included, file by file.
+	export var lineTable as LineTable
 
-	export static function new(module diag.ModuleID, consumes text String) returns Tree
+	export static function new(module diag.ModuleID, consumes text String, consumes lineTable LineTable) returns Tree
 		var recs = RecordList.create(0)
 		recs.push(Record.make(NodeKind.none, start: 0 as diag.U32))
 		var ls = U32List.create(0)
 		ls.push(0 as diag.U32)
-		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), refusedMembers: NodeIDList.create(0), inactiveNames: NameUses.create(0), grouped: GroupedNodes.create(0), lines: LineSpans.create(0)}
+		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), refusedMembers: NodeIDList.create(0), inactiveNames: NameUses.create(0), grouped: GroupedNodes.create(0), lines: LineSpans.create(0), lineTable: lineTable}
 	end 'new'
 
 	// rewind drops the records, list words and strings made after the tree held as many as the counts: what the parse of a
@@ -380,7 +392,7 @@ export type Tree
 		var at = (try records.get(id as Count) otherwise panic("records: index out of range")).start as Count
 		var after = wordEnd(text, at: at)
 		while isReserved(text.sliceBytes(at, endPos: after)) 'leaders'
-			at = skipSpace(text, at: after)
+			at = skipSpace(self, at: after)
 			after = wordEnd(text, at: at)
 		end 'leaders'
 		return textOffset(at)
@@ -389,9 +401,9 @@ export type Tree
 	// aliasTypeStart is where the type that a typealias names starts, after its name and the `=`: a fault of that type is
 	// reported there, as maxon does.
 	export function aliasTypeStart(id NodeID) returns diag.U32
-		let afterName = skipSpace(text, at: wordEnd(text, at: self.declNameStart(id) as Count))
+		let afterName = skipSpace(self, at: wordEnd(text, at: self.declNameStart(id) as Count))
 		let afterEquals = try afterName + aliasEqualsWidth otherwise panic("a typealias ends past the end of its module")
-		return try skipSpace(text, at: afterEquals) as diag.U32 otherwise panic("a typealias starts past the end of its module")
+		return try skipSpace(self, at: afterEquals) as diag.U32 otherwise panic("a typealias starts past the end of its module")
 	end 'aliasTypeStart'
 
 	// memberNameStart is where the name of a member expression starts.

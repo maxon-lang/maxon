@@ -586,7 +586,7 @@ in the table. The build runs at the gate's own priority, the one the gate was st
 
 **The compile grows linearly with the program.** `scale` (`.\tools\gate.ps1 scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>]`, `tools/gate/scale/`) builds a ladder of generated programs
 and fails when the compile's cost grows faster than the program. The generator has one table of shapes of growth, the knobs (functions, files, long chains of `if`, call chains, loops under
-register pressure, structs, strings, generics, interfaces and more), each with a base size; rung r doubles every knob, so each rung is twice the program below it, and `--knob=<name>` grows
+register pressure, structs, strings, generics, interfaces, and the width of one struct, enum, union case, interface or tuple, whose every member the program names, and more), each with a base size; rung r doubles every knob, so each rung is twice the program below it, and `--knob=<name>` grows
 that one knob alone, which finds the shape whose cost bends. The ladder has 6 rungs by default and `--rungs` takes 3 to 10 (the verdict reads three). `--compiler` names the compiler under test
 (the day-to-day compiler by default). Every rung is built twice with `maxon build --timings` (the one `--timings` report that `tools/gate/timings` reads), with the build cache off,
 `MAXON_MAX_PROCS=1`, `MAXON_PREEMPT=off` and a fresh copy of the compiler, as `selftime` builds, one after another once the machine is quiet; the program's executable runs, and must print the witness that
@@ -3753,7 +3753,9 @@ the count of an async call's argument words that the back end places, `ast.corou
 niche (a bit pattern no value has: a managed word's 0, a ranged integer's word below its least value, an enum's past its
 last case, a bool's past true, a String's String niche), and the size of a record's or a union case's box and the offset of each field and payload.
 Lowering, the drop and copy routines, the datums, a map's groups, the register kinds and the debug info all ask it, and it
-computes each answer from the declarations without allocating, so a change of layout is a change of its answers.
+computes each answer from the declarations, so a change of layout is a change of its answers. The offsets of a box's fields
+and payloads are walked once per type in a task, which keeps them in its module's type slot (`ast.TypeSlot.recordWords` and
+`caseWords`), so a box of n members asked of each costs n, not n².
 
 A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, a word like an enum's;
 where one case carries one integer, enum or bool that has a niche and the only other case carries nothing (`Option with

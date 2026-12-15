@@ -173,11 +173,18 @@ export type Spiller
 	var outCount as project.CountList
 	var readStamp as project.CountList
 	var readMark as Count
+	// The reloads the sweep of a block will meet further down it (pend), each kept at its place in pendPos and the lists
+	// beside it, and pendHeap a heap of those places, the first the reload at the least position, the earliest pended among
+	// those at one position, so that each of a block's reloads costs a logarithm of how many are pending, not their count.
 	var pendPos as project.CountList
 	var pendReg as MRegList
 	var pendOwner as project.CountList
 	var pendCursor as project.CountList
 	var pendOut as BoolList
+	var pendHeap as project.CountList
+	// plainFrom is, for each instruction of the block the sweep is at, the first instruction from it on that is no definition
+	// from nothing (firstPlainFrom).
+	var plainFrom as project.CountList
 	var loopMax as project.CountList
 	// What the survey found of each block: the most each class needs at one instruction, and whether all fit.
 	var blockMost as project.CountList
@@ -223,7 +230,7 @@ export type Spiller
 
 	// under is a spiller for functions whose calls follow convs.
 	export static function under(consumes convs Conventions) returns Spiller
-		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: table.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, covered: table.IntMap.new(), walked: project.CountList.create(0), candidates: project.CountList.create(0), candidateScratch: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendPos: project.CountList.create(0), pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: table.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketedNow: MRegList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off()}
+		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: table.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, covered: table.IntMap.new(), walked: project.CountList.create(0), candidates: project.CountList.create(0), candidateScratch: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendPos: project.CountList.create(0), pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: project.CountList.create(0), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: table.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketedNow: MRegList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off()}
 	end 'under'
 
 	// adopt takes up fn, which a spiller has spilled already, so that colouring can follow without spilling it again.
@@ -786,22 +793,47 @@ export type Spiller
 
 	// pend tells the sweep of a reload it will meet further down its block.
 	function pend(mutates self, pos Count, r MReg, owner Count, cursor Count, out bool)
-		var at = pendPos.count()
+		var at = pendHeap.count()
+		pendHeap.push(pendPos.count())
 		pendPos.push(pos)
 		pendReg.push(r)
 		pendOwner.push(owner)
 		pendCursor.push(cursor)
 		pendOut.push(out)
-		while at > 0 and (try pendPos.get(table.predecessor(at)) otherwise panic("pendPos: index out of range")) > pos 'sort'
-			let prev = at - 1
-			pendPos.swap(prev, j: at)
-			pendReg.swap(prev, j: at)
-			pendOwner.swap(prev, j: at)
-			pendCursor.swap(prev, j: at)
-			pendOut.swap(prev, j: at)
-			at = prev
-		end 'sort'
+		while at > 0 'up'
+			let parent = (at - 1) / 2
+			if not self.pendsBefore(self.pendHeapAt(at), other: self.pendHeapAt(parent)) then break 'up'
+			pendHeap.swap(parent, j: at)
+			at = parent
+		end 'up'
 	end 'pend'
+
+	// popPending takes the first pending reload off the heap.
+	function popPending(mutates self)
+		let last = try pendHeap.pop() otherwise panic("backend: no reload pending")
+		let n = pendHeap.count()
+		if n == 0 then return
+		try pendHeap.set(0, value: last) otherwise panic("Spiller.pendHeap: an index past the end")
+		var at = 0 as Count
+		while true 'down'
+			let left = addCounts(addCounts(at, b: at), b: 1)
+			if left >= n then break 'down'
+			var least = left
+			let right = table.successor(left)
+			if right < n and self.pendsBefore(self.pendHeapAt(right), other: self.pendHeapAt(left)) then least = right
+			if not self.pendsBefore(self.pendHeapAt(least), other: self.pendHeapAt(at)) then break 'down'
+			pendHeap.swap(at, j: least)
+			at = least
+		end 'down'
+	end 'popPending'
+
+	// pendsBefore is whether the reload pended at place comes before the one at other: at a lesser position, or at the same
+	// one and pended earlier.
+	function pendsBefore(place Count, other Count) returns bool
+		let pos = self.pendPosAt(place)
+		let otherPos = self.pendPosAt(other)
+		return pos < otherPos or (pos == otherPos and place < other)
+	end 'pendsBefore'
 
 	// apply writes the round's edits into fn: each insertion before the instruction it stands at, the deleted ones gone,
 	// the blocks in layout order and the ones the entry does not reach left empty. It notes where each instruction was
@@ -1025,6 +1057,18 @@ export type Spiller
 	function outMarkAt(at Count) returns borrowed Count
 		return try outMark.get(at) otherwise panic("Spiller.outMark: an index past the end")
 	end 'outMarkAt'
+
+	function pendPosAt(at Count) returns borrowed Count
+		return try pendPos.get(at) otherwise panic("Spiller.pendPos: an index past the end")
+	end 'pendPosAt'
+
+	function pendHeapAt(at Count) returns borrowed Count
+		return try pendHeap.get(at) otherwise panic("Spiller.pendHeap: an index past the end")
+	end 'pendHeapAt'
+
+	function plainFromAt(at Count) returns borrowed Count
+		return try plainFrom.get(at) otherwise panic("Spiller.plainFrom: an index past the end")
+	end 'plainFromAt'
 
 	function pendCursorAt(at Count) returns borrowed Count
 		return try pendCursor.get(at) otherwise panic("Spiller.pendCursor: an index past the end")
@@ -1343,6 +1387,8 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 	s.pendOwner.clear()
 	s.pendCursor.clear()
 	s.pendOut.clear()
+	s.pendHeap.clear()
+	firstPlainFrom(fn, s: s, b: b)
 	for j in s.lv.liveIn.rowStart(b) upto s.lv.liveIn.rowEnd(b) 'liveIn'
 		let v = s.lv.liveIn.entryAt(j)
 		enter(fn, s: s, r: vregAt(v), owner: v, cursor: s.firstEntryFrom(v, at: first), out: s.outMarkAt(v) == s.blockMark)
@@ -1354,13 +1400,14 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 	for k in first upto endAt 'instrs'
 		let i = k - first
 		s.bracketedNow.clear()
-		while s.pendPos.count() > 0 and s.pendPos.get(0) <= k 'pending'
-			if s.pendPos.get(0) < k then panic("backend: a reload placed before the point the sweep is at")
-			let r = s.pendRegAt(0)
-			let owner = s.pendOwnerAt(0)
-			let cursor = s.pendCursorAt(0)
-			let out = s.pendOutAt(0)
-			popPending(s)
+		while s.pendHeap.count() > 0 and s.pendPosAt(s.pendHeapAt(0)) <= k 'pending'
+			let next = s.pendHeapAt(0)
+			if s.pendPosAt(next) < k then panic("backend: a reload placed before the point the sweep is at")
+			let r = s.pendRegAt(next)
+			let owner = s.pendOwnerAt(next)
+			let cursor = s.pendCursorAt(next)
+			let out = s.pendOutAt(next)
+			s.popPending()
 			s.readMark = table.successor(s.readMark)
 			readsOf(fn, s: s, k: k)
 			let c = classIndex(fn.classAt(vregIndex(r)))
@@ -1430,7 +1477,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 		let r = s.sRegAt(s.sReg.count() - 1)
 		leave(fn, s: s, r: r)
 	end 'clear'
-	if s.pendPos.count() > 0 then panic("backend: a reload past the end of block {b}")
+	if s.pendHeap.count() > 0 then panic("backend: a reload past the end of block {b}")
 end 'relieveBlock'
 
 // fitsUnder is whether the i-th instruction of the block the scan holds fits what the relief measures against.
@@ -1449,22 +1496,6 @@ function readsOf(fn MirFunction, mutates s Spiller, k Count)
 		try s.readStamp.set(vregIndex(s.ops.readAt(u)), value: s.readMark) otherwise panic("Spiller.readStamp: an index past the end")
 	end 'reads'
 end 'readsOf'
-
-function popPending(mutates s Spiller)
-	for j in 1 upto s.pendPos.count() 'shift'
-		let prev = j - 1
-		s.pendPos.set(prev, value: s.pendPos.get(j))
-		try s.pendReg.set(prev, value: try s.pendReg.get(j) otherwise panic("Spiller.pendReg: an index past the end")) otherwise panic("Spiller.pendReg: an index past the end")
-		try s.pendOwner.set(prev, value: try s.pendOwner.get(j) otherwise panic("Spiller.pendOwner: an index past the end")) otherwise panic("Spiller.pendOwner: an index past the end")
-		try s.pendCursor.set(prev, value: try s.pendCursor.get(j) otherwise panic("Spiller.pendCursor: an index past the end")) otherwise panic("Spiller.pendCursor: an index past the end")
-		try s.pendOut.set(prev, value: try s.pendOut.get(j) otherwise panic("Spiller.pendOut: an index past the end")) otherwise panic("Spiller.pendOut: an index past the end")
-	end 'shift'
-	_ = try s.pendPos.pop() otherwise panic("backend: no reload pending")
-	_ = try s.pendReg.pop() otherwise panic("backend: no reload pending")
-	_ = try s.pendOwner.pop() otherwise panic("backend: no reload pending")
-	_ = try s.pendCursor.pop() otherwise panic("backend: no reload pending")
-	_ = try s.pendOut.pop() otherwise panic("backend: no reload pending")
-end 'popPending'
 
 // enter puts a register in registers, walking owner's uses from cursor.
 function enter(fn MirFunction, mutates s Spiller, r MReg, owner Count, cursor Count, out bool)
@@ -1640,15 +1671,21 @@ function definesFromNothing(x MInstr) returns bool
 	return x.kind == MKind.reload or isRematerializable(x)
 end 'definesFromNothing'
 
-// firstPlainFrom is the first instruction of block b at or after the one at k that is no definition from nothing, the
-// block's last one at the latest (a branch or a return).
-function firstPlainFrom(fn MirFunction, b Count, k Count) returns Count
+// firstPlainFrom makes s.plainFrom, for each instruction of block b, the first instruction at or after it that is no
+// definition from nothing, the block's last one at the latest (a branch or a return). The sweep of the block edits no
+// instruction of it until the round's edits are applied, so what it finds holds for the whole sweep.
+function firstPlainFrom(fn MirFunction, mutates s Spiller, b Count)
+	let first = fn.blockAt(b).first
 	let last = table.predecessor(fn.blockAt(b).endAt)
-	var p = k
-	while p < last and definesFromNothing(fn.instrAt(p)) 'run'
-		p = p + 1
-	end 'run'
-	return p
+	fillCounts(s.plainFrom, n: table.successor(try last - first otherwise panic("backend: a block that ends before it starts")), value: last)
+	var p = last
+	while p > first 'back'
+		let k = p - 1
+		var plain = k
+		if definesFromNothing(fn.instrAt(k)) then plain = s.plainFromAt(p - first)
+		try s.plainFrom.set(k - first, value: plain) otherwise panic("Spiller.plainFrom: an index past the end")
+		p = k
+	end 'back'
 end 'firstPlainFrom'
 
 // leavesPlain is whether a split of r at the point k of block b, whose next use is at distance, takes r out of a
@@ -1682,7 +1719,7 @@ function pickVictim(fn MirFunction, mutates s Spiller, b Count, k Count, c Count
 	var bestTier = 0 as Count
 	var bestDistance = 0 as Count
 	let l = s.graph.loops.loopOfAt(b)
-	let plain = firstPlainFrom(fn, b: b, k: k)
+	let plain = s.plainFromAt(try k - fn.blockAt(b).first otherwise panic("backend: a point before its block"))
 	for j in 0 upto s.sReg.count() 'members'
 		let r = s.sReg.get(j)
 		let v = vregIndex(r)

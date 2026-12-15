@@ -11,9 +11,10 @@ type ConstOrder
 	export var state as ByteArray
 	export var order as ast.OrdinalList
 	export var path as ast.OrdinalList
+	export var members as ast.DeclMembersByDecl
 
 	static function make(declCount Count) returns ConstOrder
-		return ConstOrder{state: ByteArray.create(declCount), order: ast.OrdinalList.create(0), path: ast.OrdinalList.create(0)}
+		return ConstOrder{state: ByteArray.create(declCount), order: ast.OrdinalList.create(0), path: ast.OrdinalList.create(0), members: ast.DeclMembersByDecl.new()}
 	end 'make'
 
 	function stateAt(at Count) returns borrowed Byte
@@ -51,7 +52,7 @@ end 'pushIfConstant'
 // runs code. It walks every
 // expression a constant could hold, including ones the checker then refuses, because a missed reference would type a
 // constant before one it reads.
-function constRefs(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates out ConstReads)
+function constRefs(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	if e == 0 then return
 	let k = tree.kindOf(e)
 	if k == ast.NodeKind.nameExpr 'name'
@@ -65,24 +66,24 @@ function constRefs(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Res
 		return
 	end 'name'
 	if k == ast.NodeKind.strLit 'str'
-		constRefsOfString(p, ms: ms, tree: tree, res: res, e: e, out: out)
+		constRefsOfString(p, ms: ms, tree: tree, res: res, e: e, members: members, out: out)
 		return
 	end 'str'
 	if k == ast.NodeKind.matchExpr 'match'
-		constRefsOfMatch(p, ms: ms, tree: tree, res: res, core: ast.matchExprMatch(tree, id: e), out: out)
+		constRefsOfMatch(p, ms: ms, tree: tree, res: res, core: ast.matchExprMatch(tree, id: e), members: members, out: out)
 		return
 	end 'match'
 	if k == ast.NodeKind.callExpr or k == ast.NodeKind.structLitExpr or k == ast.NodeKind.collectionLitExpr or k == ast.NodeKind.tupleExpr 'lists'
-		constRefsOfLists(p, ms: ms, tree: tree, res: res, e: e, k: k, out: out)
+		constRefsOfLists(p, ms: ms, tree: tree, res: res, e: e, k: k, members: members, out: out)
 		return
 	end 'lists'
-	constRefsOfOperands(p, ms: ms, tree: tree, res: res, e: e, k: k, out: out)
+	constRefsOfOperands(p, ms: ms, tree: tree, res: res, e: e, k: k, members: members, out: out)
 end 'constRefs'
 
 // staticReadBy is the static let that the member read e names, Type.member, where the resolve has not made it a name: one
 // that a typealias of the type, an instance of it or a primitive family's name is written before, or that an extension
 // adds, or none.
-function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID) returns Option with ast.DeclRef
+function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl) returns Option with ast.DeclRef
 	let obj = ast.memberExprObj(tree, id: e)
 	if tree.kindOf(obj) != ast.NodeKind.nameExpr then return Option.none
 	var nt = familyNamed(p, name: ast.nameExprName(tree, id: obj))
@@ -92,7 +93,7 @@ function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.
 	end 'declared'
 	if nt == ast.noType then return Option.none
 	let member = ast.memberExprName(tree, id: e)
-	match consumes bodyStaticOf(p, ms: ms, nt: nt, member: member) 'body'
+	match consumes bodyStaticOf(members, p: p, ms: ms, nt: nt, member: member) 'body'
 		some(ref) then return Option.some(ref)
 		none then break
 	end 'body'
@@ -113,51 +114,51 @@ function declaredOrNone(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) retu
 	end 'typed'
 end 'declaredOrNone'
 
-function constRefsOfString(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates out ConstReads)
+function constRefsOfString(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	let partsRef = ast.strLitPartsRef(tree, id: e)
 	for i in 0 upto tree.strPartCount(partsRef) 'parts'
 		if tree.strPartIsExpr(partsRef, index: i) 'expr'
-			constRefs(p, ms: ms, tree: tree, res: res, e: tree.strPartExpr(partsRef, index: i), out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: tree.strPartExpr(partsRef, index: i), members: members, out: out)
 		end 'expr'
 	end 'parts'
 end 'constRefsOfString'
 
 // constRefsOfOperands covers the expressions that hold a fixed number of operands, and the ones that hold none.
-function constRefsOfOperands(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates out ConstReads)
+function constRefsOfOperands(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	if k == ast.NodeKind.binaryExpr 'binary'
-		constRefsOfChain(p, ms: ms, tree: tree, res: res, e: e, out: out)
+		constRefsOfChain(p, ms: ms, tree: tree, res: res, e: e, members: members, out: out)
 	end 'binary' else if k == ast.NodeKind.unaryExpr 'unary'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.unaryExprE(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.unaryExprE(tree, id: e), members: members, out: out)
 	end 'unary' else if k == ast.NodeKind.asyncExpr 'async'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.asyncExprCall(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.asyncExprCall(tree, id: e), members: members, out: out)
 	end 'async' else if k == ast.NodeKind.spawnExpr 'spawn'
 		out.runs = true
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.spawnExprCall(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.spawnExprCall(tree, id: e), members: members, out: out)
 	end 'spawn' else if k == ast.NodeKind.awaitExpr 'await'
 		out.runs = true
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.awaitExprE(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.awaitExprE(tree, id: e), members: members, out: out)
 	end 'await' else if k == ast.NodeKind.tryExpr 'try'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.tryExprE(tree, id: e), out: out)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.tryFallback(tree, e: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.tryExprE(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.tryFallback(tree, e: e), members: members, out: out)
 	end 'try' else if k == ast.NodeKind.condExpr 'cond'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprCond(tree, id: e), out: out)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprThen(tree, id: e), out: out)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprElse(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprCond(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprThen(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.condExprElse(tree, id: e), members: members, out: out)
 	end 'cond' else if k == ast.NodeKind.castExpr 'cast'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.castExprE(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.castExprE(tree, id: e), members: members, out: out)
 	end 'cast' else if k == ast.NodeKind.fromExpr 'from'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.fromExprValue(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.fromExprValue(tree, id: e), members: members, out: out)
 	end 'from' else if k == ast.NodeKind.rangeExpr 'range'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprLow(tree, id: e), out: out)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprHigh(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprLow(tree, id: e), members: members, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprHigh(tree, id: e), members: members, out: out)
 	end 'range' else if k == ast.NodeKind.memberExpr 'member'
-		match consumes staticReadBy(p, ms: ms, tree: tree, res: res, e: e) 'static'
+		match consumes staticReadBy(p, ms: ms, tree: tree, res: res, e: e, members: members) 'static'
 			some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
-			none then constRefs(p, ms: ms, tree: tree, res: res, e: ast.memberExprObj(tree, id: e), out: out)
+			none then constRefs(p, ms: ms, tree: tree, res: res, e: ast.memberExprObj(tree, id: e), members: members, out: out)
 		end 'static'
 	end 'member' else if k == ast.NodeKind.panicExpr 'panic'
 		out.runs = true
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.panicExprMessage(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.panicExprMessage(tree, id: e), members: members, out: out)
 	end 'panic' else if not (k == ast.NodeKind.intLit or k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.selfExpr or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit or k == ast.NodeKind.typeQueryExpr or k == ast.NodeKind.closureExpr) 'unknown'
 		// A leaf names no constant, nor does a closure: its body runs when it is called, so the constants it names are not
 		// part of the value.
@@ -167,47 +168,47 @@ end 'constRefsOfOperands'
 
 // constRefsOfChain covers an operator and the operators nested in its left operand, innermost first, so that a long chain
 // takes no stack.
-function constRefsOfChain(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates out ConstReads)
+function constRefsOfChain(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	var chain = ast.leftChain(tree, e: e)
 	var node = ast.nextOperator(chain, e: e)
-	constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprL(tree, id: node), out: out)
+	constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprL(tree, id: node), members: members, out: out)
 	while node != e 'inner'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprR(tree, id: node), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprR(tree, id: node), members: members, out: out)
 		node = ast.nextOperator(chain, e: e)
 	end 'inner'
-	constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprR(tree, id: e), out: out)
+	constRefs(p, ms: ms, tree: tree, res: res, e: ast.binaryExprR(tree, id: e), members: members, out: out)
 end 'constRefsOfChain'
 
 // constRefsOfLists covers the expressions that hold a list of operands.
-function constRefsOfLists(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates out ConstReads)
+function constRefsOfLists(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	if k == ast.NodeKind.callExpr 'call'
 		out.runs = out.runs or not isCopyCall(p, tree: tree, call: e)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.callExprCallee(tree, id: e), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.callExprCallee(tree, id: e), members: members, out: out)
 		let argsRef = ast.callExprArgsRef(tree, id: e)
 		for i in 0 upto tree.listLen(argsRef) 'args'
 			let arg = tree.listAt(argsRef, index: i) as ast.NodeID
-			constRefs(p, ms: ms, tree: tree, res: res, e: ast.argValue(tree, id: arg), out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: ast.argValue(tree, id: arg), members: members, out: out)
 		end 'args'
 	end 'call' else if k == ast.NodeKind.structLitExpr 'literal'
 		let fieldsRef = ast.structLitExprFieldsRef(tree, id: e)
 		for i in 0 upto tree.listLen(fieldsRef) 'fields'
 			let field = tree.listAt(fieldsRef, index: i) as ast.NodeID
-			constRefs(p, ms: ms, tree: tree, res: res, e: ast.structFieldValue(tree, id: field), out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: ast.structFieldValue(tree, id: field), members: members, out: out)
 		end 'fields'
 	end 'literal' else if k == ast.NodeKind.tupleExpr 'tuple'
-		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.tupleExprElemsRef(tree, id: e), out: out)
+		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.tupleExprElemsRef(tree, id: e), members: members, out: out)
 	end 'tuple' else if k == ast.NodeKind.collectionLitExpr 'collection'
-		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.collectionLitExprElemsRef(tree, id: e), out: out)
-		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.collectionLitExprValuesRef(tree, id: e), out: out)
+		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.collectionLitExprElemsRef(tree, id: e), members: members, out: out)
+		constRefsOfList(p, ms: ms, tree: tree, res: res, ref: ast.collectionLitExprValuesRef(tree, id: e), members: members, out: out)
 	end 'collection' else 'unknown'
 		panic("the node {e} of kind {k.name} holds no list of operands")
 	end 'unknown'
 end 'constRefsOfLists'
 
 // constRefsOfList covers each expression of the list ref.
-function constRefsOfList(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, ref diag.U32, mutates out ConstReads)
+function constRefsOfList(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, ref diag.U32, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	for i in 0 upto tree.listLen(ref) 'each'
-		constRefs(p, ms: ms, tree: tree, res: res, e: tree.listAt(ref, index: i) as ast.NodeID, out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: tree.listAt(ref, index: i) as ast.NodeID, members: members, out: out)
 	end 'each'
 end 'constRefsOfList'
 
@@ -219,24 +220,24 @@ end 'isCopyCall'
 
 // constRefsOfMatch covers a match expression: its subject and, in each arm, its patterns' values and the arm's value. A
 // 'then' arm, the only one holding a statement, is refused in one.
-function constRefsOfMatch(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, core ast.NodeID, mutates out ConstReads)
-	constRefs(p, ms: ms, tree: tree, res: res, e: ast.matchCoreSubject(tree, id: core), out: out)
+function constRefsOfMatch(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, core ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+	constRefs(p, ms: ms, tree: tree, res: res, e: ast.matchCoreSubject(tree, id: core), members: members, out: out)
 	let armsRef = ast.matchCoreArmsRef(tree, id: core)
 	for i in 0 upto tree.listLen(armsRef) 'arms'
 		let arm = tree.listAt(armsRef, index: i) as ast.NodeID
 		let patternsRef = ast.matchArmPatternsRef(tree, id: arm)
 		for j in 0 upto tree.listLen(patternsRef) 'patterns'
 			let pattern = tree.listAt(patternsRef, index: j) as ast.NodeID
-			constRefs(p, ms: ms, tree: tree, res: res, e: ast.patternValue(tree, id: pattern), out: out)
-			constRefs(p, ms: ms, tree: tree, res: res, e: ast.patternHigh(tree, id: pattern), out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: ast.patternValue(tree, id: pattern), members: members, out: out)
+			constRefs(p, ms: ms, tree: tree, res: res, e: ast.patternHigh(tree, id: pattern), members: members, out: out)
 		end 'patterns'
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.matchArmValue(tree, id: arm), out: out)
+		constRefs(p, ms: ms, tree: tree, res: res, e: ast.matchArmValue(tree, id: arm), members: members, out: out)
 	end 'arms'
 end 'constRefsOfMatch'
 
 // constReadsOf is what the value of a declaration of its module that the constants stage types reads: a constant's value,
 // or every raw value that the cases of an enum or a union write.
-function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ConstReads
+function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates members ast.DeclMembersByDecl) returns ConstReads
 	var out = ConstReads.create()
 	let modIdx = ast.modIndex(ref.module)
 	if ref.module != ms.module 'other'
@@ -244,7 +245,7 @@ function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) return
 	end 'other'
 	if ast.declIsConst(p, ref: ref) 'constant'
 		match p.moduleAt(modIdx).declAt(ref.ordinal as Count) 'k'
-			constDecl(cd) then constRefsUnlessAbandoned(p, ms: ms, cd: cd, out: out)
+			constDecl(cd) then constRefsUnlessAbandoned(p, ms: ms, cd: cd, members: members, out: out)
 			funcDecl(_) then panic("the constant at ordinal {ref.ordinal} is a function")
 			typeDecl(_) then panic("the constant at ordinal {ref.ordinal} is a type")
 			enumDecl(_) then panic("the constant at ordinal {ref.ordinal} is an enum")
@@ -257,7 +258,7 @@ function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) return
 	end 'constant'
 	let tid = declTypeOf(p, ms: ms, ref: ref)
 	for case in ast.typeEntry(ms.types, reads: p.types, t: tid).cases 'cases'
-		constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: case.rawExpr, out: out)
+		constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: case.rawExpr, members: members, out: out)
 	end 'cases'
 	return out
 end 'constReadsOf'
@@ -288,7 +289,7 @@ function visitConst(mutates w ConstOrder, c Checker, p ast.Project, ms ast.Modul
 	end 'cycle'
 	try w.state.set(ord as Count, value: constVisiting) otherwise panic("check: no element {ord} in state")
 	w.path.push(ord)
-	let reads = constReadsOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
+	let reads = constReadsOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), members: w.members)
 	for i in 0 upto reads.refs.count() 'refs'
 		if reads.refs.get(i).module == c.modID 'own'
 			if not visitConst(w, c: c, p: p, ms: ms, ord: reads.refs.get(i).ordinal, errs: errs) then return false
@@ -394,9 +395,9 @@ end 'ownerSelfType'
 
 // constRefsUnlessAbandoned adds to out the constants that the value of cd reads, which has none where a syntax error abandoned
 // the declaration.
-function constRefsUnlessAbandoned(p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, mutates out ConstReads)
+function constRefsUnlessAbandoned(p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	if not ms.tree().isAbandoned(cd.id) 'read'
-		constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: cd.value, out: out)
+		constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: cd.value, members: members, out: out)
 	end 'read'
 end 'constRefsUnlessAbandoned'
 
@@ -564,10 +565,10 @@ end 'checkConstants'
 // isLiteralFactoryCall is whether the callee of a call in the value of a constant is a literal factory of a record
 // (`Meta.create(4, isMemory: true)`): the call is known before the program runs, as the literal it returns is, so a constant
 // may make it where it makes no other.
-function isLiteralFactoryCall(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns bool
+function isLiteralFactoryCall(mutates c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns bool
 	if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr 'bare'
 		let sibling = staticSibling(c, p: p, ms: ms, callee: callee)
-		return sibling != ast.noFunc and isLiteralFactory(p, ms: ms, fn: sibling)
+		return sibling != ast.noFunc and isLiteralFactory(p, ms: ms, fn: sibling, members: c.declMembers)
 	end 'bare'
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
@@ -577,7 +578,7 @@ function isLiteralFactoryCall(c Checker, p ast.Project, ms ast.ModuleState, call
 	var probe = diag.ErrorList.create(0)
 	var fn as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: t, name: ast.memberExprName(ms.tree(), id: callee), node: callee, method: fn, errs: probe) then return false
-	return fn != ast.noFunc and isLiteralFactory(p, ms: ms, fn: fn)
+	return fn != ast.noFunc and isLiteralFactory(p, ms: ms, fn: fn, members: c.declMembers)
 end 'isLiteralFactoryCall'
 
 // isBuildingCall is whether the callee of a call in the value of a module-level or static let is one that the compiler
@@ -612,7 +613,7 @@ end 'isUnboundHead'
 // isLiteralFactory is whether a function is a literal factory: a static function that the program declares, of a type that
 // is not generic, that is not generic and throws nothing, and whose body is one `return` of a record literal whose fields run
 // no code, so they are its parameters and constants. A call of it is the literal with the arguments written in.
-function isLiteralFactory(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns bool
+function isLiteralFactory(p ast.Project, ms ast.ModuleState, fn ast.FuncID, mutates members ast.DeclMembersByDecl) returns bool
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module == diag.stdlibID or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() > 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).errTy != ast.noType or owner == ast.noType 'notStatic'
 		return false
@@ -622,17 +623,17 @@ function isLiteralFactory(p ast.Project, ms ast.ModuleState, fn ast.FuncID) retu
 	end 'genericOwner'
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bodyRef
-	return returnsLiteral(p, ms: ms, tree: ast.treeOf(p, ms: ms, module: module), res: ast.resolutionIn(p, ms: ms, module: module), body: body)
+	return returnsLiteral(p, ms: ms, tree: ast.treeOf(p, ms: ms, module: module), res: ast.resolutionIn(p, ms: ms, module: module), body: body, members: members)
 end 'isLiteralFactory'
 
 // returnsLiteral is whether the body, in tree, is one `return` of a record literal whose fields run no code.
-function returnsLiteral(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, body diag.U32) returns bool
+function returnsLiteral(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, body diag.U32, mutates members ast.DeclMembersByDecl) returns bool
 	if tree.listLen(body) != 1 then return false
 	let s = tree.listAt(body, index: 0) as ast.NodeID
 	if tree.kindOf(s) != ast.NodeKind.returnStmt then return false
 	let value = ast.returnStmtValue(tree, id: s)
 	if value == 0 or tree.kindOf(value) != ast.NodeKind.structLitExpr then return false
 	var reads = ConstReads.create()
-	constRefs(p, ms: ms, tree: tree, res: res, e: value, out: reads)
+	constRefs(p, ms: ms, tree: tree, res: res, e: value, members: members, out: reads)
 	return not reads.runs
 end 'returnsLiteral'

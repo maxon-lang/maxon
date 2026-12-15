@@ -330,29 +330,15 @@ end 'NestedAlias'
 
 export typealias NestedAliasList = Array with NestedAlias
 
-export typealias LineStarts = Array with Count
-
 export type FileSpan
 	export var path as String
 	export var start as diag.U32
 	export var endOff as diag.U32
-	// lineStarts are the offsets in the module's text where the file's lines start, the first at start, so that an offset
-	// is located by a search of them rather than a walk of the file before it, which every panic of the program asks for.
-	export var lineStarts as LineStarts
 
 	// make is the file at start up to endOff of the module's text.
-	export static function make(consumes path String, text String, start diag.U32, endOff diag.U32) returns FileSpan
-		var lineStarts = LineStarts.create(0)
-		lineStarts.push(start as Count)
-		for pos in start as Count upto endOff as Count 'bytes'
-			if text.byteAt(pos) == newlineByte then lineStarts.push(pos + 1)
-		end 'bytes'
-		return FileSpan{path: path, start: start, endOff: endOff, lineStarts: lineStarts}
+	export static function make(consumes path String, start diag.U32, endOff diag.U32) returns FileSpan
+		return FileSpan{path: path, start: start, endOff: endOff}
 	end 'make'
-
-	function lineStartAt(at Count) returns borrowed Count
-		return try lineStarts.get(at) otherwise panic("FileSpan.lineStarts: an index past the end")
-	end 'lineStartAt'
 end 'FileSpan'
 
 // SourceOrder is the order in which a compile reads each module's files and the top-level declarations of each file:
@@ -389,7 +375,7 @@ export type JoinedFiles
 		for at in 0 upto placed.count() 'spans'
 			let finish = try (try ends.get(at) otherwise panic("ends: index out of range")) as diag.U32 otherwise panic("the module's text is larger than 4 GB; split the module")
 			let file = placed.get(at)
-			files.push(FileSpan.make((try filePaths.get(file) otherwise panic("filePaths: index out of range")).clone(), text: text, start: start, endOff: finish))
+			files.push(FileSpan.make((try filePaths.get(file) otherwise panic("filePaths: index out of range")).clone(), start: start, endOff: finish))
 			start = finish
 		end 'spans'
 		return JoinedFiles{text: text, files: files}
@@ -585,8 +571,8 @@ export type Module
 	// points are the coverage points of a module that is counted (ModuleTier.isCounted), which its parse mints, and none otherwise.
 	export var points as frozen with PointTable
 
-	export static function new(id diag.ModuleID, consumes path String, consumes text String, consumes files FileSpanList) returns Module
-		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: text)), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty())}
+	export static function new(id diag.ModuleID, consumes path String, consumes files FileSpanList) returns Module
+		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty())}
 	end 'new'
 
 	export function display() returns String
@@ -627,7 +613,7 @@ export type Module
 	// takeParsed makes what the parse made of the module its products.
 	export function takeParsed(mutates self, consumes parsed ParsedModule)
 		var made = parsed
-		tree = freeze(exchange(made.tree, value: Tree.new(id, text: "")))
+		tree = freeze(exchange(made.tree, value: Tree.new(id, text: "", lineTable: LineTable.empty())))
 		files = freeze(exchange(made.files, value: FileSpanList.create(0)))
 		decls = freeze(exchange(made.decls, value: DeclList.create(0)))
 		names = freeze(exchange(made.names, value: DeclIndex.new()))
@@ -686,8 +672,8 @@ export type ParsedModule
 	// its strings, which the driver reads the module's words of the library from (libindex.maxon) and lets go.
 	export var nameUses as NameUses
 
-	export static function new(id diag.ModuleID, consumes text String, consumes files FileSpanList) returns ParsedModule
-		return ParsedModule{files: files, tree: Tree.new(id, text: text), decls: DeclList.create(0), names: DeclIndex.new(), nested: NestedAliasList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), nameUses: NameUses.create(0)}
+	export static function new(id diag.ModuleID, consumes files FileSpanList) returns ParsedModule
+		return ParsedModule{files: files, tree: Tree.new(id, text: "", lineTable: LineTable.empty()), decls: DeclList.create(0), names: DeclIndex.new(), nested: NestedAliasList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), nameUses: NameUses.create(0)}
 	end 'new'
 
 	export function appendRawDecl(mutates self, consumes d Decl)

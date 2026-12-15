@@ -571,7 +571,7 @@ function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
 	var finish = kept.until as Count
 	let failure = ast.tryFailure(t, e: site)
 	if failure.handles() 'handled'
-		let handled = tryEnd(t, failure: failure, afterOtherwise: ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: finish)))
+		let handled = tryEnd(t, failure: failure, afterOtherwise: ast.wordEnd(t.text, at: ast.skipSpace(t, at: finish)))
 		if not handled.isSome() then return diag.Fix.none()
 		finish = handled.unwrap()
 	end 'handled'
@@ -605,24 +605,26 @@ function untryBlockFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site as
 		finish = handlerFinish.unwrap()
 	end 'handled'
 	let opened = ast.labelEnd(t.text, at: t.labelStart(ast.tryStmtLabelRef(t, id: site)) as Count)
-	let headerBegin = ast.lineBegin(t.text, at: t.startOf(site) as Count)
+	let headerBegin = t.lineTable.startOf(t.startOf(site) as Count)
 	let tailAt = t.leadStart(bodyEnd, lead: ast.LeadToken.endKeyword) as Count
-	let tailBegin = ast.lineBegin(t.text, at: tailAt)
+	let tailBegin = t.lineTable.startOf(tailAt)
 	if not ast.isIndent(t.text, begin: headerBegin, until: t.startOf(site) as Count) or not ast.isIndent(t.text, begin: tailBegin, until: tailAt) 'shared'
 		return diag.Fix.none()
 	end 'shared'
-	let block = ast.Extent.make(ast.textOffset(headerBegin), until: ast.textOffset(ast.lineAfter(t.text, at: finish)))
+	// Past a label is also where the next file starts when the label ends a file with no final newline, so the line is found
+	// by the label's last byte.
+	let block = ast.Extent.make(ast.textOffset(headerBegin), until: ast.textOffset(t.lineTable.afterOf(table.predecessor(finish))))
 	if scopeNameSpelled(ms, p: p, fn: fn, body: ast.tryStmtBodyRef(t, id: site), kept: block) then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
-	var line = ast.lineAfter(t.text, at: opened)
+	var line = t.lineTable.afterOf(table.predecessor(opened))
 	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(headerBegin), until: ast.textOffset(line), text: ""))
 	while line < tailBegin 'body'
 		if t.text.byteAt(line) == tabByte 'indented'
 			edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(line), until: ast.textOffset(line + 1), text: ""))
 		end 'indented'
-		line = ast.lineAfter(t.text, at: line)
+		line = t.lineTable.afterOf(line)
 	end 'body'
-	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(tailBegin), until: ast.textOffset(ast.lineAfter(t.text, at: finish)), text: ""))
+	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(tailBegin), until: ast.textOffset(t.lineTable.afterOf(table.predecessor(finish))), text: ""))
 	return fixOf(fixKindUntry, edits: edits)
 end 'untryBlockFix'
 
@@ -686,7 +688,7 @@ end 'endLabelPast'
 // the word ignore.
 function tryEnd(t ast.Tree, failure ast.TryFailure, afterOtherwise Count) returns Option with Count
 	return match failure 'failure'
-		ignores gives Option.some(ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: afterOtherwise)))
+		ignores gives Option.some(ast.wordEnd(t.text, at: ast.skipSpace(t, at: afterOtherwise)))
 		handler(block) gives Option.some(endLabelPast(t, label: ast.handlerBlockEnd(t, id: block))) if ast.handlerBlockEnd(t, id: block) != 0 else Option.none
 		passes or
 		returns or
@@ -722,7 +724,7 @@ export function panicArmFix(t ast.Tree, core ast.NodeID, cases ast.StringList, i
 	let endNode = ast.matchCoreEnd(t, id: core)
 	if endNode == 0 then return diag.Fix.none()
 	let endAt = t.leadStart(endNode, lead: ast.LeadToken.endKeyword) as Count
-	let begin = ast.lineBegin(t.text, at: endAt)
+	let begin = t.lineTable.startOf(endAt)
 	if not ast.isIndent(t.text, begin: begin, until: endAt) then return diag.Fix.none()
 	let indent = t.text.sliceBytes(begin, endPos: endAt)
 	let action = "" if isExpr else " then"
@@ -993,7 +995,7 @@ function hoistWords(t ast.Tree, from Count, until Count, before bool) returns Ho
 	while at < until 'words'
 		let past = ast.wordEnd(t.text, at: at)
 		if past == at 'punctuation'
-			let next = ast.skipSpace(t.text, at: at)
+			let next = ast.skipSpace(t, at: at)
 			at = next if next > at else at + 1
 			continue 'words'
 		end 'punctuation'
@@ -1059,9 +1061,7 @@ function spelledOutside(ms ast.ModuleState, p ast.Project, fn ast.FuncID, name S
 	let t = ms.tree()
 	if fn == ast.noFunc then return holdsNameWord(t.text, begin: 0, until: except.begin as Count, word: name) or holdsNameWord(t.text, begin: except.until as Count, until: t.text.byteLength(), word: name)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
-	for param in entry.params 'params'
-		if param.name == name then return true
-	end 'params'
+	if entry.paramRoster().contains(name) then return true
 	if isSelfFieldName(p, ms: ms, fn: fn, name: name) then return true
 	for n in (entry.nodeID as Count) upto (entry.endNode as Count) 'nodes'
 		let node = n as ast.NodeID
@@ -1080,9 +1080,14 @@ end 'withinExtent'
 export function letFieldFix(p ast.Project, ms ast.ModuleState, owner ast.TypeID, field String) returns diag.Fix
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner))
 	if not entry.hasDecl or entry.decl.module != ms.module then return diag.Fix.none()
+	var at as Count
+	match consumes entry.findField(field) 'field'
+		some(i) then at = i
+		none then return diag.Fix.none()
+	end 'field'
 	let t = ms.tree()
 	match p.moduleAt(ast.modIndex(ms.module)).declAt(entry.decl.ordinal as Count) 'declared'
-		typeDecl(td) then return letFieldDeclFix(t, fields: td.fields, field: field)
+		typeDecl(td) then return letFieldDeclFix(t, fields: td.fields, at: at)
 		funcDecl(_) then return diag.Fix.none()
 		constDecl(_) then return diag.Fix.none()
 		enumDecl(_) then return diag.Fix.none()
@@ -1093,23 +1098,21 @@ export function letFieldFix(p ast.Project, ms ast.ModuleState, owner ast.TypeID,
 	end 'declared'
 end 'letFieldFix'
 
-// letFieldDeclFix is the fix of the field named field among a type's field declarations: its let, which a visibility
-// word may come before.
-function letFieldDeclFix(t ast.Tree, fields ast.FieldDeclList, field String) returns diag.Fix
-	for i in 0 upto fields.count() 'each'
-		if fields.get(i).name != field then continue 'each'
-		var at = t.startOf(fields.get(i).id) as Count
-		let afterVisibility = ast.skipSpace(t.text, at: ast.wordEnd(t.text, at: at))
-		if t.text.sliceBytes(at, endPos: ast.wordEnd(t.text, at: at)) != letKeyword then at = afterVisibility
-		return letToVar(t, start: at)
-	end 'each'
-	return diag.Fix.none()
+// letFieldDeclFix is the fix of the field at the place at among a type's field declarations: its let, which a visibility
+// word may come before. declareRecordMembers declares the fields in order and stops at the first it refuses, so a field's
+// place in the type's entry is its place among the declarations.
+function letFieldDeclFix(t ast.Tree, fields ast.FieldDeclList, at Count) returns diag.Fix
+	let id = (try fields.get(at) otherwise panic("fixes: a field of the entry past its declaration's")).id
+	var start = t.startOf(id) as Count
+	let afterVisibility = ast.skipSpace(t, at: ast.wordEnd(t.text, at: start))
+	if t.text.sliceBytes(start, endPos: ast.wordEnd(t.text, at: start)) != letKeyword then start = afterVisibility
+	return letToVar(t, start: start)
 end 'letFieldDeclFix'
 
 // forMutatesInsert is the edit that writes 'mutates ' after the 'for' that starts the statement st.
 export function forMutatesInsert(t ast.Tree, st ast.NodeID) returns diag.Fix
 	let keyword = ast.wordEnd(t.text, at: t.startOf(st) as Count)
-	let at = ast.skipSpace(t.text, at: keyword)
+	let at = ast.skipSpace(t, at: keyword)
 	if at >= t.text.byteLength() then return diag.Fix.none()
 	return insertFix(t, kind: fixKindForMutates, at: ast.textOffset(at), text: "mutates ")
 end 'forMutatesInsert'
@@ -1118,16 +1121,16 @@ end 'forMutatesInsert'
 // already written with another convention has none: the message names no change for it.
 export function mutatesSelfFix(t ast.Tree, method ast.NodeID) returns diag.Fix
 	if method == 0 or t.kindOf(method) != ast.NodeKind.funcDecl then return diag.Fix.none()
-	let open = ast.openingAfter(t.text, at: t.startOf(method) as Count)
+	let open = ast.openingAfter(t, at: t.startOf(method) as Count)
 	if open >= t.text.byteLength() then return diag.Fix.none()
 	let inside = open + 1
-	let first = ast.skipSpace(t.text, at: inside)
+	let first = ast.skipSpace(t, at: inside)
 	var text = "mutates self, "
 	if first < t.text.byteLength() and t.text.byteAt(first) == closeParenByte 'empty'
 		text = "mutates self"
 	end 'empty' else 'parameters'
 		let word = ast.wordEnd(t.text, at: first)
-		let second = ast.skipSpace(t.text, at: word)
+		let second = ast.skipSpace(t, at: word)
 		if t.text.sliceBytes(second, endPos: ast.wordEnd(t.text, at: second)) == "self" then return diag.Fix.none()
 	end 'parameters'
 	return insertFix(t, kind: fixKindMutatesSelf, at: ast.textOffset(inside), text: text)
@@ -1285,7 +1288,7 @@ function handlerExitFix(t ast.Tree, at diag.U32, indentEnd Count, indent String,
 	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
 	if not before.endsWith(otherwiseKeyword) then return diag.Fix.none()
 	let lineEnd = ast.logicalLineEnd(t, at: start)
-	if ast.closesOuter(t.text, from: start, until: lineEnd) then return diag.Fix.none()
+	if ast.closesOuter(t, from: start, until: lineEnd) then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
 	if valueBegin > start 'bound'
 		edits.push(diag.FixEdit.make(t.module, begin: at, until: ast.textOffset(valueBegin), text: "'{label}'\n{indent}\t{letKeyword} {result} = "))
@@ -1372,8 +1375,8 @@ function unreachableFix(t ast.Tree, first ast.NodeID) returns diag.Fix
 		let next = ast.logicalLineAfter(t, at: at)
 		var physical = at
 		while physical < next 'physical'
-			if ast.trailsComment(t.text, at: physical) then return diag.Fix.none()
-			physical = ast.lineAfter(t.text, at: physical)
+			if ast.trailsComment(t, at: physical) then return diag.Fix.none()
+			physical = t.lineTable.afterOf(physical)
 		end 'physical'
 		at = next
 	end 'lines'
@@ -1405,8 +1408,8 @@ function qualifiedCaseFix(t ast.Tree, pattern ast.NodeID) returns diag.Fix
 	let begin = t.startOf(pattern) as Count
 	let qualifier = ast.patternCaseName(t, id: pattern).clone()
 	let member = ast.patternMember(t, id: pattern).clone()
-	let dot = ast.skipSpace(t.text, at: offsetPast(begin, by: qualifier.byteLength()))
-	let bare = ast.skipSpace(t.text, at: offsetPast(dot, by: 1))
+	let dot = ast.skipSpace(t, at: offsetPast(begin, by: qualifier.byteLength()))
+	let bare = ast.skipSpace(t, at: offsetPast(dot, by: 1))
 	if not holdsAt(t.text, at: begin, word: qualifier) or not holdsAt(t.text, at: dot, word: ".") or not holdsAt(t.text, at: bare, word: member) then return diag.Fix.none()
 	return replaceFix(t, kind: fixKindBareCase, begin: ast.textOffset(begin), until: ast.textOffset(bare), text: "")
 end 'qualifiedCaseFix'
@@ -1492,7 +1495,7 @@ function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList) returns 
 		end 'scan'
 	end 'where'
 	let named = ", Ends" if td.conforms != 0 else " implements Ends"
-	let endLine = ast.lineBegin(t.text, at: t.startOf(td.endRef) as Count)
+	let endLine = t.lineTable.startOf(t.startOf(td.endRef) as Count)
 	var indentEnd = endLine
 	while ast.isLineBlank(t.text.byteAt(indentEnd)) 'indent'
 		indentEnd = table.successor(indentEnd)
@@ -1539,7 +1542,7 @@ export function boundFix(t ast.Tree, decl ast.NodeID, param String, bound String
 	if decl == 0 or not (t.kindOf(decl) == ast.NodeKind.funcDecl or t.kindOf(decl) == ast.NodeKind.typeDecl or t.kindOf(decl) == ast.NodeKind.unionDecl) 'noHeader'
 		return diag.Fix.none()
 	end 'noHeader'
-	match consumes ast.boundPlace(t.text, at: t.startOf(decl) as Count, finish: ast.logicalLineEnd(t, at: t.startOf(decl) as Count), param: param) 'place'
+	match consumes ast.boundPlace(t, at: t.startOf(decl) as Count, finish: ast.logicalLineEnd(t, at: t.startOf(decl) as Count), param: param) 'place'
 		some(place) then return fixOf(fixKindBound, edits: boundEdits(t, place: place, param: param, bound: bound))
 		none then return diag.Fix.none()
 	end 'place'

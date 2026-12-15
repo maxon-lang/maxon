@@ -250,6 +250,44 @@ test 'the long function of rung 2 wraps its working set and spells its witness o
 	if not hasWordAboveSignedRange(source) then panic("no witness offset of the long function is a word above i64.max: its tracked values never wrapped")
 end 'the long function of rung 2 wraps its working set and spells its witness offsets as words'
 
+// namesToTheLast is whether source declares a member spelled last and none spelled past it.
+function namesToTheLast(source String, last String, past String) returns bool
+	return source.contains(last) and not source.contains(past)
+end 'namesToTheLast'
+
+test 'each width knob writes one declaration of as many members as its size and names every one'
+	let shape = RungShape.make(Growth.every, rung: 3)
+	let width = shape.of(Knob.wideStruct)
+	if width != Knob.wideStruct.base() * 8 then panic("rung 3 is 8 times the base: {width}")
+	if shape.of(Knob.wideEnum) != width or shape.of(Knob.wideUnionCase) != width or shape.of(Knob.wideInterface) != width then panic("the four width knobs start at one base")
+	let structSource = wideStructSource(width)
+	if not namesToTheLast(structSource, last: "export var w127 as ScaleInt", past: "export var w128 as ScaleInt") then panic("the struct has not {width} fields")
+	if not structSource.contains("w127: a + 1500000127") then panic("the struct's literal does not name its last field")
+	let enumSource = wideEnumSource(width)
+	if not namesToTheLast(enumSource, last: "\n\twc127\n", past: "\n\twc128\n") then panic("the enum has not {width} cases")
+	if not enumSource.contains("\t\twc127 then acc = acc + 1500000127\n") then panic("the enum's match does not name its last case")
+	let unionSource = wideUnionCaseSource(width)
+	if not namesToTheLast(unionSource, last: "p127 ScaleInt)", past: "p128 ScaleInt") then panic("the union case has not {width} payloads")
+	if not unionSource.contains(", p127: a + 1500000127)") then panic("the union case's construction does not name its last payload")
+	let interfaceSource = wideInterfaceSource(width)
+	if not namesToTheLast(interfaceSource, last: "function m127() returns ScaleInt\n", past: "function m128() returns ScaleInt") then panic("the interface has not {width} requirements")
+	if not interfaceSource.contains("wi.m127() - a - 1500000127\n") then panic("the driver does not call the last requirement")
+end 'each width knob writes one declaration of as many members as its size and names every one'
+
+test 'the wide tuple writes one item of its own literal for each index and reads every one back'
+	let width = RungShape.make(Growth.every, rung: 3).of(Knob.wideTuple)
+	if width != Knob.wideTuple.base() * 8 then panic("rung 3 is 8 times the base: {width}")
+	let source = wideTupleSource(width)
+	var items = 0 as Count
+	let expected = width as Count
+	for line in source.lines() 'lines'
+		if line.startsWith("typealias ScaleWideTuple = (") then items = line.split("ScaleInt").count() - 1
+	end 'lines'
+	if items != expected then panic("the tuple has {items} items, not {width}")
+	if not source.contains("a + 1500000127) as ScaleWideTuple") or source.contains("a + 1500000128") then panic("the tuple's literal does not end at its last item")
+	if not source.contains("acc = acc + wt.127 - a - 1500000127\n") then panic("the driver does not read the last item")
+end 'the wide tuple writes one item of its own literal for each index and reads every one back'
+
 // hasWordAboveSignedRange is whether a witness offset `(aw + N)` of source has bit 63 set, which only a wrapped value spells.
 function hasWordAboveSignedRange(source String) returns bool
 	let marker = "(aw + "

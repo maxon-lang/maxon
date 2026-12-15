@@ -40,54 +40,67 @@ function giveKeyMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	fn.intrinsic = op
 	for i in 0 upto params.count() 'params'
 		fn.paramTypes.push(params.get(i).ty)
-		fn.params.push(params.get(i).clone())
+		fn.addParam(params.get(i).clone())
 	end 'params'
 	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: fn)
-	ms.types.openEntry(tid).methods.push(ast.MethodRef.make(name, func: fid))
+	ms.types.openEntry(tid).addMethod(ast.MethodRef.make(name, func: fid))
 end 'giveKeyMethod'
 
 // declaresKeyMethod is whether the enum tid declares an instance method name itself: in its body, or in an extension of
 // its own module, whose methods are declared after the enum's.
-function declaresKeyMethod(c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeID, name String) returns bool
+function declaresKeyMethod(mutates c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeID, name String) returns bool
 	if ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(name).isSome() then return true
-	let decl = ast.typeEntry(ms.types, reads: p.types, t: tid).decl.clone()
-	let module = p.moduleAt(c.modIdx)
-	for i in 0 upto module.decls.count() 'decls'
-		if not module.declAt(i).isExtension() then continue 'decls'
-		if extensionAddsMethod(p, ms: ms, d: module.declAt(i).clone(), decl: decl, name: name) then return true
-	end 'decls'
-	return false
+	if not c.extensionMethods.gathered then c.extensionMethods = ExtensionMethods.of(p, ms: ms, module: p.moduleAt(c.modIdx))
+	return c.extensionMethods.adds(ast.typeEntry(ms.types, reads: p.types, t: tid).decl, name: name)
 end 'declaresKeyMethod'
 
-// extensionAddsMethod is whether d is an extension of the declaration decl that adds an instance method of that name.
-function extensionAddsMethod(p ast.Project, ms ast.ModuleState, d ast.Decl, decl ast.DeclRef, name String) returns bool
-	match d 'k'
-		extensionDecl(xd) then return extendsDecl(p, ms: ms, xd: xd, decl: decl) and declaresInstanceMethod(xd.methods, name: name)
-		funcDecl(_) then return false
-		typeDecl(_) then return false
-		unionDecl(_) then return false
-		enumDecl(_) then return false
-		constDecl(_) then return false
-		aliasDecl(_) then return false
-		interfaceDecl(_) then return false
-	end 'k'
-end 'extensionAddsMethod'
+typealias MethodRosters = table.IntMap with ast.MemberRoster
 
-// extendsDecl is whether the extension xd names the declaration decl.
-function extendsDecl(p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, decl ast.DeclRef) returns bool
-	match consumes extensionTarget(p, ms: ms, module: ms.module, xd: xd) 'bound'
-		some(ref) then return ref.module == decl.module and ref.ordinal == decl.ordinal
-		none then return false
-	end 'bound'
-end 'extendsDecl'
+// ExtensionMethods are the instance methods that a module's extensions add, by the ast.declKey of the declaration each
+// extends, gathered on the first ask: the extensions' targets are resolved before any declaration of the module is declared.
+export type ExtensionMethods
+	var gathered as bool
+	var byDecl as MethodRosters
 
-// declaresInstanceMethod is whether methods hold an instance method of that name.
-function declaresInstanceMethod(methods ast.FuncDeclList, name String) returns bool
-	for m in methods 'each'
-		if m.name == name and not m.isStatic then return true
-	end 'each'
-	return false
-end 'declaresInstanceMethod'
+	static function none() returns ExtensionMethods
+		return ExtensionMethods{gathered: false, byDecl: MethodRosters.new()}
+	end 'none'
+
+	static function of(p ast.Project, ms ast.ModuleState, module ast.Module) returns ExtensionMethods
+		var byDecl = MethodRosters.new()
+		for i in 0 upto module.decls.count() 'decls'
+			match module.declAt(i) 'k'
+				extensionDecl(xd) then addInstanceMethods(byDecl, p: p, ms: ms, xd: xd)
+				funcDecl(_) then break
+				typeDecl(_) then break
+				unionDecl(_) then break
+				enumDecl(_) then break
+				constDecl(_) then break
+				aliasDecl(_) then break
+				interfaceDecl(_) then break
+			end 'k'
+		end 'decls'
+		return ExtensionMethods{gathered: true, byDecl: byDecl}
+	end 'of'
+
+	function adds(decl ast.DeclRef, name String) returns bool
+		var slot as Count
+		if not byDecl.find(ast.declKey(decl), slot: slot) then return false
+		return byDecl.valueAt(slot).contains(name)
+	end 'adds'
+end 'ExtensionMethods'
+
+function addInstanceMethods(mutates byDecl MethodRosters, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl)
+	let target = extensionTarget(p, ms: ms, module: ms.module, xd: xd)
+	if not target.isSome() then return
+	let key = ast.declKey(target.unwrap())
+	var roster = match consumes byDecl.remove(key) 'held'
+		some(held) gives held
+		none gives ast.MemberRoster.new()
+	end 'held'
+	roster.pushMethods(xd.methods, isStatic: false)
+	byDecl.insert(key, value: roster)
+end 'addInstanceMethods'
 
 // grantedKeys are the interfaces of a key that the enum ed, of type tid, was given rather than said it implements: a member
 // it declares of one of them is held to the requirement by itself (E3130), since no clause of the author's is there to judge.

@@ -2,7 +2,8 @@
 // parts of a box lie, built on the forms the ast decides (ast.valueForm, ast.unionForm, ast.heldInPlace), which the checker
 // counts an async call's words with too. Lowering, the backend's routines, the datums, the groups of a map and the debug info
 // all ask it, so they agree, and a change of layout is a change of its answers. Every answer is computed from the type's
-// declaration as it is asked for, and allocates nothing.
+// declaration as it is asked for, but the offsets of a box's members, which a task keeps per type in its slot
+// (recordWordsBefore, payloadWordsBefore), so that asking each of n members walks the declaration once.
 //
 // A value is held wherever a value is (a register, a slot, a field, an element, a payload, a capture) in its form: a word
 // of nothing to drop, a managed word (the address of a box it owns or counts, where 0 is the empty place a move leaves), or
@@ -13,7 +14,7 @@
 // inPlaceWords is how many words a value held in place takes: its fields', and one for a record of none, as its box.
 function inPlaceWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
 	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return viewWords
-	return boxBytes(fieldWordsBefore(tt, reads: reads, owner: t, index: fieldsOf(tt, reads: reads, owner: t)), tagged: false) / wordBytes
+	return boxBytes(recordWords(tt, reads: reads, owner: t), tagged: false) / wordBytes
 end 'inPlaceWords'
 
 // A view of an array (ast.TypeKind.builtinView) is held in place as viewWords words: the array it borrows, lent, the index
@@ -102,8 +103,7 @@ function fieldHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner 
 	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
 	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return Holding.heldInline(viewWords)
 	if ast.isTupleType(tt, reads: reads, t: owner) then return formHolding(tt, reads: reads, t: t)
-	let declared = ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
-	let field = ast.boundType(tt, reads: reads, owner: owner, declared: declared)
+	let field = boundFieldType(tt, reads: reads, owner: owner, index: index)
 	if ast.typeKind(tt, reads: reads, t: field) == ast.TypeKind.record and ast.heldInPlace(tt, reads: reads, t: field) 'inline'
 		return Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
 	end 'inline'
@@ -305,28 +305,84 @@ export function payloadsOf(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeI
 	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).caseAt(caseIndex).payload.count()
 end 'payloadsOf'
 
-// fieldWordsBefore is how many words the fields of the record owner before index take.
-function fieldWordsBefore(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Count
-	let origin = ast.originOf(tt, reads: reads, t: owner)
-	var words = 0 as Count
-	for i in 0 upto index 'each'
-		let field = ast.boundType(tt, reads: reads, owner: owner, declared: ast.typeEntry(tt, reads: reads, t: origin).fieldAt(i).ty)
-		let n = holdingWords(fieldHolding(tt, reads: reads, t: field, owner: owner, index: i))
-		words = try words + n otherwise panic("ir: a box past memory")
-	end 'each'
-	return words
-end 'fieldWordsBefore'
+// fieldWords is how many words the field at index of the record owner takes among the words of its box.
+function fieldWords(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Count
+	return holdingWords(fieldHolding(tt, reads: reads, t: boundFieldType(tt, reads: reads, owner: owner, index: index), owner: owner, index: index))
+end 'fieldWords'
 
-// payloadWordsBefore is how many words the payload of the case caseIndex of the union owner before index takes.
-function payloadWordsBefore(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count, index Count) returns Count
-	let origin = ast.originOf(tt, reads: reads, t: owner)
+// boundFieldType is the type of the field at index of the record owner, its declared type bound to owner's type arguments.
+function boundFieldType(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns ast.TypeID
+	let declared = ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
+	return ast.boundType(tt, reads: reads, owner: owner, declared: declared)
+end 'boundFieldType'
+
+// recordWords is how many words the fields of the record owner take.
+function recordWords(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
 	var words = 0 as Count
-	for i in 0 upto index 'each'
-		let payload = ast.boundType(tt, reads: reads, owner: owner, declared: ast.typeEntry(tt, reads: reads, t: origin).caseAt(caseIndex).payloadAt(i).ty)
-		words = try words + valueWords(tt, reads: reads, t: payload) otherwise panic("ir: a box past memory")
+	for i in 0 upto fieldsOf(tt, reads: reads, owner: owner) 'each'
+		words = try words + fieldWords(tt, reads: reads, owner: owner, index: i) otherwise panic("ir: a box past memory")
 	end 'each'
 	return words
+end 'recordWords'
+
+// recordWordsBefore is how many words the fields of the record owner before index take, past the last field those of them
+// all.
+function recordWordsBefore(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Count
+	let key = owner as Count
+	if not tt.recordWords.has(key) 'walk'
+		let walked = recordWordsEach(tt, reads: reads, owner: owner)
+		tt.recordWords.insert(key, value: walked)
+	end 'walk'
+	return try tt.recordWords.expect(key, what: "the words of a record's fields").get(index) otherwise panic("ir: a field past the fields of its record")
+end 'recordWordsBefore'
+
+function recordWordsEach(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns ast.LayoutWords
+	var words = 0 as Count
+	var before = ast.LayoutWords.create(0)
+	before.push(words)
+	for i in 0 upto fieldsOf(tt, reads: reads, owner: owner) 'each'
+		words = try words + fieldWords(tt, reads: reads, owner: owner, index: i) otherwise panic("ir: a box past memory")
+		before.push(words)
+	end 'each'
+	return before
+end 'recordWordsEach'
+
+// payloadWordsBefore is how many words the payloads of the case caseIndex of the union owner before index take, past the
+// last payload those of them all.
+function payloadWordsBefore(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count, index Count) returns Count
+	let key = owner as Count
+	if not tt.caseWords.has(key) 'walk'
+		let walked = caseWordsEach(tt, reads: reads, owner: owner)
+		tt.caseWords.insert(key, value: walked)
+	end 'walk'
+	let words = tt.caseWords.expect(key, what: "the words of a union's payloads")
+	let start = try words.get(caseIndex) otherwise panic("ir: a case past the cases of its union")
+	let at = try start + index otherwise panic("ir: a payload past memory")
+	return try words.get(at) otherwise panic("ir: a payload past the payloads of its case")
 end 'payloadWordsBefore'
+
+// caseWordsEach is, for each case of the union owner, where its words start in the list, and then, case by case, the words
+// before each payload of the case and those of them all.
+function caseWordsEach(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns ast.LayoutWords
+	let origin = ast.originOf(tt, reads: reads, t: owner)
+	let cases = casesOf(tt, reads: reads, owner: owner)
+	var each = ast.LayoutWords.create(0)
+	var start = cases
+	for c in 0 upto cases 'starts'
+		each.push(start)
+		start = try start + table.successor(payloadsOf(tt, reads: reads, owner: owner, caseIndex: c)) otherwise panic("ir: a union past memory")
+	end 'starts'
+	for c in 0 upto cases 'cases'
+		var words = 0 as Count
+		each.push(words)
+		for i in 0 upto payloadsOf(tt, reads: reads, owner: owner, caseIndex: c) 'payloads'
+			let payload = ast.boundType(tt, reads: reads, owner: owner, declared: ast.typeEntry(tt, reads: reads, t: origin).caseAt(c).payloadAt(i).ty)
+			words = try words + valueWords(tt, reads: reads, t: payload) otherwise panic("ir: a box past memory")
+			each.push(words)
+		end 'payloads'
+	end 'cases'
+	return each
+end 'caseWordsEach'
 
 // recordDrops is whether the drop of a box of the type t is what the backend's drop routine of a record does and nothing
 // more: the drop of each field that holds something to drop, then the box given back, with no destructor to run and no
@@ -337,6 +393,7 @@ export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins
 	if ast.hasNativeDrop(tt, reads: reads, t: t) then return false
 	let origin = ast.originOf(tt, reads: reads, t: t)
 	let generic = ast.typeEntry(tt, reads: reads, t: origin).typeParams.count() > 0
+	var words = 0 as Count
 	for i in 0 upto fieldsOf(tt, reads: reads, owner: t) 'fields'
 		let declared = ast.typeEntry(tt, reads: reads, t: origin).fieldAt(i).ty
 		// An instance the field declares over the record's parameters (Array with T) is the instance's own type only once
@@ -346,7 +403,8 @@ export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins
 		end 'instance'
 		let fieldTy = ast.boundType(tt, reads: reads, owner: t, declared: declared)
 		if ast.hasTypeKind(tt, reads: reads, t: fieldTy, kind: ast.TypeKind.builtinPromise) then return false
-		let managed = match holding(tt, reads: reads, b: b, t: fieldTy, holder: Holder.inField(t, index: i)) 'holding'
+		let held = holding(tt, reads: reads, b: b, t: fieldTy, holder: Holder.inField(t, index: i))
+		let managed = match held 'holding'
 			heldInline(_) gives false
 			heldWord gives false
 			heldString gives true
@@ -355,9 +413,10 @@ export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins
 			heldPacked gives panic("ir: a field held as the address of words elsewhere or a byte of a buffer")
 		end 'holding'
 		if managed 'managed'
-			offsets.push(fieldOffset(fieldWordsBefore(tt, reads: reads, owner: t, index: i), tagged: false))
+			offsets.push(fieldOffset(words, tagged: false))
 			types.push(fieldTy)
 		end 'managed'
+		words = try words + holdingWords(held) otherwise panic("ir: a box past memory")
 	end 'fields'
 	return true
 end 'recordDrops'
@@ -369,7 +428,7 @@ end 'recordNativeDrop'
 
 // recordBoxBytes is the size of the box of the record owner, an instance's with its arguments applied.
 export function recordBoxBytes(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
-	return boxBytes(fieldWordsBefore(tt, reads: reads, owner: owner, index: fieldsOf(tt, reads: reads, owner: owner)), tagged: false)
+	return boxBytes(recordWordsBefore(tt, reads: reads, owner: owner, index: fieldsOf(tt, reads: reads, owner: owner)), tagged: false)
 end 'recordBoxBytes'
 
 // caseBoxBytes is the size of the box of the case caseIndex of the union owner.
@@ -379,7 +438,7 @@ end 'caseBoxBytes'
 
 // recordFieldOffset is where the field at index of a box of the record owner sits.
 export function recordFieldOffset(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Count
-	return fieldOffset(fieldWordsBefore(tt, reads: reads, owner: owner, index: index), tagged: false)
+	return fieldOffset(recordWordsBefore(tt, reads: reads, owner: owner, index: index), tagged: false)
 end 'recordFieldOffset'
 
 // payloadOffset is where the payload at index of a box of the case caseIndex of the union owner sits.

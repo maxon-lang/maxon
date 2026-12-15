@@ -43,7 +43,7 @@ export type ModuleState
 
 	// idle is the state of a module between its tasks, which holds none of its parts.
 	export static function idle(module diag.ModuleID) returns ModuleState
-		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: ""), sharedTree: freeze(Tree.new(module, text: "")), sharesTree: false, source: Module.new(module, path: "", text: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, text: "", files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt()}
+		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt()}
 	end 'idle'
 
 	// tree is the module's tree as the task's stage reads it. A task lent no tree reads it in the project, as its stage's
@@ -87,7 +87,7 @@ export type ModuleHome
 
 	// empty is the home of module whose parts are elsewhere.
 	export static function empty(module diag.ModuleID) returns ModuleHome
-		return ModuleHome.make(module, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), record: Module.new(module, path: "", text: "", files: FileSpanList.create(0)), resolution: freeze(Resolution.new(module)), typing: freeze(Typing.new(module)))
+		return ModuleHome.make(module, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), record: Module.new(module, path: "", files: FileSpanList.create(0)), resolution: freeze(Resolution.new(module)), typing: freeze(Typing.new(module)))
 	end 'empty'
 
 	// path is where the module is, which names it in a message.
@@ -142,8 +142,9 @@ export type ModuleHome
 		tables.sealed.append(exchange(later.tablesSealed, value: SealedTablesParts.create(0)))
 		tables.open = exchange(later.tablesOpen, value: TablesParts.create(0))
 		tables.phase = later.tablesPhase
-		var tree = exchange(later.tree, value: Tree.new(module, text: ""))
+		var tree = exchange(later.tree, value: Tree.new(module, text: "", lineTable: LineTable.empty()))
 		tree.text = record.tree.text.clone()
+		tree.lineTable = record.tree.lineTable.clone()
 		record.tree = freeze(tree)
 		typing = exchange(later.typing, value: freeze(Typing.new(module)))
 	end 'loadChecked'
@@ -282,7 +283,7 @@ end 'ModuleLater'
 export function takeHome(mutates p Project, module diag.ModuleID) returns ModuleHome
 	let m = modIndex(module)
 	let slot = moduleSlot(module)
-	var record = exchange(p.moduleToChange(m), value: Module.new(module, path: "", text: "", files: FileSpanList.create(0)))
+	var record = exchange(p.moduleToChange(m), value: Module.new(module, path: "", files: FileSpanList.create(0)))
 	let tables = exchange(record.tables, value: ModuleTables.lentOut())
 	let types = exchange(p.types.slotToChange(slot), value: TypeSlot.none())
 	let funcs = exchange(p.funcs.slotToChange(slot), value: FuncSlot.none())
@@ -306,7 +307,7 @@ export function putHome(mutates p Project, consumes home ModuleHome)
 	var held = home
 	let m = modIndex(held.module)
 	let slot = moduleSlot(held.module)
-	var record = exchange(held.record, value: Module.new(held.module, path: "", text: "", files: FileSpanList.create(0)))
+	var record = exchange(held.record, value: Module.new(held.module, path: "", files: FileSpanList.create(0)))
 	record.tables = exchange(held.tables, value: ModuleTables.lentOut())
 	try p.modules.set(m, value: record) otherwise panic("Project.modules: an index past the end")
 	try p.types.slots.set(slot, value: exchange(held.types, value: TypeSlot.none())) otherwise panic("TypeTable.slots: an index past the end")
@@ -337,7 +338,7 @@ export function lendHome(mutates home ModuleHome, reads Project, lent Lent, phas
 		tables then break
 		tree then lendTree(ms, home: home, phase: phase)
 		resolution then lendTree(ms, home: home, phase: phase)
-		source then ms.source = exchange(home.record, value: Module.new(module, path: "", text: "", files: FileSpanList.create(0)))
+		source then ms.source = exchange(home.record, value: Module.new(module, path: "", files: FileSpanList.create(0)))
 	end 'lent'
 	ms.tables = exchange(home.tables, value: ModuleTables.lentOut())
 	ms.tables.phase = phase.ordinal
@@ -358,11 +359,11 @@ export function returnHome(mutates home ModuleHome, consumes ms ModuleState)
 	home.funcs = funcs
 	if held.lent == Lent.none then return
 	if held.lent == Lent.source 'source'
-		held.source.takeParsed(exchange(held.parsed, value: ParsedModule.new(held.module, text: "", files: FileSpanList.create(0))))
-		home.record = exchange(held.source, value: Module.new(held.module, path: "", text: "", files: FileSpanList.create(0)))
+		held.source.takeParsed(exchange(held.parsed, value: ParsedModule.new(held.module, files: FileSpanList.create(0))))
+		home.record = exchange(held.source, value: Module.new(held.module, path: "", files: FileSpanList.create(0)))
 	end 'source'
 	if (held.lent == Lent.tree or held.lent == Lent.resolution) and not held.sharesTree 'tree'
-		home.record.tree = freeze(exchange(held.ownTree, value: Tree.new(held.module, text: "")))
+		home.record.tree = freeze(exchange(held.ownTree, value: Tree.new(held.module, text: "", lineTable: LineTable.empty())))
 	end 'tree'
 	held.tables.sealWritten()
 	home.tables = exchange(held.tables, value: ModuleTables.lentOut())

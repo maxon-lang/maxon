@@ -2,25 +2,31 @@
 // none of them opens a token or counts as a bracket.
 test 'extents'
 	let call = "f('\\'', b\"\{\", ')') + 1"
-	table.assertEqStr(call.sliceBytes(1, endPos: closingEnd(call, at: 1)), expected: "('\\'', b\"\{\", ')')", label: "extents: a call's arguments")
+	table.assertEqStr(call.sliceBytes(1, endPos: closingEnd(oneFileTree(call), at: 1)), expected: "('\\'', b\"\{\", ')')", label: "extents: a call's arguments")
 end 'extents'
+
+// oneFileTree is the tree of text as the one file of a module, with no node.
+function oneFileTree(text String) returns Tree
+	return Tree.new(0 as diag.ModuleID, text: text.clone(), lineTable: LineTable.ofText(text))
+end 'oneFileTree'
 
 // A comment is white space wherever it stands, so a quote or a bracket in a block comment opens nothing, and a newline in a
 // bracket or a comment ends no line.
 test 'a comment and a break inside brackets are white space to the scan'
 	let call = "f(a, /* ) \" */ b // )\n\t, c) + 1"
-	table.assertEqStr(call.sliceBytes(1, endPos: closingEnd(call, at: 1)), expected: "(a, /* ) \" */ b // )\n\t, c)", label: "extents: a call's arguments across comments and lines")
+	table.assertEqStr(call.sliceBytes(1, endPos: closingEnd(oneFileTree(call), at: 1)), expected: "(a, /* ) \" */ b // )\n\t, c)", label: "extents: a call's arguments across comments and lines")
 	let spaced = "x /* a\n */ // b\n\ty"
-	table.assertEqStr(spaced.sliceBytes(skipSpace(spaced, at: 1), endPos: spaced.byteLength()), expected: "y", label: "extents: skipSpace past comments")
+	table.assertEqStr(spaced.sliceBytes(skipSpace(oneFileTree(spaced), at: 1), endPos: spaced.byteLength()), expected: "y", label: "extents: skipSpace past comments")
 	let bounded = "function f(a T,\n\tb T) returns T where T: Eq\nend 'f'"
-	let place = boundPlace(bounded, at: 0, finish: lineEnd(bounded, at: 16), param: "T")
+	let place = boundPlace(oneFileTree(bounded), at: 0, finish: LineTable.ofText(bounded).endOf(16), param: "T")
 	table.assertEqStr(bounded.sliceBytes(0, endPos: place.unwrap().at), expected: "function f(a T,\n\tb T) returns T where T: Eq", label: "extents: a bound after a parameter list across lines")
 end 'a comment and a break inside brackets are white space to the scan'
 
 // A line is the lexer's (Tree.lines): an offset on a line that brackets join is on the line they join it to, and one on a line
 // that holds no code, or after a bracket the lexer found unclosed or a stray one, is on its own line.
 test 'a logical line is the one the lexer read'
-	var tree = Tree.new(0 as diag.ModuleID, text: "f(\n\tg(a,\n\t\tb)\n// c\n)\nx\n")
+	let text = "f(\n\tg(a,\n\t\tb)\n// c\n)\nx\n"
+	var tree = Tree.new(0 as diag.ModuleID, text: text.clone(), lineTable: LineTable.ofText(text))
 	tree.lines.push(LineSpan.make(0 as diag.U32, until: 2 as diag.U32))
 	tree.lines.push(LineSpan.make(3 as diag.U32, until: 13 as diag.U32))
 	tree.lines.push(LineSpan.make(19 as diag.U32, until: 20 as diag.U32))
@@ -33,3 +39,34 @@ test 'a logical line is the one the lexer read'
 	table.assertEqStr("{logicalLineBegin(tree, at: 21)}", expected: "21", label: "lines: the line after a stray bracket")
 	table.assertEqStr("{logicalLineAfter(tree, at: 21)}", expected: "23", label: "lines: the last line")
 end 'a logical line is the one the lexer read'
+
+// A file's first line starts at the file's start, also after a file with no newline at its end, so that no line runs across
+// two files.
+test 'a line of the text of a module is in one file'
+	var paths = StringList.create(0)
+	paths.push("a.maxon")
+	paths.push("b.maxon")
+	var texts = StringList.create(0)
+	texts.push("x\n// c")
+	texts.push("y\nz\n")
+	let joined = JoinedFiles.of(paths, texts: texts, order: SourceOrder.forward)
+	let lines = LineTable.of(joined.text, files: joined.files)
+	table.assertEqStr("{lines.startOf(7)}", expected: "6", label: "lines: a file's first line starts at the file")
+	table.assertEqStr("{lines.isFirstOfFile(7)} {lines.isFirstOfFile(8)} {lines.isFirstOfFile(3)}", expected: "true false false", label: "lines: the first line of a file")
+	table.assertEqStr("{lines.lineAbove(8)} {lines.lineAbove(3)}", expected: "6 0", label: "lines: the line above in the same file")
+	table.assertEqStr("{lines.endOf(3)} {lines.afterOf(3)} {lines.endOf(0)} {lines.afterOf(0)}", expected: "6 6 1 2", label: "lines: a file's last line ends at the file")
+	table.assertEqStr("{lines.endOf(6)} {lines.afterOf(8)} {lines.endOf(10)}", expected: "7 10 10", label: "lines: the ends of the next file's lines")
+	let tree = Tree.new(0 as diag.ModuleID, text: joined.text.clone(), lineTable: LineTable.of(joined.text, files: joined.files))
+	table.assertEqStr("{skipSpace(tree, at: 1)}", expected: "6", label: "lines: a comment that ends a file ends with it")
+	let atEnd = locateInFile(lines, files: joined.files, file: 0, offset: 6 as diag.U32)
+	table.assertEqStr(spelledLocation(atEnd), expected: "a.maxon:2:5", label: "lines: the end of a file with no final newline")
+	let inNext = locateTextOffset(lines, files: joined.files, offset: 7 as diag.U32)
+	table.assertEqStr(spelledLocation(inNext), expected: "b.maxon:1:2", label: "lines: the next file's first line")
+	let past = locateInFile(lines, files: joined.files, file: 1, offset: 10 as diag.U32)
+	table.assertEqStr(spelledLocation(past), expected: "b.maxon:3:1", label: "lines: the end of a file that ends with a newline")
+end 'a line of the text of a module is in one file'
+
+// spelledLocation is a location as file:line:column.
+function spelledLocation(at ErrorLocation) returns String
+	return "{at.file}:{at.line}:{at.col}"
+end 'spelledLocation'

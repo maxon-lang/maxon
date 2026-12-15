@@ -446,6 +446,11 @@ export function writeRung(dir String, shape RungShape) returns String throws sys
 	try writeRungFile(dir, name: "h_shifts", source: shiftCoverageSource(), drivers: drivers, driver: RungDriver.threads(ShiftsDriver))
 	try writeRungFile(dir, name: "i_floats", source: floatOpsSource(shape.of(Knob.floatOps)), drivers: drivers, driver: RungDriver.threads(FloatsDriver))
 	try writeRungFile(dir, name: "j_fspill", source: floatSpillSource(shape.of(Knob.floatSpillLoops)), drivers: drivers, driver: RungDriver.threads(FloatSpillDriver))
+	try writeRungFile(dir, name: "k_wstruct", source: wideStructSource(shape.of(Knob.wideStruct)), drivers: drivers, driver: RungDriver.threads(WideStructDriver))
+	try writeRungFile(dir, name: "k_wenum", source: wideEnumSource(shape.of(Knob.wideEnum)), drivers: drivers, driver: RungDriver.threads(WideEnumDriver))
+	try writeRungFile(dir, name: "k_wunion", source: wideUnionCaseSource(shape.of(Knob.wideUnionCase)), drivers: drivers, driver: RungDriver.threads(WideUnionDriver))
+	try writeRungFile(dir, name: "k_wiface", source: wideInterfaceSource(shape.of(Knob.wideInterface)), drivers: drivers, driver: RungDriver.threads(WideInterfaceDriver))
+	try writeRungFile(dir, name: "k_wtuple", source: wideTupleSource(shape.of(Knob.wideTuple)), drivers: drivers, driver: RungDriver.threads(WideTupleDriver))
 	try writeRungFile(dir, name: "l_consts", source: globalConstsSource(shape.of(Knob.globalConsts)), drivers: drivers, driver: RungDriver.threads(GlobalConstsDriver))
 	try writeRungFile(dir, name: "m_globals", source: globalBoxesSource(shape.of(Knob.globalBoxes)), drivers: drivers, driver: RungDriver.threads(GlobalBoxesDriver))
 	try writeRungFile(dir, name: "n_stypes", source: structTypesSource(shape.of(Knob.structTypes)), drivers: drivers, driver: RungDriver.threads(StructTypesDriver))
@@ -1588,11 +1593,11 @@ function enumTypesSource(typeCount KnobSize) returns String
 	return out
 end 'enumTypesSource'
 
-function enumPickerSource(pickerName String, enumName String, casePrefix String, salt KnobIndex) returns String
+function enumPickerSource(pickerName String, enumName String, casePrefix String, salt KnobIndex, caseCount KnobSize = EnumCasesPerType) returns String
 	var out = ""
 	out = "{out}\nfunction {pickerName}(a {ScaleIntAlias}) returns {enumName}\n"
 	out = "{out}\tif a > {enumPickerThreshold(salt)} 'hi'\n"
-	out = "{out}\t\treturn {enumName}.{casePrefix}{EnumCasesPerType - 1}\n"
+	out = "{out}\t\treturn {enumName}.{casePrefix}{caseCount - 1}\n"
 	out = "{out}\tend 'hi'\n"
 	out = "{out}\treturn {enumName}.{casePrefix}0\n"
 	out = "{out}end '{pickerName}'\n"
@@ -1603,8 +1608,8 @@ function enumPickerThreshold(salt KnobIndex) returns KnobSize
 	return salt mod 7 + 1
 end 'enumPickerThreshold'
 
-function enumPickerCase(salt KnobIndex) returns KnobIndex
-	if corpusSeedValue() > enumPickerThreshold(salt) as TrackedValue then return EnumCasesPerType - 1
+function enumPickerCase(salt KnobIndex, caseCount KnobSize = EnumCasesPerType) returns KnobIndex
+	if corpusSeedValue() > enumPickerThreshold(salt) as TrackedValue then return caseCount - 1
 	return 0
 end 'enumPickerCase'
 
@@ -2550,6 +2555,211 @@ function ifaceDispatchSource(siteCount KnobSize) returns String
 	out = "{out}{accWitnessTail(IfaceDispatchDriver)}"
 	return out
 end 'ifaceDispatchSource'
+
+let WideStructName = "ScaleWideStruct"
+
+let WideStructFieldPrefix = "w"
+
+let WideStructDriver = "scaleWideStruct"
+
+let WideEnumName = "ScaleWideEnum"
+
+let WideEnumCasePrefix = "wc"
+
+let WideEnumPickName = "scaleWideEnumPick"
+
+let WideEnumDriver = "scaleWideEnum"
+
+let WideEnumSalt = 0
+
+let WideUnionName = "ScaleWideUnion"
+
+let WideUnionCaseName = "wide"
+
+let WideUnionPayloadPrefix = "p"
+
+let WideUnionBindingName = "wq"
+
+let WideUnionDriver = "scaleWideUnionCase"
+
+let WideInterfaceName = "ScaleWideProto"
+
+let WideConformerName = "ScaleWideUnit"
+
+let WideMethodPrefix = "m"
+
+let WideReaderName = "scaleWideRead"
+
+let WideInterfaceDriver = "scaleWideInterface"
+
+let WideTupleName = "ScaleWideTuple"
+
+let WideTupleBinding = "wt"
+
+let WideTupleDriver = "scaleWideTuple"
+
+// WideValueBase starts the literals of the width knobs' members, a range no other file of the corpus writes: above
+// CorpusWitnessFailedOffset, and far enough below i32's greatest that the base, the widest rung's last member and the seed
+// stay inside it. Each member adds one constant of its own, so a rung's constants grow with its members alone.
+let WideValueBase = 1500000000
+
+// wideMemberValue is the literal of the member at offset of a width knob's declaration, which its read takes away again: a
+// distinct value per member proves the right member was read.
+function wideMemberValue(offset ElementIndex) returns TrackedValue
+	let distinct = try offset as TrackedValue otherwise panic("scale: a member past TrackedValue")
+	return ScaleDomain.checked.compute(WideValueBase, op: TrackedOp.add, y: distinct)
+end 'wideMemberValue'
+
+function wideStructSource(fieldCount KnobSize) returns String
+	var out = ""
+	var literal = ""
+	out = "{out}// Generated by ScaleCorpus: the wide-struct knob — one struct of {fieldCount} fields, built with every field named and read back.\n"
+	out = "{out}\ntype {WideStructName}\n"
+	for f in 0 upto fieldCount as ElementIndex 'eachField'
+		out = "{out}\texport var {WideStructFieldPrefix}{f} as {ScaleIntAlias}\n"
+		if f > 0 then add(literal, piece: ", ")
+		add(literal, piece: "{WideStructFieldPrefix}{f}: a + {wideMemberValue(f)}")
+	end 'eachField'
+	out = "{out}\n"
+	out = "{out}\tstatic function create(a {ScaleIntAlias}) returns Self\n{arithmeticGuardOpener(1)}"
+	out = "{out}\t\treturn Self\{{literal}\}\n"
+	out = "{out}\tend 'create'\n"
+	out = "{out}end '{WideStructName}'\n"
+	out = "{out}\n"
+	out = "{out}{witnessedDriverHeader(WideStructDriver)}"
+	out = "{out}\tlet ws = {WideStructName}.create(a)\n"
+	for f in 0 upto fieldCount as ElementIndex 'eachRead'
+		out = "{out}\tacc = acc + ws.{WideStructFieldPrefix}{f} - a - {wideMemberValue(f)}\n"
+		out = "{out}{accProbe("\t")}"
+	end 'eachRead'
+	out = "{out}{accWitnessTail(WideStructDriver)}"
+	return out
+end 'wideStructSource'
+
+function wideEnumSource(caseCount KnobSize) returns String
+	var out = ""
+	out = "{out}// Generated by ScaleCorpus: the wide-enum knob — one enum of {caseCount} cases, picked opaquely and matched with an arm for every case.\n"
+	out = "{out}\nenum {WideEnumName}\n"
+	for c in 0 upto caseCount as ElementIndex 'eachCase'
+		out = "{out}\t{WideEnumCasePrefix}{c}\n"
+	end 'eachCase'
+	out = "{out}end '{WideEnumName}'\n"
+	out = "{out}{enumPickerSource(WideEnumPickName, enumName: WideEnumName, casePrefix: WideEnumCasePrefix, salt: WideEnumSalt, caseCount: caseCount)}"
+	out = "{out}\n"
+	out = "{out}{witnessedDriverHeader(WideEnumDriver)}"
+	out = "{out}\tlet wv = {WideEnumPickName}(a)\n"
+	out = "{out}\tmatch wv 'wm'\n"
+	for c in 0 upto caseCount as ElementIndex 'eachArm'
+		out = "{out}\t\t{WideEnumCasePrefix}{c} then acc = acc + {wideMemberValue(c)}\n"
+	end 'eachArm'
+	out = "{out}\tend 'wm'\n"
+	let picked = enumPickerCase(WideEnumSalt, caseCount: caseCount)
+	for c in 0 upto caseCount as ElementIndex 'eachOther'
+		if (c as KnobIndex) != picked then out = "{out}\tif wv == {WideEnumName}.{WideEnumCasePrefix}{c} then acc = acc + {CorpusWitnessFailedOffset}\n"
+	end 'eachOther'
+	out = "{out}\tacc = acc - {wideMemberValue(picked as ElementIndex)}\n"
+	out = "{out}{accProbe("\t")}"
+	out = "{out}{accWitnessTail(WideEnumDriver)}"
+	return out
+end 'wideEnumSource'
+
+// wideUnionCaseSource is one case of payloadCount payloads, built with every payload named and matched with the last one bound.
+function wideUnionCaseSource(payloadCount KnobSize) returns String
+	var out = ""
+	var payloads = ""
+	var values = ""
+	var bindings = ""
+	out = "{out}// Generated by ScaleCorpus: the wide-union-case knob — one union case of {payloadCount} payloads, built with every payload named and matched.\n"
+	for p in 0 upto payloadCount as ElementIndex 'eachPayload'
+		if p > 0 'separated'
+			add(payloads, piece: ", ")
+			add(values, piece: ", ")
+			add(bindings, piece: ", ")
+		end 'separated'
+		add(payloads, piece: "{WideUnionPayloadPrefix}{p} {ScaleIntAlias}")
+		add(values, piece: "{WideUnionPayloadPrefix}{p}: a + {wideMemberValue(p)}" if p > 0 else "a + {wideMemberValue(p)}")
+		add(bindings, piece: "_" if p + 1 < (payloadCount as ElementIndex) else WideUnionBindingName)
+	end 'eachPayload'
+	out = "{out}\nunion {WideUnionName}\n"
+	out = "{out}\t{WideUnionCaseName}({payloads})\n"
+	out = "{out}\tnarrow\n"
+	out = "{out}end '{WideUnionName}'\n"
+	out = "{out}\n"
+	out = "{out}{witnessedDriverHeader(WideUnionDriver)}"
+	out = "{out}\tlet wu = {WideUnionName}.{WideUnionCaseName}({values})\n"
+	out = "{out}\tmatch wu 'wm'\n"
+	out = "{out}\t\t{WideUnionCaseName}({bindings}) then acc = acc + {WideUnionBindingName} - a - {wideMemberValue((payloadCount - 1) as ElementIndex)}\n"
+	out = "{out}\t\tnarrow then acc = acc + {CorpusWitnessFailedOffset}\n"
+	out = "{out}\tend 'wm'\n"
+	out = "{out}{accProbe("\t")}"
+	out = "{out}{accWitnessTail(WideUnionDriver)}"
+	return out
+end 'wideUnionCaseSource'
+
+// wideInterfaceSource is one interface of requirementCount requirements, a type that provides every one, and a driver that calls each.
+function wideInterfaceSource(requirementCount KnobSize) returns String
+	var out = ""
+	out = "{out}// Generated by ScaleCorpus: the wide-interface knob — one interface of {requirementCount} requirements, one conformer of all of them, each called by name.\n"
+	out = "{out}\ninterface {WideInterfaceName}\n"
+	for r in 0 upto requirementCount as ElementIndex 'eachRequirement'
+		out = "{out}\tfunction {WideMethodPrefix}{r}() returns {ScaleIntAlias}\n"
+	end 'eachRequirement'
+	out = "{out}end '{WideInterfaceName}'\n"
+	out = "{out}\ntype {WideConformerName} implements {WideInterfaceName}\n"
+	out = "{out}\tlet base as {ScaleIntAlias}\n"
+	for r in 0 upto requirementCount as ElementIndex 'eachProvided'
+		out = "{out}\n"
+		out = "{out}\tfunction {WideMethodPrefix}{r}() returns {ScaleIntAlias}\n{arithmeticGuardOpener(1)}"
+		out = "{out}\t\treturn base + {wideMemberValue(r)}\n"
+		out = "{out}\tend '{WideMethodPrefix}{r}'\n"
+	end 'eachProvided'
+	out = "{out}\n"
+	out = "{out}\tstatic function create(base {ScaleIntAlias}) returns Self\n"
+	out = "{out}\t\treturn Self\{base: base\}\n"
+	out = "{out}\tend 'create'\n"
+	out = "{out}end '{WideConformerName}'\n"
+	out = "{out}\n"
+	out = "{out}function {WideReaderName}(wide {WideInterfaceName}) returns {ScaleIntAlias}\n"
+	out = "{out}\treturn wide.{WideMethodPrefix}{requirementCount - 1}()\n"
+	out = "{out}end '{WideReaderName}'\n"
+	out = "{out}\n"
+	out = "{out}{witnessedDriverHeader(WideInterfaceDriver)}"
+	out = "{out}\tlet wi = {WideConformerName}.create(a)\n"
+	for r in 0 upto requirementCount as ElementIndex 'eachCall'
+		out = "{out}\tacc = acc + wi.{WideMethodPrefix}{r}() - a - {wideMemberValue(r)}\n"
+		out = "{out}{accProbe("\t")}"
+	end 'eachCall'
+	out = "{out}\tacc = acc + {WideReaderName}(wi) - a - {wideMemberValue((requirementCount - 1) as ElementIndex)}\n"
+	out = "{out}{accProbe("\t")}"
+	out = "{out}{accWitnessTail(WideInterfaceDriver)}"
+	return out
+end 'wideInterfaceSource'
+
+// wideTupleSource is one tuple of itemCount items, built with every item written and read back by its index.
+function wideTupleSource(itemCount KnobSize) returns String
+	var items = ""
+	var values = ""
+	for i in 0 upto itemCount as ElementIndex 'eachItem'
+		if i > 0 'separated'
+			add(items, piece: ", ")
+			add(values, piece: ", ")
+		end 'separated'
+		add(items, piece: ScaleIntAlias)
+		add(values, piece: "a + {wideMemberValue(i)}")
+	end 'eachItem'
+	var out = ""
+	out = "{out}// Generated by ScaleCorpus: the wide-tuple knob — one tuple of {itemCount} items, built with every item written and read back by its index.\n"
+	out = "{out}\ntypealias {WideTupleName} = ({items})\n"
+	out = "{out}\n"
+	out = "{out}{witnessedDriverHeader(WideTupleDriver)}"
+	out = "{out}\tlet {WideTupleBinding} = ({values}) as {WideTupleName}\n"
+	for i in 0 upto itemCount as ElementIndex 'eachRead'
+		out = "{out}\tacc = acc + {WideTupleBinding}.{i} - a - {wideMemberValue(i)}\n"
+		out = "{out}{accProbe("\t")}"
+	end 'eachRead'
+	out = "{out}{accWitnessTail(WideTupleDriver)}"
+	return out
+end 'wideTupleSource'
 
 function mainSource(drivers StringArray) returns String
 	var out = "function main() returns ExitCode\n"

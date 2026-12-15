@@ -221,6 +221,9 @@ typealias EditSlots = table.IntMap with Count
 
 typealias EditSlotLists = Array with EditSlots
 
+// ArgPositions are where each argument a call writes is among its arguments, by the node of its value.
+typealias ArgPositions = table.IntMap with Count
+
 // RenameSite is a place in a file that the rules rename.
 type RenameSite
 	var file as String
@@ -642,17 +645,21 @@ function argTexts(p ast.Project, s Scan, src String, id ast.NodeID, info ast.Cal
 	let argsRef = ast.callExprArgsRef(p.moduleAt(s.module).tree, id: id)
 	let written = p.moduleAt(s.module).tree.listLen(argsRef)
 	if args.count() != written then return Option.none
+	var positions = ArgPositions.new()
+	for j in 0 upto written 'written'
+		let arg = p.moduleAt(s.module).tree.listAt(argsRef, index: j) as ast.NodeID
+		positions.insert(ast.argValue(p.moduleAt(s.module).tree, id: arg) as Count, value: j)
+	end 'written'
 	var spans = ArgSpans.new()
 	for i in 0 upto info.paramSpecs.count() 'specs'
 		if i >= info.ordered.count() then break 'specs'
-		for j in 0 upto written 'written'
-			let arg = p.moduleAt(s.module).tree.listAt(argsRef, index: j) as ast.NodeID
-			if ast.argValue(p.moduleAt(s.module).tree, id: arg) == info.ordered.get(i) 'value'
-				var first = args.get(j).begin
-				if ast.argLabel(p.moduleAt(s.module).tree, id: arg) != "" then first = labelEnd(src, at: first)
-				spans.insert(info.paramSpecs.get(i).name.clone(), value: ArgSpan.make(first, until: args.get(j).until))
-			end 'value'
-		end 'written'
+		var slot as Count
+		if not positions.find(info.ordered.get(i) as Count, slot: slot) then continue 'specs'
+		let j = positions.valueAt(slot)
+		let arg = try args.get(j) otherwise panic("rename: an argument past those the call writes")
+		var first = arg.begin
+		if ast.argLabel(p.moduleAt(s.module).tree, id: p.moduleAt(s.module).tree.listAt(argsRef, index: j) as ast.NodeID) != "" then first = labelEnd(src, at: first)
+		spans.insert(info.paramSpecs.get(i).name.clone(), value: ArgSpan.make(first, until: arg.until))
 	end 'specs'
 	return Option.some(spans)
 end 'argTexts'

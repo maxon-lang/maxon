@@ -96,9 +96,12 @@ type Resolver
 	// aliasWalks are the typealiases of the module that a signature names, whose targets are held to that signature's surface
 	// once the module is resolved, when every typealias's target is.
 	export var aliasWalks as AliasWalkList
+	// declMembers are the members of each declaration that a qualified name of the module reaches, by its ast.declKey, kept so
+	// that naming every member of a wide declaration stays linear in its width.
+	export var declMembers as ast.DeclMembersByDecl
 
 	static function make(modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0)}
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0), declMembers: ast.DeclMembersByDecl.new()}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -148,7 +151,7 @@ end 'endLabelFix'
 function openLabel(mutates r Resolver, p ast.Project, consumes name String, at diag.U32, mutates errs diag.ErrorList)
 	for i in 0 upto r.labels.count() 'enclosing'
 		if r.labels.get(i).name == name 'reused'
-			let outer = ast.locateTextOffset(r.tree.text, files: p.moduleAt(ast.modIndex(r.modID)).files, offset: r.labels.get(i).at)
+			let outer = ast.locateTextOffset(r.tree.lineTable, files: p.moduleAt(ast.modIndex(r.modID)).files, offset: r.labels.get(i).at)
 			pushErr(errs, modID: r.modID, off: at, code: diag.errBlockLabelReused, msg: diag.reusedBlockLabel(name, line: "{outer.line}", column: "{outer.col}"))
 			// The inner block keeps its label for what it closes, so the check goes on past it.
 			(try errs.get(try errs.count() - 1 otherwise panic("the reused label was reported")) otherwise panic("errs: index out of range")).recovered = true
@@ -692,12 +695,16 @@ function isNameBound(r Resolver, name String) returns bool
 	return r.fields.has(name)
 end 'isNameBound'
 
-function resolvesDeclMember(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
-	let d = ast.moduleDecl(p, ref: ref)
-	match d 'k'
-		typeDecl(td) then return typeHasStatic(p, ms: ms, ref: ref, td: td, memberName: memberName)
-		enumDecl(ed) then return enumHasCase(p, ms: ms, ref: ref, ed: ed, memberName: memberName)
-		unionDecl(ud) then return unionHasCase(p, ms: ms, ref: ref, ud: ud, memberName: memberName)
+// resolvesDeclMember decides from what the module that declares the type writes, since its declare stage, which fills the
+// type's entry, may not have run yet: a static function or a case of that name. Only the standard library's entries are
+// complete before every resolve, and they hold built-in members that its declarations do not write.
+function resolvesDeclMember(mutates r Resolver, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
+	let slot = ast.declMembersSlot(r.declMembers, p: p, ref: ref)
+	if r.declMembers.valueAt(slot).members.contains(memberName) then return true
+	match ast.moduleDecl(p, ref: ref) 'k'
+		typeDecl(_) then return stdlibHasMethod(p, ms: ms, ref: ref, memberName: memberName)
+		enumDecl(_) then return stdlibHasCase(p, ms: ms, ref: ref, memberName: memberName)
+		unionDecl(_) then return stdlibHasCase(p, ms: ms, ref: ref, memberName: memberName)
 		interfaceDecl(_) then return false
 		funcDecl(_) then return false
 		constDecl(_) then return false
@@ -706,32 +713,12 @@ function resolvesDeclMember(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, 
 	end 'k'
 end 'resolvesDeclMember'
 
-// typeHasStatic, enumHasCase and unionHasCase decide from what the module that declares the type writes, since its declare
-// stage, which fills the type's entry, may not have run yet: a static function or a case of that name. Only the standard
-// library's entries are complete before every resolve, and they hold built-in members that its declarations do not write.
-function typeHasStatic(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, td ast.TypeDecl, memberName String) returns bool
-	for i in 0 upto td.methods.count() 'each'
-		if td.methods.get(i).isStatic and td.methods.get(i).name == memberName then return true
-	end 'each'
+function stdlibHasMethod(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
 	match stdlibEntry(p, ms: ms, ref: ref) 'dt'
 		some(tid) then return ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(memberName).isSome()
 		none then return false
 	end 'dt'
-end 'typeHasStatic'
-
-function enumHasCase(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, ed ast.EnumDecl, memberName String) returns bool
-	for i in 0 upto ed.cases.count() 'each'
-		if ed.cases.get(i).name == memberName then return true
-	end 'each'
-	return stdlibHasCase(p, ms: ms, ref: ref, memberName: memberName)
-end 'enumHasCase'
-
-function unionHasCase(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, ud ast.UnionDecl, memberName String) returns bool
-	for i in 0 upto ud.cases.count() 'each'
-		if ud.cases.get(i).name == memberName then return true
-	end 'each'
-	return stdlibHasCase(p, ms: ms, ref: ref, memberName: memberName)
-end 'unionHasCase'
+end 'stdlibHasMethod'
 
 function stdlibHasCase(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
 	match stdlibEntry(p, ms: ms, ref: ref) 'dt'
@@ -977,30 +964,15 @@ end 'resolveNameExpr'
 
 // staticConstRef is the constant that the static let named member of the type, the enum or the union at ref is, in the module
 // that declares it.
-function staticConstRef(p ast.Project, ref ast.DeclRef, member String) returns Option with ast.DeclRef
-	match ast.moduleDecl(p, ref: ref) 'k'
-		typeDecl(td) then return staticConstOf(p, ref: ref, owner: td.name, statics: td.statics, member: member)
-		enumDecl(ed) then return staticConstOf(p, ref: ref, owner: ed.name, statics: ed.statics, member: member)
-		unionDecl(ud) then return staticConstOf(p, ref: ref, owner: ud.name, statics: ud.statics, member: member)
-		interfaceDecl(_) then return Option.none
-		funcDecl(_) then return Option.none
-		constDecl(_) then return Option.none
-		aliasDecl(_) then return Option.none
-		extensionDecl(_) then return Option.none
-	end 'k'
+function staticConstRef(mutates r Resolver, p ast.Project, ref ast.DeclRef, member String) returns Option with ast.DeclRef
+	let slot = ast.declMembersSlot(r.declMembers, p: p, ref: ref)
+	if not r.declMembers.valueAt(slot).statics.contains(member) then return Option.none
+	let owner = ast.declName(p, ref: ref)
+	match consumes ast.declaredIn(p, module: ref.module, name: ast.nestedAliasName(owner, name: member)) 'declared'
+		some(o) then return Option.some(ast.DeclRef.make(ref.module, ordinal: o))
+		none then panic("the static let '{member}' of '{owner}' is not among the declarations of its module")
+	end 'declared'
 end 'staticConstRef'
-
-function staticConstOf(p ast.Project, ref ast.DeclRef, owner String, statics ast.ConstDeclList, member String) returns Option with ast.DeclRef
-	for i in 0 upto statics.count() 'each'
-		if statics.get(i).name == member 'hit'
-			match consumes ast.declaredIn(p, module: ref.module, name: ast.nestedAliasName(owner, name: member)) 'declared'
-				some(o) then return Option.some(ast.DeclRef.make(ref.module, ordinal: o))
-				none then panic("the static let '{member}' of '{owner}' is not among the declarations of its module")
-			end 'declared'
-		end 'hit'
-	end 'each'
-	return Option.none
-end 'staticConstOf'
 
 function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
 	let written = ast.memberExprName(r.tree, id: id).clone()
@@ -1041,7 +1013,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 		let isTy = isRefType(p, ref: bare.decl)
 		if isTy 'typeHead'
 			var rewritten = false
-			match consumes staticConstRef(p, ref: bare.decl, member: (try segs.get(0) otherwise panic("segs: index out of range")).name) 'static'
+			match consumes staticConstRef(r, p: p, ref: bare.decl, member: (try segs.get(0) otherwise panic("segs: index out of range")).name) 'static'
 				some(target) then rewritten = rewriteStatic(r, targetNode: (try segs.get(0) otherwise panic("segs: index out of range")).node, headNode: cur, target: target)
 				none then break
 			end 'static'
@@ -1050,7 +1022,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 				return
 			end 'done'
 		end 'typeHead'
-		let hasMem = isTy and resolvesDeclMember(p, ms: ms, ref: bare.decl, memberName: (try segs.get(0) otherwise panic("segs: index out of range")).name)
+		let hasMem = isTy and resolvesDeclMember(r, p: p, ms: ms, ref: bare.decl, memberName: (try segs.get(0) otherwise panic("segs: index out of range")).name)
 		if isConst or hasMem or (not isModuleRoot(p, module: r.modID, name: headName)) 'keepBare'
 			let headOff = r.tree.startOf(cur)
 			match consumes takeLookup(r, p: p, lr: bare, off: headOff, errs: errs) 'tk'
@@ -1874,7 +1846,7 @@ end 'bindNestedMember'
 function enterBodyStatics(mutates r Resolver, p ast.Project, ref ast.DeclRef)
 	let statics = ast.moduleDecl(p, ref: ref).staticLets()
 	for i in 0 upto statics.count() 'each'
-		match consumes staticConstRef(p, ref: ref, member: statics.get(i).name) 'found'
+		match consumes staticConstRef(r, p: p, ref: ref, member: statics.get(i).name) 'found'
 			some(found) then enterVisibleMember(r, p: p, name: statics.get(i).name, ref: found)
 			none then panic("the static let '{statics.get(i).name}' is not one of its declaration's")
 		end 'found'
@@ -2414,7 +2386,7 @@ end 'extendsOwnType'
 export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates errs diag.ErrorList)
 	let modID = ms.module
 	let modIdx = ast.modIndex(modID)
-	var r = Resolver.make(modID, tree: exchange(ms.ownTree, value: ast.Tree.new(modID, text: "")), res: exchange(ms.resolution, value: ast.Resolution.new(modID)))
+	var r = Resolver.make(modID, tree: exchange(ms.ownTree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty())), res: exchange(ms.resolution, value: ast.Resolution.new(modID)))
 	let declCount = p.moduleAt(modIdx).decls.count()
 	let shadowed = shadowedAliases(r, p: p)
 	for i in 0 upto declCount 'eachD'
@@ -2431,7 +2403,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	noteCoreDependency(r, p: p)
 	noteTestingDependency(r, p: p)
 	noteStagedDependency(r, p: p)
-	ms.ownTree = exchange(r.tree, value: ast.Tree.new(modID, text: ""))
+	ms.ownTree = exchange(r.tree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty()))
 	ms.resolution = exchange(r.res, value: ast.Resolution.new(modID))
 end 'resolveModule'
 

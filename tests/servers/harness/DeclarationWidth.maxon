@@ -1,0 +1,157 @@
+// A declaration of many members: the program holds one and names its last member from main, so that a member numbered or found by name
+// in a width of its own reads wrong, or not at all, here.
+
+public let DeclaredMemberCount = 65536 as MemberCount
+
+public let BackedEntryCount = 80000 as MemberCount
+
+public let InheritedSlotCount = 80000 as MemberCount
+
+public typealias MemberCount = int(4 to 1048576)
+
+// WideKind is what the one declaration is of.
+public enum WideKind
+	structFields
+	tupleItems
+	unionPayloads
+	enumCases
+	enumBackedEntries
+	interfaceRequirements
+	interfaceInheritedSlots
+
+	function words() returns String
+		return match self 'kind'
+			structFields gives "fields of a struct"
+			tupleItems gives "items of a tuple"
+			unionPayloads gives "payloads of a union case"
+			enumCases gives "cases of an enum"
+			enumBackedEntries gives "entries of the record that backs an enum case"
+			interfaceRequirements gives "requirements of an interface"
+			interfaceInheritedSlots gives "requirements of an interface, its own and its parent's"
+		end 'kind'
+	end 'words'
+end 'WideKind'
+
+let IndexMark = "@n"
+
+let PayloadLabel = "p"
+
+let ProviderFactory = "\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n"
+
+// repeated is template once for each index below count, its IndexMark the index, the pieces joined by separator.
+function repeated(count MemberCount, template String, separator String) returns String
+	var pieces = StringArray.create(0)
+	for i in 0 upto count as ElementIndex 'eachIndex'
+		pieces.push(template.replace(IndexMark, with: "{i}"))
+	end 'eachIndex'
+	return pieces.joined(separator: separator)
+end 'repeated'
+
+// halved is the share of each of two declarations that together have count members.
+function halved(count MemberCount) returns MemberCount
+	return try (count / 2) as MemberCount otherwise panic("the gate could not run — {count} members cannot be shared by two declarations of at least 4 each.")
+end 'halved'
+
+function mainPrinting(value String) returns String
+	return "function main() returns ExitCode\n{value}\treturn 0\nend 'main'\n"
+end 'mainPrinting'
+
+function structSource(count MemberCount) returns String
+	let fields = repeated(count, template: "\texport var f@n as Count\n", separator: "")
+	let values = repeated(count, template: "f@n: @n", separator: ", ")
+	let factory = "\n\tstatic function create() returns Self\n\t\treturn Self\{{values}\}\n\tend 'create'\n"
+	let printed = "\tlet wide = Wide.create()\n\tprint(\"\{wide.f{count - 1}\}\\n\")\n"
+	return "type Wide\n{fields}{factory}end 'Wide'\n\n{mainPrinting(printed)}"
+end 'structSource'
+
+function tupleSource(count MemberCount) returns String
+	let types = repeated(count, template: "Count", separator: ", ")
+	let values = repeated(count, template: "@n", separator: ", ")
+	let printed = "\tlet wide = ({values}) as Wide\n\tprint(\"\{wide.{count - 1}\}\\n\")\n"
+	return "typealias Wide = ({types})\n\n{mainPrinting(printed)}"
+end 'tupleSource'
+
+function unionSource(count MemberCount) returns String
+	let payloads = repeated(count, template: "{PayloadLabel}@n Count", separator: ", ")
+	let values = repeated(count, template: "{PayloadLabel}@n: @n", separator: ", ").replace("{PayloadLabel}0: ", with: "")
+	let bindings = repeated(count, template: "q@n", separator: ", ")
+	var printed = "\tlet wide = Wide.wide({values})\n\tmatch wide 'which'\n"
+	printed = "{printed}\t\twide({bindings}) then print(\"\{q{count - 1}\}\\n\")\n\t\tnarrow then print(\"narrow\\n\")\n\tend 'which'\n"
+	return "union Wide\n\twide({payloads})\n\tnarrow\nend 'Wide'\n\n{mainPrinting(printed)}"
+end 'unionSource'
+
+function enumSource(count MemberCount) returns String
+	let cases = repeated(count, template: "\tc@n\n", separator: "")
+	let printed = "\tprint(\"\{Wide.c{count - 1}\}\\n\")\n"
+	return "enum Wide\n{cases}end 'Wide'\n\n{mainPrinting(printed)}"
+end 'enumSource'
+
+// backedSource is an enum whose one case is a record of two records of count / 2 fields each, so that the case's data holds count entries.
+function backedSource(count MemberCount) returns String
+	let half = halved(count)
+	let fields = repeated(half, template: "\texport let a@n as Count\n", separator: "")
+	let values = repeated(half, template: "a@n: @n", separator: ", ")
+	var source = "type Inner\n{fields}end 'Inner'\n\ntype Meta\n\texport let x as Inner\n\texport let y as Inner\nend 'Meta'\n\n"
+	source = "{source}enum Wide\n\tone = Meta\{x: Inner\{{values}\}, y: Inner\{{values}\}\}\nend 'Wide'\n\n"
+	return "{source}{mainPrinting("\tprint(\"\{Wide.one.rawValue.y.a{half - 1}\}\\n\")\n")}"
+end 'backedSource'
+
+function requirementsSource(count MemberCount) returns String
+	let required = repeated(count, template: "\tfunction m@n() returns Count\n", separator: "")
+	let provided = repeated(count, template: "\tfunction m@n() returns Count\n\t\treturn @n\n\tend 'm@n'\n\n", separator: "")
+	var source = "interface Wide\n{required}end 'Wide'\n\ntype Provider implements Wide\n{provided}{ProviderFactory}end 'Provider'\n\n"
+	source = "{source}function lastOf(wide Wide) returns Count\n\treturn wide.m{count - 1}()\nend 'lastOf'\n\n"
+	return "{source}{mainPrinting("\tprint(\"\{lastOf(Provider.create())\}\\n\")\n")}"
+end 'requirementsSource'
+
+// inheritedSource is a parent of count / 2 requirements and a child of as many more, a provider of all of them, and the last of the child's read through the child.
+function inheritedSource(count MemberCount) returns String
+	let half = halved(count)
+	let parentRequired = repeated(half, template: "\tfunction b@n() returns Count\n", separator: "")
+	let childRequired = repeated(half, template: "\tfunction d@n() returns Count\n", separator: "")
+	let parentProvided = repeated(half, template: "\tfunction b@n() returns Count\n\t\treturn @n\n\tend 'b@n'\n\n", separator: "")
+	let childProvided = repeated(half, template: "\tfunction d@n() returns Count\n\t\treturn @n\n\tend 'd@n'\n\n", separator: "")
+	var source = "interface Base\n{parentRequired}end 'Base'\n\ninterface Derived extends Base\n{childRequired}end 'Derived'\n\n"
+	source = "{source}type Provider implements Derived\n{parentProvided}{childProvided}{ProviderFactory}end 'Provider'\n\n"
+	source = "{source}function lastOf(derived Derived) returns Count\n\treturn derived.d{half - 1}()\nend 'lastOf'\n\n"
+	return "{source}{mainPrinting("\tprint(\"\{lastOf(Provider.create())\}\\n\")\n")}"
+end 'inheritedSource'
+
+// wideSource is the program of one declaration of count members of the kind, whose main prints the last of them.
+public function wideSource(kind WideKind, count MemberCount) returns String
+	return match kind 'kind'
+		structFields gives structSource(count)
+		tupleItems gives tupleSource(count)
+		unionPayloads gives unionSource(count)
+		enumCases gives enumSource(count)
+		enumBackedEntries gives backedSource(count)
+		interfaceRequirements gives requirementsSource(count)
+		interfaceInheritedSlots gives inheritedSource(count)
+	end 'kind'
+end 'wideSource'
+
+// widestPrinted is what main prints: the index of the last member of the declaration, which the kind says.
+public function widestPrinted(kind WideKind, count MemberCount) returns String
+	return match kind 'kind'
+		structFields gives "{count - 1}\n"
+		tupleItems gives "{count - 1}\n"
+		unionPayloads gives "{count - 1}\n"
+		enumCases gives "c{count - 1}\n"
+		enumBackedEntries gives "{halved(count) - 1}\n"
+		interfaceRequirements gives "{count - 1}\n"
+		interfaceInheritedSlots gives "{halved(count) - 1}\n"
+	end 'kind'
+end 'widestPrinted'
+
+// requireWideDeclarationRuns builds the program of one declaration of count members of the kind in the case directory, runs it, and holds it to exit 0, the last member on standard output and nothing on standard error.
+public function requireWideDeclarationRuns(caseDirName String, kind WideKind, count MemberCount) throws TestFailure
+	let program = stagedProgram(caseDirName, source: wideSource(kind, count: count))
+	let caseDir = try program.parent() otherwise panic("the gate could not run — a staged program sits in a directory: {program.path}")
+	let what = "a declaration of {count} {kind.words()}"
+	let executable = buildStagedSource(program, staged: caseDir, what: what)
+	let ran = spawnIn(Executable.path(executable), arguments: StringArray.create(0), staged: caseDir, what: "the program of {what}")
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the program of {what} exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(withoutCarriageReturns(ran.stdout), expected: widestPrinted(kind, count: count), message: "the program of {what} did not print its last member")
+	try Expect.equal(ran.stderr, expected: "", message: "the program of {what} wrote to stderr")
+	discardStagedDir(caseDir)
+end 'requireWideDeclarationRuns'

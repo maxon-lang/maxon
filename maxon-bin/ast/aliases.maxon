@@ -389,7 +389,7 @@ function isFileScopeMember(m ParsedModule, nested NestedAlias) returns bool
 		extensionDecl(_) then panic("'{nested.owner}' declares an extension where a typealias was declared")
 	end 'alias'
 	match m.declAt(m.names.valueAt(ownerSlot) as Count).clone() 'owner'
-		typeDecl(td) then named = td.typeParams.count() == 0 and bodyHasAlias(td.aliases, id: a.id)
+		typeDecl(td) then named = td.typeParams.count() == 0 and bodyHasAlias(td.aliases, from: td.id, id: a.id)
 		interfaceDecl(_) then break
 		enumDecl(_) then break
 		unionDecl(_) then break
@@ -405,8 +405,8 @@ end 'isFileScopeMember'
 // declaresAliasNode is whether the declaration is a type whose body declares the typealias with the node id.
 export function declaresAliasNode(d Decl, id NodeID) returns bool
 	return match d 'k'
-		typeDecl(td) gives bodyHasAlias(td.aliases, id: id)
-		interfaceDecl(ifd) gives bodyHasAlias(ifd.aliases, id: id)
+		typeDecl(td) gives bodyHasAlias(td.aliases, from: td.id, id: id)
+		interfaceDecl(ifd) gives bodyHasAlias(ifd.aliases, from: ifd.id, id: id)
 		funcDecl(_) gives false
 		constDecl(_) gives false
 		enumDecl(_) gives false
@@ -418,20 +418,39 @@ end 'declaresAliasNode'
 
 // givesMember is whether the declaration owner gives the type it declares the member: a typealias or a static let that its
 // body declares, or a member the parser files at the owner's own node (the enum of a union's cases, a type's message union).
+// The parser numbers a body's nodes after its declaration's own, in source order, so the body's static lets are those
+// numbered after the owner's node through its last one. The name cannot tell them: an extension's static let, or a second
+// one of the body, takes the name of the body's first.
 export function givesMember(owner Decl, member Decl) returns bool
 	let id = member.nodeID()
-	if owner.nodeID() == id or declaresAliasNode(owner, id: id) then return true
-	for s in owner.staticLets() 'statics'
-		if s.id == id then return true
-	end 'statics'
-	return false
+	let first = owner.nodeID()
+	if first == id or declaresAliasNode(owner, id: id) then return true
+	return id > first and id <= lastStaticNode(owner)
 end 'givesMember'
 
-function bodyHasAlias(aliases AliasDeclList, id NodeID) returns bool
-	for i in 0 upto aliases.count() 'each'
-		if aliases.get(i).id == id then return true
-	end 'each'
-	return false
+// lastStaticNode is the node of the last static let that the body of d declares, or d's own node where it declares none.
+function lastStaticNode(d Decl) returns NodeID
+	return match d 'k'
+		typeDecl(td) gives lastConstNode(td.statics, from: td.id)
+		enumDecl(ed) gives lastConstNode(ed.statics, from: ed.id)
+		unionDecl(ud) gives lastConstNode(ud.statics, from: ud.id)
+		extensionDecl(xd) gives lastConstNode(xd.statics, from: xd.id)
+		funcDecl(_) gives d.nodeID()
+		constDecl(_) gives d.nodeID()
+		aliasDecl(_) gives d.nodeID()
+		interfaceDecl(_) gives d.nodeID()
+	end 'k'
+end 'lastStaticNode'
+
+function lastConstNode(statics ConstDeclList, from NodeID) returns NodeID
+	if statics.isEmpty() then return from
+	return statics.get(statics.count() - 1).id
+end 'lastConstNode'
+
+// bodyHasAlias is whether the typealias whose node is id is one of aliases, the typealiases that the body of the declaration
+// whose node is from declares, numbered as givesMember's static lets are.
+function bodyHasAlias(aliases AliasDeclList, from NodeID, id NodeID) returns bool
+	return not aliases.isEmpty() and id > from and id <= aliases.get(aliases.count() - 1).id
 end 'bodyHasAlias'
 
 // unionCasesMember names the companion enum of a union with a payload, maxon's `Shape.unionCases`: a case for each of the

@@ -422,13 +422,12 @@ end 'failMethodRead'
 function memberOfTypeParam(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, param ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e)
 	let paramName = nameOfType(p, ms: ms, t: param)
-	let req = boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: param, name: member)
-	if req.sig != ast.noFunc 'requirement'
-		let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: req.iface).name.clone()
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errMethodAsFunctionValue, msg: diag.requirementAsFunctionValue("{paramName}.{member}", interfaceName: ifaceName), errs: errs)
+	let req = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: param, name: member) otherwise 'absent'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnknownStaticMember, msg: "'{paramName}' is a type parameter, which has no member '{member}': a type parameter has only the methods of its bounds, called on a value", errs: errs)
 		return ast.noType
-	end 'requirement'
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnknownStaticMember, msg: "'{paramName}' is a type parameter, which has no member '{member}': a type parameter has only the methods of its bounds, called on a value", errs: errs)
+	end 'absent'
+	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: req.iface).name.clone()
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errMethodAsFunctionValue, msg: diag.requirementAsFunctionValue("{paramName}.{member}", interfaceName: ifaceName), errs: errs)
 	return ast.noType
 end 'memberOfTypeParam'
 
@@ -451,7 +450,7 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let mark = errs.count()
 	let isCase = (k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy) and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: named)).findCase(member).isSome()
 	if not isCase 'notCase'
-		match consumes bodyStaticOf(p, ms: ms, nt: named, member: member) 'body'
+		match consumes bodyStaticOf(c.declMembers, p: p, ms: ms, nt: named, member: member) 'body'
 			some(ref) then return readTypeStatic(c, p: p, ms: ms, e: e, obj: obj, nt: named, ref: ref, errs: errs)
 			none then break
 		end 'body'
@@ -511,23 +510,19 @@ end 'failAmbiguousStatic'
 // bodyStaticOf is the static let that the body of the type nt, or of the generic type it is an instance of, declares under
 // the name member, or none: the resolve makes a name of one written after the type's own name, and this finds one written
 // after a typealias or an instance of the type.
-function bodyStaticOf(p ast.Project, ms ast.ModuleState, nt ast.TypeID, member String) returns Option with ast.DeclRef
+function bodyStaticOf(mutates members ast.DeclMembersByDecl, p ast.Project, ms ast.ModuleState, nt ast.TypeID, member String) returns Option with ast.DeclRef
 	let origin = ast.originOf(ms.types, reads: p.types, t: nt)
 	let k = ast.typeKind(ms.types, reads: p.types, t: origin)
 	if k != ast.TypeKind.record and k != ast.TypeKind.enumTy and k != ast.TypeKind.unionTy then return Option.none
 	if not ast.declaresItself(p, tt: ms.types, reads: p.types, t: origin) then return Option.none
 	let ref = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.clone()
-	let statics = ast.moduleDecl(p, ref: ref).staticLets()
-	for i in 0 upto statics.count() 'each'
-		if statics.get(i).name == member 'hit'
-			let qualified = ast.nestedAliasName(ast.typeEntry(ms.types, reads: p.types, t: origin).name, name: member)
-			match consumes ast.declaredIn(p, module: ref.module, name: qualified) 'declared'
-				some(o) then return Option.some(ast.DeclRef.make(ref.module, ordinal: o))
-				none then panic("the static let '{member}' of '{qualified}' is not among the declarations of its module")
-			end 'declared'
-		end 'hit'
-	end 'each'
-	return Option.none
+	let slot = ast.declMembersSlot(members, p: p, ref: ref)
+	if not members.valueAt(slot).statics.contains(member) then return Option.none
+	let qualified = ast.nestedAliasName(ast.typeEntry(ms.types, reads: p.types, t: origin).name, name: member)
+	match consumes ast.declaredIn(p, module: ref.module, name: qualified) 'declared'
+		some(o) then return Option.some(ast.DeclRef.make(ref.module, ordinal: o))
+		none then panic("the static let '{member}' of '{qualified}' is not among the declarations of its module")
+	end 'declared'
 end 'bodyStaticOf'
 
 // readTypeStatic types a read of the static let ref of the type nt, written Type.member at e, where the type is named by a

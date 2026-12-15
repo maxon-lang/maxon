@@ -221,10 +221,16 @@ export type CaseInfo
 	export var rawText as String
 	// rawExpr is the expression of a case whose raw value is not a literal, in the module that declares the type, and 0 for any other.
 	export var rawExpr as NodeID
+	var payloadNames as MemberRoster
 
 	export static function make(consumes name String, consumes payload CaseFieldList, hasRaw bool, consumes rawValue I128) returns CaseInfo
-		return CaseInfo{name: name, payload: payload, hasRaw: hasRaw, rawValue: rawValue, rawText: "", rawExpr: 0 as NodeID}
+		let names = MemberRoster.of(payload)
+		return CaseInfo{name: name, payload: payload, hasRaw: hasRaw, rawValue: rawValue, rawText: "", rawExpr: 0 as NodeID, payloadNames: names}
 	end 'make'
+
+	export function payloadRoster() returns borrowed MemberRoster
+		return payloadNames
+	end 'payloadRoster'
 
 	export static function bare(consumes name String) returns CaseInfo
 		return CaseInfo.make(name, payload: CaseFieldList.create(0), hasRaw: false, rawValue: I128.zero())
@@ -513,12 +519,16 @@ export type TypeEntry
 	export var regionBounds as RegionWordList
 	// paramOwner is, on a type parameter of a type, a union or an interface, that declaration's type; none on a function's.
 	export var paramOwner as TypeID
+	// paramPlace is, on a type parameter that addTypeParam gave a declaration, its place among that declaration's type
+	// parameters; 0 on a function's and on a 'Self', which no entry's typeParams hold.
+	export var paramPlace as Count
 	export var fields as FieldInfoList
 	export var cases as CaseInfoList
 	export var hasExplicitRaw as bool
 	export var rawKind as RawKind
 	export var methods as MethodRefList
-	export var sigs as FuncIDList
+	// sigs are an interface's own requirements, in the order it declares them.
+	export var sigs as MethodRefList
 	export var boundIface as TypeID
 	export var dropFunc as FuncID
 	export var selfParam as TypeID
@@ -548,10 +558,17 @@ export type TypeEntry
 	// the target's system (libraryThreadBoundOn): a value that is or holds one never reaches another green thread
 	// (threadBoundWithin).
 	export var threadBound as bool
+	// fieldRoster, caseRoster, methodRoster and sigRoster name fields, cases, methods and sigs, which change only through the
+	// add functions so that each roster stays in step with its list. They follow the lists, as the cache rebuilds them from
+	// the lists on load.
+	var fieldRoster as MemberRoster
+	var caseRoster as MemberRoster
+	var methodRoster as MemberRoster
+	var sigRoster as MemberRoster
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z, bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: FuncIDList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z, bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	// inDeclOf is the entry of a type that the compiler makes, whose code is named in the declaration of owner, as the error
@@ -568,7 +585,7 @@ export type TypeEntry
 		let at = cases.count()
 		match consumes findCase(caseName) 'found'
 			some(own) then return own
-			none then cases.push(CaseInfo.bare(caseName.clone()))
+			none then addCase(CaseInfo.bare(caseName.clone()))
 		end 'found'
 		return at
 	end 'addBareCase'
@@ -576,35 +593,66 @@ export type TypeEntry
 	// copyBareCases adds a case of each name of the cases of other, with no payload and no raw value.
 	export function copyBareCases(mutates self, other TypeEntry)
 		for i in 0 upto other.cases.count() 'cases'
-			cases.push(CaseInfo.bare(other.cases.get(i).name.clone()))
+			addCase(CaseInfo.bare(other.cases.get(i).name.clone()))
 		end 'cases'
 	end 'copyBareCases'
 
 	export function findMethod(methodName String) returns Option with FuncID
-		for i in 0 upto methods.count() 'each'
-			if methods.get(i).name == methodName then return Option.some(methods.get(i).func)
-		end 'each'
-		return Option.none
+		let at = try methodRoster.positionOfName(methodName) otherwise return Option.none
+		return Option.some(methodAt(at).func)
 	end 'findMethod'
 
 	export function findField(fieldName String) returns Option with Count
-		for i in 0 upto fields.count() 'each'
-			if fields.get(i).name == fieldName then return Option.some(i)
-		end 'each'
-		return Option.none
+		return Option.some(try fieldRoster.positionOfName(fieldName) otherwise return Option.none)
 	end 'findField'
 
 	export function findCase(caseName String) returns Option with Count
-		for i in 0 upto cases.count() 'each'
-			if cases.get(i).name == caseName then return Option.some(i)
-		end 'each'
-		return Option.none
+		return Option.some(try caseRoster.positionOfName(caseName) otherwise return Option.none)
 	end 'findCase'
 
 	// addField appends a field with no default, after the fields the entry has.
 	export function addField(mutates self, consumes fieldName String, ty TypeID, isVar bool, exported bool)
-		fields.push(FieldInfo.make(fieldName, ty: ty, isVar: isVar, exported: exported, hasDefault: false, defaultExpr: 0 as NodeID, index: fields.count()))
+		addFieldInfo(FieldInfo.make(fieldName, ty: ty, isVar: isVar, exported: exported, hasDefault: false, defaultExpr: 0 as NodeID, index: fields.count()))
 	end 'addField'
+
+	export function addFieldInfo(mutates self, consumes field FieldInfo)
+		fieldRoster.push(field.name)
+		fields.push(field)
+	end 'addFieldInfo'
+
+	export function addCase(mutates self, consumes c CaseInfo)
+		caseRoster.push(c.name)
+		cases.push(c)
+	end 'addCase'
+
+	export function addMethod(mutates self, consumes m MethodRef)
+		methodRoster.push(m.name)
+		methods.push(m)
+	end 'addMethod'
+
+	export function findSig(sigName String) returns Count throws MissingMember
+		return try sigRoster.positionOfName(sigName)
+	end 'findSig'
+
+	export function hasSig(sigName String) returns bool
+		return sigRoster.contains(sigName)
+	end 'hasSig'
+
+	// placeOfSig is the place among sigs of sig, whose name is sigName, and misses where it is not one of them.
+	export function placeOfSig(sig FuncID, sigName String) returns Count throws MissingMember
+		let at = try sigRoster.positionOfName(sigName)
+		if sigAt(at).func != sig then throw MissingMember.noneNamed
+		return at
+	end 'placeOfSig'
+
+	export function addSig(mutates self, consumes sig MethodRef)
+		sigRoster.push(sig.name)
+		sigs.push(sig)
+	end 'addSig'
+
+	export function sigAt(at Count) returns borrowed MethodRef
+		return try sigs.get(at) otherwise panic("TypeEntry.sigs: an index past the end")
+	end 'sigAt'
 
 	export function effectiveOrigin() returns TypeID
 		if origin != noType then return origin
@@ -852,6 +900,8 @@ export type FuncEntry
 	// preconditions are the comparisons of the function's precondition: its 'requires' lines, or for a method that meets an
 	// interface's requirement the requirement's, which it inherits. Every call proves them and the body knows them.
 	export var preconditions as RequireTermList
+	// paramNames names params, which change only through addParam and setParams so that the two stay in step.
+	var paramNames as MemberRoster
 
 	// selfMarked is whether the function's receiver has the flag of a parameter taken to change that it keeps in a field of its
 	// own (markSubject).
@@ -862,8 +912,22 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, widens: noFunc, widenedFrom: noType, refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0)}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, widens: noFunc, widenedFrom: noType, refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
+
+	export function addParam(mutates self, consumes spec ParamSpec)
+		paramNames.push(spec.name)
+		params.push(spec)
+	end 'addParam'
+
+	export function setParams(mutates self, consumes specs ParamSpecList)
+		paramNames = MemberRoster.of(specs)
+		params = specs
+	end 'setParams'
+
+	export function paramRoster() returns borrowed MemberRoster
+		return paramNames
+	end 'paramRoster'
 
 	export function boundAt(at Count) returns borrowed ParamBound
 		return try bounds.get(at) otherwise panic("FuncEntry.bounds: an index past the end")
@@ -1014,18 +1078,23 @@ export type TypeSlot implements SealedSlot
 	var imported as SlotList
 	// shells are the lists of later segments as the tasks of earlier stages left them, part of those stages' products.
 	var shells as ShellList
+	// recordWords and caseWords are what the layout table (ir.recordWordsBefore, ir.payloadWordsBefore) found of the boxes of
+	// the types the task holding the slot asked it of, by type, so that a box's members, asked one by one, cost one walk of
+	// its declaration. Every task starts with none (beginTypeSegment): a type it asked of is one no write changes while it runs.
+	export var recordWords as LayoutWordsByType
+	export var caseWords as LayoutWordsByType
 
 	static function make(slot Count) returns TypeSlot
 		var lists = TypeEntryLists.create(0)
 		lists.push(TypeEntryList.create(0))
 		lists.push(TypeEntryList.create(0))
-		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0)}
+		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new()}
 	end 'make'
 
 	// none is the slot of no module: what the project's table holds in place of a slot that a task holds, and what work that
 	// makes no type holds, which reads every slot in the project's table.
 	export static function none() returns TypeSlot
-		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0)}
+		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new()}
 	end 'none'
 
 	// seen is the slot slot as a task that holds another reads it: the lists it sees, complete.
@@ -1116,6 +1185,10 @@ export type TypeSlot implements SealedSlot
 end 'TypeSlot'
 
 export typealias TypeSlots = Array with TypeSlot
+
+export typealias LayoutWords = Array with Count
+
+export typealias LayoutWordsByType = table.IntMap with LayoutWords
 
 // Shell is a list of a segment as the task of an earlier stage left it, which is part of that stage's product: the shells of
 // the types that stage made and whose entries the segment's stage completes. A task that waited on the earlier stage and
@@ -1562,6 +1635,8 @@ end 'lendTypeSlot'
 // sealed, and its index finds the shapes of what the task waited on, inputs, which reads holds.
 function beginTypeSegment(mutates held TypeSlot, segment Count, reads TypeTable, inputs Inputs)
 	held.phase = segment
+	held.recordWords = LayoutWordsByType.new()
+	held.caseWords = LayoutWordsByType.new()
 	held.seal(segmentList(segment, kind: nominalTypes))
 	importShapes(held, reads: reads, inputs: inputs)
 end 'beginTypeSegment'
@@ -2052,13 +2127,20 @@ export function tupleOrigin(mutates tt TypeSlot, reads TypeTable, arity Count) r
 	for i in 0 upto arity 'each'
 		var tp = TypeEntry.make(TypeKind.typeParam, name: "T{i}")
 		let param = allocShape(tt, e: tp, word: tupleParamWord(word, index: i))
-		tt.openEntry(origin).typeParams.push(param)
+		addTypeParam(tt, owner: origin, param: param)
 		var field = FieldInfo.make("{i}", ty: param, isVar: true, exported: true, hasDefault: false, defaultExpr: 0 as NodeID, index: i)
 		field.level = Visibility.everyone
-		tt.openEntry(origin).fields.push(field)
+		tt.openEntry(origin).addFieldInfo(field)
 	end 'each'
 	return origin
 end 'tupleOrigin'
+
+// addTypeParam makes param the next type parameter of the declaration owner.
+export function addTypeParam(mutates tt TypeSlot, owner TypeID, param TypeID)
+	let place = tt.openEntry(owner).typeParams.count()
+	tt.openEntry(param).paramPlace = place
+	tt.openEntry(owner).typeParams.push(param)
+end 'addTypeParam'
 
 // tupleType is the tuple of the element types, which is one type however it is written.
 export function tupleType(mutates tt TypeSlot, reads TypeTable, elems TypeIDList) returns TypeID
@@ -2201,9 +2283,6 @@ end 'isViewBrand'
 // declaration of its module (tupleBrandOf), from the brand of a typealias.
 let tupleSpan = 2305843009213693952 as Count
 
-// tupleItemSpan is how many items of one tuple type the brands of its items are recorded for (tupleItemKey).
-let tupleItemSpan = 256 as Count
-
 // tupleBrandOf is the brand of the tuple type written at node in module, whose items' brands the module records.
 export function tupleBrandOf(module diag.ModuleID, node NodeID) returns Brand
 	let shifted = (module + 2) as Count
@@ -2225,13 +2304,6 @@ end 'tupleBrandModule'
 export function tupleBrandNode(b Brand) returns NodeID
 	return ((b as Count) mod brandSpan) as NodeID
 end 'tupleBrandNode'
-
-// tupleItemKey is the key of the item at index of the tuple type written at node, among the brands of tuple items a module
-// records.
-export function tupleItemKey(node NodeID, index Count) returns Count
-	if index >= tupleItemSpan then panic("ast: a tuple of more than {tupleItemSpan} items")
-	return ((node as Count) * tupleItemSpan) + index
-end 'tupleItemKey'
 
 // brandDecl is the declaration of the typealias that b names.
 export function brandDecl(b Brand) returns DeclRef
@@ -3130,7 +3202,7 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 		let pTy = substituteType(tt, reads: reads, t: param.ty, params: origParams, args: args)
 		var spec = param.clone()
 		spec.ty = pTy
-		inst.params.push(spec)
+		inst.addParam(spec)
 		inst.paramTypes.push(pTy)
 	end 'eachP'
 	let id = allocFuncIn(ft, f: inst)
@@ -3142,6 +3214,7 @@ end 'instantiateFunc'
 export function memberType(mutates tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns TypeID
 	let origin = originOf(tt, reads: reads, t: owner)
 	if owner == origin or typeEntry(tt, reads: reads, t: owner).typeArgs.count() == 0 then return declared
+	if typeKind(tt, reads: reads, t: declared) == TypeKind.typeParam then return boundType(tt, reads: reads, owner: owner, declared: declared)
 	let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).typeParams)
 	let args = cloneTypeArgs(typeEntry(tt, reads: reads, t: owner).typeArgs)
 	return substituteType(tt, reads: reads, t: declared, params: params, args: args)
@@ -3684,7 +3757,7 @@ export function sendStub(mutates ft FuncSlot, funcReads FuncTable, module diag.M
 		var spec = param.clone()
 		spec.conv = Convention.convConsumes
 		stub.paramTypes.push(spec.ty)
-		stub.params.push(spec)
+		stub.addParam(spec)
 	end 'params'
 	let id = allocFuncIn(ft, f: stub)
 	ft.instCache.insert(key, value: id)
@@ -3716,7 +3789,7 @@ export function widenStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt T
 		var spec = param.clone()
 		spec.ty = substituteType(tt, reads: reads, t: spec.ty, params: generics, args: m.typeArgs)
 		stub.paramTypes.push(spec.ty)
-		stub.params.push(spec)
+		stub.addParam(spec)
 	end 'params'
 	let id = allocFuncIn(ft, f: stub)
 	ft.instCache.insert(key, value: id)
