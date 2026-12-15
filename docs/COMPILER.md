@@ -2361,11 +2361,14 @@ the same words where a file is at the root or a directory above it.
 `selfab` and CI's cross-builds set it; `selftouch` and the cache's test name a root of their own). A frozen compiler never reads or writes a build cache: the seed is frozen at an older commit, so its keys can miss a change that a later compiler's keys cover, and a cache shared between the trees and edits it builds could then restore a checked state that does not belong to the compile, which panics or gives a wrong compiler. Every build the gate runs with the seed sets `MAXON_RUN_CACHE_ROOT=off`. One directory serves every project, since a key names what made its entry. `check`'s own compile, `execute`, the corpus runner and a compile with `--emit-ir`, which needs every module's IR, use none. A compile with `--verify-ir` has entries of its own (its key holds the flag), each written only after the verifier passed every function of the module, since the program stage, which verifies the optimized IR, runs before every emit: a module it takes from the cache was verified when it was made. The spec runner keeps a cache of its own in the run's directory (`.spec-run-<space>-<pid>/.build-cache`, emptied at the run's start and removed at its end, `MAXON_RUN_CACHE_ROOT=off` turns it off), for the compiles that the run's shared library does not serve (see "Tests").
 
 **The cache's directories are one table** (`cacheFolderRows`), each with the kinds of file the cache writes there and what a trim does
-to each: `modules` (entries, checked states, summaries and the library's names index, which a trim deletes once unused for five
-days, and `trim.txt`, which it keeps), `projects/v1` (each project's record of the compiler release, `<hex>.mxpv`) and `builds` (the
-outputs' build records, `<hex>.mxbr`), which a trim keeps, and in each the temporary files a stopped write left, which a trim deletes
-in `modules` alone. `maxon cache clear` deletes every file of every kind and keeps the directories, which a compile makes once as it
-starts and then writes into, and every file the table does not name. No lock lives in the cache: a build's lock is its output's
+to each: `modules` (entries, checked states, summaries and the library's names index, and `trim.txt`, the stamp of the trims),
+`projects/v1` (each project's record of the compiler release, `<hex>.mxpv`) and `builds` (the outputs' build records, `<hex>.mxbr`,
+which a build that finds its output up to date marks used), and in each the temporary files a stopped write left. A trim deletes
+every file of the root unused for five days, in whatever directory, and then each directory left empty, but the directories of the
+table, which a compile makes once as it starts: the table is its list of exceptions, and the only files it keeps are `trim.txt` and
+the projects' records, which a project keeps however long it goes unbuilt. A directory that no current compiler writes (`run`,
+`library`, another compiler's) empties itself within five days. `maxon cache clear` deletes every file of every kind the table
+names and keeps the directories, and every file the table does not name. No lock lives in the cache: a build's lock is its output's
 (`.staging-<hex>/lock`), so no trim, clear or bound of the records deletes one. Bare `maxon cache` prints one line, the root and the
 files and bytes of every kind over all three directories (`counted`), a link one file and none of the bytes of what it names; a
 clear deletes an entry as Go's `os.Remove` does, as a file and then as an empty directory, so a link goes and what it names stays.
@@ -2484,10 +2487,11 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   are not kept: a revert of an edit compiles the module once, as the edit did. A summary and the library's names index are
   named by their key and written only where nothing is there yet (`writeWhole`).
 - **Eviction** is Go's: a file's time on the file system says when a compile last used it. A compile that reads an entry, a
-  checked state, a summary or the library's names index whose time is more than an hour old writes it again whole (`markUsed`), so a use costs one `File.info` and, at
+  checked state, a summary, the library's names index or a build record whose time is more than an hour old writes it again whole (`markUsed`), so a use costs one `File.info` and, at
   most once an hour, a write; the end of a compile that used the cache, when `trim.txt` is a day old, writes `trim.txt`
-  first and then deletes every entry, checked state, summary, names index and temporary file unused for five days (`trimWhenDue`; the periods are named
-  constants of `cache.maxon`), which takes the slots no compile uses any more: a deleted project, options no longer built, a
+  first and then deletes every file of the cache root unused for five days, entries, checked states, summaries, names indexes,
+  build records and whatever else lies there, and each directory it empties (`trimWhenDue`, which only a compile whose build cache is
+  the `modules` directory of the root does; the periods are named constants of `cache.maxon`), which takes the slots no compile uses any more: a deleted project, options no longer built, a
   moved or removed module. Every time is the file system's own: a compile reads "now" as the time of a file it writes
   and deletes, so no clock of the machine is held against a file's. Several compilers at once are safe: every write renames a
   whole file over the name (`ast.replaceWhole`), every read goes through `readCacheFile`, which reads

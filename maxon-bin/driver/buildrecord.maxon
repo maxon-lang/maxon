@@ -225,7 +225,7 @@ function recordedBuild(path String, output String, options Options, compiler tab
 	var reason as CompileReason
 	match consumes decision(record, key: key, compiler: compiler, options: options) 'decided'
 		stale(why) then reason = why
-		fresh then return upToDate(output, options: options)
+		fresh then return upToDate(output, options: options, record: record)
 	end 'decided'
 	logCompiling(options, output: output, reason: reason)
 	// A compile that fails, or writes an output it cannot read back, leaves no record that could find the output up to date.
@@ -254,12 +254,23 @@ function decision(record String, key table.Digest, compiler table.Digest, option
 	return freshness(record, key: key, compiler: compiler)
 end 'decision'
 
-// upToDate ends a delivered build whose output its record finds up to date: it says so and compiles nothing.
-function upToDate(output String, options Options) returns ExitCode
+// upToDate ends a delivered build whose output its record finds up to date: it says so and compiles nothing. It marks the record
+// used (markUsed), so that a trim, which deletes a file unused for days, takes the record of an output nobody builds and no other.
+function upToDate(output String, options Options, record String) returns ExitCode
+	markRecordUsed(record)
 	print("{upToDateReport}{output}\n")
 	recordAfter(options.recordedProject, code: 0)
 	return 0
 end 'upToDate'
+
+// markRecordUsed writes down that the record at path is used now. The file system's time is read from a file written beside the
+// record (fileSystemNow), since a file's time is the only clock a trim holds it to.
+function markRecordUsed(path String)
+	match consumes readCacheFile(path, extent: CacheRead.whole) 'read'
+		some(bytes) then markUsed(fileSystemNow(project.parentDir(path)), path: path, bytes: bytes)
+		none then return
+	end 'read'
+end 'markRecordUsed'
 
 // unidentifiedBuild is the build of path to output where the output has no physical identity to key its record by, why.
 function unidentifiedBuild(path String, output String, options Options, why String) returns ExitCode

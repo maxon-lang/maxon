@@ -3,27 +3,58 @@ let day = 86400 as Count
 
 let hour = 3600 as Count
 
+let trimRoot = "c"
+
 function fileAt(path String, written Count) returns CacheFile
-	return CacheFile.make(path.clone(), written: written)
+	return CacheFile.make(FilePath.joinedSpelling(trimRoot, name: path), written: written)
 end 'fileAt'
 
-test 'a file of the cache unused for five days is trimmed, and nothing else is'
+test 'a file of the cache unused for five days is trimmed, and nothing fresher is'
 	let now = 100 * day
 	var files = CacheFiles.create(0)
-	files.push(fileAt("c\\old.entry", written: now - 5 * day - 1))
-	files.push(fileAt("c\\recent.entry", written: now - 5 * day + 1))
-	files.push(fileAt("c\\old.summary", written: now - 6 * day))
-	files.push(fileAt("c\\old.names", written: now - 7 * day))
-	files.push(fileAt("c\\recent.names", written: now - day))
-	files.push(fileAt("c\\clock.1.tmp", written: now - 9 * day))
-	files.push(fileAt("c\\trim.txt", written: now - 9 * day))
-	files.push(fileAt("c\\notes.md", written: now - 9 * day))
-	files.push(fileAt("c\\future.entry", written: now + day))
-	let stale = staleFiles(files, now: now, limit: trimLimitSeconds)
-	if stale.count() != 4 or stale.get(0) != "c\\old.entry" or stale.get(1) != "c\\old.summary" or stale.get(2) != "c\\old.names" or stale.get(3) != "c\\clock.1.tmp" 'stale'
-		panic("the trim deletes {stale.count()} files, not the old entry, summary, names index and temporary file")
-	end 'stale'
-end 'a file of the cache unused for five days is trimmed, and nothing else is'
+	files.push(fileAt("modules/old.entry", written: now - 5 * day - 1))
+	files.push(fileAt("modules/recent.entry", written: now - 5 * day + 1))
+	files.push(fileAt("modules/old.summary", written: now - 6 * day))
+	files.push(fileAt("modules/old.names", written: now - 7 * day))
+	files.push(fileAt("modules/recent.names", written: now - day))
+	files.push(fileAt("modules/clock.1.tmp", written: now - 9 * day))
+	files.push(fileAt("modules/notes.md", written: now - 9 * day))
+	files.push(fileAt("modules/future.entry", written: now + day))
+	expectTrimmed(files, now: now, names: ["modules/old.entry", "modules/old.summary", "modules/old.names", "modules/clock.1.tmp", "modules/notes.md"])
+end 'a file of the cache unused for five days is trimmed, and nothing fresher is'
+
+// expectTrimmed holds a trim at now to deleting the files of trimRoot called names, which are among files, in this order.
+function expectTrimmed(files CacheFiles, now Count, names StringArray)
+	var expected = ast.StringList.create(0)
+	for name in names 'names'
+		expected.push(FilePath.joinedSpelling(trimRoot, name: name))
+	end 'names'
+	let stale = staleFiles(files, root: trimRoot, now: now, limit: trimLimitSeconds)
+	table.assertEqStr(stale.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the files a trim deletes")
+end 'expectTrimmed'
+
+test 'a stale file in a directory no row of the cache names is trimmed, and a fresh one is not'
+	let now = 100 * day
+	var files = CacheFiles.create(0)
+	files.push(fileAt("minimaxon/deep/old.bin", written: now - 6 * day))
+	files.push(fileAt("run/old.exe", written: now - 30 * day))
+	files.push(fileAt("old.txt", written: now - 6 * day))
+	files.push(fileAt("library/fresh.bin", written: now - day))
+	files.push(fileAt("projects/old.txt", written: now - 6 * day))
+	expectTrimmed(files, now: now, names: ["minimaxon/deep/old.bin", "run/old.exe", "old.txt", "projects/old.txt"])
+end 'a stale file in a directory no row of the cache names is trimmed, and a fresh one is not'
+
+test 'a stale file of a kind a row keeps stays, and a stale build record or temporary file of the records goes'
+	let now = 100 * day
+	var files = CacheFiles.create(0)
+	files.push(fileAt("modules/trim.txt", written: now - 9 * day))
+	files.push(fileAt("projects/v1/old{recordExtension}", written: now - 9 * day))
+	files.push(fileAt("projects/v1/old{ast.temporaryExtension}", written: now - 9 * day))
+	files.push(fileAt("builds/old{buildRecordExtension}", written: now - 9 * day))
+	files.push(fileAt("trim.txt", written: now - 9 * day))
+	files.push(fileAt("builds/old{recordExtension}", written: now - 9 * day))
+	expectTrimmed(files, now: now, names: ["projects/v1/old{ast.temporaryExtension}", "builds/old{buildRecordExtension}", "trim.txt", "builds/old{recordExtension}"])
+end 'a stale file of a kind a row keeps stays, and a stale build record or temporary file of the records goes'
 
 test 'a trim is due once a day'
 	let now = 100 * day

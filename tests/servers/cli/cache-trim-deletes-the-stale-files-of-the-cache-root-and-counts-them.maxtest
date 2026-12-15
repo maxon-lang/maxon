@@ -1,0 +1,41 @@
+let TrimCaseDirName = "cli-cache-trim-deletes-the-stale-files-of-the-cache-and-counts-them"
+
+let YoungEntryName = "modules/young.entry"
+
+let YoungRetiredName = "minimaxon/young.bin"
+
+let EmptiedDirName = "minimaxon/deep"
+
+let EmptiedRunDirName = "run"
+
+// StaleFiles are the files of the case that a trim deletes, each unused for far longer than five days: an entry, a file of no kind
+// of the build cache's directory, a build record, and files of directories that no current compiler writes.
+let StaleFiles = ["modules/old.entry", "modules/notes.md", "builds/old.mxbr", "projects/v1/old.tmp", "minimaxon/deep/old.bin", "run/old.exe", "old.txt"]
+
+// trimmedTree is what a trim leaves of the case: the stamp of the trims and the project's record, which it keeps however old, and
+// every file used within five days, wherever it lies.
+function trimmedTree() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	files.push(cacheFile(YoungEntryName, content: "entry"))
+	files.push(cacheFile(YoungRetiredName, content: "retired"))
+	files.push(cacheFile("modules/{TrimStampName}", content: ""))
+	files.push(cacheFile("projects/v1/old.mxpv", content: "v1.0"))
+	return files
+end 'trimmedTree'
+
+test 'a trim deletes the files of the cache root unused for five days wherever they lie and counts them, and keeps the stamp of the trims, the records and every file used since'
+	var files = trimmedTree()
+	for name in StaleFiles 'stale'
+		files.push(cacheFile(name, content: "stale"))
+	end 'stale'
+	let staged = stagedCacheCase(TrimCaseDirName, files: files)
+	for file in files 'backdated'
+		if not file.path.endsWith(YoungEntryName) and not file.path.endsWith(YoungRetiredName) then harness.backdatedToTheYear2000(staged.cacheRoot.join(FilePath.fromSlash(file.path)))
+	end 'backdated'
+	let what = "`maxon {CacheCommandName} {TrimVerb}` over stale files of every directory"
+	try staged.expectRun(staged.run([CacheCommandName, TrimVerb]), exitCode: 0, stdout: deletedLine(StaleFiles.count()), stderr: "", what: what)
+	harness.expectTree(staged.cacheRoot, tree: trimmedTree(), what: what)
+	try Expect.isFalse(Directory.isDirectory(compilersDirIn(staged.cacheRoot).join(FilePath.fromSlash(EmptiedDirName))), message: "{what} left the directory {EmptiedDirName}, which it emptied")
+	try Expect.isFalse(Directory.isDirectory(compilersDirIn(staged.cacheRoot).join(EmptiedRunDirName)), message: "{what} left the directory {EmptiedRunDirName}, which it emptied")
+	staged.discard()
+end 'a trim deletes the files of the cache root unused for five days wherever they lie and counts them, and keeps the stamp of the trims, the records and every file used since'

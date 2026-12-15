@@ -60,8 +60,8 @@ let trimStampName = "trim.txt"
 let clockName = "clock"
 
 // projectRecordsFolder is the directory of each project's record of the compiler release that last built it (releases.maxon),
-// beside the build cache's, and recordFormatFolder that of their layout. A trim lists only the build cache's directory, so it
-// never deletes a record, which a project keeps however long it goes unbuilt.
+// beside the build cache's, and recordFormatFolder that of their layout. A trim keeps a record however old
+// (FileTrim.keeps), which a project keeps however long it goes unbuilt.
 let projectRecordsFolder = "projects"
 
 let recordFormatFolder = "v1"
@@ -1533,6 +1533,8 @@ typealias CacheFileKinds = Array with CacheFileKind
 
 // CacheFolderRow is a directory of the cache root, by its path in the root, and the kinds of file the cache writes there. A clear
 // deletes every file of every kind and keeps the directories, which a compile makes once as it starts and then writes into.
+// A trim deletes every file of the root unused for trimLimitSeconds but the kinds a row marks FileTrim.keeps: the rows are the
+// trim's table of exceptions, and a file in no row's directory, or of no kind of its row, is deleted like any other.
 // No lock lives in the cache: a build's lock is in its output's staging directory (ast.outputLockOf), so no trim, clear or
 // bound of the records deletes one.
 type CacheFolderRow
@@ -1551,20 +1553,27 @@ type CacheFolderRow
 		return false
 	end 'wrote'
 
-	// trims is whether a trim deletes the file at path of this directory once it is stale.
-	function trims(path String) returns bool
+	// at is this directory in the cache root root.
+	function at(root String) returns FilePath
+		return FilePath.init(FilePath.joinedSpelling(root, name: self.name))
+	end 'at'
+
+	// keepsOnTrim is whether a trim leaves the file at path, which lies in this directory of root, however long it goes unused.
+	function keepsOnTrim(path String, root String) returns bool
+		if not FilePath.init(project.parentDir(path)).equals(self.at(root)) then return false
 		for kind in self.kinds 'kinds'
-			if kind.names(path) then return kind.trim == FileTrim.deletesStale
+			if kind.names(path) then return kind.trim == FileTrim.keeps
 		end 'kinds'
 		return false
-	end 'trims'
+	end 'keepsOnTrim'
 end 'CacheFolderRow'
 
 typealias CacheFolderRows = Array with CacheFolderRow
 
-// The cache's directories: the build cache's, which a trim keeps to the files used in the last trimLimitSeconds, the projects'
+// The cache's directories: the build cache's, whose files a trim keeps to those used in the last trimLimitSeconds, the projects'
 // records of the compiler release, which a project keeps however long it goes unbuilt (releases.maxon bounds their count), and
-// the outputs' build records (buildrecord.maxon). Every directory may hold a temporary file that a stopped write left.
+// the outputs' build records (buildrecord.maxon), which a build that finds its output up to date marks used (freshness), so that
+// a trim deletes the record of an output nobody builds. Every directory may hold a temporary file that a stopped write left.
 function modulesFolderRow() returns CacheFolderRow
 	var kinds = endingKinds([entryExtension, checkedExtension, speculationExtension, indexExtension, ast.temporaryExtension], trim: FileTrim.deletesStale)
 	kinds.push(CacheFileKind.make(CacheFileName.whole(trimStampName.clone()), trim: FileTrim.keeps))
@@ -1572,11 +1581,13 @@ function modulesFolderRow() returns CacheFolderRow
 end 'modulesFolderRow'
 
 function recordsFolderRow() returns CacheFolderRow
-	return CacheFolderRow.make(FilePath.joinedSpelling(projectRecordsFolder, name: recordFormatFolder), kinds: endingKinds([recordExtension, ast.temporaryExtension], trim: FileTrim.keeps))
+	var kinds = endingKinds([recordExtension], trim: FileTrim.keeps)
+	kinds.append(endingKinds([ast.temporaryExtension], trim: FileTrim.deletesStale))
+	return CacheFolderRow.make(FilePath.joinedSpelling(projectRecordsFolder, name: recordFormatFolder), kinds: kinds)
 end 'recordsFolderRow'
 
 function buildsFolderRow() returns CacheFolderRow
-	return CacheFolderRow.make(buildRecordsFolder.clone(), kinds: endingKinds([buildRecordExtension, ast.temporaryExtension], trim: FileTrim.keeps))
+	return CacheFolderRow.make(buildRecordsFolder.clone(), kinds: endingKinds([buildRecordExtension, ast.temporaryExtension], trim: FileTrim.deletesStale))
 end 'buildsFolderRow'
 
 function endingKinds(endings ast.StringList, trim FileTrim) returns CacheFileKinds
@@ -1600,17 +1611,82 @@ function isCacheFile(path String, rows CacheFolderRows) returns bool
 	return false
 end 'isCacheFile'
 
-// staleFiles are the paths of the files of the build cache's directory among files that a trim deletes (modulesFolderRow) and
-// that were last written longer than limit seconds before now.
-function staleFiles(files CacheFiles, now Count, limit Count) returns ast.StringList
-	let modules = modulesFolderRow()
+// staleFiles are the paths of the files of the cache root root, among files, that were last written longer than limit seconds
+// before now and that no row of cacheFolderRows keeps on a trim.
+function staleFiles(files CacheFiles, root String, now Count, limit Count) returns ast.StringList
+	let rows = cacheFolderRows()
 	var stale = ast.StringList.create(0)
 	for i in 0 upto files.count() 'files'
 		let written = files.get(i).written
-		if modules.trims(files.get(i).path) and now > written and now - written > limit then stale.push(files.get(i).path.clone())
+		if now > written and now - written > limit and not keptOnTrim(files.get(i).path, root: root, rows: rows) then stale.push(files.get(i).path.clone())
 	end 'files'
 	return stale
 end 'staleFiles'
+
+function keptOnTrim(path String, root String, rows CacheFolderRows) returns bool
+	for row in rows 'rows'
+		if row.keepsOnTrim(path, root: root) then return true
+	end 'rows'
+	return false
+end 'keptOnTrim'
+
+// CacheTree is what lies below a directory of the cache: its files, and its directories that a trim removes once they are
+// empty, each after the ones below it.
+type CacheTree
+	var files as CacheFiles
+	var folders as ast.StringList
+
+	static function empty() returns CacheTree
+		return CacheTree{files: CacheFiles.create(0), folders: ast.StringList.create(0)}
+	end 'empty'
+end 'CacheTree'
+
+// cacheTree is every file and directory below the cache root root, whatever wrote it: a link is one entry and never followed.
+// The directories of cacheFolderRows are not among its folders, since a compile makes them once as it starts.
+function cacheTree(root String) returns CacheTree
+	var tree = CacheTree.empty()
+	let rows = cacheFolderRows()
+	addTree(tree, dir: root, root: root, rows: rows)
+	return tree
+end 'cacheTree'
+
+function addTree(mutates tree CacheTree, dir String, root String, rows CacheFolderRows)
+	let at = try FilePath.from(dir) otherwise return
+	let listed = try Directory.list(at) otherwise return
+	for i in 0 upto listed.count() 'each'
+		let path = listed.get(i).path.clone()
+		let mode = try File.linkMode(listed.get(i).clone()) otherwise continue 'each'
+		if mode.kind == FileKind.directory 'directory'
+			addTree(tree, dir: path, root: root, rows: rows)
+			if not isRowFolder(path, root: root, rows: rows) then tree.folders.push(path)
+			continue 'each'
+		end 'directory'
+		match fileTime(path) 'time'
+			some(t) then tree.files.push(CacheFile.make(path, written: t))
+			none then continue 'each'
+		end 'time'
+	end 'each'
+end 'addTree'
+
+function isRowFolder(path String, root String, rows CacheFolderRows) returns bool
+	let at = FilePath.init(path)
+	for row in rows 'rows'
+		if at.equals(row.at(root)) then return true
+	end 'rows'
+	return false
+end 'isRowFolder'
+
+// trimTree deletes what a trim does of the cache root root at now: every file unused for trimLimitSeconds that no row keeps
+// (staleFiles), and then each directory that is empty, which one that a compile makes again meanwhile or holds an entry is not,
+// and is left.
+function trimTree(root String, tree CacheTree, now Count) returns Deletion
+	let done = deleteAll(staleFiles(tree.files, root: root, now: now, limit: trimLimitSeconds))
+	for folder in tree.folders 'folders'
+		let at = try FilePath.from(folder) otherwise continue 'folders'
+		try Directory.delete(at) otherwise ignore
+	end 'folders'
+	return done
+end 'trimTree'
 
 // cacheFiles are the files of the cache at dir with their times, in the order the directory lists them.
 function cacheFiles(dir String) returns CacheFiles
@@ -1696,20 +1772,36 @@ function removalOf(path String) returns EntryRemoval
 	return EntryRemoval.removed
 end 'removalOf'
 
-// trimWhenDue trims the cache at the end of a compile that used it, where the last trim is a day old: the stamp is written
-// first, so that the compiles that end meanwhile find the trim done.
+// trimWhenDue trims the cache root at the end of a compile that used its build cache, where the last trim is a day old: the
+// stamp is written first, so that the compiles that end meanwhile find the trim done. A compile whose cache directory is no
+// root's (a run's own, which that run deletes) trims nothing.
 function trimWhenDue(setup CacheSetup)
 	var now = 0 as Count
 	match setup.now 'n'
 		some(t) then now = t
 		none then return
 	end 'n'
+	var root as String
+	match consumes rootOfModules(setup.dir) 'root'
+		some(found) then root = found
+		none then return
+	end 'root'
 	let stamp = FilePath.joinedSpelling(setup.dir, name: trimStampName)
 	if not trimDue(fileTime(stamp), now: now) then return
 	let at = try FilePath.from(stamp) otherwise return
 	try File.writeText(at, content: "") otherwise return
-	_ = deleteAll(staleFiles(cacheFiles(setup.dir), now: now, limit: trimLimitSeconds))
+	_ = trimTree(root, tree: cacheTree(root), now: now)
 end 'trimWhenDue'
+
+// rootOfModules is the cache root whose build cache is the directory dir, or none where dir is no root's.
+function rootOfModules(dir String) returns Option with String
+	return match consumes cacheFolder(moduleCacheFolder, mode: CacheRootMode.find) 'modules'
+		at(modules) gives Option.some(project.parentDir(modules)) if modules == dir else Option.none
+		off or
+		absent or
+		unmade gives Option.none
+	end 'modules'
+end 'rootOfModules'
 
 // cacheCommand is `cache`: with no verb it says where the cache is and what it holds over every directory of cacheFolderRows,
 // `cache trim` deletes what a trim would whether one is due or not, and `cache clear` deletes every file the cache wrote. None
@@ -1791,17 +1883,15 @@ function folderFiles(root String, row CacheFolderRow) returns CacheFiles
 end 'folderFiles'
 
 function trimCache(root String) returns ExitCode
-	let modules = modulesFolderRow()
-	let files = folderFiles(root, row: modules)
-	// The file system's time is read by writing a file in the directory, which an empty trim, of one perhaps not there, never needs.
-	if files.isEmpty() then return reportDeletion(Deletion.empty())
-	let dir = FilePath.joinedSpelling(root, name: modules.name)
+	let tree = cacheTree(root)
+	// The file system's time is read by writing a file in the root, which an empty trim, of one perhaps not there, never needs.
+	if tree.files.isEmpty() and tree.folders.isEmpty() then return reportDeletion(Deletion.empty())
 	var now = 0 as Count
-	match fileSystemNow(dir) 'n'
+	match fileSystemNow(root) 'n'
 		some(t) then now = t
-		none then return failCacheCommand("cache: the file system's time cannot be read in {dir}")
+		none then return failCacheCommand("cache: the file system's time cannot be read in {root}")
 	end 'n'
-	return reportDeletion(deleteAll(staleFiles(files, now: now, limit: trimLimitSeconds)))
+	return reportDeletion(trimTree(root, tree: tree, now: now))
 end 'trimCache'
 
 function clearCache(root String) returns ExitCode

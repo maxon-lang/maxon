@@ -1,0 +1,22 @@
+let UsedRecordCaseDirName = "cli-cache-trim-keeps-the-build-record-of-an-output-a-build-found-up-to-date"
+
+// trimmedBy runs `maxon cache trim` in the case's directory, with the case's cache root.
+function trimmedBy(program BuildCase) returns MxCollectedOutput
+	return harness.spawnCompiler([CacheCommandName, TrimVerb], staged: program.caseDir, what: "`maxon {CacheCommandName} {TrimVerb}` over the cache root of {program.programDir.path}", environment: program.environment())
+end 'trimmedBy'
+
+test 'a trim deletes the build record of an output nobody builds, and keeps the record of one a build since found up to date'
+	let program = BuildCase.stagedIn(UsedRecordCaseDirName)
+	try program.expectReport(program.build(), prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir.path}")
+	let record = try soleBuildFileUnder(program.cacheRoot, suffix: BuildRecordSuffix)
+	harness.backdatedToTheYear2000(record)
+	try program.expectReport(program.build(), prefix: UpToDateReportPrefix, what: "the second build of {program.programDir.path}, over a record last used in the year 2000")
+	let kept = trimmedBy(program)
+	try Expect.equal(kept.exitCode(), expected: 0, message: "`maxon {CacheCommandName} {TrimVerb}` exited {kept.exitCode()}. It wrote to stdout: {kept.stdout} and to stderr: {kept.stderr}")
+	try Expect.isTrue(File.exists(record), message: "`maxon {CacheCommandName} {TrimVerb}` deleted the build record {record.path} of an output that a build found up to date just before.")
+	harness.backdatedToTheYear2000(record)
+	let deleted = trimmedBy(program)
+	try Expect.equal(deleted.exitCode(), expected: 0, message: "`maxon {CacheCommandName} {TrimVerb}` exited {deleted.exitCode()}. It wrote to stdout: {deleted.stdout} and to stderr: {deleted.stderr}")
+	try Expect.isFalse(File.exists(record), message: "`maxon {CacheCommandName} {TrimVerb}` kept the build record {record.path}, which no build had used for years.")
+	program.discard()
+end 'a trim deletes the build record of an output nobody builds, and keeps the record of one a build since found up to date'
