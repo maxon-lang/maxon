@@ -197,7 +197,10 @@ entry	SchedCurrentMachine	rt.currentMachine	Source	call	change	other	-	() -> Cou
 entry	SchedCounter	rt.schedCounter	Source	call	change	other	-	(which) -> Count: the scheduler's count that a schedCounter code names (Scheduler.counters()), which a program that asks runs the scheduler for
 entry	SchedQuiesce	rt.quiesce	Source	call	change	other	-	() -> Count: parks the running green thread until every other processor is idle with nothing pending, and gives how many green threads and behaviours are left live (Scheduler.quiesce())
 entry	SchedRunLogStart	rt.runLog.start	Source	call	change	other	-	(): the run log records each run of a green thread on a processor from then on (runtime/runlog.maxon), nothing in a program without the scheduler
-entry	SchedRunLogDrain	rt.runLog.drain	Source	call	write	other	-	(buffer ByteArray, capacity) -> Count: writes the closed run segments of the idle processors and of the running green thread's processor, as many whole ones as fit of the capacity and of the buffer's length, takes them out of the log, and gives the bytes written
+entry	SchedRunLogTask	rt.runLog.task	Source	call	change	other	-	(task, start, finish): records the span of a task the running green thread ran as a task record of its processor's run log, nothing while the log is off or in a program without the scheduler
+entry	SchedRunLogStop	rt.runLog.stop	Source	call	change	other	-	(): the run log is off, and every processor's records are on the scheduler's list, the open segments ended now (runtime/runlog.maxon)
+entry	SchedRunLogDrain	rt.runLog.drain	Source	call	write	other	-	(buffer ByteArray, capacity) -> Count: writes the run records of the scheduler's list, the full buffers and those a stop flushed, as many whole ones as fit of the capacity and of the buffer's length, takes them out of the log, and gives the bytes written
+entry	SchedRunLogGreenId	rt.runLog.greenId	Source	call	change	other	-	() -> Count: the id of the running green thread, which its run records name (runSegmentGreenOffset), noGreenId in a program without the scheduler
 entry	HashSeed	rt.hash.seed	Source	call	change	pure	-	() -> the fold of no bytes under the process's secret, which the first hash of the process draws or reads from MAXON_HASH_SEED
 entry	HashSeedDraw	rt.hash.draw	Source	call	change	other	-	() -> a fresh secret from the system, or the next of the sequence a pinned process draws
 entry	HeapThreadAllocs	rt.heap.threadAllocs	Source	call	change	other	-	() -> how many boxes the running thread allocated
@@ -729,7 +732,10 @@ function	SchedCurrentMachine	schedCurrentMachine() Count
 function	SchedCounter	schedCounter(which Count) Count
 function	SchedQuiesce	schedQuiesce() Count
 function	SchedRunLogStart	runLogStart()
+function	SchedRunLogTask	runLogTask(task Count, start Count, finish Count)
+function	SchedRunLogStop	runLogStop()
 function	SchedRunLogDrain	runLogDrain(buffer Count, capacity Count) Count
+function	SchedRunLogGreenId	runLogGreenId() Count
 function	HashSeed	hashSeed() Count
 function	HashSeedDraw	drawHashSeed() Count
 function	HeapThreadAllocs	heapThreadAllocs() Count
@@ -1151,7 +1157,7 @@ readable	ExitSet	whether Process.setExitCode set the code the process ends with
 # interpreted program, whose process is the interpreter's; it asks no platform to verify a chain and keeps no roots of the
 # system's (interpTrustCannotAsk, interpRootsNone), which the library refuses the system's trust for; and its scheduler has
 # one worker on one machine, the interpreter's one thread, which the default processor count is all of, and no processors
-# whose runs a run log records, so its drain writes nothing.
+# whose runs a run log records, so its drain writes nothing and names no green thread.
 family	Answer	giveNum	value
 parameter	n	ir.Word	zero=0 cannotAsk=ir.wordOfBits(interpTrustCannotAsk) rootsNone=ir.wordOfBits(interpRootsNone) workers=interpretedWorkers machine=interpretedMachine
 interp	SchedCurrentMachine	run=Answer n=machine
@@ -1166,6 +1172,7 @@ interp	OsMachineCpuCount	run=Answer n=workers
 interp	OsProcessorCount	run=Answer n=workers
 interp	DebugStreamEnabled	run=Answer n=zero
 interp	SchedRunLogDrain	run=Answer n=zero
+interp	SchedRunLogGreenId	run=Answer n=zero
 # The interpreter has none of the processor's vector instructions (maxon-bin/interp/instructions.maxon), and its standard
 # output is a capture, which no escape sequence may go into.
 family	Flag	giveFlag	bool
@@ -1189,9 +1196,11 @@ interp	StrsClose	run=Close removal=foundEmpty
 interp	RecsClose	run=Close removal=boxFreed
 # The debug stream of an interpreted program is dark, as a native build's is with no segment: an event is no write. The
 # interpreter's held table holds no thread (maxon-bin/interp's pages), so letting every one go is nothing, and it has no
-# processors whose runs a run log would record.
+# processors whose runs and tasks a run log would record.
 family	Idle	-	none
 interp	SchedRunLogStart	run=Idle
+interp	SchedRunLogTask	run=Idle
+interp	SchedRunLogStop	run=Idle
 interp	DebugStreamPhase	run=Idle
 interp	DebugStreamEvent	run=Idle
 interp	DebugStreamText	run=Idle

@@ -1,18 +1,36 @@
-// The run log (runtime/runlog.maxon) records each run of a green thread on a processor as a segment, which a drain gives back.
-// Yielders run while no green thread may be preempted (testHoldNoPreempt), so each yield ends one run: a yielder that yields
-// testYields times has one more segment than that, and the same yielders run with the log off make the same count of boxes as
-// with it on. Then as many spinners as there are processors hold every processor until a setter that only a preemption lets run
-// ends them, so a spinner was preempted and has a segment on each side of it. Once every other processor is idle a drain takes
-// every segment, the first few into a room that holds fewer than there are, and no two segments of one processor overlap.
+// The run log (runtime/runlog.maxon) records each run of a green thread on a processor as a segment, and each task a green
+// thread reports as a task record, which a stop flushes and a drain gives back. Yielders run while no green thread may be
+// preempted (testHoldNoPreempt), so each yield ends one run: a yielder that yields testYields times has one more segment than
+// that, and one task record, which it writes at its end, and the same yielders run with the log off make the same count of boxes
+// as with it on. Then as many spinners as there are processors hold every processor until a setter that only a preemption lets
+// run ends them, so a spinner was preempted and has a segment on each side of it. The stop comes while a green thread is held in
+// a blocking call, which a quiet of the scheduler would wait for, and while the coordinator runs: its open segment is in the
+// drain, ended by the stop. A drain takes every record, the first few into a room that holds fewer than there are, and no two
+// segments of one processor overlap.
 // runs: alone
-//> each yield and each preemption ended a run, no two runs of a processor overlapped, and the log allocated no box
+//> each yield and each preemption ended a run, no two runs of a processor overlapped, every task was recorded, the stop flushed the running processor past a blocked call, and the log allocated no box
 
 let testYielders = 8 as Count
 
 let testYields = 40 as Count
 
+// testTaskBase is the task id of the first yielder, testTaskBase + i the i-th's.
+let testTaskBase = 1000 as Count
+
+// testCoordinatorTask is the id of the task the coordinator reports, whose record the test reads back word for word.
+let testCoordinatorTask = 77 as Count
+
+let testCoordinatorStart = 123456789 as Count
+
+let testCoordinatorFinish = 987654321 as Count
+
 // testSleepNanos is how long the setter sleeps before it looks again whether every spinner has started.
 let testSleepNanos = 10000000 as Count
+
+// testBlockMillis is each sleep in the system of the green thread held in a blocking call.
+let testBlockMillis = 1 as Count
+
+let testTimespecBytes = 16 as Count
 
 // The record the spinners and the setter share: the flag, and how many spinners are spinning.
 let testFlagOffset = 0 as Count
@@ -21,10 +39,15 @@ let testSpinningOffset = 8 as Count
 
 let testRecordBytes = 16 as Count
 
-// testFirstDrainSegments is the room of the first drain, fewer segments than the log holds by then.
+// The record the coordinator and the green thread held in a blocking call share: 1 once it is in its call, and 1 to let it out.
+let testInCallOffset = 0 as Count
+
+let testLetOutOffset = 8 as Count
+
+// testFirstDrainSegments is the room of the first drain, fewer records than the log holds by then.
 let testFirstDrainSegments = 3 as Count
 
-// testRoomSegments is the room of every segment the test drains, far more than it makes.
+// testRoomSegments is the room of every record the test drains, far more than it makes.
 let testRoomSegments = 16384 as Count
 
 function main() returns ExitCode
@@ -56,10 +79,10 @@ function testCoordinator(g Count) returns Count
 	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
 	if onBoxes != offBoxes then panic("the yielders made {offBoxes} boxes with the run log off and {onBoxes} with it on")
 	testSpin(spinnerIds, spinners: spinners)
-	_ = schedQuiesce()
+	let stopAt = testStopPastABlockedCall()
 	let firstRoom = testFirstDrainSegments * runSegmentBytes
 	var written = runLogDrainInto(segments, room: firstRoom)
-	if written != firstRoom then panic("a drain into room for {testFirstDrainSegments} segments wrote {written} bytes")
+	if written != firstRoom then panic("a drain into room for {testFirstDrainSegments} records wrote {written} bytes")
 	var more = runLogDrainInto(__Raw.wrappingAdd(segments, right: written), room: __Raw.wrappingSub(room, right: written))
 	while more != 0 'drain'
 		written = __Raw.wrappingAdd(written, right: more)
@@ -67,23 +90,27 @@ function testCoordinator(g Count) returns Count
 	end 'drain'
 	let count = written / runSegmentBytes
 	for i in 0 upto testYielders 'yielders'
-		let id = testWordAt(offIds, index: i)
-		if testRunsOf(segments, count: count, id: id) != 0 then panic("a yielder that ran with the run log off has segments")
-		let runs = testRunsOf(segments, count: count, id: testWordAt(onIds, index: i))
+		let offId = testWordAt(offIds, index: i)
+		if testRecordsOf(segments, count: count, id: offId, kind: runKindRun) != 0 then panic("a yielder that ran with the run log off has segments")
+		if testRecordsOf(segments, count: count, id: offId, kind: runKindTask) != 0 then panic("a yielder that ran with the run log off has a task record")
+		let onId = testWordAt(onIds, index: i)
+		let runs = testRecordsOf(segments, count: count, id: onId, kind: runKindRun)
 		if runs != testYields + 1 then panic("a yielder that yielded {testYields} times has {runs} segments")
+		testYielderTask(segments, count: count, id: onId, task: testTaskBase + i)
 	end 'yielders'
 	var split = false
 	for i in 0 upto spinners 'spinners'
-		if testRunsOf(segments, count: count, id: testWordAt(spinnerIds, index: i)) > 1 then split = true
+		if testRecordsOf(segments, count: count, id: testWordAt(spinnerIds, index: i), kind: runKindRun) > 1 then split = true
 	end 'spinners'
 	if not split then panic("no spinner has a segment on each side of a preemption")
+	testCoordinatorRecords(segments, count: count, id: runLogGreenId(), stopAt: stopAt)
 	testApart(segments, count: count)
 	free(segments)
 	free(spinnerIds)
 	free(yielders)
 	free(onIds)
 	free(offIds)
-	testWrite("each yield and each preemption ended a run, no two runs of a processor overlapped, and the log allocated no box\n")
+	testWrite("each yield and each preemption ended a run, no two runs of a processor overlapped, every task was recorded, the stop flushed the running processor past a blocked call, and the log allocated no box\n")
 	return 0
 end 'testCoordinator'
 
@@ -91,6 +118,7 @@ end 'testCoordinator'
 function testYield(ids Count, list Count)
 	for i in 0 upto testYielders 'spawn'
 		let yielder = greenSpawn(__Raw.codeAddress("testYielder"))
+		greenSetArgument(yielder, index: 0, value: testTaskBase + i)
 		let at = i * wordBytes
 		__Raw.storeWord(list, offset: at, value: yielder)
 		__Raw.storeWord(ids, offset: at, value: __Raw.loadWord(yielder, offset: greenIdOffset))
@@ -101,10 +129,13 @@ function testYield(ids Count, list Count)
 	end 'await'
 end 'testYield'
 
+// testYielder yields testYields times, then reports its task's span.
 function testYielder(g Count) returns Count
+	let start = monotonicNanos()
 	for i in 0 upto testYields 'yields'
 		greenYield()
 	end 'yields'
+	runLogTask(greenArgument(g, index: 0), start: start, finish: monotonicNanos())
 	return 0
 end 'testYielder'
 
@@ -153,24 +184,100 @@ function testSetter(g Count) returns Count
 	return 0
 end 'testSetter'
 
-// testRunsOf is how many of the segments are runs of the green thread of an id.
-function testRunsOf(segments Count, count Count, id Count) returns Count
-	var runs = 0 as Count
+// testStopPastABlockedCall reports the coordinator's task and stops the log while a green thread is held in a blocking call
+// until after the stop, and gives the clock just before the stop.
+function testStopPastABlockedCall() returns Count
+	let shared = alloc(testRecordBytes)
+	let blocked = greenSpawn(__Raw.codeAddress("testBlocked"))
+	greenSetArgument(blocked, index: 0, value: shared)
+	greenReady(blocked)
+	while __Raw.loadAcquire(shared, offset: testInCallOffset) == 0 'inCall'
+		greenYield()
+	end 'inCall'
+	runLogTask(testCoordinatorTask, start: testCoordinatorStart, finish: testCoordinatorFinish)
+	let stopAt = monotonicNanos()
+	runLogStop()
+	__Raw.storeRelease(shared, offset: testLetOutOffset, value: 1)
+	_ = greenAwait(blocked)
+	free(shared)
+	return stopAt
+end 'testStopPastABlockedCall'
+
+// testBlocked stays in a blocking call until it is let out.
+function testBlocked(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	enterBlocking()
+	__Raw.storeRelease(shared, offset: testInCallOffset, value: 1)
+	while __Raw.loadAcquire(shared, offset: testLetOutOffset) == 0 'held'
+		testBlock(testBlockMillis)
+	end 'held'
+	exitBlocking()
+	return 0
+end 'testBlocked'
+
+function testBlock(millis Count)
+	#if os(Windows)
+		_ = __Raw.callImport1("Sleep", arg1: millis)
+	#else
+		let time = __Raw.frameBuffer(testTimespecBytes)
+		__Raw.storeWord(time, offset: 0, value: 0)
+		__Raw.storeWord(time, offset: wordBytes, value: try millis * nanosPerMilli otherwise panic("sleep past a word"))
+		_ = sysNanosleep(time, remaining: 0)
+	#endif
+end 'testBlock'
+
+// testRecordsOf is how many of the records are of a kind and of the green thread of an id.
+function testRecordsOf(segments Count, count Count, id Count, kind Count) returns Count
+	var records = 0 as Count
 	for i in 0 upto count 'segments'
-		if __Raw.loadWord(testSegment(segments, index: i), offset: runSegmentGreenOffset) == id then runs = __Raw.wrappingAdd(runs, right: 1)
+		let one = testSegment(segments, index: i)
+		if __Raw.loadWord(one, offset: runSegmentGreenOffset) == id and __Raw.loadWord(one, offset: runSegmentKindOffset) == kind then records = __Raw.wrappingAdd(records, right: 1)
 	end 'segments'
-	return runs
-end 'testRunsOf'
+	return records
+end 'testRecordsOf'
+
+// testYielderTask stops the test unless the yielder of an id has one task record, of its task, that ends after it starts.
+function testYielderTask(segments Count, count Count, id Count, task Count)
+	if testRecordsOf(segments, count: count, id: id, kind: runKindTask) != 1 then panic("a yielder has no single task record")
+	for i in 0 upto count 'segments'
+		let one = testSegment(segments, index: i)
+		if __Raw.loadWord(one, offset: runSegmentGreenOffset) != id or __Raw.loadWord(one, offset: runSegmentKindOffset) != runKindTask then continue 'segments'
+		if __Raw.loadWord(one, offset: runSegmentTaskOffset) != task then panic("a yielder's task record names task {__Raw.loadWord(one, offset: runSegmentTaskOffset)}, not {task}")
+		if __Raw.loadWord(one, offset: runSegmentEndOffset) < __Raw.loadWord(one, offset: runSegmentStartOffset) then panic("a task record ends before it starts")
+	end 'segments'
+end 'testYielderTask'
+
+// testCoordinatorRecords stops the test unless the coordinator's task record holds what it reported, no run segment of it
+// names a task, and one of its runs, the one the stop ended, ends after stopAt.
+function testCoordinatorRecords(segments Count, count Count, id Count, stopAt Count)
+	if testRecordsOf(segments, count: count, id: id, kind: runKindTask) != 1 then panic("the coordinator has no single task record")
+	var cut = false
+	for i in 0 upto count 'segments'
+		let one = testSegment(segments, index: i)
+		if __Raw.loadWord(one, offset: runSegmentGreenOffset) != id then continue 'segments'
+		if __Raw.loadWord(one, offset: runSegmentKindOffset) == runKindRun 'run'
+			if __Raw.loadWord(one, offset: runSegmentTaskOffset) != 0 then panic("a run segment names a task")
+			if __Raw.loadWord(one, offset: runSegmentEndOffset) >= stopAt then cut = true
+			continue 'segments'
+		end 'run'
+		if __Raw.loadWord(one, offset: runSegmentTaskOffset) != testCoordinatorTask then panic("the coordinator's task record names another task")
+		if __Raw.loadWord(one, offset: runSegmentStartOffset) != testCoordinatorStart then panic("the coordinator's task record has another start")
+		if __Raw.loadWord(one, offset: runSegmentEndOffset) != testCoordinatorFinish then panic("the coordinator's task record has another finish")
+	end 'segments'
+	if not cut then panic("no run of the coordinator ended at the stop: the stop did not flush its running processor")
+end 'testCoordinatorRecords'
 
 // testApart stops the test at a segment that ends before it starts, or that overlaps another of its processor.
 function testApart(segments Count, count Count)
 	for i in 0 upto count 'each'
 		let one = testSegment(segments, index: i)
+		if __Raw.loadWord(one, offset: runSegmentKindOffset) != runKindRun then continue 'each'
 		let start = __Raw.loadWord(one, offset: runSegmentStartOffset)
 		let finish = __Raw.loadWord(one, offset: runSegmentEndOffset)
 		if finish < start then panic("a run segment ends at {finish}, before its start at {start}")
 		for j in 0 upto i 'other'
 			let other = testSegment(segments, index: j)
+			if __Raw.loadWord(other, offset: runSegmentKindOffset) != runKindRun then continue 'other'
 			if __Raw.loadWord(other, offset: runSegmentProcOffset) != __Raw.loadWord(one, offset: runSegmentProcOffset) then continue 'other'
 			let otherStart = __Raw.loadWord(other, offset: runSegmentStartOffset)
 			let otherEnd = __Raw.loadWord(other, offset: runSegmentEndOffset)

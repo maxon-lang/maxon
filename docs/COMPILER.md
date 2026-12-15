@@ -5264,15 +5264,20 @@ so the code at `run` must have released and freed what the behaviour holds by th
   unless the requeuing thread has nothing else to run and takes the green thread back at once), to wait for a processor it lost in a
   blocking call, or to finish, which its thread's scheduler then does on its own stack.
 - **The run log** (`runtime/runlog.maxon`, minimaxon's), which `--trace` lays its lanes by: once a program turns it on
-  (`__Builtins.schedRunLogStart`), each run of a green thread on a processor is a segment of four words, the green thread's
-  id, the processor's id and the run's start and end in nanoseconds of `Clock.nowNanos`'s clock (the `runSegment` rows of
-  `maxon-bin/backend/abi.tsv`). The one switch onto a green thread opens it (Go's traceGoStart) and the switch back closes it,
-  whatever the green thread asked (Go's traceGoStop); a green thread that leaves a blocking call on an idle processor opens one
-  there, since it runs on with no switch. A processor writes its segments into a buffer of its own (Go's traceBuf), a page of
-  the runtime's that is never one of the program's boxes, so a program's counts of its allocations are the same with the log
-  on, and a full one goes on the scheduler's list. `__Builtins.schedRunLogDrain` writes the closed segments of the idle
-  processors and of the drain's own processor into a byte array and takes them out of the log; a processor that a thread holds
-  keeps its own until it is idle. Off, each end of a switch reads one word of the scheduler's record.
+  (`__Builtins.schedRunLogStart`), each run of a green thread on a processor is a run segment, a record of six words: the green
+  thread's id, the processor's id, the run's start and end in nanoseconds of `Clock.nowNanos`'s clock, its kind and a task id
+  (the `runSegment` rows of `maxon-bin/backend/abi.tsv`). The one switch onto a green thread opens it (Go's traceGoStart) and
+  the switch back closes it, whatever the green thread asked (Go's traceGoStop); a green thread that leaves a blocking call on
+  an idle processor opens one there, since it runs on with no switch. `__Builtins.schedRunLogTask` records a task's span, its
+  id, start and finish, as a task record of the running green thread (Go's runtime/trace task events). A processor writes its
+  records into a buffer of its own (Go's traceBuf), a page of the runtime's that is never one of the program's boxes, so a
+  program's counts of its allocations are the same with the log on, and a full one goes on the scheduler's list. Each write
+  takes the processor's write flag by a full barrier and reads the log on inside it (Go's m.trace.writing).
+  `__Builtins.schedRunLogStop` turns the log off and, for each processor, waits only while a write holds its flag, ends its
+  open segment then and puts its buffer on the scheduler's list (Go's traceAdvance(stopTrace)): it never waits for the
+  scheduler to go quiet, so a green thread held in a blocking call does not hold it. `__Builtins.schedRunLogDrain` writes the
+  records of the scheduler's list into a byte array and takes them out of the log, and `__Builtins.schedRunLogGreenId` is the
+  id of the running green thread that its records name. Off, each end of a switch reads one word of the scheduler's record.
 - **The monitor** (Go's sysmon) is a thread of its own that holds no processor and allocates nothing. It wakes every 20 µs
   to 10 ms, the sleep short again only after it took a processor (Go's sysmon), and on Windows sleeps on a high-resolution
   waitable timer as Go's does, since `Sleep` counts in the system's 15.6 ms ticks. On Windows its thread runs at

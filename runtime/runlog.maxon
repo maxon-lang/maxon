@@ -1,46 +1,141 @@
 // The run log, minimaxon's: each run of a green thread on a processor as a run segment (the runSegment rows), from the switch
 // onto it to the switch back, Go's traceGoStart to traceGoStop, or to the monitor's take of the processor from a blocking call,
-// Go's ProcSteal, which `--trace` lays its lanes by: a lane is a processor. A processor's buffer (Go's traceBuf) is written only
-// by what holds the processor (execute, exitBlocking's take of an idle one, the monitor's retake, a drain under the scheduler's
-// lock while it is idle), so a write takes no lock; a full one goes on the scheduler's list under its lock, as Go's
-// traceBufFlush puts one on trace.full. The buffers are the runtime's own pages (keep), never boxes, so a program's counts of
-// its allocations do not move with the log on. Each end of a switch reads the scheduler's word again rather than keep what the
-// start read: a turn on during the run (the green thread's own, or another's before a blocking call's take of an idle processor)
-// opens a segment that only an end which reads the log on closes. The log is never turned off, so off costs that one read.
+// Go's ProcSteal, and each task's span as a task record, Go's runtime/trace task events, which `--trace` lays its lanes by: a
+// lane is a processor. A processor's buffer (Go's traceBuf) is written only by what holds the processor (execute, exitBlocking's
+// take of an idle one, a task's green thread, the monitor's retake), each write inside the processor's write flag (Go's
+// m.trace.writing), so it takes no lock; a full one goes on the scheduler's list under its lock, as Go's traceBufFlush puts one
+// on trace.full. The stop (Go's traceAdvance(stopTrace)) flushes every processor's buffer, waiting only for a write in progress.
+// The buffers are the runtime's own pages (keep), never boxes, so a program's counts of its allocations do not move with the
+// log on. Each write reads the scheduler's word again rather than keep what the start of its run read: a turn on during the run
+// (the green thread's own, or another's before a blocking call's take of an idle processor) opens a segment that only an end
+// which reads the log on closes. Off, a write costs one read.
 
 let noRunBuffer = 0 as Count
 
 let noRunSegment = 0 as Count
 
+// runLogStopping is the scheduler's run log word while a stop flushes the processors' buffers: off for every write, and a turn
+// on meanwhile is a misuse.
+let runLogStopping = 2 as Count
+
 // runLogOn is whether the run log records.
 function runLogOn(scheduler Count) returns bool
-	return __Raw.loadWord(scheduler, offset: schedRunLogOnOffset) == set
+	return __Raw.loadAcquire(scheduler, offset: schedRunLogOnOffset) == set
 end 'runLogOn'
 
 // runLogStart turns the run log on, with the running green thread's run open from now.
 function runLogStart()
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler or runLogOn(scheduler) then return
-	__Raw.storeRelease(scheduler, offset: schedRunLogOnOffset, value: set)
+	if scheduler == noScheduler then return
+	lock(scheduler, offset: schedLockOffset)
+	let state = __Raw.loadWord(scheduler, offset: schedRunLogOnOffset)
+	if state == unset then __Raw.storeRelease(scheduler, offset: schedRunLogOnOffset, value: set)
+	unlock(scheduler, offset: schedLockOffset)
+	if state == runLogStopping then panic("the run log turned on while a stop flushes it")
+	if state == set then return
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g != noGreen then runOpen(scheduler, proc: heldProc(context), g: g)
+	if g != noGreen then runLogOpen(scheduler, proc: heldProc(context), g: g)
 end 'runLogStart'
 
-// runOpen opens the segment of g's run on the processor from now, Go's traceGoStart.
-function runOpen(scheduler Count, proc Count, g Count)
+// runLogGreenId is the id of the running green thread, which its segments name.
+function runLogGreenId() returns Count
+	let context = __Raw.threadContext()
+	if __Raw.loadWord(context, offset: contextSchedulerOffset) == noScheduler then return noGreenId
+	return __Raw.loadWord(greenCurrent(), offset: greenIdOffset)
+end 'runLogGreenId'
+
+// runLogStop turns the run log off and puts every processor's buffer on the scheduler's list, its open segment ended now: Go's
+// traceAdvance(stopTrace), which flushes an M's buffers once its trace.writing is clear. It waits for no thread but one in a
+// write, so a green thread held in a blocking call, which a quiet of the scheduler would wait for, does not hold it. The flag is
+// waited for outside the scheduler's lock, since a write with a full buffer takes that lock.
+function runLogStop()
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return
+	lock(scheduler, offset: schedLockOffset)
+	let on = runLogOn(scheduler)
+	// A full barrier, as a writer's take of its flag is: a writer reads the log off, or the walk finds its flag held.
+	if on then _ = __Raw.atomicExchange(scheduler, offset: schedRunLogOnOffset, value: runLogStopping)
+	unlock(scheduler, offset: schedLockOffset)
+	if not on then return
+	var flushed = noRunBuffer
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		let proc = procAt(scheduler, index: i)
+		while __Raw.loadAcquire(proc, offset: procRunWritingOffset) != unset 'writing'
+			osyield()
+		end 'writing'
+		runClose(proc)
+		let buffer = __Raw.loadWord(proc, offset: procRunBufferOffset)
+		if buffer == noRunBuffer then continue 'procs'
+		__Raw.storeWord(proc, offset: procRunBufferOffset, value: noRunBuffer)
+		__Raw.storeWord(buffer, offset: runBufferNextOffset, value: flushed)
+		flushed = buffer
+	end 'procs'
+	lock(scheduler, offset: schedLockOffset)
+	runBuffersPush(scheduler, list: flushed)
+	__Raw.storeRelease(scheduler, offset: schedRunLogOnOffset, value: unset)
+	unlock(scheduler, offset: schedLockOffset)
+end 'runLogStop'
+
+// runLogTask records the span of a task that the running green thread ran, from start to finish on the clock of
+// Clock.nowNanos, as a task record of its processor's buffer: Go's runtime/trace task events.
+function runLogTask(task Count, start Count, finish Count)
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler == noScheduler or not runLogOn(scheduler) then return
+	let proc = heldProc(context)
+	if not runWriteTake(scheduler, proc: proc) then return
+	let record = runRecordNew(scheduler, proc: proc, g: greenCurrent(), kind: runKindTask, start: start)
+	__Raw.storeWord(record, offset: runSegmentEndOffset, value: finish)
+	__Raw.storeWord(record, offset: runSegmentTaskOffset, value: task)
+	runWriteGive(proc)
+end 'runLogTask'
+
+// runLogOpen opens the segment of g's run on the processor from now, Go's traceGoStart.
+function runLogOpen(scheduler Count, proc Count, g Count)
+	if not runLogOn(scheduler) or not runWriteTake(scheduler, proc: proc) then return
+	let segment = runRecordNew(scheduler, proc: proc, g: g, kind: runKindRun, start: monotonicNanos())
+	__Raw.storeWord(proc, offset: procRunOpenOffset, value: segment)
+	runWriteGive(proc)
+end 'runLogOpen'
+
+// runLogClose ends the processor's open segment now, Go's traceGoStop, or ProcSteal where the monitor takes the processor from
+// a blocking call: the green thread runs on there with no processor, and opens a segment again on the one it takes back.
+function runLogClose(scheduler Count, proc Count)
+	if not runLogOn(scheduler) or not runWriteTake(scheduler, proc: proc) then return
+	runClose(proc)
+	runWriteGive(proc)
+end 'runLogClose'
+
+// runWriteTake takes the processor's write flag (Go's m.trace.writing) by a full barrier, then says whether the log is on; off,
+// it gives the flag back. Only what holds the processor writes, so no other writer holds the flag.
+function runWriteTake(scheduler Count, proc Count) returns bool
+	if __Raw.atomicExchange(proc, offset: procRunWritingOffset, value: set) != unset then panic("two writers of a processor's run log")
+	if runLogOn(scheduler) then return true
+	runWriteGive(proc)
+	return false
+end 'runWriteTake'
+
+function runWriteGive(proc Count)
+	__Raw.storeRelease(proc, offset: procRunWritingOffset, value: unset)
+end 'runWriteGive'
+
+// runRecordNew is a record of the processor's buffer, of a kind and of g, started at start, its end and task 0.
+function runRecordNew(scheduler Count, proc Count, g Count, kind Count, start Count) returns Count
 	let buffer = runBufferWithRoom(scheduler, proc: proc)
 	let count = __Raw.loadWord(buffer, offset: runBufferCountOffset)
-	let segment = runSegmentAt(buffer, index: count)
-	__Raw.storeWord(segment, offset: runSegmentGreenOffset, value: __Raw.loadWord(g, offset: greenIdOffset))
-	__Raw.storeWord(segment, offset: runSegmentProcOffset, value: __Raw.loadWord(proc, offset: procIdOffset))
-	__Raw.storeWord(segment, offset: runSegmentStartOffset, value: monotonicNanos())
+	let record = runSegmentAt(buffer, index: count)
+	__Raw.storeWord(record, offset: runSegmentGreenOffset, value: __Raw.loadWord(g, offset: greenIdOffset))
+	__Raw.storeWord(record, offset: runSegmentProcOffset, value: __Raw.loadWord(proc, offset: procIdOffset))
+	__Raw.storeWord(record, offset: runSegmentStartOffset, value: start)
+	__Raw.storeWord(record, offset: runSegmentEndOffset, value: 0)
+	__Raw.storeWord(record, offset: runSegmentKindOffset, value: kind)
+	__Raw.storeWord(record, offset: runSegmentTaskOffset, value: 0)
 	__Raw.storeWord(buffer, offset: runBufferCountOffset, value: __Raw.wrappingAdd(count, right: 1))
-	__Raw.storeWord(proc, offset: procRunOpenOffset, value: segment)
-end 'runOpen'
+	return record
+end 'runRecordNew'
 
-// runClose ends the processor's open segment now, Go's traceGoStop, or ProcSteal where the monitor takes the processor from a
-// blocking call: the green thread runs on there with no processor, and opens a segment again on the one it takes back.
+// runClose ends the processor's open segment now, where it has one.
 function runClose(proc Count)
 	let segment = __Raw.loadWord(proc, offset: procRunOpenOffset)
 	if segment == noRunSegment then return
@@ -48,7 +143,7 @@ function runClose(proc Count)
 	__Raw.storeWord(proc, offset: procRunOpenOffset, value: noRunSegment)
 end 'runClose'
 
-// runBufferWithRoom is the processor's buffer with room for a segment: a full one goes on the scheduler's list, and a fresh one
+// runBufferWithRoom is the processor's buffer with room for a record: a full one goes on the scheduler's list, and a fresh one
 // takes its place.
 function runBufferWithRoom(scheduler Count, proc Count) returns Count
 	let buffer = __Raw.loadWord(proc, offset: procRunBufferOffset)
@@ -68,42 +163,6 @@ function runSegmentAt(buffer Count, index Count) returns Count
 	return __Raw.wrappingAdd(buffer, right: at)
 end 'runSegmentAt'
 
-// runBufferFlush puts the segments of an idle processor, which only a holder of the scheduler's lock takes, on the scheduler's
-// list, under that lock.
-function runBufferFlush(scheduler Count, proc Count)
-	if __Raw.loadWord(proc, offset: procRunOpenOffset) != noRunSegment then panic("a drain of the run log met an idle processor's open segment")
-	let buffer = __Raw.loadWord(proc, offset: procRunBufferOffset)
-	if buffer == noRunBuffer or __Raw.loadWord(buffer, offset: runBufferCountOffset) == 0 then return
-	listPush(scheduler, head: schedRunLogFullOffset, item: buffer, link: runBufferNextOffset)
-	__Raw.storeWord(proc, offset: procRunBufferOffset, value: noRunBuffer)
-end 'runBufferFlush'
-
-// runBufferTakeClosed takes the running thread's processor's buffer of closed segments, noRunBuffer for none. The open one, the
-// last of the buffer since a processor opens a segment only once the one before is closed, moves to a fresh buffer first.
-function runBufferTakeClosed(proc Count) returns Count
-	let buffer = __Raw.loadWord(proc, offset: procRunBufferOffset)
-	if buffer == noRunBuffer then return noRunBuffer
-	let count = __Raw.loadWord(buffer, offset: runBufferCountOffset)
-	let open = __Raw.loadWord(proc, offset: procRunOpenOffset)
-	var closed = count
-	if open != noRunSegment 'open'
-		closed = __Raw.wrappingSub(count, right: 1)
-		if open != runSegmentAt(buffer, index: closed) then panic("a processor's open run segment is not the last of its buffer")
-	end 'open'
-	if closed == 0 then return noRunBuffer
-	var fresh = noRunBuffer
-	if open != noRunSegment 'move'
-		fresh = keep(runBufferBytes)
-		let moved = runSegmentAt(fresh, index: 0)
-		copyBytes(open, target: moved, count: runSegmentBytes)
-		__Raw.storeWord(fresh, offset: runBufferCountOffset, value: 1)
-		__Raw.storeWord(proc, offset: procRunOpenOffset, value: moved)
-		__Raw.storeWord(buffer, offset: runBufferCountOffset, value: closed)
-	end 'move'
-	__Raw.storeWord(proc, offset: procRunBufferOffset, value: fresh)
-	return buffer
-end 'runBufferTakeClosed'
-
 // heldProc is the processor of the thread that runs a green thread, which holds one outside a blocking call.
 function heldProc(context Count) returns Count
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
@@ -117,22 +176,13 @@ function runLogDrain(buffer Count, capacity Count) returns Count
 	return runLogDrainInto(collectionData(buffer), room: capacity if capacity < length else length)
 end 'runLogDrain'
 
-// runLogDrainInto writes the closed segments of the idle processors and of the running green thread's processor into data, as
-// many whole ones as fit in room bytes, takes them out of the log, gives their buffers back, and gives the bytes it wrote. A
-// processor that a thread holds keeps its segments for a later drain, once it is idle, and the running green thread's open
-// segment stays open, so a drain that finds nothing closed writes nothing. Those that do not fit stay for the next drain.
+// runLogDrainInto writes the records of the scheduler's list, the full buffers and those a stop flushed, into data, as many
+// whole ones as fit in room bytes, takes them out of the log, gives their buffers back, and gives the bytes it wrote. A
+// processor's buffer that is neither full nor flushed stays with it. Those that do not fit stay for the next drain.
 function runLogDrainInto(data Count, room Count) returns Count
-	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler or not runLogOn(scheduler) then return 0
-	let closed = runBufferTakeClosed(heldProc(context))
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return 0
 	lock(scheduler, offset: schedLockOffset)
-	if closed != noRunBuffer then listPush(scheduler, head: schedRunLogFullOffset, item: closed, link: runBufferNextOffset)
-	var idle = __Raw.loadWord(scheduler, offset: schedIdleProcsOffset)
-	while idle != noProc 'idle'
-		runBufferFlush(scheduler, proc: idle)
-		idle = __Raw.loadWord(idle, offset: procLinkOffset)
-	end 'idle'
 	var full = __Raw.loadWord(scheduler, offset: schedRunLogFullOffset)
 	__Raw.storeWord(scheduler, offset: schedRunLogFullOffset, value: noRunBuffer)
 	unlock(scheduler, offset: schedLockOffset)
@@ -152,18 +202,20 @@ function runLogDrainInto(data Count, room Count) returns Count
 		unkeep(full, bytes: runBufferBytes)
 		full = next
 	end 'buffers'
-	if full != noRunBuffer then runBuffersReturn(scheduler, list: full)
+	if full != noRunBuffer 'back'
+		lock(scheduler, offset: schedLockOffset)
+		runBuffersPush(scheduler, list: full)
+		unlock(scheduler, offset: schedLockOffset)
+	end 'back'
 	return written
 end 'runLogDrainInto'
 
-// runBuffersReturn puts a list of buffers that a drain had no room for back on the scheduler's list, under its lock.
-function runBuffersReturn(scheduler Count, list Count)
+// runBuffersPush puts a list of buffers on the scheduler's list; the caller holds its lock.
+function runBuffersPush(scheduler Count, list Count)
 	var buffer = list
-	lock(scheduler, offset: schedLockOffset)
-	while buffer != noRunBuffer 'return'
+	while buffer != noRunBuffer 'push'
 		let next = __Raw.loadWord(buffer, offset: runBufferNextOffset)
 		listPush(scheduler, head: schedRunLogFullOffset, item: buffer, link: runBufferNextOffset)
 		buffer = next
-	end 'return'
-	unlock(scheduler, offset: schedLockOffset)
-end 'runBuffersReturn'
+	end 'push'
+end 'runBuffersPush'

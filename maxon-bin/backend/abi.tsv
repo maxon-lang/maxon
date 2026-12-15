@@ -560,8 +560,8 @@ const	schedHeldGreensOffset	367	words	runtime	-	where the scheduler's record hol
 const	schedNeedSpinningOffset	368	words	runtime	-	where the scheduler's record holds 1 while a wake that found no processor idle asks for a spinning thread (Go's sched.needspinning), written under the lock by that wake (takeThreadFor) and cleared by a thread that starts spinning (markSpinning, startSpinning); a thread that is not spinning reads it under the lock that idles its processor and spins instead (findRunnable).
 # The run log (runtime/runlog.maxon), on a line of its own: every switch of a green thread reads its first word, which only the
 # turn on writes, and only the flush of a full buffer and a drain write the list.
-const	schedRunLogOnOffset	376	words	runtime	-	where the scheduler's record holds 1 once the run log records the segments green threads run on processors (Go's traceEnabled), 0 before: execute reads it at every switch, and only the turn on (runLogStart) writes it.
-const	schedRunLogFullOffset	377	words	runtime	-	where the scheduler's record holds the newest buffer of run segments that is full or that a drain took from a processor (Go's trace.full), linked through runBufferNextOffset, under the lock, 0 for none.
+const	schedRunLogOnOffset	376	words	runtime	-	where the scheduler's record holds 1 while the run log records the segments green threads run on processors (Go's traceEnabled), 2 while a stop flushes the processors' buffers and 0 otherwise: each write of the log reads it inside its processor's write flag, and only the turn on (runLogStart) and the stop (runLogStop) write it, under the lock.
+const	schedRunLogFullOffset	377	words	runtime	-	where the scheduler's record holds the newest buffer of run records that is full or that a stop flushed from a processor (Go's trace.full), linked through runBufferNextOffset, under the lock, 0 for none.
 const	schedProcessorsOffset	384	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 
 # A processor (Go's P): what a thread must hold to run green threads, its local run queue (a ring that its owner puts
@@ -629,9 +629,10 @@ const	procTimerModifiedOffset	294	words	runtime	-	where a processor holds a lowe
 # The processor's run log (runtime/runlog.maxon), on a line of its own past the timers' (word 295 is left empty): only the
 # switches of green threads on it and the monitor's take of it from a blocking call read and write it while the run log
 # records, and nothing while it does not.
-const	procRunBufferOffset	296	words	runtime	-	where a processor holds the buffer of run segments it writes (Go's p.trace.buf, a traceBuf), 0 for none: written by the thread that holds the processor, by the monitor that takes it from a blocking call, and by a drain while it is idle, under the scheduler's lock.
+const	procRunBufferOffset	296	words	runtime	-	where a processor holds the buffer of run records it writes (Go's p.trace.buf, a traceBuf), 0 for none: written by what holds the processor inside its write flag, and by a stop once the flag is clear.
 const	procRunOpenOffset	297	words	runtime	-	where a processor holds the segment of its buffer that the green thread it runs has open, whose end is not written yet, 0 for none.
-# The progress starts a line of its own past the run log's (words 298 to 303 are left empty): its owner steps it at every
+const	procRunWritingOffset	298	words	runtime	-	where a processor holds 1 while a write of its run log is in progress (Go's m.trace.writing), 0 otherwise: taken by a full barrier before the write reads the log on, and waited for by a stop.
+# The progress starts a line of its own past the run log's (words 299 to 303 are left empty): its owner steps it at every
 # scheduling point, and the timers' line is read by every processor that steals timers.
 const	procProgressOffset	304	words	runtime	-	where a processor holds how many scheduling points it has passed: each search for a green thread to run (findRunnable) and each start of one (execute), stepped by its owner alone and read by the service table, which reuses a freed record only once every processor that was running has passed one since it was freed (servicetable.maxon, "The grace period").
 # The processor's batch of green threads' ids (newGreen), an owner's words on the line of its progress.
@@ -734,21 +735,26 @@ const	preemptCountStopNanosOffset	8	words	runtime	-	where the counts hold the na
 const	preemptCountGuardedOffset	9	words	runtime	-	where the counts hold how many stops on Windows left the green thread running because the word below its stack pointer, which rt.asyncPreempt returns through, is in a page not committed or in the stack's guard page, where only the stack's own thread may write: the next ask stops it.
 const	preemptCountsBytes	10	words	runtime	-	the size of the counts of preemption.
 
-# A run segment (runtime/runlog.maxon): a green thread's run on a processor, from the switch onto it to the switch back, or
-# to the monitor's take of the processor from a blocking call, Go's traceGoStart to traceGoStop or ProcSteal. A drain writes
-# them one after another in this layout, which a reader of the floor repeats.
-const	runSegmentGreenOffset	0	words	runtime	-	where a run segment holds the id of the green thread that ran (greenIdOffset).
-const	runSegmentProcOffset	1	words	runtime	-	where a run segment holds the id of the processor it ran on (procIdOffset).
-const	runSegmentStartOffset	2	words	runtime	-	where a run segment holds when it started, in nanoseconds of the clock of Clock.nowNanos.
-const	runSegmentEndOffset	3	words	runtime	-	where a run segment holds when it ended, on the same clock, written as it ends.
-const	runSegmentBytes	4	words	runtime	-	the size of a run segment.
-# A buffer of run segments (Go's traceBuf): a block of the runtime's own pages (keep) that one processor fills, then the
+# A run record (runtime/runlog.maxon), of one of two kinds: a run segment, a green thread's run on a processor, from the switch
+# onto it to the switch back, or to the monitor's take of the processor from a blocking call, Go's traceGoStart to traceGoStop
+# or ProcSteal; or a task record, the span of a task that a green thread ran, Go's runtime/trace task events, which the task's
+# green thread writes at its end. A drain writes them one after another in this layout, which a reader of the floor repeats.
+const	runSegmentGreenOffset	0	words	runtime	-	where a run record holds the id of the green thread that ran (greenIdOffset).
+const	runSegmentProcOffset	1	words	runtime	-	where a run record holds the id of the processor it ran on (procIdOffset).
+const	runSegmentStartOffset	2	words	runtime	-	where a run record holds when it started, in nanoseconds of the clock of Clock.nowNanos.
+const	runSegmentEndOffset	3	words	runtime	-	where a run record holds when it ended, on the same clock: a run segment's written as it ends, 0 while it is open.
+const	runSegmentKindOffset	4	words	runtime	-	where a run record holds its kind: runKindRun or runKindTask.
+const	runSegmentTaskOffset	5	words	runtime	-	where a task record holds the id of its task, which the caller of the floor names; 0 in a run segment.
+const	runSegmentBytes	6	words	runtime	-	the size of a run record.
+const	runKindRun	0	plain	runtime	-	the kind of a run segment.
+const	runKindTask	1	plain	runtime	-	the kind of a task record.
+# A buffer of run records (Go's traceBuf): a block of the runtime's own pages (keep) that one processor fills, then the
 # scheduler's list of full ones holds until a drain copies it out and gives it back.
-const	runBufferNextOffset	0	words	runtime	-	where a buffer of run segments holds the next of the list it is on (schedRunLogFullOffset).
-const	runBufferCountOffset	1	words	runtime	-	where a buffer of run segments holds how many segments it holds.
-const	runBufferSegmentsOffset	2	words	runtime	-	where a buffer's segments begin, runSegmentBytes each.
-const	runBufferSegments	255	plain	runtime	-	how many segments a buffer holds: with its two words, as many as fit in one of the page heap's pages (pageBytes).
-const	runBufferBytes	1022	words	runtime	-	the size of a buffer of run segments.
+const	runBufferNextOffset	0	words	runtime	-	where a buffer of run records holds the next of the list it is on (schedRunLogFullOffset).
+const	runBufferCountOffset	1	words	runtime	-	where a buffer of run records holds how many records it holds.
+const	runBufferSegmentsOffset	2	words	runtime	-	where a buffer's records begin, runSegmentBytes each.
+const	runBufferSegments	170	plain	runtime	-	how many records a buffer holds: with its two words, as many as fit in one of the page heap's pages (pageBytes).
+const	runBufferBytes	1022	words	runtime	-	the size of a buffer of run records.
 
 # A thread's block, which its context names: the switch record of its scheduler, the timespec its clock and sleeps go
 # through on Linux, and the room the event queue writes its events into, so that neither allocates.
