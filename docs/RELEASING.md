@@ -11,13 +11,15 @@ Almost all of it is automated. This document exists for the parts that are not.
 
 There is no second implementation. Every machine that builds the compiler needs a compiler first, and
 the one it takes is **the seed: the `seed-*` pre-release named by [`tools/scripts/seed-tag`](../tools/scripts/seed-tag)**,
-for its own target. `tools/scripts/fetch-seed.sh` downloads it, checks the archive against the release's
+for its own target. `tools/scripts/fetch-seed.sh` downloads it from the release's public URL with `curl` (no sign-in and no
+`gh`; `MAXON_DOWNLOAD_BASE` names another base laid out as `<base>/<tag>/<asset>`), checks the archive against the release's
 `SHA256SUMS`, unpacks it with no tool a host may lack (on Windows, Windows' own `tar.exe`; see "Platform-specific
 facts that have bitten"), places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
 stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the binary,
 and refuses a non-host target without `--output=PATH`. Each seed archive holds, for one target, the compiler and, beside it,
-the `runtime/` and `stdlib/` of the commit `tools/scripts/freeze-seed.sh` froze, laid out as a release archive is. `tools/gate.ps1` and `tools/gate.sh` call
-`tools/scripts/fetch-seed.sh --if-stale` unconditionally so absent or stale seeds are replaced; build-only scripts
+the `runtime/` and `stdlib/` of the commit `tools/scripts/freeze-seed.sh` froze, laid out as a release archive is. `tools/gate.sh` calls
+`tools/scripts/fetch-seed.sh --if-stale` unconditionally, and `tools/gate.ps1` its PowerShell twin for the x64 Windows seed,
+`tools/scripts/fetch-seed.ps1 -IfStale`, so absent or stale seeds are replaced; build-only scripts
 (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched
 seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`. CI and `release.yml`
 start there. No compiler binary is committed.

@@ -7,7 +7,7 @@ this one does not yet. The compiler is described in `COMPILER.md`.
 
 | Command | What it does |
 |---|---|
-| `maxon build [<file\|dir\|target>] [--output=<path>] [--target=<arch>-<os>] [--rebuild] [--log=[<category>:]<level>]...` | compile, and print `Compiled -> <path>` on standard output, the path being the executable's as the build spells it, relative to the working directory where its output is (`.maxon/<name>` for a project's target, the path of `--output=` as it was given, and else the one derived from the path built, below), and with the host's separators; where the build record of the output (see "Build cache" in COMPILER.md) finds that nothing the output was made from has changed (the options, the compiler, each file the build read and each directory it listed, by content, and the files it wrote), print `Up to date -> <path>` instead and compile nothing. `--rebuild` compiles regardless, still linking unchanged modules from the build cache, and writes a new record. So does an option that asks for what only the compile produces, a report, a file or a check (`--emit-ir`, `--emit-ir-function=`, `--emit-reach`, `--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads` and `--reverse-modules`), which changes nothing of the output and so is in no record: the build compiles, and keeps its record where the cache allows one (`--emit-ir`, `--emit-reach` and `--explain-inline` use no build cache). `--log=build:info` names, on standard error, why a build compiles (see `--log=` below). Every build of one output, with a record or without, holds the output's lock, `.staging-<hex>/lock` (see "How a build places its output"), from before it decides whether to compile until its files are placed and its record written: a build of an output that another build holds says `waiting for another build of <path>` once on standard error and waits for it. With the cache off (`MAXON_RUN_CACHE_ROOT=off`) every build compiles and keeps no record; the path given is the project's root, and a directory is a project, one module per directory (see "Modules" in COMPILER.md); `--target` names the target, `x64-windows`, `x64-linux`, `arm64-linux` or `arm64-macos` (see "Targets"), the system the compiler runs on by default. As maxon's, the executable is `--output=`'s path with the target's extension where it does not end in it, or else named for the path: a file is built beside itself (`app.maxon` gives `app.exe`) and a directory into itself under its own name (`app` gives `app/app.exe`, `.` the working directory's name), and a file system's root, which has no name, is refused naming `--output=`. A file of tests (`.maxtest`) is refused as a path to build (exit 1) naming `maxon test <path>`, which builds and runs it. A second path is refused (see "Where it differs from Maxon" in DIFFERENCES.md) |
+| `maxon build [<file\|dir\|target>] [--output=<path>] [--target=<arch>-<os>] [--rebuild] [--log=[<category>:]<level>]...` | compile, and print `Compiled -> <path>` on standard output, the path being the executable's as the build spells it, relative to the working directory where its output is (`.maxon/<name>` for a project's target, the path of `--output=` as it was given, and else the one derived from the path built, below), and with the host's separators; where the build record of the output (see "Build cache" in COMPILER.md) finds that nothing the output was made from has changed (the options, the compiler, each file the build read and each directory it listed, by content, and the files it wrote), print `Up to date -> <path>` instead and compile nothing. `--rebuild` compiles regardless, still linking unchanged modules from the build cache, and writes a new record. So does an option that asks for what only the compile produces, a report, a file or a check (`--emit-ir`, `--emit-ir-function=`, `--emit-reach`, `--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads` and `--reverse-modules`), which changes nothing of the output and so is in no record: the build compiles, and keeps its record where the cache allows one (`--emit-ir`, `--emit-reach` and `--explain-inline` use no build cache). `--log=build:info` names, on standard error, why a build compiles (see `--log=` below). Every build of one output, with a record or without, holds the output's lock, `.staging-<hex>/lock` (see "How a build places its output"), from before it decides whether to compile until its files are placed and its record written: a build of an output that another build holds says `waiting for another build of <path>` once on standard error and waits for it. With the cache off (`MAXON_RUN_CACHE_ROOT=off`) every build compiles and keeps no record; a directory that holds a `.maxproj` file is built as `maxon build` run in it builds it, its project file's one target run with the directory as its working directory (several are listed and refused; see [Building a directory](#building-a-directory)); any other path given is the program's root, and a directory is a project, one module per directory (see "Modules" in COMPILER.md); `--target` names the target, `x64-windows`, `x64-linux`, `arm64-linux` or `arm64-macos` (see "Targets"), the system the compiler runs on by default. As maxon's, the executable is `--output=`'s path with the target's extension where it does not end in it, or else named for the path: a file is built beside itself (`app.maxon` gives `app.exe`) and a directory into itself under its own name (`app` gives `app/app.exe`, `.` the working directory's name), and a file system's root, which has no name, is refused naming `--output=`. A file of tests (`.maxtest`) is refused as a path to build (exit 1) naming `maxon test <path>`, which builds and runs it. A second path is refused (see "Where it differs from Maxon" in DIFFERENCES.md) |
 | `maxon build [<target>] [--output=<path>] [--target=<arch>-<os>] [--rebuild]` | with no path, build a target of the `.maxproj` file of the working directory, as maxon's `maxon build` does (see "Project files" in COMPILER.md): its one target, or the target that a lone word names (a `-` in it reads as `_`; a word that names no target is a path). It first reports on standard error the breaking changes since the compiler release that last built the project, and records this compiler's release once the build succeeds (see [Breaking changes since the last build](#breaking-changes-since-the-last-build)) |
 | `maxon breaking-changes [<path>] [--since=X.Y.Z] [--json]` | print on standard output what a build of the project reports on standard error of the breaking changes since the compiler release that last built it, line for line, and nothing where there is none: the project is the one whose `.maxproj` file governs the path (the working directory when none is named; see [Which project a path is in](#which-project-a-path-is-in)), and its record is read, never written, nor anything made for it. `--since=X.Y.Z` lists the changes since that release instead, under the first line `Breaking changes since maxon X.Y.Z:`, and reads no record and needs no project. `--json` prints one JSON document instead: `recordedVersion` (the release recorded or named; absent where the project has no record), `compilerVersion` (this compiler's version) and `changes`, each `{version, change, fix}`, newest first. Exit 0 when it answered; 1 for a path that is not there or in no project, a record the build would refuse (with the build's words; see [Breaking changes since the last build](#breaking-changes-since-the-last-build)), or a `--since=` that names no release; 2 for a command line it refuses, a second path among them |
 | `maxon init [<directory>]` | make a project, as maxon's `init` does (`maxon-bin/projectfile/init.maxon`): `<name>.maxproj`, whose one target `build` describes the build of the directory with no output, so `build` writes `.maxon/<name>`, and a `main.maxon` that prints `Hello, world!`, in the directory (the working directory when none is named, made when it is not there), `<name>` being its name; it prints the two paths and the command that builds them. Both files are checked before either is written: a directory that holds a `.maxproj` file or a `main.maxon` is refused naming it, and one inside another project's tree with `E2074`, each with nothing written and exit 1, as is a second word or a directory with no name |
@@ -760,7 +760,7 @@ Each kind of file has its own extension, and each command reads its own kinds:
 |------|---------|
 | `*.maxon` | every build, `maxon check`, `maxon test` and `maxon execute` |
 | `*.maxtest` | `maxon test`, beside the project's `.maxon` sources, or alone when named |
-| `<name>.maxproj` | `maxon build` with no path or with a target word; `maxon check`, `maxon lint` and `maxon fix` when named; `maxon lsp`, which runs its targets to learn the project's sources |
+| `<name>.maxproj` | `maxon build` with no path, with a target word or with its directory, and a delegation to its directory; `maxon check`, `maxon lint` and `maxon fix` when named; `maxon lsp`, which runs its targets to learn the project's sources |
 | `<name>.maxtasks` | `maxon run`; `maxon check`, `maxon lint` and `maxon fix` when named |
 
 A directory holds one `.maxproj` file and one `.maxtasks` file at most; two of one kind in one directory
@@ -768,9 +768,24 @@ are refused, naming both. A file named `project.maxon` or `tasks.maxon` is an or
 
 ### Which files a build includes
 
-`maxon build <directory>` compiles every `.maxon` file beneath the directory as one program, one module per directory,
-except in the directories the walk skips (below). `.maxproj`, `.maxtasks` and `.maxtest` files are outside every build: test
-sources are a separate category that only `maxon test` compiles.
+`maxon build <directory>` of a directory that holds no `.maxproj` file compiles every `.maxon` file beneath the directory as
+one program, one module per directory, except in the directories the walk skips (below). `.maxproj`, `.maxtasks` and `.maxtest`
+files are outside every build: test sources are a separate category that only `maxon test` compiles.
+
+#### Building a directory
+
+A directory is built one way, whether `maxon build <directory>` names it or a project file or task file delegates to it
+(`Build.delegate`, [Delegating to another directory](#delegating-to-another-directory)):
+
+- **It holds a `.maxproj` file:** its target is built as `maxon build` run inside the directory builds it, with the directory
+  as the project file's working directory, so `maxon build app` and `cd app && maxon build` write the same output. The one
+  target is built where it declares one, and several are listed and refused; a delegation's `target:` picks one of them.
+- **It holds none:** the directory is its own root, compiled as one program (above) to `<directory>/<directory name>` with the
+  target's extension unless `--output=` names the output. No target can be asked for there: a delegation that names one
+  is refused, `` error: <file> asks for the target `<word>` of `<directory>`, which holds no `.maxproj` file, so it has no
+  targets: drop `target:`, or give `<directory>` a project file ``.
+
+A file is always compiled as it is; `maxon build app.maxon` compiles that file whatever project file sits beside it.
 
 **One project per tree.** A `.maxproj` file inside the tree of another project is refused with
 `E2074`, whichever of the two projects is built, and `maxon init` refuses to create one there. A nested project file is refused
@@ -830,7 +845,7 @@ compiler that is about to build, for example which commit its `maxon version` re
 |---|---|
 | `Build.build(source, output:, debugInfo:, version:, defines:, rebuildWithOutput:, inputs:)` | Build one directory or file to one output. The common case. |
 | `Build.buildWithConfig(config)` | Build one `BuildConfig`. Its `sources` must hold exactly one path: an empty list is refused, and so is more than one, which names the directory that holds them all instead |
-| `Build.delegate(directory, target:, inputs:)` | Hand the whole description to a target of another directory's `.maxproj` file. |
+| `Build.delegate(directory, target:, inputs:)` | Hand the whole description to another directory: a target of its `.maxproj` file, or with none the directory as its own root. |
 
 `output` defaults to `""`, `debugInfo` to `true`, `version` to `""`, `defines` to an empty list,
 `rebuildWithOutput` to `false` and `inputs` to an empty list. **A
@@ -842,8 +857,8 @@ and macOS); the compiler creates the output directory if it is missing. The keys
 |-----|------|---------|
 | `output` | string, required unless `directory` | Where the executable goes; the compiler adds the target's extension where the path does not end in it. Relative to the current directory. Empty means `.maxon/<name>`. |
 | `sources` | list of strings, required unless `directory` | The one file or directory to compile. |
-| `directory` | string | A directory whose own `.maxproj` file describes this build. Stating it alongside `sources` or `rebuild_with_output` is refused, and so is an empty string. |
-| `target` | string | With `directory`, which of the delegated project's targets to build, as `maxon build` spells it; without it, its sole one. An empty string is refused. |
+| `directory` | string | A directory built as `maxon build <directory>` builds it: by its own `.maxproj` file, or with none as its own root. Stating it alongside `sources` or `rebuild_with_output` is refused, and so is an empty string. |
+| `target` | string | With `directory`, which of the delegated project's targets to build, as `maxon build` spells it; without it, its sole one. An empty string is refused, and so is any where the directory holds no `.maxproj` file. |
 | `debug_info` | `true` or `false` | Whether the description allows the `.mxdbg` sidecar (default `true`); it is written unless the command line gives `--no-debug-info`. |
 | `version` | string | A dotted version stamped into the binary: a `VS_VERSIONINFO` resource on Windows and `LC_SOURCE_VERSION` on macOS. Linux binaries carry no product version. Without it, the binary reports `0.0.0.0`, and a missing component is 0. A component that is not a number is refused on every target, and one the target's field cannot hold is refused too: each Windows component holds 0 to 65535 (four at most); on macOS the first holds 0 to 16777215 and the next four 0 to 1023. |
 | `defines` | list of `name=value` strings | The same as `--define=` on the command line. |
@@ -855,22 +870,24 @@ A field that is present but malformed is **refused**, naming the key, for exampl
 
 #### Delegating to another directory
 
-A target can hand the whole description to a target of another directory's `.maxproj` file:
+A target can hand the whole description to another directory, which is then built as `maxon build <directory>` builds it
+(see [Building a directory](#building-a-directory)):
 
 ```maxon
 export function build() returns ExitCode
-	Build.delegate("maxon-bin")
+	Build.delegate("app")
 	return 0
 end 'build'
 ```
 
-The compiler runs that directory's project file **with the directory as its working directory**, and
+Where the directory holds a `.maxproj` file, the compiler runs it **with the directory as its working directory**, and
 resolves the relative `sources` and `output` it states against it — so the delegated project builds the
 same thing whether it is reached from above or built from inside. `target:` picks one of its targets the
 way `maxon build <word>` does; left empty, a project with one target builds it and one with several
-lists them and refuses. The command line's `--output=`, `--target` and `--define` are
+lists them and refuses. Where it holds none, the directory is compiled as its own root, to `<directory>/<directory name>`,
+and a `target:` is refused. The command line's `--output=`, `--target` and `--define` are
 applied afterwards, as they are to a build described in place. Delegation more than eight deep
-is refused as a cycle. A directory with no `.maxproj` file is refused.
+is refused as a cycle, and a directory that is not there is refused, `error: directory not found: <directory>`.
 
 The delegated project owns the rest of the description, so a delegating one that also states `sources`
 or `rebuild_with_output` is refused, naming the key:
@@ -1076,9 +1093,9 @@ read by none of them, and they read a file or a directory they are given whateve
 - A project target's build that states no output is written there, as `.maxon/<name>` for the project
   file `<name>.maxproj`, and the compiler creates the output directory if it is missing.
 
-A plain `maxon build <directory>` without `--output=` writes the executable into the directory, named
-for it (`maxon build app` writes `app/app.exe` on Windows). Pass `--output=` or build a project target
-to choose the location.
+A plain `maxon build <directory>` of a directory with no `.maxproj` file, without `--output=`, writes the executable into the
+directory, named for it (`maxon build app` writes `app/app.exe` on Windows). Pass `--output=` or build a project target
+to choose the location; a directory that holds a `.maxproj` file builds its target, to the output that target states.
 
 ### How a build places its output
 

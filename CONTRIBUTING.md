@@ -101,11 +101,29 @@ To list the rulings:
 Maxon is written in Maxon, so building it needs a Maxon compiler. There is no second implementation
 in this repo to fall back on — a frozen seed compiler, pinned in the repository, is what seeds a build. No binary is committed.
 
+A clone builds with the latest release installed and nothing else:
+
+```sh
+git clone -c core.longpaths=true https://github.com/maxon-lang/maxon.git
+cd maxon
+maxon run build                             # builds maxon-bin/.maxon/maxon (maxon.exe on Windows)
+```
+
+The installed `maxon` compiles none of the tree. `maxon run build` (the root's `maxon.maxtasks`) starts the repository's launcher,
+`tools\gate.ps1 build` on Windows (Windows PowerShell, by its path under the Windows directory) and `tools/gate.sh build` on Linux
+and macOS, which downloads the pinned seed from its public release and builds the compiler through it; it shows the launcher's
+output when the build ends, and exits with its code. Beyond the release and the clone it needs only the system's own tools:
+Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and macOS. No `gh`, no sign-in and no Git
+Bash. The seed is published for x64 Windows, x64 Linux and arm64 macOS; on arm64 Linux the launcher refuses, naming the host.
+CI's job `fresh-clone` holds this flow on each of the three.
+
 ### Prerequisites
 
+For the gate's other commands and the repository's scripts:
+
 - Git (on Windows, **Git for Windows**, which includes Git Bash)
-- An authenticated `gh`, which downloads the seed
-- Node.js 20+, only if you are building the VS Code extension
+- Node.js 20+, only if you are building the VS Code extension, and for the gate's step `driver tasks`, which packages and
+  installs it
 - Node.js 22.12+, only if you are building the website (`website/` — Astro 7's minimum)
 - OpenSSL 1.1.1 or later, for the suite's `specs/tls-interop.md` cases, which handshake with a live
   `openssl`. Git for Windows includes one and Linux distributions install one. macOS ships LibreSSL, which
@@ -119,16 +137,17 @@ in this repo to fall back on — a frozen seed compiler, pinned in the repositor
 
 ### Build and test
 
-`tools/gate.ps1` and `tools/gate.sh` run `tools/scripts/fetch-seed.sh --if-stale` on every start, downloading the `seed-*` pre-release pinned
-by `tools/scripts/seed-tag` into `.bootstrap/maxon` (`.exe` on Windows) alongside its `<seed>.tag` (`<tag> <target>`) record
-whenever the slot is absent or stale, then build `tools/gate/` with it and run the command. Only the binary and its `.tag` record
+`tools/gate.ps1` runs `tools/scripts/fetch-seed.ps1 -IfStale` and `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` on every
+start, downloading the `seed-*` pre-release pinned by `tools/scripts/seed-tag` from its public URL into `.bootstrap/maxon` (`.exe` on
+Windows) alongside its `<seed>.tag` (`<tag> <target>`) record whenever the slot is absent or stale, then build `tools/gate/` with it
+and run the command. Only the binary and its `.tag` record
 are placed: the compiler resolves `stdlib/` and its sibling `runtime/` by walking up from its own executable, and released
 ones left beside it would be compiled in place of this tree's. `tools/scripts/fetch-seed.sh` refuses a non-host target without
 `--output=PATH`, and build-only scripts (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing,
 unrecorded or mismatched seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`.
 
 ```powershell
-.\tools\gate.ps1 build                      # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
+.\tools\gate.ps1 build                      # what maxon run build runs: the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
 .\tools\gate.ps1 check                      # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
 ```
 

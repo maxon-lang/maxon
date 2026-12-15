@@ -6,8 +6,8 @@ sidebar:
 ---
 
 A Maxon project is a directory of `.maxon` files marked by a **`<name>.maxproj`** project file at its
-root. `maxon build <directory>` compiles every source file beneath a directory, and `maxon build` with no
-path builds a target the project file describes.
+root. `maxon build` with no path builds a target the project file describes, and so does `maxon build <directory>` of the
+directory that holds it; `maxon build <directory>` of a directory with no project file compiles every source file beneath it.
 
 ```text
 myproject/
@@ -91,7 +91,7 @@ describes **one** build; describing a second in the same run is an error.
 |------|---------|
 | `Build.build(source, output: "", debugInfo: true, version: "", defines:, rebuildWithOutput: false)` | compile one file or directory to one output |
 | `Build.buildWithConfig(config)` | build one `BuildConfig`, whose `sources` may list several files and directories compiled as one program, in order |
-| `Build.delegate(directory, target: "")` | hand the whole description to a target of another directory's `.maxproj` file, run there |
+| `Build.delegate(directory, target: "")` | hand the whole description to another directory, built as `maxon build <directory>` builds it: a target of its `.maxproj` file, run there, or with none the directory as its own root |
 
 - `debugInfo` controls the debug-information sidecar written beside the executable.
 - `version` stamps a dotted version into the executable's metadata.
@@ -102,7 +102,7 @@ describes **one** build; describing a second in the same run is an error.
   compiler building itself does; see
   [Building again with the written program](/docs/cli/project-structure/#building-again-with-the-written-program).
 - `target` names one of the delegated project's targets the way `maxon build` does; empty means its only
-  one.
+  one. A directory with no `.maxproj` file has no targets, so naming one there is refused.
 
 **Several sources in one program** use a `BuildConfig`:
 

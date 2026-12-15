@@ -48,8 +48,9 @@
 #                                                # when it names another); how the gate gives another tree
 #                                                # the repository's seed
 #
-# A missing or empty `tools/scripts/seed-tag` is always a failure. Needs an authenticated `gh`, except
-# with `--from` or `--copy-from`.
+# A missing or empty `tools/scripts/seed-tag` is always a failure. A release is downloaded from its public URL
+# (`seed_download_base` in `lib/seed.sh`: needs `curl`, no sign-in and no `gh`; MAXON_DOWNLOAD_BASE names another
+# base laid out as `<base>/<tag>/<asset>`), except with `--from` or `--copy-from`.
 
 set -euo pipefail
 

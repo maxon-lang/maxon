@@ -14,8 +14,11 @@ let compilerName = "maxon"
 
 let stampName = "maxon.stamp"
 
+// chainStampLine begins the stamp of every compiler that buildCompiler makes, the seed having built C1 and C1 it.
+export let chainStampLine = "built c1"
+
 // compilerStampPath is where the stamp of the compiler is.
-function compilerStampPath() returns String
+export function compilerStampPath() returns String
 	return FilePath.joinedSpelling(compilerDirectory, name: stampName)
 end 'compilerStampPath'
 
@@ -238,7 +241,7 @@ export type Builder
 
 	function compilerStamp() returns String throws sys.Failure
 		let sources = try stamp.pathsDigest(try compilerSources(), omit: stamp.Omitted.none())
-		return "built c1\nsources {sources}\ndefines {defines.joined(separator: " ")}"
+		return "{chainStampLine}\nsources {sources}\ndefines {defines.joined(separator: " ")}"
 	end 'compilerStamp'
 
 	// isCurrent is whether the compiler is there and was built through C1 from the sources as they are.
@@ -306,9 +309,16 @@ export type Builder
 	// so its cache keys can miss a change that a later compiler's cover, and a shared cache could restore a state that does not
 	// belong to the compile. A compiler built from the tree takes the cache.
 	function buildBySeed(seed String, path String) throws sys.Failure
-		try sys.execute("", env: cacheOffEnvironment(), name: seed, args: try self.seedBuildArgs(seed, path: path))
+		try buildDiscarded("", env: cacheOffEnvironment(), compiler: seed, args: try self.seedBuildArgs(seed, path: path), what: "the seed's build of C1")
 	end 'buildBySeed'
 end 'Builder'
+
+// buildDiscarded runs a build, in dir with the gate's environment updated by env, of an output that its step removes before the
+// command ends, and shows what the build wrote only when it fails: its `Compiled -> <path>` would name a file that is gone.
+export function buildDiscarded(dir String, env EnvMap, compiler String, args StringArray, what String) throws sys.Failure
+	let out = try sys.ran(dir, env: env, name: compiler, args: args)
+	if not out.succeeded then throw sys.fail("{out.output}\n{what} failed: {sys.commandText(compiler, args: args)}: {out.ending}")
+end 'buildDiscarded'
 
 // hashEnvFlag is given to every build of the compiler itself, the owner's ruling that the compiler is built with the flag, so
 // that it honours MAXON_HASH_SEED and MAXON_HASH_TIER wherever it hashes through the runtime, as the programs the runners build

@@ -307,11 +307,13 @@ let maxDelegationDepth = 8 as Count
 let projectProductsDir = ".maxon"
 
 // Step is where a build of a project file stands: a run of a target or a task, which the driver compiles the program of, the
-// build that a run described, the exit code of an end that is no refusal (a task's own, or a listing of tasks), or the refusal
-// with what the resolution rested on as far as it got.
+// build that a run described, a directory with no project file, built as its own root as `build <directory>` builds it, the exit
+// code of an end that is no refusal (a task's own, or a listing of tasks), or the refusal with what the resolution rested on as
+// far as it got.
 export union Step
 	run(request RunRequest)
 	resolved(described DescribedBuild)
+	rooted(directory String, basis Basis)
 	ended(code ExitCode)
 	refused(refusal Refusal, basis Basis)
 end 'Step'
@@ -322,7 +324,7 @@ export type Basis
 	export var projectFiles as ast.StringList
 	export var inputs as ast.StringList
 
-	static function none() returns Basis
+	export static function none() returns Basis
 		return Basis{projectFiles: ast.StringList.create(0), inputs: ast.StringList.create(0)}
 	end 'none'
 end 'Basis'
@@ -330,7 +332,7 @@ end 'Basis'
 // RunKind is what a run is for, which says what it prints: a build's run of a target says that its program was compiled, a run
 // for a build's sources does not, and a task says nothing of its own and ends with its own exit code where it describes no
 // build.
-enum RunKind
+export enum RunKind
 	built
 	sources
 	task
@@ -463,9 +465,10 @@ end 'testPlan'
 
 function declaredTestPlan(projectFile String, targets DeclaredTargets, word String, dir String) returns TestPlan
 	if word != "" 'named'
-		let name = entryNameOf(word)
-		if declares(targets, name: name) then return TestPlan.sources(sourcesStep(projectFile, target: name, dir: dir))
-		return TestPlan.refused(Refusal.listing("error: {projectFile} declares no target `{word}`.\n", targets: targets))
+		return match consumes namedTargetOf(projectFile, targets: targets, word: word) 'chosen'
+			named(name) gives TestPlan.sources(sourcesStep(projectFile, target: name, dir: dir))
+			refused(refusal) gives TestPlan.refused(refusal)
+		end 'chosen'
 	end 'named'
 	if targets.count() == 0 then return TestPlan.walk
 	if targets.count() > 1 then return TestPlan.refused(Refusal.listing("error: {ast.lastComponent(projectFile)} declares {targets.count()} targets, and `maxon test` compiles the sources of a project's one target:\n", targets: targets))
@@ -530,6 +533,13 @@ function soleTargetOf(projectFile String, targets DeclaredTargets) returns Targe
 	let target = targets.first()
 	return TargetChoice.named(target.name.clone())
 end 'soleTargetOf'
+
+// namedTargetOf is the target of a project file that the command-line word names, or the refusal listing its targets.
+function namedTargetOf(projectFile String, targets DeclaredTargets, word String) returns TargetChoice
+	let name = entryNameOf(word)
+	if declares(targets, name: name) then return TargetChoice.named(name)
+	return TargetChoice.refused(Refusal.listing("error: {projectFile} declares no target `{word}`.\n", targets: targets))
+end 'namedTargetOf'
 
 // ManifestBase is the directory a project file's program runs in, which its relative paths are read against: the working
 // directory, or for a delegated build the directory of the project file it delegates to.
@@ -1199,39 +1209,61 @@ function resolveDelegated(description Description, fields DescribedFields, depth
 		some(d) gives d.clone()
 		none panic("manifest: resolveDelegated called without a directory")
 	end 'dir'
-	return resolveDelegation(delegated, word: fields.target, manifest: description.manifest, base: description.base, depth: depth, kind: kind, basis: basis)
+	let word = match fields.target 'target'
+		some(named) gives DirectoryWord.named(named.clone(), asker: ast.lastComponent(description.manifest).clone())
+		none gives DirectoryWord.sole
+	end 'target'
+	return resolveDelegation(delegated, word: word, manifest: description.manifest, base: description.base, depth: depth, kind: kind, basis: basis)
 end 'resolveDelegated'
 
 function delegatedWith(key String, manifest String) returns Refusal
 	return Refusal.saying("error: {ast.lastComponent(manifest)} states both a `{directoryKey}` and `{key}`.\nA delegated build hands the whole description to that directory's `{project.projectFileExtension}` file; it cannot also state `{key}` of its own.\n")
 end 'delegatedWith'
 
-// resolveDelegation runs the target that word names of the project file of directory, or its one target where word is none,
-// in that directory.
-function resolveDelegation(directory String, word Option with String, manifest String, base ManifestBase, depth Count, kind RunKind, consumes basis Basis) returns Step
+// resolveDelegation is the build of directory, read against base, as word asks for it (directoryBuildStep).
+function resolveDelegation(directory String, word DirectoryWord, manifest String, base ManifestBase, depth Count, kind RunKind, consumes basis Basis) returns Step
 	let file = ast.lastComponent(manifest).clone()
 	if depth >= maxDelegationDepth then return Step.refused(Refusal.saying("error: {file} delegates more than {maxDelegationDepth} deep, which is a cycle.\n"), basis: basis)
 	let stated = rebasedOnManifest(directory, base: base)
 	if not isPathText(stated) then return Step.refused(Refusal.saying("error: {file}'s `{directoryKey}` holds `{directory}`, which is not a path\n"), basis: basis)
-	return match consumes rosterIn(stated, extension: project.projectFileExtension, conditions: runnerConditions()) 'roster'
-		noProjectFile gives Step.refused(Refusal.saying("error: {file} delegates to `{directory}`, which holds no `{project.projectFileExtension}` file\n"), basis: basis)
-		refused(refusal) gives Step.refused(refusal, basis: basis)
-		declared(projectFile, targets) gives resolveDelegatedTarget(projectFile, targets: targets, word: word, directory: stated, depth: depth + 1, kind: kind, basis: basis)
-	end 'roster'
+	return directoryBuildStep(stated, word: word, depth: depth + 1, kind: kind, basis: basis)
 end 'resolveDelegation'
 
-function resolveDelegatedTarget(projectFile String, targets DeclaredTargets, word Option with String, directory String, depth Count, kind RunKind, consumes basis Basis) returns Step
-	if not word.isSome() 'sole'
-		return match consumes soleTargetOf(projectFile, targets: targets) 'chosen'
-			named(name) gives Step.run(RunRequest.make(projectFile.clone(), entry: name, base: ManifestBase.directory(directory.clone()), depth: depth, kind: kind, basis: basis))
-			refused(refusal) gives Step.refused(refusal, basis: basis)
-		end 'chosen'
-	end 'sole'
-	let wordName = word.clone().unwrap()
-	let name = entryNameOf(wordName)
-	if declares(targets, name: name) then return Step.run(RunRequest.make(projectFile.clone(), entry: name, base: ManifestBase.directory(directory.clone()), depth: depth, kind: kind, basis: basis))
-	return Step.refused(Refusal.listing("error: {projectFile} declares no target `{wordName}`.\n", targets: targets), basis: basis)
-end 'resolveDelegatedTarget'
+// DirectoryWord is what picks the target of a directory's project file in a build of the directory: nothing, which builds its
+// one target, or the word that the description of the file asker states.
+export union DirectoryWord
+	sole
+	named(word String, asker String)
+end 'DirectoryWord'
+
+// directoryBuildStep is the build of the directory dir, the one meaning of building a directory, which `build <directory>` and a
+// delegation to it both take: the target of its project file that word picks, run in dir, as `build` run in dir builds it; or,
+// where dir holds no project file, dir itself as its own root, of which a word names no target.
+export function directoryBuildStep(dir String, word DirectoryWord, depth Count, kind RunKind, consumes basis Basis) returns Step
+	return match consumes rosterIn(dir, extension: project.projectFileExtension, conditions: runnerConditions()) 'roster'
+		noProjectFile gives projectlessStep(dir, word: word, basis: basis)
+		refused(refusal) gives Step.refused(refusal, basis: basis)
+		declared(projectFile, targets) gives directoryTargetStep(projectFile, targets: targets, word: word, directory: dir, depth: depth, kind: kind, basis: basis)
+	end 'roster'
+end 'directoryBuildStep'
+
+function projectlessStep(dir String, word DirectoryWord, consumes basis Basis) returns Step
+	return match word 'word'
+		sole gives Step.rooted(dir.clone(), basis: basis)
+		named(asked, asker) gives Step.refused(Refusal.saying("error: {asker} asks for the target `{asked}` of `{dir}`, which holds no `{project.projectFileExtension}` file, so it has no targets: drop `{delegateTargetKey}:`, or give `{dir}` a project file\n"), basis: basis)
+	end 'word'
+end 'projectlessStep'
+
+function directoryTargetStep(projectFile String, targets DeclaredTargets, word DirectoryWord, directory String, depth Count, kind RunKind, consumes basis Basis) returns Step
+	let chosen = match word 'word'
+		sole gives soleTargetOf(projectFile, targets: targets)
+		named(asked, _) gives namedTargetOf(projectFile, targets: targets, word: asked)
+	end 'word'
+	return match consumes chosen 'chosen'
+		named(name) gives Step.run(RunRequest.make(projectFile.clone(), entry: name, base: ManifestBase.directory(directory.clone()), depth: depth, kind: kind, basis: basis))
+		refused(refusal) gives Step.refused(refusal, basis: basis)
+	end 'chosen'
+end 'directoryTargetStep'
 
 // Settings is what a described build says of how it is compiled.
 type Settings

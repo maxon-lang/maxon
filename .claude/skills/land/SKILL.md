@@ -193,7 +193,11 @@ TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in 
 `examples`; a changed `docs/*.md` adds `samples`, of the changed documents alone. A step that needs `node` fails, naming what is missing
 and the command that installs it, on a host without it: it never passes there; and it fails, naming the package and `npm ci`, when its
 directory's `node_modules/` holds another version of a package than `package-lock.json` locks (an install from before a pull that moved
-a dependency).
+a dependency). A driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`), `tools/gate.ps1`, `tools/gate.sh`,
+`tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the repository's files of tasks
+(`maxon run build` among them, through the launcher and the chain) and builds every target of its project files, each in a scratch copy
+of the repository; a change of `maxon-bin/`, `runtime/` or `stdlib/` alone does not, since the chain builds the compiler as the task
+`build` does. It needs `node` on `PATH` for the extension's tasks, and fails naming it on a host without.
 
 **On a rebased tip** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.
@@ -202,7 +206,7 @@ none for a disjoint rebase, so the steps that always run and no other.
 whole run under the interpreter, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks
 compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module the
 change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner), `generators' tests` but for a
-generator change, the converter, the fuzz, bench and nightly runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`,
+generator change, the converter, `driver tasks` for a change of the compiler, its runtime or its library, the fuzz, bench and nightly runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`,
 the cache, `cache after a rerun`, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every cross and other-target lane: the compiles of the corpus and of the other units of every
 target for each other target, and the corpus of each other target but a changed case the host skips. A change whose break only those
 show is fixed forward. The run prints which steps it chose and the paths or cases that called for them, then each step's time, then

@@ -30,7 +30,11 @@ each stages its own copy beside the seed and installs it under the slot's lock (
 release, so no caller sees a partial seed or a missing record; a lock whose process ended without releasing it is refused, naming the
 lock to remove. `tools/scripts/fetch-seed.sh TAG --copy-from=SEED` installs the seed at SEED the same way, with its library's staging
 where SEED has one, when its record names TAG and the target (else it exits 10): the gate gives another tree the repository's seed with
-it. `tools/gate.ps1` and `tools/gate.sh` run `tools/scripts/fetch-seed.sh --if-stale` (with an authenticated `gh`) on every start so
+it. A release is downloaded from its public URL, `<base>/<tag>/<asset>`, with `curl`, no sign-in and no `gh` (`<base>` is the
+repository's releases unless `MAXON_DOWNLOAD_BASE` names another); `tools/scripts/fetch-seed.ps1` is its twin for the download of
+the pinned x64 Windows seed, with Windows PowerShell's .NET alone, and writes the slot, its library's staging and its locks exactly
+as `fetch-seed.sh` does. `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs
+`tools/scripts/fetch-seed.ps1 -IfStale` on every start, so that building the tree on Windows needs no bash, and so
 absent or stale seeds, and seeds whose library's staging is not recorded, are replaced, and on
 a failed build of `tools/gate/` report `build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). The gate checks the
 record again against the pin as it is before each run of the seed, and runs `tools/scripts/fetch-seed.sh` when they differ, so a
@@ -44,7 +48,12 @@ seed:
 .\tools\gate.ps1 build
 ```
 
-which has the seed build `bin\c1.exe` against its release's library and C1 build `maxon-bin\.maxon\maxon.exe` against the tree's (it then removes `bin\c1.exe`): `maxon-bin/` compiled by itself, with today's code
+which `maxon run build` at the root starts as well (the task `build` of `maxon.maxtasks`), so that a fresh clone builds with only the
+latest release installed: the release compiles the task file alone, against its own library, and the task starts the launcher,
+`tools\gate.ps1 build` through Windows PowerShell by its path under `%SystemRoot%` on Windows and `/bin/sh tools/gate.sh build`
+elsewhere, takes no words, shows the launcher's output when it ends and exits with its code. The installed compiler compiles
+nothing of the tree. The task file keeps to what both the latest release and the tree's compiler compile: it starts its children
+through the compiler's built-in `Subprocess`, whose output it prints when the child ends. The launcher has the seed build `bin\c1.exe` against its release's library and C1 build `maxon-bin\.maxon\maxon.exe` against the tree's (it then removes `bin\c1.exe`): `maxon-bin/` compiled by itself, with today's code
 generator and runtime even where the seed's are older. It is the one compiler every command of the gate uses, and nothing makes it but
 that build through C1: a compiler the seed built alone would carry the release's runtime while every program it builds links the tree's.
 The gate's step `compiler through C1` always builds it, and `.\tools\gate.ps1 build`, as every command of the gate that compiles, builds it unless it is already built from `maxon-bin/`, `runtime/`, `stdlib/`
@@ -109,7 +118,7 @@ from Windows:
 ./tools/gate.sh check
 ```
 
-is the gate (`./tools/gate.sh check`), ending `all checks passed`, and `./tools/gate.sh build` builds `./maxon-bin/.maxon/maxon`.
+is the gate (`./tools/gate.sh check`), ending `all checks passed`, and `./tools/gate.sh build` (or `maxon run build`) builds `./maxon-bin/.maxon/maxon`.
 `./tools/gate.sh specs <maxon's specs directory>` regenerates `specs/` and writes the same files as on Windows: the
 conversion's fixes are made on every target's branches of a test (see "Tests"). `./tools/gate.sh stdlib <maxon's stdlib
 directory>` regenerates `stdlib/` the same way. The gate runs every step there that a
@@ -142,7 +151,7 @@ then miss.
 ### Building on macOS
 
 On an arm64 Mac the compiler is built and gated from `.bootstrap/maxon` (the fetched seed) in the same way, with nothing
-else: `./tools/gate.sh check` is the gate, ending `all checks passed`, and `./tools/gate.sh build` builds `./maxon-bin/.maxon/maxon`. The native
+else: `./tools/gate.sh check` is the gate, ending `all checks passed`, and `./tools/gate.sh build` (or `maxon run build`) builds `./maxon-bin/.maxon/maxon`. The native
 lanes run the `arm64-macos` corpus (with `--verify-ir`, as every corpus is compiled) and its reruns, which no other host's gate
 runs: the Mac's gate and CI's macOS jobs hold that target's executables. The gate says of each step it skips that it skips it and why: the
 `x64-windows`, `x64-linux` and `arm64-linux` selftest, corpus and reruns, which macOS has no way to run, and the fault lines of
@@ -154,7 +163,7 @@ unset or empty, and keeps its build cache in maxon's cache root as macOS has it 
 ### Continuous integration
 
 `.github/workflows/ci.yml` runs on every push to `main`, `cloud/**` and `release/**`, on every pull request and on demand, in the
-jobs `lanes`, `scripts`, `gate-main`, `gate-parts`, `cross-built-compiler`, `cross-built-lanes` and `verdict`. `main` batches, as the maxon repository's CI does: a run that has started always finishes and a push replaces only the run that is
+jobs `lanes`, `scripts`, `gate-main`, `gate-parts`, `fresh-clone`, `cross-built-compiler`, `cross-built-lanes` and `verdict`. `main` batches, as the maxon repository's CI does: a run that has started always finishes and a push replaces only the run that is
 waiting, so a run covers every commit since the last decided one (below) and its summary names them (as does the issue a red run opens); on any other
 branch a newer push replaces the older run.
 
@@ -188,10 +197,20 @@ a failed job uploads as its artifact `crash-dumps-<job>-<index>`.
 
 Each job of the gate first sets its host up by the runner's OS. On Windows it turns git's line-ending conversion off, which the runner's git does on, and asks for long paths; the runner's Defender has real-time
 protection off, so nothing scans the executables the gate builds. On macOS it authorizes the developer tools (`DevToolsSecurity -enable`), which a test that samples its child needs.
-Before its gate, `gate-main` runs `tools/scripts/test-archive.sh` (on Windows with the bash `tools/gate.ps1` runs scripts with), which packs and unpacks every archive format and
+Before its gate, `gate-main` installs the Node version `vscode-extension/.node-version` names and runs `npm ci` in `vscode-extension/`, which
+the gate's step `driver tasks` needs for the extension's tasks, and runs `tools/scripts/test-archive.sh` (on Windows with Git for Windows' bash, `tools/scripts/git-bash.ps1`), which packs and unpacks every archive format and
 fetches a seed from a local directory with `zip` and `unzip` shadowed by commands that fail: a cold seed fetch may need no tool a host can lack. After its gate, a `gate-main` job whose lane has the role `vscode-suite` runs the VS Code extension's
-end-to-end suite (on the Node version `vscode-extension/.node-version` names, `npm ci`, then `npm test` in `vscode-extension/`, under `xvfb-run -a` on Linux, where `npm run package` then packages the `.vsix`); the step sets `MAXON_E2E_COMPILER` to
-the compiler the lane's gate built, and the steps run after a failed gate too.
+end-to-end suite (`npm test` in `vscode-extension/`, over the same `node_modules/`, under `xvfb-run -a` on Linux, where `npm run package` then packages the `.vsix`); the step sets `MAXON_E2E_COMPILER` to
+the compiler the lane's gate built, and runs after a failed gate too.
+
+The job `fresh-clone` is the flow a developer follows, one job for each lane of `gate-main` (the rows with the role `gate`, the hosts
+that have a seed): it installs the latest release with the repository's own `website/public/install.sh` or `install.ps1` into a
+directory of the runner's, checks the commit out with no git setting of its own, and runs `maxon run build` at the root in an
+environment that holds what a developer's has and no more. On Linux and macOS that is `env -i` with `HOME` and a `PATH` of the
+release and the system's directories, ahead of them a `gh` that fails; on Windows a `PATH` of the release, the Windows directories,
+Windows PowerShell's and Git's `cmd\` (git, and no bash), with `GH_TOKEN` and `GITHUB_TOKEN` removed. The job then requires the
+compiler's stamp to start `built c1`, and has that compiler build `examples/hello.maxon` and run it, printing `Hello, world!`. No
+job's environment holds a token for the seed: every fetch is from the release's public URL.
 
 The proof of the seed, in which the seed builds C1, C1 builds C2 and C2 a C3 that is the same bytes, takes about 16 seconds and is what proves a renewed seed on
 its platform: each lane with the role `gate` holds its own seed to it (`x64-linux` the Linux seed, `arm64-macos` the macOS seed and `x64-windows` the Windows seed), and
@@ -331,7 +350,7 @@ and "Building on macOS"). In
 order, it has the host's seed build `maxon-bin\.maxon\maxon.exe`
 (`maxon-bin/.maxon/maxon` on Linux and macOS); runs the generators (`tools/gen/` built by the seed) and fails if a generated file
 (`*_gen.*`) changed; and then runs the
-suites on it (`.\tools\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` and `check stdlib` for the host's target and each target whose executables it runs (the others' are units of the table below), `maxon test stdlib` (the step `stdlib's tests`: every module's files of tests, each compiled in its module with the whole library, `test` of a path in the library rooting it at the library, CLI_REFERENCE.md, "Which project a path is in"), `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `check` of each driver file below the checkout but in `tests/` (the step `driver files`: `maxon.maxtasks`, and the project files of the gate and the generators, which only the seed otherwise compiles), `fmt --check maxon-bin runtime tests stdlib docs`, the programs of `tools/` and `tools/scripts`, `examples` and `bench` (the Maxon blocks of the documents included), the samples of the documents (below), the ladder of generated programs built and linted at growing sizes (`compile grows linearly`, "The compile grows linearly with the program" below), `maxon test tests/servers` (the step `server tests`: the corpus of the compiler's servers, a project of its own whose cases start the compiler that runs them as a server, `maxon lsp` (`TestCompiler`), and speak to it over its standard streams, or run a command of it and read what it prints (`tests/servers/cli`), on every host, arm64 Linux included), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the duplication ledger (below), the corpus (`corpus --verify-ir`, with no standard
+suites on it (`.\tools\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` and `check stdlib` for the host's target and each target whose executables it runs (the others' are units of the table below), `maxon test stdlib` (the step `stdlib's tests`: every module's files of tests, each compiled in its module with the whole library, `test` of a path in the library rooting it at the library, CLI_REFERENCE.md, "Which project a path is in"), `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), `check` of each driver file below the checkout but in `tests/` (the step `driver files`: `maxon.maxtasks`, and the project files of the gate and the generators, which only the seed otherwise compiles), then each of them run (the step `driver tasks`, `tools/gate/suites/drivertasks.maxon`: every task of each `.maxtasks` file, as `maxon run` lists them, and every target of each `.maxproj` file, run by the compiler under test in a scratch copy of the repository, its own files, the source trees and `vscode-extension/` without what is built or installed in them, with the seed staged as the gate stages it for another tree, and each held to a proof of what it makes: `build` to a compiler whose stamp says the chain built it, `build-extension` to the extension's package, `extension.vsix` in `vscode-extension/`, `install-extension` to the extension installed, by the VS Code that the extension's end-to-end suite pins, into the copy, and a target to the program its build names; a task held to no proof fails the step, a failing run fails it naming the file, the task or target, the command and its output, and keeps its copy; a host with no seed skips it), `fmt --check maxon-bin runtime tests stdlib docs`, the programs of `tools/` and `tools/scripts`, `examples` and `bench` (the Maxon blocks of the documents included), the samples of the documents (below), the ladder of generated programs built and linted at growing sizes (`compile grows linearly`, "The compile grows linearly with the program" below), `maxon test tests/servers` (the step `server tests`: the corpus of the compiler's servers, a project of its own whose cases start the compiler that runs them as a server, `maxon lsp` (`TestCompiler`), and speak to it over its standard streams, or run a command of it and read what it prints (`tests/servers/cli`), on every host, arm64 Linux included), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the duplication ledger (below), the corpus (`corpus --verify-ir`, with no standard
 input, every program compiled with the selection and the allocation of its functions held to their invariants, for every target: about five seconds on a corpus of a minute and a half), the programs that schedule behaviours again under one, two and four workers (`corpus --behaviours --worker-counts=`, one compile for the
 counts; `behaviourWorkers` in `tools/gate/suites` names them), the same corpus and the same reruns for the `x64-linux` target (`corpus --target=x64-linux --verify-ir`, the
 executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a machine with no WSL or no distribution fails these
@@ -503,13 +522,17 @@ same way without them. Each of the two steps also holds its directory's `node_mo
 the lock locks at another version than npm's record of the install (`node_modules/.package-lock.json`), or that the install lacks and
 the lock does not mark optional, fails the step, naming the package, both versions and `npm ci`, as an install of an older lock
 checks against the dependencies the lock has moved on from. No other step of the gate compiles the extension: CI type-checks it within the extension's end-to-end suite
-("Continuous integration"), on the lanes that run that suite. A changed `docs/*.md` adds `samples`, of the changed documents alone.
+("Continuous integration"), on the lanes that run that suite. A changed driver file that the repository ships (a `.maxproj` or
+`.maxtasks` file outside `tests/`), or a change of `tools/gate.ps1`, `tools/gate.sh`, `tools/scripts/`, `tools/gate/` or
+`vscode-extension/`, adds `driver tasks` (below): the tasks start the launchers, which fetch the seed with `tools/scripts/` and run
+the gate, and package and install the extension. A change of `maxon-bin/`, `runtime/` or `stdlib/` alone does not, since the chain
+builds the compiler as the task `build` does. A changed `docs/*.md` adds `samples`, of the changed documents alone.
 
 Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the changed cases, the spec step under
 the interpreter and the unshared spec step and every spec file the change does not touch, the behaviours, `benchmarks compile`, the
 debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every
 module the change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner), the generators' tests
-but for a generator change, the converter, the driver files, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self
+but for a generator change, the converter, the driver files, `driver tasks` for a change of the compiler, its runtime or its library, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self
 compiles for arm64`, the cache, `cache after a rerun`, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every
 cross and other-target lane: the compiles of the corpus and of the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
@@ -683,7 +706,8 @@ starts with `cleanBin` (`tools/gate/bindir`), once the lock is held and not in a
 removes from `bin\` what no tool of the repository owns and what a step left behind, one line naming each (`bin: removed t.exe: ...`); it
 touches nothing outside `bin\` and never `maxon-bin\.maxon\maxon.exe` or its stamp, the compiler that `gate suites` is given, or the
 cache root `MAXON_RUN_CACHE_ROOT` names. `owners` in `tools/gate/bindir` is the one list of what is owned, each name with the tool that writes
-it: the compiler and its stamp, `gate` and its fingerprint, the spec results and the stamps, the caches, and the benchmarks' programs are kept; the compilers of a
+it: the compiler and its stamp, `gate` and its fingerprint, the spec results and the stamps, the caches, the benchmarks' programs and the `.staging-<digest>`
+directory that every build leaves beside its output, which holds the lock of that output's builds, are kept; the compilers of a
 chain (`c0` to `c3`), the seeds of a renewal, `selftest-<target>`, what a spec test writes beside the compiler and `selftime-*` belong to a step, which removes them when it passes; one
 that fails leaves its compilers to be looked at, and the next command removes them. A tool that writes a new name in `bin\` adds it to the list.
 A profile built to `bin\prof.exe` is scratch, and the next gate removes it.
@@ -705,8 +729,10 @@ and `tools/gate/` are `.maxtest` files of their modules too (the steps `generato
 encoders are proved against real bytes by `maxon-bin/backend/golden.maxtest`.
 
 Each `tests/**/*.maxon` is one program, except under `tests/modules/`, where each directory is a project and its files,
-at any depth, carry the directives. A case of `tests/modules/` one of whose files (its `.maxproj` or `.maxtasks` file among them) has a line `// build: [words]`,
-`// run: [words]`, `// test: [words]` or `// execute: [words]` is a run of that command (`maxon-bin/driver/buildcase.maxon`): the runner copies it to a
+at any depth, carry the directives: the runner reads its source files as the project loads them, then every other file of Maxon text
+below it (its `.maxproj`, `.maxtasks` and `.maxtest` files, and those in a directory that discovery leaves out). A case of `tests/modules/` one of whose files has a line `// build: [words]`,
+`// run: [words]`, `// test: [words]` or `// execute: [words]` is a run of that command, and runs that one command line: a second such
+line, in any of its files, is refused, naming its file (`maxon-bin/driver/buildcase.maxon`): the runner copies it to a
 directory of its own (a directory below one that holds no source, so that the project around it is the case alone, whatever the
 temporary directory holds), runs the run's copy of its compiler (`checkout.compilerOfRun`) with `build`, `run`, `test` or `execute` with the words there, for the host only, and holds the
 exit code to `// expect-exit:`, standard output to the `//>` lines (in which `<exe>` makes the rest of the line a path from the case's directory, written with `/` and no extension, that stands for the executable there as the host spells it) or, where it has any, to hold the text of each
@@ -949,8 +975,10 @@ the library's would make a program that holds no test one that does.
   build is read back as JSON with the library's `Json`. The description's refusals are maxon's plain `error:` lines with exit 1:
   more than one build described, a missing `output` or `sources`, a field of the wrong kind, a stated empty `directory` or
   `target`, `inputs` that name a directory, a `directory` beside `sources` or `rebuild_with_output`, and a delegation more than 8
-  deep; a target that exits other than 0 says so and exits with its code. A `directory` delegates the build to the project file
-  of that directory, run there, its `target` or its one target, and its relative paths read against it. The build compiles the
+  deep; a target that exits other than 0 says so and exits with its code. A `directory` is built as `maxon build <directory>`
+  builds it, both through `projectfile.directoryBuildStep`: where it holds a `.maxproj` file, by that project file, run there, its
+  `target` or its one target, and its relative paths read against it; where it holds none, as its own root (`Step.rooted`), to
+  `<directory>/<directory name>` unless `--output=` names the output, and a `target` there is refused. The build compiles the
   one source root (see "Where it differs from Maxon" in DIFFERENCES.md) to `--output=`, or the stated `output`, or `.maxon/<project file's name>`, with
   the target's executable extension where it does not end in it; `debug_info: false` writes no debug info whatever the command
   line says. A stated `version` is maxon's `ProductVersion`: dotted decimal components, refused on every target where one is no

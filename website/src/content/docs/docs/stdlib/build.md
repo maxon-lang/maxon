@@ -36,7 +36,7 @@ end 'gen_tool'
 |----------|---------|-------------|
 | `Build.build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = empty, rebuildWithOutput bool = false, inputs StringArray = empty)` | — | Describe one source file or directory compiled to one output. An empty `output` builds `.maxon/<name>`, `<name>` being the project or task file's own name. |
 | `Build.buildWithConfig(config BuildConfig)` | — | Describe one full `BuildConfig`. A build compiles one source root, so a `sources` of more than one path is refused. |
-| `Build.delegate(directory String, target String = "", inputs StringArray = empty)` | — | Describe a build by handing it to a target of `directory`'s own `.maxproj` file, run with that directory as its working directory. `target` names one of its targets as `maxon build` does, each `_` written `-`; empty means its sole one. `inputs` joins the delegated project's own. |
+| `Build.delegate(directory String, target String = "", inputs StringArray = empty)` | — | Describe a build by handing it to `directory`, built as `maxon build <directory>` builds it: a target of its own `.maxproj` file, run with that directory as its working directory, or, where it holds none, the directory as its own root, compiled as one program. `target` names one of its targets as `maxon build` does, each `_` written `-`; empty means its sole one, and one named for a directory with no `.maxproj` file is refused. `inputs` joins the delegated project's own. |
 | `Build.emitBuildConfig(config BuildConfig)` | — | Write one configuration as a JSON object, every string JSON-escaped; `build`, `buildWithConfig` and `delegate` use it. |
 
 `output` omits the extension; the compiler adds `.exe` on Windows.
@@ -51,8 +51,8 @@ end 'gen_tool'
 | `debug_info` | `bool` | Write the `.mxdbg` sidecar. |
 | `version` | `String` | A dotted product version stamped into the binary (a `VS_VERSIONINFO` resource on Windows, `LC_SOURCE_VERSION` on macOS); empty means unversioned. A component that is not a number, or that the target's version field cannot hold, refuses the build. |
 | `defines` | `StringArray` | `name=value` pairs, each replacing a top-level `String` constant's default, as `maxon build --define` does. |
-| `directory` | `String` | The directory whose own `.maxproj` file describes this build. Empty for an ordinary build; stating it alongside `sources` is refused. |
-| `delegateTarget` | `String` | With `directory`, which of the delegated project's targets to build. |
+| `directory` | `String` | The directory this build hands the work to, built as `maxon build <directory>` builds it: by its own `.maxproj` file, or, where it holds none, as its own root. Empty for an ordinary build; stating it alongside `sources` is refused. |
+| `delegateTarget` | `String` | With `directory`, which of the delegated project's targets to build; refused where `directory` holds no `.maxproj` file. |
 | `rebuildWithOutput` | `bool` | Once a build for the host succeeds, run the written program with the same command line in the same directory, adding `MAXON_SECOND_STAGE=1`, and exit with its exit code; a build that finds `MAXON_SECOND_STAGE` set ends at its own output. Stating it alongside `directory` is refused. See [Building again with the written program](/docs/cli/project-structure/#building-again-with-the-written-program). |
 | `inputs` | `StringArray` | Files besides the sources whose contents the description depends on, resolved against the project file's directory. |
 

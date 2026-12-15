@@ -89,7 +89,7 @@ extension asks the server which compiler answers the session (the `maxon/compile
 
 ```powershell
 cd vscode-extension
-npm install
+npm ci
 npm run compile
 ```
 
@@ -100,10 +100,12 @@ npm run compile
 ./maxon-bin/.maxon/maxon run install-extension   # packages it, then installs it into VS Code
 ```
 
-Both are tasks of the repository root's `maxon.maxtasks`, and both run `npm install` first.
+Both are tasks of the repository root's `maxon.maxtasks`, and both run `npm ci` first, which installs what
+`package-lock.json` names and leaves the checkout's tracked files as they are.
 `install-extension` installs with the `code` command, replacing any
 installed copy; VS Code puts `code` on `PATH` (on macOS, through **Shell Command: Install 'code' command
-in PATH**).
+in PATH**). The words after the task go to `code` after the package, so a VS Code that keeps its extensions
+elsewhere is named as `maxon run install-extension -- --extensions-dir <directory>`. `build-extension` takes no words.
 
 ## Usage
 - Open a `.maxon` file in VS Code. Once the extension has found a compiler, you get diagnostics, completion and navigation from its language server.

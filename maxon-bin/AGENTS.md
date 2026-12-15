@@ -69,8 +69,8 @@ root `AGENTS.md` says otherwise, this file wins for them.
 
 The compiler is `maxon-bin/`, written in Maxon, and nothing else in the repository compiles Maxon. Every build starts from
 the seed, `.bootstrap\maxon.exe` (`.bootstrap/maxon` on Linux and macOS): a compiler built from `maxon-bin/` and published
-as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, which `tools/gate.ps1` and `tools/gate.sh` fetch (`tools/scripts/fetch-seed.sh`,
-with an authenticated `gh`) whenever it is absent or its `<seed>.tag` record does not match the pin and host target, staging the
+as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, which `tools/gate.ps1` and `tools/gate.sh` fetch from its public URL
+(`tools/scripts/fetch-seed.ps1` with PowerShell alone, `tools/scripts/fetch-seed.sh` with `curl`; no `gh` and no sign-in) whenever it is absent or its `<seed>.tag` record does not match the pin and host target, staging the
 `runtime/` and `stdlib/` its archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the seed, and the gate
 again before each run of it (`compilers.librarySeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
 (`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that second copy of the seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
@@ -83,7 +83,9 @@ not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' co
 
 builds the day-to-day compiler, `maxon-bin\.maxon\maxon.exe`, where maxon's scripts run it from: the seed builds C1 into `bin\` against its release's library, and C1
 builds `maxon-bin/` against the tree's, so it carries today's code generator and runtime. It is the one compiler of the gate and its regenerations, which build it first when it is
-not built from the sources as they are.
+not built from the sources as they are. `maxon run build` at the root (the task of `maxon.maxtasks`) starts the same launcher, so a fresh clone
+builds with only the latest release installed: `maxon.maxtasks` is compiled by that release as well as by the tree's compiler, so it
+keeps to what both compile, and the gate's step `driver tasks` runs every task it offers in a scratch copy.
 
 ```powershell
 .\tools\gate.ps1 check

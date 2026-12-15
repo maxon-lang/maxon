@@ -26,7 +26,13 @@ SeedChecksumsFile="$SeedDistDirectory/$ChecksumsAsset"
 SeedNotesFile="$SeedDistDirectory/NOTES.md"
 SeedRepoApi="repos/{owner}/{repo}"
 GhUploadHost="https://uploads.github.com"
-GhNotFound="(HTTP 404)"
+SeedDownloadBase="https://github.com/maxon-lang/maxon/releases/download"
+SeedExitNotPublished=44
+SeedHttpNotFound=404
+SeedHttpOk=200
+SeedHttpNone=000
+SeedCurlCannotRead=37
+SeedDiscard="/dev/null"
 
 # The commit in the tag keeps two freezes on one day apart.
 seed_tag() {
@@ -72,6 +78,25 @@ seed_is_current() {
 	[ "$record" = "$expected_tag $expected_target" ]
 }
 
+# ⛔ A lock's owner file names the HOST's process id, which on Windows is the Windows pid and never the MSYS one:
+# tools/scripts/fetch-seed.ps1 takes and reads the same locks, and a bash waiter must see its owner alive.
+seed_process_id() {
+	if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
+		cat "/proc/$1/winpid"
+	else
+		printf '%s' "$1"
+	fi
+}
+
+# `ps` lists MSYS processes alone, `ps -W` all, with the Windows pid in its fourth column.
+seed_process_alive() {
+	if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
+		ps -W | awk -v pid="$1" '$4 == pid { found = 1 } END { exit !found }'
+	else
+		kill -0 "$1" 2>/dev/null
+	fi
+}
+
 # Waits while another process holds the lock. A lock whose owner has ended (killed outright, so its
 # trap never ran) is refused with the fix rather than taken: two waiters that both took it would race.
 seed_lock_acquire() {
@@ -84,7 +109,7 @@ seed_lock_acquire() {
 			unowned_polls=$((unowned_polls + 1))
 			[ "$unowned_polls" -lt "$SeedLockUnownedPolls" ] \
 				|| { echo "$(basename "$0"): $lock names no owner process — remove $lock and retry" >&2; return 1; }
-		elif ! kill -0 "$owner" 2>/dev/null; then
+		elif ! seed_process_alive "$owner"; then
 			echo "$(basename "$0"): $lock is held by process $owner, which has ended — remove $lock and retry" >&2
 			return 1
 		fi
@@ -92,7 +117,7 @@ seed_lock_acquire() {
 		sleep "$SeedLockPollSeconds"
 	done
 
-	printf '%s\n' "$$" > "$lock/$SeedLockOwnerFile"
+	printf '%s\n' "$(seed_process_id "$$")" > "$lock/$SeedLockOwnerFile"
 }
 
 # test-seed-slot.sh holds an install here, inside the lock, to order a concurrent fetch against it.
@@ -302,17 +327,48 @@ seed_copy_if_current() {
 	echo "$dest_seed is $dest_tag ($host_target), copied from $source_seed"
 }
 
-# ⚠ Only a 404 answers no. Any other failure of `gh` — no network, no authentication — says nothing about
-# whether the release exists, so it stops the script. Every call here is REST, because `gh release` needs
-# GitHub GraphQL, which some sessions cannot reach. Sets SeedReleaseId.
+# ⭐ A PUBLISHED RELEASE IS READ FROM ITS PUBLIC URL, `<base>/<tag>/<asset>`, with no credentials and no `gh`: a developer
+# who has never signed in to GitHub builds the tree. MAXON_DOWNLOAD_BASE names another base (the variable of install.sh and
+# install.ps1: a mirror, a fork, a test's `file://` directory); only the default is held to https and TLS 1.2.
+seed_download_base() {
+	local base="${MAXON_DOWNLOAD_BASE:-$SeedDownloadBase}"
+
+	printf '%s' "${base%/}"
+}
+
+# Fetches the release's asset into destination. Returns 0 when it was written, SeedExitNotPublished when the release holds
+# none such, and 1, saying why, for any other failure: a refused connection says nothing about whether the release exists.
+seed_release_get() {
+	local tag="$1" asset="$2" destination="$3" url status="" code=0 limits=()
+
+	url="$(seed_download_base)/$tag/$asset"
+	[ -n "${MAXON_DOWNLOAD_BASE:-}" ] || limits=(--proto '=https' --tlsv1.2)
+	status="$(curl ${limits[@]+"${limits[@]}"} -sSL -o "$destination" -w '%{http_code}' "$url")" || code=$?
+
+	if [ "$code" = 0 ] && { [ "$status" = "$SeedHttpOk" ] || [ "$status" = "$SeedHttpNone" ]; }; then
+		return 0
+	fi
+
+	[ "$destination" = "$SeedDiscard" ] || rm -f "$destination"
+
+	if [ "$code" = "$SeedCurlCannotRead" ] || { [ "$code" = 0 ] && [ "$status" = "$SeedHttpNotFound" ]; }; then
+		return "$SeedExitNotPublished"
+	fi
+
+	[ "$status" != "$SeedHttpNone" ] || status=""
+	echo "$(basename "$0"): cannot read $url (${status:+HTTP $status, }curl exit $code)" >&2
+	return 1
+}
+
+# A release is published when its SHA256SUMS is: the archives are checked against it, so a release without one is not a seed.
+# Sets SeedReleaseTag for seed_release_download.
 seed_release_published() {
-	local tag="$1" lookup
+	local tag="$1" found=0
 
-	lookup="$(gh api "$SeedRepoApi/releases/tags/$tag" --jq .id 2>&1)" && { SeedReleaseId="$lookup"; return 0; }
-	[[ "$lookup" != *"$GhNotFound"* ]] || return 1
-
-	echo "$(basename "$0"): cannot read the release $tag: $lookup" >&2
-	exit 1
+	seed_release_get "$tag" "$ChecksumsAsset" "$SeedDiscard" || found=$?
+	[ "$found" != "$SeedExitNotPublished" ] || return 1
+	[ "$found" = 0 ] || exit 1
+	SeedReleaseTag="$tag"
 }
 
 seed_release_require_assets() {
@@ -352,15 +408,17 @@ seed_release_delete() {
 }
 
 seed_release_download() {
-	local target="$1" directory="$2" listing asset_id name
+	local target="$1" directory="$2" asset found
 
-	listing="$(gh api "$SeedRepoApi/releases/$SeedReleaseId" --jq '.assets[] | "\(.id)\t\(.name)"')" || return 1
+	for asset in "$(maxon_archive_file "$SeedReleaseTag" "$target")" "$ChecksumsAsset"; do
+		found=0
+		seed_release_get "$SeedReleaseTag" "$asset" "$directory/$asset" || found=$?
 
-	while IFS=$'\t' read -r asset_id name; do
-		case "$name" in
-			*"$target"* | "$ChecksumsAsset")
-				gh api -H "Accept: application/octet-stream" "$SeedRepoApi/releases/assets/$asset_id" > "$directory/$name" || return 1
-				;;
-		esac
-	done < <(printf '%s\n' "$listing")
+		if [ "$found" = "$SeedExitNotPublished" ]; then
+			echo "$(basename "$0"): $SeedReleaseTag publishes no $asset" >&2
+			return 1
+		fi
+
+		[ "$found" = 0 ] || return 1
+	done
 }

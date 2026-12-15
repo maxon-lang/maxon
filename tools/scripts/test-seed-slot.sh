@@ -282,19 +282,129 @@ assert_file_contains "$work/lib/lib-$tag_b-$other_target/stdlib/files.txt" "seed
 assert_file_contains "$work/lib/lib-$tag_b-$host_target/stdlib/files.txt" "seed-lib-b" "the host's library beside another target's"
 bash tools/scripts/fetch-seed.sh "$tag_b" --from="$missing_from" --output="$lib_slot" --if-stale
 
+# A release is fetched from its public URL, <base>/<tag>/<asset>, with no `gh` and no credentials: MAXON_DOWNLOAD_BASE points the
+# fetch at a directory laid out like the release downloads, and a `gh` that fails on PATH proves none is run.
+mirror="$work/mirror"
+mkdir -p "$mirror/$tag_a" "$mirror/$tag_b" "$work/no-gh"
+cp "$work/dist-lib-a/"* "$mirror/$tag_a/"
+cp "$work/dist-bad-sum/"* "$mirror/$tag_b/"
+printf '#!/bin/sh\necho gh was run >> "%s"\nexit 99\n' "$work/gh-ran" > "$work/no-gh/gh"
+chmod +x "$work/no-gh/gh"
+
+mirror_url="$mirror"
+if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
+	mirror_url="/$(cygpath -m "$mirror")"
+fi
+mirror_url="file://$mirror_url"
+
+download_slot="$work/download/maxon$exe_ext"
+PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$mirror_url" bash tools/scripts/fetch-seed.sh "$tag_a" --output="$download_slot" --if-stale > "$work/download.log" 2>&1 \
+	|| fail "the download of a release failed: $(cat "$work/download.log")"
+[ ! -e "$work/gh-ran" ] || fail "the download of a release ran gh"
+assert_file_contains "$download_slot" "seed-lib-a" "a downloaded seed"
+assert_eq "$(tr -d '\r\n' < "$download_slot$SeedRecordSuffix")" "$tag_a $host_target" "a downloaded seed's record"
+assert_file_contains "$work/download/lib-$tag_a-$host_target/stdlib/files.txt" "seed-lib-a" "a downloaded seed's library"
+assert_no_stage "$download_slot" "a download"
+
+dl_rc=0
+dl_err="$(PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$mirror_url" bash tools/scripts/fetch-seed.sh "$tag_b" --output="$download_slot" 2>&1)" || dl_rc=$?
+[ "$dl_rc" -ne 0 ] || fail "a download whose archive does not match its SHA256SUMS must fail"
+assert_contains "$dl_err" "does not match $ChecksumsAsset" "a downloaded archive is checked against its SHA256SUMS"
+assert_file_contains "$download_slot" "seed-lib-a" "a refused download kept the old binary"
+
+unpublished_tag="seed-2026-01-03-cccccccccccc"
+dl_rc=0
+dl_err="$(PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$mirror_url" bash tools/scripts/fetch-seed.sh "$unpublished_tag" --output="$download_slot" 2>&1)" || dl_rc=$?
+[ "$dl_rc" -ne 0 ] || fail "a release that is not published must fail"
+assert_contains "$dl_err" "$unpublished_tag is not published" "an unpublished release is named"
+PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$mirror_url" bash tools/scripts/fetch-seed.sh "$unpublished_tag" --allow-none --output="$download_slot" > "$work/allow-none.log" 2>&1 \
+	|| fail "--allow-none must accept a release that is not published: $(cat "$work/allow-none.log")"
+assert_contains "$(cat "$work/allow-none.log")" "$unpublished_tag is not published" "--allow-none names the release"
+[ ! -e "$work/gh-ran" ] || fail "an unpublished release ran gh"
+
 # A lock left by a process that ended without releasing it is refused with the fix, not waited on forever or taken.
 rm -rf "$race_slot" "$race_slot$SeedRecordSuffix"
-true &
+sleep 0.2 &
 ended=$!
+ended_id="$(seed_process_id "$ended")"
 wait "$ended"
 mkdir "$race_slot$SeedLockSuffix"
-printf '%s\n' "$ended" > "$race_slot$SeedLockSuffix/$SeedLockOwnerFile"
+printf '%s\n' "$ended_id" > "$race_slot$SeedLockSuffix/$SeedLockOwnerFile"
 stale_rc=0
 stale_err="$(bash tools/scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$race_slot" 2>&1)" || stale_rc=$?
 [ "$stale_rc" -ne 0 ] || fail "a fetch into a slot whose lock outlived its owner must fail"
 assert_contains "$stale_err" "remove $race_slot$SeedLockSuffix" "an ended owner's lock names the fix"
 [ ! -e "$race_slot" ] || fail "a fetch past an ended owner's lock installed a seed"
 rm -rf "$race_slot$SeedLockSuffix"
+
+# fetch-seed.ps1, the Windows download of the pinned seed, writes the slot, the library's staging and the lock that fetch-seed.sh
+# reads, from the same release URL, and refuses what fetch-seed.sh refuses. It is run by Windows PowerShell, which every Windows has.
+if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
+	ps_repo="$work/ps-repo"
+	mkdir -p "$ps_repo/tools/scripts"
+	cp tools/scripts/fetch-seed.sh tools/scripts/fetch-seed.ps1 "$ps_repo/tools/scripts/"
+	cp -R tools/scripts/lib tools/scripts/targets "$ps_repo/tools/scripts/"
+	printf '%s\n' "$tag_a" > "$ps_repo/tools/scripts/seed-tag"
+	ps_slot="$ps_repo/.bootstrap/maxon$exe_ext"
+
+	ps_fetch() {
+		MAXON_DOWNLOAD_BASE="$mirror_url" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$ps_repo/tools/scripts/fetch-seed.ps1")" "$@"
+	}
+
+	ps_fetch -IfStale > "$work/ps.log" 2>&1 || fail "fetch-seed.ps1 failed: $(cat "$work/ps.log")"
+	assert_file_contains "$ps_slot" "seed-lib-a" "fetch-seed.ps1's seed"
+	assert_eq "$(tr -d '\r\n' < "$ps_slot$SeedRecordSuffix")" "$tag_a $host_target" "fetch-seed.ps1's record"
+	assert_file_contains "$ps_repo/.bootstrap/lib-$tag_a-$host_target/stdlib/files.txt" "seed-lib-a" "fetch-seed.ps1's library"
+	assert_file_contains "$ps_repo/.bootstrap/lib-$tag_a-$host_target/maxon$exe_ext" "seed-lib-a" "fetch-seed.ps1's staged copy of the seed"
+	assert_eq "$(tr -d '\r\n' < "$ps_repo/.bootstrap/lib-$tag_a-$host_target/maxon$exe_ext$SeedRecordSuffix")" "$tag_a $host_target" "fetch-seed.ps1's library record"
+	assert_eq "$(find "$ps_repo/.bootstrap" -maxdepth 1 \( -name '*.partial.*' -o -name '*.lock' \) | wc -l | tr -d ' ')" 0 "fetch-seed.ps1 left a stage or a lock behind"
+	assert_eq "$(ps_fetch -PrintRecord | tr -d '\r')" "$tag_a $host_target" "fetch-seed.ps1's print-record"
+
+	# What it wrote is current to fetch-seed.sh, which then installs nothing.
+	(cd "$ps_repo" && bash tools/scripts/fetch-seed.sh --if-stale --from="$missing_from" "$tag_a") || fail "fetch-seed.sh does not accept the slot fetch-seed.ps1 wrote"
+	MAXON_DOWNLOAD_BASE="file:///nowhere" ps_fetch -IfStale > "$work/ps-current.log" 2>&1 || fail "fetch-seed.ps1 does not accept a slot it wrote: $(cat "$work/ps-current.log")"
+
+	ps_rc=0
+	printf '%s\n' "$tag_b" > "$ps_repo/tools/scripts/seed-tag"
+	ps_fetch > "$work/ps-bad.log" 2>&1 || ps_rc=$?
+	[ "$ps_rc" -ne 0 ] || fail "fetch-seed.ps1 must refuse an archive that does not match its SHA256SUMS"
+	assert_file_contains "$work/ps-bad.log" "does not match $ChecksumsAsset" "fetch-seed.ps1 names the checksum refusal"
+	assert_file_contains "$ps_slot" "seed-lib-a" "fetch-seed.ps1 kept the old seed"
+	assert_eq "$(find "$ps_repo/.bootstrap" -maxdepth 1 -name '*.partial.*' | wc -l | tr -d ' ')" 0 "a refused fetch-seed.ps1 left a stage behind"
+
+	ps_rc=0
+	ps_fetch "$unpublished_tag" > "$work/ps-unpublished.log" 2>&1 || ps_rc=$?
+	[ "$ps_rc" -ne 0 ] || fail "fetch-seed.ps1 must refuse a release that is not published"
+	assert_file_contains "$work/ps-unpublished.log" "$unpublished_tag is not published" "fetch-seed.ps1 names an unpublished release"
+
+	# A lock held by a live process is waited on, and one left by an ended process is refused with the fix, as fetch-seed.sh does.
+	printf '%s\n' "$tag_a" > "$ps_repo/tools/scripts/seed-tag"
+	rm -rf "$ps_repo/.bootstrap"
+	mkdir -p "$ps_repo/.bootstrap"
+	sleep 30 &
+	holder=$!
+	mkdir "$ps_slot$SeedLockSuffix"
+	printf '%s\n' "$(seed_process_id "$holder")" > "$ps_slot$SeedLockSuffix/$SeedLockOwnerFile"
+	ps_fetch > "$work/ps-wait.log" 2>&1 &
+	waiter=$!
+	sleep 3
+	kill -0 "$waiter" 2>/dev/null || fail "fetch-seed.ps1 did not wait for a live owner's lock: $(cat "$work/ps-wait.log")"
+	[ ! -e "$ps_slot" ] || fail "fetch-seed.ps1 installed a seed while a live process held the lock"
+	rm -rf "$ps_slot$SeedLockSuffix"
+	wait "$waiter" || fail "fetch-seed.ps1 failed once the lock was released: $(cat "$work/ps-wait.log")"
+	assert_file_contains "$ps_slot" "seed-lib-a" "fetch-seed.ps1 installed after the lock was released"
+	kill "$holder" 2>/dev/null || true
+
+	rm -rf "$ps_repo/.bootstrap"
+	mkdir -p "$ps_repo/.bootstrap"
+	mkdir "$ps_slot$SeedLockSuffix"
+	printf '%s\n' "$ended_id" > "$ps_slot$SeedLockSuffix/$SeedLockOwnerFile"
+	ps_rc=0
+	ps_fetch > "$work/ps-ended.log" 2>&1 || ps_rc=$?
+	[ "$ps_rc" -ne 0 ] || fail "fetch-seed.ps1 must refuse a lock whose owner has ended"
+	assert_file_contains "$work/ps-ended.log" "which has ended" "fetch-seed.ps1 names an ended owner"
+	[ ! -e "$ps_slot" ] || fail "fetch-seed.ps1 installed past an ended owner's lock"
+fi
 
 other_rc=0
 other_err="$(bash tools/scripts/fetch-seed.sh "$tag_a" "$other_target" --from="$work/dist-other" 2>&1)" || other_rc=$?

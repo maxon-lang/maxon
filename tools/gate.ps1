@@ -4,13 +4,11 @@
 # bin\gate.exe.fingerprint says it was, unless bin\gate.exe runs above
 # it (MINIMAXON_RUNNING_GATE, the list of gates that every gate gives what it starts), then runs it in the repository's root with the arguments, a path in
 # them taken from where it was started (MINIMAXON_LAUNCH_DIR). It holds no step of the gate: those are tools/gate/'s.
+
+# Before the first cmdlet, which loads its module from this path: PowerShell 7 gives a Windows PowerShell its own module path back
+# only when it starts it itself, so one started by a program under PowerShell 7 would find that edition's modules first.
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules" }
 $ErrorActionPreference = 'Stop'
-try {
-	$gitBash = & "$PSScriptRoot\scripts\git-bash.ps1"
-} catch {
-	"tools/gate.ps1: $_ (tools/scripts/fetch-seed.sh needs it)"
-	exit 1
-}
 $root = Split-Path $PSScriptRoot
 $gate = '.\bin\gate.exe'
 $stamp = '.\bin\gate.exe.fingerprint'
@@ -88,11 +86,11 @@ function Get-LaunchWords($bound) {
 	return @(foreach ($arg in $bound) { if ($arg -is [array]) { $arg -join ',' } else { "$arg" } })
 }
 
-# The seed is the release tools/scripts/seed-tag pins, checked and fetched by the script every host uses (bash from Git for Windows, an authenticated gh).
-Push-Location $root
-try { $fetch = Invoke-Native $gitBash @('tools/scripts/fetch-seed.sh', '--if-stale') } finally { Pop-Location }
-if ($fetch.ExitCode -ne 0) { "tools/gate.ps1: tools/scripts/fetch-seed.sh failed (exit $($fetch.ExitCode))"; exit 1 }
-# The copy of the seed that tools/scripts/fetch-seed.sh stages beside its release's library builds the gate, never the slot's seed, which
+# The seed is the release tools/scripts/seed-tag pins, checked and fetched from its public URL by PowerShell alone: a machine that builds the
+# tree has no bash, no Git for Windows and no gh to need.
+& "$PSScriptRoot\scripts\fetch-seed.ps1" -IfStale
+if ($LASTEXITCODE -ne 0) { "tools/gate.ps1: tools/scripts/fetch-seed.ps1 failed (exit $LASTEXITCODE)"; exit 1 }
+# The copy of the seed that tools/scripts/fetch-seed.ps1 stages beside its release's library builds the gate, never the slot's seed, which
 # compiles against the tree's: the generators must write the tree's generated files from its tables whatever the tree's runtime reads.
 $library = ".bootstrap\lib-$(([IO.File]::ReadAllText((Join-Path $root 'tools\scripts\seed-tag'))).Trim())-x64-windows"
 $seed = "$library\maxon.exe"
@@ -124,8 +122,7 @@ try {
 				try { $build = Invoke-Native (Join-Path $root $seed) @('build', 'tools/gate', '--no-debug-info', '--bootstrap', "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
 				if ($build.ExitCode -ne 0) {
 					foreach ($line in $build.Output) { "$line" }
-					$rec = Invoke-Native $gitBash @('tools/scripts/fetch-seed.sh', '--print-record', "--output=$($seed.Replace('\', '/'))") -Capture
-					$seedTag = if ($rec.ExitCode -eq 0 -and $rec.Output.Count -gt 0) { ("$($rec.Output[0])").Trim() } else { 'none' }
+					$seedTag = "$(& "$PSScriptRoot\scripts\fetch-seed.ps1" -PrintRecord -Output $seed)".Trim()
 					if (-not $seedTag) { $seedTag = 'none' }
 					"tools/gate.ps1: $seed build tools/gate failed (exit $($build.ExitCode), seed $seedTag)"
 					exit 1

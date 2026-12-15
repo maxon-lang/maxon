@@ -85,19 +85,28 @@ milestone, and an issue that is `Ready` with no assignee is free to take; commen
 ## Building from source
 
 Maxon is written in Maxon, so building it needs a Maxon compiler as a seed: a frozen compiler,
-published as a `seed-*` pre-release and pinned by `tools/scripts/seed-tag`. No binary is committed. You need
-Git (on Windows, Git for Windows, which includes Git Bash) and an authenticated
-[GitHub CLI](https://cli.github.com/), which downloads the seed. On Windows the checkout needs
-`core.longpaths=true`. Node.js 22.12 or later is needed only to build the website.
-
-Every command of the repository is a command of the gate, a Maxon program in `tools/gate/`: `.\tools\gate.ps1 <command>`
-in PowerShell on Windows and `./tools/gate.sh <command>` on Linux and macOS.
+published as a `seed-*` pre-release and pinned by `tools/scripts/seed-tag`. No binary is committed. With the
+[latest release installed](/docs/getting-started/installation/), a clone builds in two steps:
 
 ```bash
 git clone -c core.longpaths=true https://github.com/maxon-lang/maxon.git
 cd maxon
+maxon run build                               # builds maxon-bin/.maxon/maxon (maxon.exe on Windows)
+```
 
-./tools/gate.sh build                    # the seed builds C1, and C1 builds maxon-bin/.maxon/maxon
+The installed `maxon` compiles none of the tree: `maxon run build` starts the repository's launcher, which downloads
+the pinned seed from its public release and builds the compiler through it, and shows the launcher's output when the
+build ends. It needs only the system's own tools besides: Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar`
+and `gzip` on Linux and macOS. No `gh`, no sign-in and no Git Bash. The seed is published for x64 Windows, x64 Linux and
+arm64 macOS. On Windows the checkout needs `core.longpaths=true`.
+
+Every command of the repository is a command of the gate, a Maxon program in `tools/gate/`: `.\tools\gate.ps1 <command>`
+in PowerShell on Windows and `./tools/gate.sh <command>` on Linux and macOS. Its other commands start the repository's
+shell scripts, which on Windows need Git for Windows, whose Git Bash runs them. Node.js 20 or later is needed to build
+the VS Code extension, and 22.12 or later to build the website.
+
+```bash
+./tools/gate.sh build                    # what maxon run build runs: the seed builds C1, and C1 builds maxon-bin/.maxon/maxon
 ./tools/gate.sh check                         # the gate: generators, selftest, fmt, corpus, spec tests, fuzz
 ```
 

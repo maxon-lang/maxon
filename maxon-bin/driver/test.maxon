@@ -363,7 +363,7 @@ end 'afterMarkerSpace'
 
 // applyDirective adds what one line of a test program says, when it is a directive, to the expectation.
 function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mutates stdin ByteArray, line String, file String)
-	if applyBuildDirective(expect, line: line) then return
+	if applyBuildDirective(expect, line: line, file: file) then return
 	if line.startsWith(expectErrorPrefix) 'error'
 		expect.errors.push(trimSpace(afterPrefix(line, prefix: expectErrorPrefix)).clone())
 	end 'error' else if line.startsWith(expectIrPrefix) 'ir'
@@ -428,19 +428,23 @@ function mentionsConcurrency(line String) returns bool
 	return findText(line, needle: asyncWord).isSome() or findText(line, needle: sleepWord).isSome() or findText(line, needle: schedulerWord).isSome() or findText(line, needle: parallelWord).isSome() or findText(line, needle: spawnWord).isSome() or findText(line, needle: postWord).isSome() or findText(line, needle: notifyAfterWord).isSome() or findText(line, needle: timerWord).isSome()
 end 'mentionsConcurrency'
 
-// readExpectation reads the directives of a program, a file or a project's directory, whose files are read in order. A project
-// whose walk errs refuses has its directives unread.
+// readExpectation reads the directives of a program, a file or a project's directory, whose files are read in order: a project's
+// source files as it loads them, then every other file of Maxon text below it. A project whose walk errs refuses has its
+// directives unread.
 function readExpectation(program String, mutates errs diag.ErrorList) returns Expectation
 	var expect = Expectation.new()
 	var stdout = ByteArray.create(0)
 	var stdin = ByteArray.create(0)
 	expect.isProject = project.isDirectoryPath(program)
 	var files = programFiles(program, errs: errs)
-	if expect.isProject and errs.count() == 0 'drivers'
-		files.append(project.filesListedIn(program, suffix: project.projectFileExtension, errs: errs))
-		if errs.count() == 0 then files.append(project.filesListedIn(program, suffix: project.taskFileExtension, errs: errs))
-	end 'drivers'
 	if errs.count() > 0 then return expect
+	if expect.isProject 'unloaded'
+		var below = ast.StringList.create(0)
+		addMaxonTextBelow(program, found: below)
+		for file in below 'below'
+			if not files.contains(file) then files.push(file.clone())
+		end 'below'
+	end 'unloaded'
 	for f in 0 upto files.count() 'files'
 		let lines = readLines(files.get(f))
 		for l in 0 upto lines.count() 'lines'
@@ -462,6 +466,26 @@ function programFiles(path String, mutates errs diag.ErrorList) returns ast.Stri
 	files.push(path.clone())
 	return files
 end 'programFiles'
+
+// addMaxonTextBelow adds to found the files of Maxon text in dir and every directory below it, in order of name, the directories
+// discovery leaves out included: a case's directives may sit in any of its files, and one left unread tests nothing.
+function addMaxonTextBelow(dir String, mutates found ast.StringList)
+	let at = try FilePath.from(dir) otherwise panic("test: {dir} is not a path")
+	let listed = try Directory.list(at) otherwise panic("test: cannot read {dir}")
+	var names = ast.StringList.create(0)
+	for entry in listed 'entries'
+		names.push(ast.lastComponent(entry.path).clone())
+	end 'entries'
+	names.sort()
+	for name in names 'names'
+		let path = FilePath.joinedSpelling(dir, name: name)
+		if project.isDirectoryPath(path) 'directory'
+			addMaxonTextBelow(path, found: found)
+		end 'directory' else if project.isMaxonText(name) 'text'
+			found.push(path)
+		end 'text'
+	end 'names'
+end 'addMaxonTextBelow'
 
 enum DirectoryRole
 	programs

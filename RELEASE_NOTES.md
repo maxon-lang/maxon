@@ -15,6 +15,13 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A directory is built one way, whoever names it. `maxon build <directory>` of a directory that holds a `.maxproj` file builds
+  that project's target, as `maxon build` run inside it does (its one target, or several listed and refused), where 0.6.0
+  compiled the directory's sources directly and left its project file unrun. `Build.delegate` to a directory that holds no
+  `.maxproj` file builds that directory as its own root, as `maxon build <directory>` does, where 0.6.0 refused it; a delegation
+  there that names a `target:` is refused, since such a directory has no targets.
+  Fix: a build that wants the sources compiled directly names a source file, or a directory with no project file; a delegation
+  that named a `target:` of a directory with no project file drops it.
 - `Directory.removeTree` and `Directory.removeContents` remove the entries under a directory refused as `busy` (on Windows,
   another process's working directory) and answer the directory, where they left its entries in place; a call that waits for
   busy entries then removes the directory once the process lets it go, where it gave up on finding it not empty.

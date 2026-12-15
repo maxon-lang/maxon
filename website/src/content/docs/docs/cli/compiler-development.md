@@ -9,17 +9,44 @@ The compiler is written in Maxon, and nothing else in the repository compiles Ma
 that was built from the sources and published. This page is for the person who changes the compiler or the standard library. The rest
 of the documentation is for the person who uses it, and [Contributing](/docs/contributing/) says how to take part.
 
+## Building from a clone
+
+With the latest release installed, a clone builds in two steps:
+
+```bash
+git clone -c core.longpaths=true https://github.com/maxon-lang/maxon.git
+cd maxon
+maxon run build              # builds maxon-bin/.maxon/maxon (maxon.exe on Windows)
+```
+
+The installed `maxon` compiles none of the tree. `maxon run build`, a task of the root's `maxon.maxtasks`, starts the repository's
+launcher: `tools\gate.ps1 build` on Windows, through Windows PowerShell by its path under the Windows directory, and
+`tools/gate.sh build` on Linux and macOS. The launcher downloads the pinned seed from its public release and builds the compiler
+through it (below). The task shows the launcher's output when the build ends and exits with its code. Beyond the release and the
+clone it needs only the system's own tools: Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and
+macOS. No `gh`, no sign-in and no Git Bash. The seed is published for x64 Windows, x64 Linux and arm64 macOS; on arm64 Linux the
+launcher refuses, naming the host. CI's job `fresh-clone` holds this flow on each of those three: it installs the latest release,
+runs `maxon run build` in an environment with no token and, on Windows, no bash, and has the compiler it built build and run
+`examples/hello.maxon`.
+
+The root's `maxon.maxtasks` also offers `build-extension` and `install-extension`, which run `npm ci` in `vscode-extension/` and then
+package the extension as `extension.vsix` in `vscode-extension/`; `install-extension` installs it with VS Code's `code` and hands `code` the
+words after the task (`maxon run install-extension -- --extensions-dir <directory>`).
+
 ## The seed
 
-The seed is a `seed-*` pre-release named by `tools/scripts/seed-tag`. `tools/scripts/fetch-seed.sh` downloads the one for the host, checks the
+The seed is a `seed-*` pre-release named by `tools/scripts/seed-tag`. `tools/scripts/fetch-seed.sh` downloads the one for the host from the
+release's public URL with `curl` (`tools/scripts/fetch-seed.ps1`, with PowerShell alone, on Windows), checks the
 archive against the release's `SHA256SUMS`, places the binary alone at `.bootstrap/maxon` (`maxon.exe` on Windows) alongside
 `<seed>.tag` holding `<tag> <target>`, stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>-<target>/` with a
 second copy of the binary, and refuses a non-host target without `--output=PATH`; `tools/scripts/fetch-seed.sh --print-record`
-prints the slot's recorded `<tag> <target>` (or `none`) without fetching. `tools/gate.ps1` and `tools/gate.sh` run
-`tools/scripts/fetch-seed.sh --if-stale` on every start so absent or stale seeds are replaced, and when building `tools/gate/` fails report
+prints the slot's recorded `<tag> <target>` (or `none`) without fetching. `tools/gate.sh` runs
+`tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs `tools/scripts/fetch-seed.ps1 -IfStale` on every start so absent or stale
+seeds are replaced, and when building `tools/gate/` fails they report
 `build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). Build-only scripts (`tools/scripts/build-from-seed.sh`,
 `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched seed naming the pinned tag and target, the recorded one
-or `none`, and `tools/scripts/fetch-seed.sh`. Fetching needs the [GitHub CLI](https://cli.github.com/), signed in. Only the binary and its
+or `none`, and `tools/scripts/fetch-seed.sh`. Fetching needs no sign-in: `MAXON_DOWNLOAD_BASE` names another base than the
+repository's releases, laid out as `<base>/<tag>/<asset>`. Only the binary and its
 `.tag` record are placed in `.bootstrap/`: the compiler finds `stdlib/` and `runtime/` by walking up from its own executable, and a
 released library left beside the seed would be compiled in place of the checkout's own. The seed's own library sits one directory
 lower, in `.bootstrap/lib-<tag>-<target>/`, where only the copy of the seed there finds it, and that copy builds `tools/gate/` and `tools/gen/`, so they compile against the seed's library and never the tree's; a seed whose release staged no library makes the gate fail, naming the renewal.
@@ -45,7 +72,7 @@ runs the same steps, and a step is added or changed in the gate, never in a scri
 .\tools\gate.ps1 check            # the same gate on Windows
 ```
 
-`build` has the seed build C1, and C1 build `maxon-bin/`, so the result carries the code generator of the sources as they are. Run
+`build`, which `maxon run build` starts, has the seed build C1, and C1 build `maxon-bin/`, so the result carries the code generator of the sources as they are. Run
 a compiler that lives inside the checkout, never one installed on your PATH, which would compile this tree's sources against the
 release's library.
 
@@ -76,7 +103,9 @@ Linux.
 
 The focused gate is not a list of steps of its own: each step of the full gate has a rule that says which changed paths call for it. A change
 to `maxon-bin/backend/` adds the debug-info step and the benchmarks' compile for every target, a change to `stdlib/` adds the
-library's compile for each target, and a change to `tools/gen/` or to a generator's input adds the generators. After a landing that changes
+library's compile for each target, a change to `tools/gen/` or to a generator's input adds the generators, and a change to a driver file the
+repository ships, the launchers, `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the
+repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository. After a landing that changes
 `maxon-bin/` or `runtime/`, `gate selftime` adds a row to `docs/self-compile-times.md`, `gate scale` adds a row to the same file's table of growth, and the landing says `WATCH` when the compile of
 the compiler is more than 3% slower than the median of the machine's last five rows.
 

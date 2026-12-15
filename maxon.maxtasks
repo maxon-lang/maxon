@@ -1,51 +1,132 @@
 // What `maxon run <task>` offers at the repository root. This file marks no project.
-export function build() returns ExitCode
-	Build.delegate("maxon-bin")
-	return 0
-end 'build'
+//
+// It is compiled by the installed release, alone and against that release's library, so it keeps to the process calls that release has.
+// `build` only starts the repository's launcher, which fetches the pinned seed and builds the compiler through it: the installed
+// `maxon` never compiles the tree.
+//
+// Children run through the built-in Subprocess, whose output shows when the child ends, because no Configuration spelling compiles
+// under both the latest release and the tree.
+let TaskSucceeded = 0 as ExitCode
+
+let TaskFailed = 1 as ExitCode
+
+let TaskRefused = 2 as ExitCode
+
+// CommandLine.args() starts with the program; the words a person typed after the task's name follow it.
+let FirstTaskWord = 1 as Count
 
 let ExtensionDirectory = "vscode-extension"
 
 let ExtensionPackageFileName = "extension.vsix"
 
-let TaskSucceeded = 0 as ExitCode
+// Windows PowerShell by absolute path under the Windows directory, so that nothing on PATH stands in for it.
+let SystemRootVariable = "SystemRoot"
 
-let TaskFailed = 1 as ExitCode
+let PowerShellUnderSystemRoot = "System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+
+export function build() returns ExitCode
+	if taskWords().count() > 0 then return refuseWords("build")
+	return runGateBuild()
+end 'build'
 
 export function build_extension() returns ExitCode
-	return taskExitCode(packageExtension())
+	if taskWords().count() > 0 then return refuseWords("build-extension")
+	return packageExtension()
 end 'build_extension'
 
+// The words after `install-extension` go to `code` after the package: `maxon run install-extension -- --extensions-dir <directory>`.
 export function install_extension() returns ExitCode
-	return taskExitCode(packageExtension() and runInExtensionDirectory("code", arguments: ["--install-extension", ExtensionPackageFileName, "--force"]))
+	let packaged = packageExtension()
+	if packaged != TaskSucceeded then return packaged
+	var arguments = StringArray from ["--install-extension", ExtensionPackageFileName, "--force"]
+	for word in taskWords() 'eachWord'
+		arguments.push(word.clone())
+	end 'eachWord'
+	return runInExtensionDirectory("code", arguments: arguments)
 end 'install_extension'
 
-// `npm install` runs first so a fresh clone packages.
-function packageExtension() returns bool
-	return runInExtensionDirectory("npm", arguments: ["install"]) and runInExtensionDirectory("npm", arguments: ["run", "package"])
+function taskWords() returns StringArray
+	var words = StringArray.create(0)
+	let arguments = CommandLine.args()
+	var position = FirstTaskWord
+	while position < arguments.count() 'eachArgument'
+		words.push(arguments.get(position).clone())
+		position = position + 1
+	end 'eachArgument'
+	return words
+end 'taskWords'
+
+function refuseWords(task String) returns ExitCode
+	printError("{task} takes no words: maxon run {task}\n")
+	return TaskRefused
+end 'refuseWords'
+
+// `npm ci` installs exactly what package-lock.json names and writes nothing to the checkout but node_modules.
+function packageExtension() returns ExitCode
+	let installed = runInExtensionDirectory("npm", arguments: ["ci"])
+	if installed != TaskSucceeded then return installed
+	return runInExtensionDirectory("npm", arguments: ["run", "package"])
 end 'packageExtension'
 
-function taskExitCode(succeeded bool) returns ExitCode
-	return TaskSucceeded if succeeded else TaskFailed
-end 'taskExitCode'
+function runGateBuild() returns ExitCode
+	#if os(Windows)
+		let systemRoot = try Process.environmentVariable(SystemRootVariable) otherwise (e) 'noSystemRoot'
+			printError("build: {SystemRootVariable} is not set, so Windows PowerShell cannot be found\n")
+			return TaskFailed
+		end 'noSystemRoot'
+		let shell = try FilePath.from("{systemRoot}\\{PowerShellUnderSystemRoot}") otherwise panic("runGateBuild: the Windows PowerShell path is well formed")
+		return runFromRoot(Executable.path(shell), arguments: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "tools\\gate.ps1", "build"], program: "powershell.exe")
+	#else
+		let shell = try FilePath.from("/bin/sh") otherwise panic("runGateBuild: /bin/sh is a well-formed path")
+		return runFromRoot(Executable.path(shell), arguments: ["tools/gate.sh", "build"], program: "/bin/sh")
+	#endif
+end 'runGateBuild'
 
-function runInExtensionDirectory(program String, arguments StringArray) returns bool
+function runFromRoot(executable Executable, arguments StringArray, program String) returns ExitCode
+	let pending = async Subprocess.run(executable.clone(), arguments: arguments.clone())
+	let outcome = try await pending otherwise (e) 'couldNotRun'
+		return couldNotRun(commandLineOf(program, arguments: arguments), reason: "{e}")
+	end 'couldNotRun'
+	return childEnded(outcome, commandLine: commandLineOf(program, arguments: arguments))
+end 'runFromRoot'
+
+function runInExtensionDirectory(program String, arguments StringArray) returns ExitCode
+	let directory = try FilePath.from(ExtensionDirectory) otherwise panic("runInExtensionDirectory: '{ExtensionDirectory}' is a well-formed relative path")
+	let pending = async Subprocess.runInDirectory(Executable.name(scriptName(program)), arguments: arguments.clone(), directory: directory, deadline: WaitDeadline.none)
+	let outcome = try await pending otherwise (e) 'couldNotRun'
+		return couldNotRun(commandLineOf(program, arguments: arguments), reason: "{e}")
+	end 'couldNotRun'
+	return childEnded(outcome, commandLine: commandLineOf(program, arguments: arguments))
+end 'runInExtensionDirectory'
+
+// On Windows npm and code are `.cmd` files, and the latest release adds no `.cmd` to a name it looks up.
+function scriptName(program String) returns String
+	#if os(Windows)
+		return "{program}.cmd"
+	#else
+		return program.clone()
+	#endif
+end 'scriptName'
+
+function commandLineOf(program String, arguments StringArray) returns String
 	var commandLine = program.clone()
 	for argument in arguments 'eachArgument'
 		commandLine = "{commandLine} {argument}"
 	end 'eachArgument'
-	var configuration = Configuration.create(Executable.name(program.clone()))
-	configuration.arguments = arguments.clone()
-	configuration.workingDirectory = WorkingDirectory.at(try FilePath.from(ExtensionDirectory) otherwise panic("runInExtensionDirectory: '{ExtensionDirectory}' is a well-formed relative path"))
-	configuration.standardOutput = OutputDestination.inherit
-	configuration.standardError = OutputDestination.inherit
-	let outcome = try configuration.run() otherwise (e) 'couldNotRun'
-		printError("{commandLine}: {e.displayReason()}\n")
-		return false
-	end 'couldNotRun'
+	return commandLine
+end 'commandLineOf'
+
+function couldNotRun(commandLine String, reason String) returns ExitCode
+	printError("{commandLine}: {reason}\n")
+	return TaskFailed
+end 'couldNotRun'
+
+// The child's exit code is the task's.
+function childEnded(outcome CollectedOutput, commandLine String) returns ExitCode
+	print(outcome.stdout)
+	printError(outcome.stderr)
 	if not outcome.succeeded() 'failed'
 		printError("{commandLine} exited with {outcome.exitCode()}\n")
-		return false
 	end 'failed'
-	return true
-end 'runInExtensionDirectory'
+	return outcome.exitCode() as ExitCode
+end 'childEnded'

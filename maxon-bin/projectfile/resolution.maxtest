@@ -81,6 +81,7 @@ function refusedOf(consumes step Step) returns Refused
 		refused(refusal, basis) gives Refused.make(refusal, basis: basis)
 		run or
 		resolved or
+		rooted or
 		ended panic("the step is not a refusal")
 	end 'step'
 end 'refusedOf'
@@ -90,9 +91,30 @@ function basisOfRun(consumes step Step) returns Basis
 		run(request) gives request.basis.clone()
 		refused or
 		resolved or
+		rooted or
 		ended panic("the step is not a run")
 	end 'step'
 end 'basisOfRun'
+
+// Rooted is the directory that a step builds as its own root, and what the resolution rested on.
+type Rooted
+	var directory as String
+	var basis as Basis
+
+	static function make(consumes directory String, consumes basis Basis) returns Rooted
+		return Rooted{directory: directory, basis: basis}
+	end 'make'
+end 'Rooted'
+
+function rootedOf(consumes step Step) returns Rooted
+	return match consumes step 'step'
+		rooted(directory, basis) gives Rooted.make(directory, basis: basis)
+		run or
+		resolved or
+		ended or
+		refused panic("the step is not a directory built as its own root")
+	end 'step'
+end 'rootedOf'
 
 function rosterRefusal(consumes roster Roster) returns Refusal
 	return match consumes roster 'roster'
@@ -262,6 +284,17 @@ test 'a delegation rests on every project file it ran and every input declared a
 	requireDelegationBasis(basisOfRun(delegationFrom(dir, directory: "inner")), dir: dir, projectFiles: "{listSeparator}{inner}")
 	removeDelegatingProject(dir)
 end 'a delegation rests on every project file it ran and every input declared along it'
+
+test 'a delegation to a directory with no project file is that directory own build'
+	let dir = delegatingProject("rooted")
+	let plain = FilePath.joinedSpelling(dir, name: "plain")
+	try Directory.createAll(pathOf(plain)) otherwise panic("{plain} cannot be made")
+	let rooted = rootedOf(delegationFrom(dir, directory: "plain"))
+	table.assertEqStr(rooted.directory, expected: plain, label: "the directory built as its own root")
+	requireDelegationBasis(rooted.basis, dir: dir, projectFiles: "")
+	try Directory.delete(pathOf(plain)) otherwise panic("{plain} cannot be deleted")
+	removeDelegatingProject(dir)
+end 'a delegation to a directory with no project file is that directory own build'
 
 test 'a refused delegation rests on what it got as far as'
 	let dir = delegatingProject("refused")

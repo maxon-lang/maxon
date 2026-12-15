@@ -136,6 +136,8 @@ if [ $# -eq 0 ]; then
 	ci_lanes="$(workflow_lanes .github/workflows/ci.yml)"
 	grep -q "^cross-built-compiler / build"$'\t'"[0-9][0-9]*$" <<<"$ci_lanes" \
 		|| fail "the lanes of ci.yml have no 'cross-built-compiler / build', the job of the workflow it calls: $ci_lanes"
+	grep -q "^fresh-clone"$'\t'"[0-9][0-9]*$" <<<"$ci_lanes" \
+		|| fail "the lanes of ci.yml have no 'fresh-clone', the job that builds a clone with the latest release alone: $ci_lanes"
 	grep -qx "verdict"$'\t'"5" <<<"$ci_lanes" || fail "the lanes of ci.yml have no 'verdict' with its 5 minutes: $ci_lanes"
 fi
 

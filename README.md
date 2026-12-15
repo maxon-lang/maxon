@@ -104,18 +104,32 @@ terminal you ran them from as well as in new ones; `maxon upgrade` updates the i
 Maxon is written in Maxon, so building it needs a Maxon compiler. There is no second implementation
 to fall back on — a frozen seed compiler, pinned in the repository, is what seeds a build, and no binary is committed.
 
-**Prerequisites**
+With the latest release installed (above), a clone builds in two steps:
 
-- Git (on Windows, **Git for Windows**, whose `bash` runs the scripts)
-- An authenticated [`gh`](https://cli.github.com/), which `tools/scripts/fetch-seed.sh` uses to download the seed
+```sh
+git clone -c core.longpaths=true https://github.com/maxon-lang/maxon.git
+cd maxon
+maxon run build                                                  # builds maxon-bin/.maxon/maxon (maxon.exe on Windows)
+```
+
+The installed `maxon` compiles none of the tree: `maxon run build` starts the repository's launcher, `tools\gate.ps1 build` on
+Windows and `tools/gate.sh build` on Linux and macOS, which downloads the seed `tools/scripts/seed-tag` pins from its public
+release, checks it against the release's `SHA256SUMS`, and builds the compiler through it. It shows the launcher's output when
+the build ends, and exits with its code. Beyond the release and the clone it needs only the system's own tools: Windows
+PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and macOS. No `gh`, no sign-in and no Git Bash. The
+seed is published for x64 Windows, x64 Linux and arm64 macOS; on arm64 Linux the launcher refuses, naming the host.
+
+**Prerequisites for the rest of the repository's commands**
+
+- Git (on Windows, **Git for Windows**, whose `bash` runs the scripts that the gate's other commands start)
 - Node.js 20+ (only needed to build the VS Code extension)
 
-**Build and run.** `tools/gate.ps1` (Windows) and `tools/gate.sh` (Linux and macOS) run `tools/scripts/fetch-seed.sh --if-stale` to ensure
-`.bootstrap/maxon` holds the seed `tools/scripts/seed-tag` pins for this host (checked via `<seed>.tag`), build the gate, and run
-the command. Every command of the repository is `.\tools\gate.ps1 <command>` (`./tools/gate.sh <command>`):
+**Build and run.** Every command of the repository is `.\tools\gate.ps1 <command>` (`./tools/gate.sh <command>`): the launcher fetches
+the seed `tools/scripts/seed-tag` pins for this host into `.bootstrap/maxon` when it is absent or stale (checked via `<seed>.tag`),
+builds the gate, and runs the command.
 
 ```powershell
-.\tools\gate.ps1 build                                                  # the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
+.\tools\gate.ps1 build                                                  # what maxon run build runs: the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe
 .\maxon-bin\.maxon\maxon.exe execute examples/basic.maxon    # compile if needed, then run it
 .\maxon-bin\.maxon\maxon.exe build examples/basic.maxon      # or produce a binary to keep
 .\tools\gate.ps1 check                                                  # the gate: every check before a commit
