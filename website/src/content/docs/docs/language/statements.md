@@ -11,11 +11,13 @@ same label. A missing label is **E2010** (`Expected a label`), and an `end` that
 
 ## Line Breaks Inside Brackets
 
-The layout is part of the syntax: a program has one way to be written, and anything else is a syntax error at the
-character that breaks the rule (`maxon fmt` writes it). A line break is only where the grammar has one, and never
+Layout is what `maxon fmt` writes; the compiler requires only indentation, one statement per line, labels, directives
+at the start of their line, and the encoding rules. A line break is only where the grammar has one, and never
 inside parentheses, brackets or braces: a call, a parameter list, a tuple, a literal and a parenthesized
 expression are written on one line (**E2001**, `a line breaks inside parentheses; keep what they hold on one line`).
-The other rules:
+A code line indented with a space, or more than one tab deeper than the line above, is **E2001** too. Spacing and blank
+lines are not checked: the compiler accepts several spaces or a tab between tokens, trailing whitespace and blank lines
+anywhere, and `fmt` writes the normal form:
 
 - A line is indented with tabs, one per level; a blank line holds nothing.
 - Tokens on a line are separated by exactly one space, or by none (after `(`, before `)` and `,`, before the `(` of a

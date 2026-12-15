@@ -132,7 +132,8 @@ Directives may surround top-level declarations, statements inside a function bod
 
 ## Lexical Elements
 
-Maxon source is UTF-8 text, and a UTF-8 byte order mark at the start of a file is accepted. Outside
+Maxon source is UTF-8 text, and a UTF-8 byte order mark at the start of a file is accepted: the code starts after it, as
+after a shebang line. A U+FEFF anywhere else is **E1010**. Lines end with LF or CRLF. Outside
 string literals and comments, every character belongs to a token. Any other character there — `?`, `;`,
 `|`, `&`, `$`, `%`, `~`, `^`, a backtick, a control character or a non-ASCII character — is **E1010**
 (`Unexpected character`).
@@ -144,8 +145,9 @@ string literals and comments, every character belongs to a token. Any other char
 // A comment on its own line is written one line at a time.
 ```
 
-A block comment (`/* ... */`) is refused by the layout (**E2001**, `a block comment is not allowed; write // comments on
-their own lines or after code`); an unterminated one is **E1007**. A comment after code is separated from it by one space.
+A block comment (`/* ... */`) is refused (**E2001**, `a block comment is not allowed; write // comments on
+their own lines or after code`); an unterminated one is **E1007**. `maxon fmt` writes a comment after code one space
+after it, and a comment on its own line indented like the line after it.
 
 ### Doc Comments
 

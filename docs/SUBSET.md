@@ -3351,14 +3351,16 @@ A source file is UTF-8, by Zig's rules and two more, each refused where it is:
 - Its bytes are well-formed UTF-8: no overlong form, surrogate, code point above U+10FFFF or broken sequence (`E1004`).
   No escape writes a surrogate either: `"\uD800"` is `E1004`, as in maxon, and `�` is the placeholder.
 - It holds no control character (U+0000 to U+001F, U+007F) but a tab, a newline, and a carriage return directly before
-  a newline (`E1900`); the layout then refuses that carriage return too (`E2001`).
+  a newline, so a file may use CRLF line endings (a lone carriage return is `E1900`).
 - It holds none of the Unicode line terminators NEL (U+0085), LS (U+2028) and PS (U+2029) (`E1901`).
 - A name, and everything outside comments and string literals, is ASCII: a non-ASCII character there is `E1010`, as is
   each of `?;|&$%~^` and the backtick, which start no token of maxon's either; another ASCII character that starts no
   token here, as a backslash, is one that maxon lexes and its parser refuses, so it is `E2001`.
 - It holds no bidirectional control (U+202A to U+202E, U+2066 to U+2069), not even in a comment or a literal, where it
   could make the code read otherwise than it compiles (`E1902`).
-- It does not start with a byte order mark (`E1903`).
+
+A file may start with a UTF-8 byte order mark: its code starts after it, as after a shebang line. A U+FEFF anywhere else
+is a stray character (`E1010`).
 
 A file that the compile is asked to read, the path it is given or a source file of the project, that does not exist or cannot
 be read holds no source to refuse, so it is refused as an input, at line 1, column 1 (`E1904`): name a file that exists
@@ -3379,14 +3381,20 @@ a vector lexer can test as they are.
 
 ### Layout
 
-The layout is part of the syntax: a program has one way to be written, and anything else is a syntax error at the
-character that breaks the rule.
+Layout is what `fmt` writes; the compiler requires only indentation, one statement per line, labels, directives at the
+start of their line, and the encoding rules. A code line indented with a space, or more than one tab deeper than the line
+above, is `E2001`; a second statement on a line, a directive that does not start its line, a directive branch that is
+not indented and an attribute on the line of what it applies to are the parser's generic `E2010`. `check`, `build` and
+the language server report no other layout diagnostic: they accept several spaces or a tab between tokens, trailing
+whitespace, blank lines anywhere, CRLF line endings, a missing final newline, and comments indented as they like.
+
+`maxon fmt` writes the normal form:
 
 - A line is indented with tabs, one per level, and a body is one level deeper than the line that opens it. A
   blank line holds nothing, not even tabs.
 - Tokens on a line are separated by exactly one space, or by none: after `(` and `{`, before `)`, `}`, `,` and
   `:`, around `.` and `[`, before `]`, before the `(` of a call, a declaration's parameters or `int(...)`, and after a unary `-`.
-  There is no trailing whitespace, no tab inside a line, and no carriage return.
+  There is no trailing whitespace, no tab inside a line, and the line ends are LF.
 - A line break is only where the grammar has one, never inside parentheses (`E2001`). Parentheses that never close are no
   line break: the line stands as written, and the parser refuses the token that cannot continue what they hold.
 - A comment is a `//` comment: on its own line, indented like the line after it, or after code, separated from
@@ -3400,36 +3408,24 @@ character that breaks the rule.
   lines and the CPU-level marker `__Raw.avx2Level()` after them, are followed by exactly one blank line before its first
   statement, with none between them and none where nothing follows (an interface's function); the parser's
   `followsLeadingClauses` decides it. There are no other blank lines: none between
-  fields or cases, none elsewhere inside a function, none at the start or end of a file. A file ends with one newline, and has no
-  byte order mark (`E1903`, see "Source text"). A file of nothing but blank lines and comments declares nothing and has
-  no blank-line layout to keep (a line of spaces is a blank line there), as in maxon, so a program of it is judged on what it lacks (`E3001`),
-  and `fmt` still writes such a file in the layout.
+  fields or cases, none elsewhere inside a function, none at the start or end of a file. A file ends with one newline and
+  starts with no byte order mark. A file of nothing but blank lines and comments declares nothing, so a program of it is
+  judged on what it lacks (`E3001`), and `fmt` still writes such a file in the normal form.
 
-The lexer checks what does not depend on the grammar (`E2001`). The grammar says where `Indent` and `Dedent` go
-and which tokens join (`-> noSpaceBefore` on a token, `^'('` at a call), and the parser checks each gap and the
-blank lines between declarations (`E2010`). A file whose source the grammar refuses for another reason cannot be laid
-out, so a gap or a blank line there that breaks a rule is a consequence of that refusal and is not reported beside it
-(`layoutAsConsequences`). Holding the layout costs the lexer nothing measurable: it lexes the
-bench at the same 49–50 ms as without the checks.
+The grammar says where `Indent` and `Dedent` go and which tokens join (`-> noSpaceBefore` on a token, `^'('` at a call).
+The parser decides the layout, so the parser formats, and a change to a layout rule is "change the rule, run `fmt`":
+`Parser.gapBefore` says what separates a token from the one before it (none, one space, a line start or the end of a
+line), the `BlankRule` of the line and its `lineFault` and `endFault` say which blank lines come before a line, and
+`directiveTabs` gives the indentation of a directive's lines. The formatting parser writes them in `Formatter`: the output is the token
+stream with those gaps, a tab per `Indent`, and the comments, which the lexer skips but which stay in the gaps of the
+source. A comment on its own line is written indented like the line after it, a comment after code one space after it, and
+the text of a comment is never changed. Blank lines between comment paragraphs stay where a blank line is allowed, and go
+where it is not. An interpolation is formatted by the same parser, in its own pass.
 
-`maxon fmt` writes this layout, so a change to a layout rule is "change the rule, run `fmt`". The parser decides the
-layout, so the parser formats: `Parser.gapBefore` says what separates a token from the one before it (none, one space,
-a line start or the end of a line), and `lineFault` and `endFault` say which blank lines may come before a line. The
-checking parser refuses a gap that differs from those, and the formatting parser (`syntax.Format`) writes them instead:
-the output is the token stream with the required gaps, a tab per `Indent`, and the comments, which the lexer skips but
-which stay in the gaps of the source. A comment on its own line is written indented like the line after it, a comment
-after code one space after it, and the text of a comment is never changed. Blank lines between comment paragraphs stay
-where a blank line is allowed, and go where it is not. An interpolation is formatted by the same parser, in its own
-pass.
-
-The formatter reads source whose layout is wrong but whose meaning is clear, which the lexer reads in a lenient mode:
-several spaces or tabs between tokens, trailing whitespace, whitespace on a blank line, a comment spaced or indented as
-it likes. Line endings are first made LF, a byte order mark dropped and a missing final newline added. Indentation of
-code stays strict, since a space or a wrong depth would change the program, and so do a line break inside parentheses
-and a block comment: `fmt` reports the error and leaves the file alone. The lenient checks sit on the lexer's error
-paths, off `lexLine`'s own path, so lexing a correct file costs the same (the lex bench measures 25.5 ms before and 25.9 ms
-after, and the parse phase of a 25 MB generated project 47 ms in both). Before it writes anything `Format` parses its output strictly and
-compares its tokens with the input's, so a formatter bug is an internal error and never a changed program.
+`fmt` reads any source that parses: line endings are first made LF, a byte order mark is dropped and a missing final newline
+is added, and the gaps and blank lines are then written as above. A file that does not parse is left alone. `fmt` proves its
+output by idempotence (formatting the output again changes nothing) and by token equality with the input, as gofmt is tested,
+so a formatter bug never changes a program.
 
 ### Default parameter values, static fields, default throws and fallthrough
 
@@ -3718,16 +3714,12 @@ nothing of it exists. A condition inside such a branch is not read at all. The l
 each, and the branch's own indent and dedent tokens go with them; a body whose every line was in a branch that is left out
 has no body.
 
-The layout of a directive is part of the language, as the rest of the layout is (`fmt --check`): the lines of a directive
-stand at the indentation of the code around the `#if`, and the code of a branch one tab deeper; no blank line comes after
-an `#if` or an `#else` or before an `#else` or an `#endif`; and the blank lines before an `#if` and after an `#endif` are
-those the line the `#if` stands for would have (one between top-level declarations, one before a function of a type).
-The formatter lays out every branch, as it only moves whitespace: a branch that the target leaves out has to parse too
-for `fmt`, and `fmt --check` over a program says the same on every target. A branch holds whole declarations, members or
-statements, never part of one.
-
-`check` and `build` refuse the blank lines that break these rules (`E2010`) in every branch, the ones the target leaves
-out as well, so a program has the same layout verdict on every target.
+A directive starts its line, and the code of a branch is indented one tab deeper than the `#if` (`E2010` where it is not).
+`fmt` writes the lines of a directive at the indentation of the code around the `#if`; no blank line after an `#if` or an
+`#else` or before an `#else` or an `#endif`; and the blank lines before an `#if` and after an `#endif` those the line the
+`#if` stands for would have (one between top-level declarations, one before a function of a type). The formatter lays out
+every branch, as it only moves whitespace: a branch that the target leaves out has to parse too for `fmt`, and `fmt --check`
+over a program says the same on every target. A branch holds whole declarations, members or statements, never part of one.
 
 A `test 'prose name'` declaration (`end 'prose name'` repeats the name) is a function that no program calls, in a file of
 tests, whose name ends in `.maxtest`; anywhere else it is `E2058`, and an empty name is `E2059`. `test` is a word of the

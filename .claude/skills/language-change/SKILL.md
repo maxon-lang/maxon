@@ -42,18 +42,18 @@ choosing a spelling, rule or message, see how maxon does it, and follow maxon un
   It changes only keyword tokens (not names, labels, comments, string text or Markdown prose) and names what it could
   not lex but that contains the word: fix those by hand. It refuses once `old` is no longer reserved. Rewriting
   `maxon-bin/` and `runtime/` belongs to the second commit (see above).
-- **A layout change** (spaces, joins, indentation, blank lines, comments): change the rule first (`Maxon.g4`'s
-  `noSpaceBefore`/`^`, or `gapBefore`, `lineFault` and `endFault` in `maxon-bin/syntax/parser.maxon`), then let the
-  formatter rewrite every program in the new layout, and check:
+- **A layout change** (spaces, joins, indentation, blank lines, comments) is a change of the formatter's normal form, and
+  the compiler checks none of it: change `gapBefore`, the `BlankRule`/`BlankFault` machinery (`lineFault`, `endFault`) and
+  `directiveTabs` in `maxon-bin/syntax/parser.maxon` (or `Maxon.g4`'s `noSpaceBefore`/`^`), and `Formatter` in
+  `maxon-bin/syntax/format.maxon`. Then `fmt .` rewrites every program in the new form and `fmt --check .` holds the tree:
 
   ```powershell
   .\tools\gate.ps1 build ; .\maxon-bin\.maxon\maxon.exe fmt . ; .\maxon-bin\.maxon\maxon.exe fmt --check .
   ```
 
-  `fmt` reads the old layout through the lenient lexer, so a rule the lexer enforces (`E2001`) may need its lenient case
-  too; a rule only the parser enforces (`E2010`) is formatted by the same function that checks it. Over a directory it
-  skips files that contain `// expect-error: E2001` or `E2010`, the tests of the layout rules: update those by hand to
-  break the new rule. A file it cannot parse is listed and left alone.
+  `fmt` over a directory leaves alone a file that does not parse, and lists it. A rule that must stay an error (indentation,
+  one statement per line, labels, directives at the start of their line) is not layout: it is the grammar's, and its
+  diagnostic is the parser's generic `E2010` or the lexer's `E2001`.
 - **Other syntax changes:** no tool yet. Edit by hand, or write a throwaway script in the scratchpad (a reusable one
   is a command of the compiler or of the gate, `tools/gate/`). Match on declaration shapes, never bare words,
   and read the diff for prose hits in `.md` files.

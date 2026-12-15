@@ -63,10 +63,6 @@ The source holds a Unicode line terminator other than the newline: NEL (U+0085),
 
 The source holds a bidirectional control character (U+202A to U+202E, U+2066 to U+2069), which can make code read otherwise than it compiles.
 
-### E1903 — `byteOrderMark`
-
-A file starts with a byte order mark.
-
 ### E1904 — `sourceUnreadable`
 
 A file the compile is asked to read, the path it was given or a source file of the project, does not exist or cannot be read; it holds no source to check, so name a file that exists and that the compiler may read.

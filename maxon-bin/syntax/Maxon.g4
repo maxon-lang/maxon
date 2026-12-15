@@ -64,12 +64,13 @@
 // The lexer takes the longest match at each position, a keyword before a token rule and an earlier token rule
 // before a later one. It never backs off to a shorter match: input that stops partway through a token is an error.
 //
-// The layout is part of the syntax. A line is indented with one tab per level; the lexer makes the line after a
-// deeper one start with Indent, and a shallower one with a Dedent per level, which the rules below place. Tokens
-// on a line are separated by one space, or none where a join says so. A comment is a // line indented like the
-// line after it, or follows code after one space. One blank line separates top-level declarations, and one comes
-// before each method or static function of a type, an enum or a union that is not the first line of its body (an
-// interface's signatures have none between them); there are no others.
+// The compiler requires only indentation, one statement per line, labels, directives at the start of their line, and
+// the encoding rules; layout is what `maxon fmt` writes. A line is indented with one tab per level; the lexer makes
+// the line after a deeper one start with Indent, and a shallower one with a Dedent per level, which the rules below
+// place. The formatter writes tokens on a line separated by one space, or none where a join says so. A comment is a //
+// line indented like the line after it, or follows code after one space. One blank line separates top-level
+// declarations, and one comes before each method or static function of a type, an enum or a union that is not the
+// first line of its body (an interface's signatures have none between them); there are no others.
 
 grammar Maxon;
 

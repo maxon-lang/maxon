@@ -5,14 +5,24 @@ function formatText(text String, label String) returns String
 	end 'result'
 end 'formatText'
 
-// expectLayout checks the layout written for input, that it holds what input does, and that formatting it again changes
-// nothing.
+// expectLayout checks that the compiler accepts input, the layout written for it, that it holds what input does, and that
+// formatting it again changes nothing.
 function expectLayout(label String, input String, expected String)
+	expectParses(label, input: input)
 	let got = formatText(input, label: label)
 	table.assertEqStr(got, expected: expected, label: label)
 	expectSameContent(label, input: input, got: got)
 	table.assertEqStr(formatText(got, label: label), expected: expected, label: "{label} again")
 end 'expectLayout'
+
+// expectParses checks that the compiling parse accepts input: layout is decided by fmt alone, so whatever fmt lays out compiles.
+function expectParses(label String, input String)
+	match parseFile(0 as diag.ModuleID, path: "{label}.maxon", text: input.clone(), everyBranch: false) 'parsed'
+		ok(_) then return
+		err(_, errors) then panic("{label}: the compiler refuses the input: {(try errors.get(0) otherwise panic("errors: index out of range")).format()}")
+		recovered(_, errors) then panic("{label}: a parse that does not recover recovered: {(try errors.get(0) otherwise panic("errors: index out of range")).format()}")
+	end 'parsed'
+end 'expectParses'
 
 // expectSameContent checks that input and got, the layout written for it, lex to the same tokens, the same directive
 // lines and the same comments, each comment's text without the whitespace around it. The input is compared once its line
@@ -22,8 +32,8 @@ function expectSameContent(label String, input String, got String)
 	var errs = diag.ErrorList.create(0)
 	let source = sourceOf(normalizeLines(input), path: "{label}.maxon")
 	let out = sourceOf(got.clone(), path: "{label}.maxon")
-	let toks = try lexSource(source, errs: errs, lenient: true) otherwise panic("{label}: the input does not lex")
-	let again = try lexSource(out, errs: errs, lenient: false) otherwise panic("{label}: the layout does not lex")
+	let toks = try lexSource(source, errs: errs) otherwise panic("{label}: the input does not lex")
+	let again = try lexSource(out, errs: errs) otherwise panic("{label}: the layout does not lex")
 	table.assertEqStr(gapText(out.text, toks: again), expected: gapText(source.text, toks: toks), label: "{label}: its comments")
 	let resolved = try resolveDirectives(source, toks: toks, target: ast.Target.windowsX64(), formatting: true, errs: errs) otherwise panic("{label}: the input's directives do not resolve")
 	let resolvedAgain = try resolveDirectives(out, toks: again, target: ast.Target.windowsX64(), formatting: true, errs: errs) otherwise panic("{label}: the layout's directives do not resolve")

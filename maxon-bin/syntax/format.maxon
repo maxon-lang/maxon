@@ -121,32 +121,34 @@ type Formatter
 	end 'replaceString'
 end 'Formatter'
 
-// formatSource returns text, a Maxon source file, in the one layout the parser accepts: one space or none between
-// tokens, one tab per indentation level, and blank lines exactly where the rules put them. It changes only the
-// whitespace between tokens, the blank lines and the position of comments; every token, and every comment's text, stays.
-// Line endings become LF, a byte order mark goes, and the file ends with a newline.
-//
-// Source whose layout is wrong still formats when the right layout is unambiguous. Whatever the lexer or the parser
-// refuses beyond layout, such as indentation with spaces or a syntax error, is returned as errors.
+// formatSource returns text, a Maxon source file, in its normal form, the one layout: one space or none between tokens, one
+// tab per indentation level, and blank lines exactly where the rules put them. It changes only the whitespace between
+// tokens, the blank lines and the position of comments; every token, and every comment's text, stays. Line endings become
+// LF, a byte order mark goes, and the file ends with a newline. Whatever the lexer or the parser refuses, such as
+// indentation with spaces or a syntax error, is returned as errors.
 export function formatSource(file String, text String) returns FormatResult
 	var errs = diag.ErrorList.create(0)
-	let src = sourceOf(normalizeLines(text), path: file)
-	let toks = try lexSource(src, errs: errs, lenient: true) otherwise return FormatResult.refused(errs)
-	var p = try layoutParser(src, toks: toks, formatting: true, errs: errs) otherwise return FormatResult.refused(errs)
+	let p = try formattingParser(file, text: text, errs: errs) otherwise return FormatResult.refused(errs)
 	let out = String.from(p.format.out)
-	verifyFormat(file, input: p.src, toks: p.toks, out: out)
+	verifyFormat(file, input: p, out: out)
 	return FormatResult.formatted(out)
 end 'formatSource'
 
+// formattingParser is the parser that has written text out in its layout, or throws with the errors that refused it in errs.
+function formattingParser(file String, text String, mutates errs diag.ErrorList) returns Parser throws SyntaxError
+	let src = sourceOf(normalizeLines(text), path: file)
+	let toks = try lexSource(src, errs: errs)
+	return try layoutParser(src, toks: toks, formatting: true, errs: errs)
+end 'formattingParser'
+
 // layoutParser is the parser that has read src, lexed into toks, for its layout alone, with every branch of its directives, as
-// the formatter, its check and the rewrites read a program; a formatting one has written the program out in its layout. The
+// the formatter and the rewrites read a program; a formatting one has written the program out in its layout. The
 // tokens it holds are those of the program once its directives are resolved. Where the directives or the parser refuse the
 // source, it throws with their errors in errs.
 function layoutParser(consumes src Source, consumes toks Tokens, formatting bool, mutates errs diag.ErrorList) returns Parser throws SyntaxError
 	var resolved = try resolveDirectives(src, toks: toks, target: ast.Target.windowsX64(), formatting: true, errs: errs)
 	var p = Parser.new(src, toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
 	p.layoutOnly = true
-	p.everyBranch = true
 	if formatting 'formatting'
 		p.directives = exchange(resolved.lines, value: ast.StringList.create(0))
 		p.formatting = true
@@ -194,10 +196,10 @@ function interpolationsOf(src Source, t Token) returns Spans
 	return spans
 end 'interpolationsOf'
 
-// interpolationTokens is the tokens of the interpolation of src at span, lexed leniently where src is a formatter's input.
-function interpolationTokens(src Source, span Span, lenient bool) returns Tokens
+// interpolationTokens is the tokens of the interpolation of src at span.
+function interpolationTokens(src Source, span Span) returns Tokens
 	var errs = diag.ErrorList.create(0)
-	return try lexInterpolation(src, errs: errs, file: 0 as Count, begin: span.begin, until: span.until, lenient: lenient) otherwise panic("an interpolation the parser read does not lex again")
+	return try lexInterpolation(src, errs: errs, file: 0 as Count, begin: span.begin, until: span.until) otherwise panic("an interpolation the parser read does not lex again")
 end 'interpolationTokens'
 
 // sameLexeme is whether t, a token of a formatter's input, and u, a token of its output, are the same token: of one kind
@@ -213,7 +215,7 @@ function sameLexeme(input Source, t Token, out Source, u Token) returns bool
 	var otherAt = u.start as Count
 	for i in 0 upto mine.count() 'each'
 		if not sameBytes(input.text, begin: at, until: mine.get(i).begin, other: out.text, otherBegin: otherAt, otherUntil: theirs.get(i).begin) then return false
-		let inner = firstTokenDifference(input, toks: interpolationTokens(input, span: mine.get(i), lenient: true), out: out, again: interpolationTokens(out, span: theirs.get(i), lenient: false))
+		let inner = firstTokenDifference(input, toks: interpolationTokens(input, span: mine.get(i)), out: out, again: interpolationTokens(out, span: theirs.get(i)))
 		if inner.isSome() then return false
 		at = mine.get(i).until
 		otherAt = theirs.get(i).until
@@ -231,19 +233,18 @@ function firstTokenDifference(input Source, toks Tokens, out Source, again Token
 	return Option.none
 end 'firstTokenDifference'
 
-// verifyFormat checks the formatter's work, which a bug must never put in a file: the output has to pass the strict
-// parser, and hold the tokens of input. The tokens compared are those of the program once its directives are resolved,
-// as the branch of a directive is indented in the output whatever it was in the input.
-function verifyFormat(file String, input Source, toks Tokens, out String)
+// verifyFormat checks the formatter's work, which a bug must never put in a file, as gofmt is tested: formatting out again
+// gives out, and out holds the tokens of input, the parser that wrote it. The tokens compared are those of the program once
+// its directives are resolved, as the branch of a directive is indented in the output whatever it was in the input.
+function verifyFormat(file String, input Parser, out String)
 	var errs = diag.ErrorList.create(0)
-	let src = sourceOf(out.clone(), path: file)
 	var difference = Option.none as Option with Count
-	try 'layout'
-		let lexed = lexSource(src, errs: errs, lenient: false)
-		let p = layoutParser(src, toks: lexed, formatting: false, errs: errs)
-		difference = firstTokenDifference(input, toks: toks, out: p.src, again: p.toks)
-	end 'layout' otherwise 'refused'
-		if errs.count() == 0 then panic("the check of the formatted {file} failed with no error")
+	try 'again'
+		let again = formattingParser(file, text: out, errs: errs)
+		if String.from(again.format.out) != out then panic("formatting the formatted {file} changes it")
+		difference = firstTokenDifference(input.src, toks: input.toks, out: again.src, again: again.toks)
+	end 'again' otherwise 'refused'
+		if errs.count() == 0 then panic("the formatting of the formatted {file} failed with no error")
 	end 'refused'
 	if errs.count() > 0 then panic("the formatted {file} does not parse: {errs.get(0).format()}")
 	match difference 'difference'

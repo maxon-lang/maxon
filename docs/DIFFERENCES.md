@@ -405,10 +405,10 @@
 - **Source text follows Zig's rules and two more** (see "Source text" in SUBSET.md). As in maxon, a name is ASCII and a non-ASCII
   character outside comments and string literals is `E1010`. The rest differ: maxon accepts malformed UTF-8 in a comment
   (in a literal it is `E1004` there too), and control characters, NEL, LS, PS and the bidirectional controls in comments
-  and literals, and reads a lone carriage return as a line end; it accepts a byte order mark at the start of a file. In
-  code maxon reports each of those as `E1010`, where minimaxon gives the rule's own code (`E1004`, `E1900` to `E1903`).
-  The conversion writes such a character of a literal as an escape and of a comment as its code point, and drops a byte
-  order mark, so the spec test that one is accepted is skipped.
+  and literals, and reads a lone carriage return as a line end. In
+  code maxon reports each of those as `E1010`, where minimaxon gives the rule's own code (`E1004`, `E1900` to `E1902`).
+  Both accept a byte order mark at the start of a file. The conversion writes such a character of a literal as an escape
+  and of a comment as its code point.
 - `Map` is the library's own (`stdlib/collections/map/Map.maxon`), not converted from maxon's: it is laid out on the design of Go's map (`internal/runtime/maps`),
   groups of eight slots with a control word each, keys beside their values, tables of at most 1024 slots found by a
   directory over the hash's top bits, where maxon's probes linearly over columns of keys, values, states and hashes. Its
@@ -1929,7 +1929,7 @@
   statement after a `return` on its line, `E3071`; an enum's case range in a `match`, `E3146`; an inline range on a
   parameter or a result, `E3005`; a `returns mutable` clause, `E3209`; a body laid out at the indent of its header, a lexical
   refusal such as a brace escape in a byte string). Here the parser is generated from the grammar (`maxon-bin/syntax/Maxon.g4`)
-  and the layout is part of it ("Layout"), so a source it cannot read is refused where the grammar stops, with the generic
+  and indentation is part of it ("Layout"), so a source it cannot read is refused where the grammar stops, with the generic
   message `Expected X but got Y` and the generic code (`E2010`, or the lexer's `E2001` for a character it cannot take),
   and none of those forms reaches a later pass: parentheses that a line leaves open end there, where maxon reads on across
   the line break and refuses what it finds on the next line, and the layout ends a block at its dedent, so a block whose
@@ -2012,7 +2012,7 @@
   allocations made to linear (see "Tests" in COMPILER.md), and `gate selftime` times the build of `maxon-bin/`.
 - **A directive stands at the indent of the code around it, and every branch parses.** maxon writes `#if`, `#else` and
   `#endif` at the first column whatever the depth of the code they stand among, and reads nothing of a branch the target
-  leaves out; here the layout of a directive is part of the language ("Conditional compilation, tests and annotations"), so
+  leaves out; here a directive starts its line and a branch is indented ("Conditional compilation, tests and annotations"), and
   `fmt` lays out every branch and a branch that does not parse (a call it leaves open) is refused by `fmt`, and by the
   conversion, which lays a program out through it. The conversion writes maxon's directives at the indent of the code they
   stand among; the spec test whose left-out branch does not parse is skipped with this reason.

@@ -1,22 +1,3 @@
-// layoutErrorCodes are the errors of the layout rules, and the byte order mark, which fmt drops. A test that expects one
-// is a program laid out wrongly on purpose, so fmt over a directory leaves it alone: it would put the layout right and
-// the test would no longer test the rule.
-function layoutErrorCodes() returns StringArray
-	var codes = StringArray.create(0)
-	codes.push(diag.errUnexpectedToken)
-	codes.push(diag.errExpectedToken)
-	codes.push(diag.errByteOrderMark)
-	return codes
-end 'layoutErrorCodes'
-
-function expectsLayoutError(text String) returns bool
-	let codes = layoutErrorCodes()
-	for i in 0 upto codes.count() 'each'
-		if text.contains("{expectErrorPrefix} {codes.get(i)}") then return true
-	end 'each'
-	return false
-end 'expectsLayoutError'
-
 // SourceKinds are the files that a command walking its paths reads.
 enum SourceKinds
 	// Maxon sources, files of tests, driver files and Markdown documents: fmt and rewrite --single-line-if.
@@ -154,7 +135,6 @@ function formatFiles(paths ast.StringList, check bool) returns ExitCode
 	if not collectSourceFilesOf(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
 	var changed = 0 as Count
 	var refused = 0 as Count
-	var layoutTests = 0 as Count
 	var failed = false
 	for i in 0 upto files.count() 'files'
 		let path = files.get(i).clone()
@@ -164,10 +144,6 @@ function formatFiles(paths ast.StringList, check bool) returns ExitCode
 		if path.endsWith(project.markdownExtension) 'markdown'
 			formatted = syntax.formatMarkdown(path, text: text)
 		end 'markdown' else 'maxon'
-			if not explicit and expectsLayoutError(text) 'layoutTest'
-				layoutTests = table.successor(layoutTests)
-				continue 'files'
-			end 'layoutTest'
 			var errs = diag.ErrorList.create(0)
 			match syntax.formatSource(path, text: text) 'result'
 				formatted(done) then formatted = done.clone()
@@ -195,7 +171,7 @@ function formatFiles(paths ast.StringList, check bool) returns ExitCode
 	end 'files'
 	var verb = "formatted"
 	if check then verb = "not formatted"
-	print("{counted(changed, one: "file", many: "files")} {verb}, {refused} left alone because they do not parse, {layoutTests} skipped because they test the layout rules\n")
+	print("{counted(changed, one: "file", many: "files")} {verb}, {refused} left alone because they do not parse\n")
 	if failed or (check and changed > 0) then return diagnosticsExitCode
 	return 0
 end 'formatFiles'

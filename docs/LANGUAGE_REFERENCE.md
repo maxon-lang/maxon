@@ -129,7 +129,8 @@ Directives may surround top-level declarations, statements inside a function bod
 
 ## Lexical Elements
 
-Maxon source is UTF-8 text, and a UTF-8 byte order mark at the start of a file is accepted. Outside
+Maxon source is UTF-8 text, and a UTF-8 byte order mark at the start of a file is accepted: the code starts after it, as
+after a shebang line. A U+FEFF anywhere else is **E1010**. Lines end with LF or CRLF. Outside
 string literals and comments, every character belongs to a token. Any other character there — `?`, `;`,
 `|`, `&`, `$`, `%`, `~`, `^`, a backtick, a control character or a non-ASCII character — is **E1010**
 (`Unexpected character`).
@@ -141,8 +142,9 @@ string literals and comments, every character belongs to a token. Any other char
 // A comment on its own line is written one line at a time.
 ```
 
-A block comment (`/* ... */`) is refused by the layout (**E2001**, `a block comment is not allowed; write // comments on
-their own lines or after code`); an unterminated one is **E1007**. A comment after code is separated from it by one space.
+A block comment (`/* ... */`) is refused (**E2001**, `a block comment is not allowed; write // comments on
+their own lines or after code`); an unterminated one is **E1007**. `maxon fmt` writes a comment after code one space
+after it, and a comment on its own line indented like the line after it.
 
 ### Doc Comments
 
@@ -3935,11 +3937,13 @@ same label. A missing label is **E2010** (`Expected a label`), and an `end` that
 
 ### Line Breaks Inside Brackets
 
-The layout is part of the syntax: a program has one way to be written, and anything else is a syntax error at the
-character that breaks the rule (`maxon fmt` writes it). A line break is only where the grammar has one, and never
+Layout is what `maxon fmt` writes; the compiler requires only indentation, one statement per line, labels, directives
+at the start of their line, and the encoding rules. A line break is only where the grammar has one, and never
 inside parentheses, brackets or braces: a call, a parameter list, a tuple, a literal and a parenthesized
 expression are written on one line (**E2001**, `a line breaks inside parentheses; keep what they hold on one line`).
-The other rules:
+A code line indented with a space, or more than one tab deeper than the line above, is **E2001** too. Spacing and blank
+lines are not checked: the compiler accepts several spaces or a tab between tokens, trailing whitespace and blank lines
+anywhere, and `fmt` writes the normal form:
 
 - A line is indented with tabs, one per level; a blank line holds nothing.
 - Tokens on a line are separated by exactly one space, or by none (after `(`, before `)` and `,`, before the `(` of a

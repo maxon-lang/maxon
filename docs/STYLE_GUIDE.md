@@ -142,7 +142,7 @@ function processData(input String, offset Count, length Count) returns Count
 end 'processData'
 ```
 
-The layout allows a line break only where the grammar has one, never inside parentheses, so a parameter list and a call
+A line break comes only where the grammar has one, never inside parentheses, so a parameter list and a call
 stay on one line however long they are; `maxon fmt` writes them so, and a list broken over several lines is `E2001`.
 
 ### Single Responsibility
@@ -289,8 +289,8 @@ end 'main'
 
 ## Whitespace
 
-The layout is part of the syntax: anything but the one layout is a syntax error (`E2001`, `E2010`), and `maxon fmt`
-writes it.
+Layout is what `maxon fmt` writes: the compiler requires only indentation, one statement per line, labels, directives
+at the start of their line, and the encoding rules (`E2001`, `E2010`), and accepts any other spacing and blank lines.
 
 ### Blank Lines
 

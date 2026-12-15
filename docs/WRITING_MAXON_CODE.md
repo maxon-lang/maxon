@@ -6,8 +6,8 @@ For the full specification see [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md) an
 for the standard library's API see [STDLIB_REFERENCE.md](STDLIB_REFERENCE.md).
 
 Before handing code back, run `maxon lint <file or directory>` (and `maxon lint --tests` for a project's tests) and
-`maxon fmt --check <path>`: every rule below is a diagnostic of the compiler, `lint` is `check` with the lint rules
-too, and the layout is part of the syntax (see [Layout](#layout)).
+`maxon fmt --check <path>`: the rules below are diagnostics of the compiler, `lint` is `check` with the lint rules
+too, and `fmt --check` holds the layout, which the compiler does not check (see [Layout](#layout)).
 
 ---
 
@@ -354,11 +354,12 @@ end 'report'
 
 `==` and `!=` on a union are E3066: use `match`.
 
-### 13. Layout is part of the syntax
+### 13. Layout is what `fmt` writes
 
-Indent with tabs, one level per block. Tokens on a line are separated by one space or by none; there is no aligned
-spacing, no trailing whitespace and no blank line inside a function body. One blank line separates top-level
-declarations. Anything else is a syntax error (E2001, E2010). `maxon fmt <path>` writes the layout; see [Layout](#layout).
+Indent with tabs, one level per block: a code line indented with a space, or more than one tab deeper than the line above,
+is E2001. Tokens on a line are separated by one space or by none; there is no aligned spacing, no trailing whitespace
+and no blank line inside a function body. One blank line separates top-level declarations. The compiler accepts other
+spacing and blank lines, and `maxon fmt <path>` writes the normal form; see [Layout](#layout).
 
 ### 14. Strings use `{expr}` interpolation
 
@@ -396,7 +397,7 @@ rare: the default is no comment. See [STYLE_GUIDE.md](STYLE_GUIDE.md#comments).
 
 ### 16. Blocks MUST NOT be empty (E3082)
 
-Every `if`, `else`, `while`, `for`, and `try...otherwise` block must contain at least one statement. Comments are not statements: a block holding only a comment is still empty, and a comment indented deeper than the `end` that follows it is E2001. A function body may have no statement.
+Every `if`, `else`, `while`, `for`, and `try...otherwise` block must contain at least one statement. Comments are not statements: a block holding only a comment is still empty. A function body may have no statement.
 
 ```maxon error
 function main() returns ExitCode
@@ -1664,7 +1665,8 @@ The full rules are in the language reference's [Testing](LANGUAGE_REFERENCE.md#t
 
 ### Layout
 
-The layout is part of the syntax: a program has one way to be written, and `maxon fmt` writes it.
+Layout is what `maxon fmt` writes; the compiler requires only indentation, one statement per line, labels, directives at
+the start of their line, and the encoding rules. The normal form:
 
 - A line is indented with tabs, one per level. A blank line holds nothing.
 - Tokens on a line are separated by exactly one space, or by none: after `(`, before `)` and `,`, before the `(` of a call,
@@ -1672,7 +1674,7 @@ The layout is part of the syntax: a program has one way to be written, and `maxo
 - A line breaks only where the grammar has a break, never inside parentheses (E2001): a long call stays on one line.
 - Exactly one blank line separates top-level declarations. Inside a type, enum or union, one blank line comes before each
   function (unless it is the first line of the body). There are no other blank lines: none between fields or cases, none inside a function.
-- A file ends with one newline and has no byte order mark.
+- A file ends with one newline and starts with no byte order mark.
 - A comment line is indented like the line after it; trailing comments are one space after the code.
 
 ### Style

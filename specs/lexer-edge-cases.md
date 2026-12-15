@@ -489,10 +489,9 @@ why??
 ```
 
 <!-- test: byte-order-mark-at-start-is-accepted -->
-<!-- skip: language difference: a file that starts with a byte order mark is refused, so the conversion removes it and the test tests nothing (docs/DIFFERENCES.md: Source text follows Zig's rules and two more) -->
 ```maxon
 // --- file: main.maxon
-function main() returns ExitCode
+﻿function main() returns ExitCode
 	return 0
 end 'main'
 ```
