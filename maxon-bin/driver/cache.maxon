@@ -9,6 +9,10 @@
 // module copies left out (publicDigest): what another module reads of M is its declarations, its constants, its generics'
 // and extensions' bodies and the IR of its leaves, which a caller inlines, so an edit of any other body changes M's key and
 // no summary, and the modules that name M keep their keys. A module whose stages found an error never gets an entry.
+//
+// An entry and a checked state are files named by their slot, which holds every input of their key that no edit of a source
+// changes, and their head holds the key (CacheName): a compile after an edit replaces the file of the slot, so the cache holds
+// one of each per module and set of compile inputs, however many edits it has seen.
 
 // The root of maxon's caches is the first of these whose variable is set (cacheRoot): <cacheRootVariable>/maxon,
 // <home>/.maxon/cache, <local application data>/maxon on Windows, then <the directory of temporary files>/maxon. Every row is
@@ -350,21 +354,31 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir))
 end 'cacheSetupOf'
 
-// ModuleDigests are what a module's key and summary are made from: its source and its public text, which its parse makes,
-// the facts its check inferred from bodies (ast.exportedFacts), which its verify makes, and its summary, which its lower makes
-// or the entry it was compiled from holds.
+// ModuleDigests are what a module's key and summary are made from: its source, its public text and the place of its directory,
+// which its parse makes, the facts its check inferred from bodies (ast.exportedFacts), which its verify makes, and its summary,
+// which its lower makes or the entry it was compiled from holds.
 type ModuleDigests
 	var source as table.Digest
 	var shown as table.Digest
+	var place as table.Digest
 	var summary as table.Digest
 	var facts as table.Digest
 	// files are what its parse read of each of its files, which a build's record holds (BuildPlan).
 	var files as SourceReads
 
 	static function none() returns ModuleDigests
-		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), summary: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0)}
+		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), place: table.Digest.none(), summary: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0)}
 	end 'none'
 end 'ModuleDigests'
+
+// directoryPlace is the place of a module whose directory is dir, which its slot holds: the digest of the directory's physical
+// identity (identityDigest), as a project's record is found by, since the cache is one per user and a module's path, as
+// `main`, is not one per project. A module of no directory, as the library's root, has no place.
+function directoryPlace(dir String) returns table.Digest
+	if dir == "" then return table.Digest.none()
+	var places = project.Places.new()
+	return identityDigest(places.identityOf(project.absolutePath(dir)))
+end 'directoryPlace'
 
 // publicDigest is the digest of a module's public text: its source without its comment lines and without the body of each
 // function, method or test that another module never copies: one that uses no type parameter and stands in no type that does,
@@ -637,20 +651,66 @@ function summaryOf(c Compile, p ast.Project, m Count, own ModuleDigests, leaves 
 	return h.digest()
 end 'summaryOf'
 
-// keyOf is the key of kind of module m of p, whose digests are own and whose order inputs are order, from the summaries of the
-// modules it names. The speculation key names the summary the module made the last time its shown text and those summaries were
-// what they are: its summary differs from that one only where the IR of a leaf did.
-function keyOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, digests D, order OrderInputs) uses D returns table.Digest where D implements NamedDigests
+// unitNameOf is the name of kind of module m of p, whose digests are own and whose order inputs are order, with the summaries of
+// the modules it names. The speculation key names the summary the module made the last time its shown text and those summaries
+// were what they are: its summary differs from that one only where the IR of a leaf did.
+function unitNameOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, digests D, order OrderInputs) uses D returns CacheName where D implements NamedDigests
 	let text = match kind 'kind'
 		unit gives own.source.clone()
 		speculation gives own.shown.clone()
 	end 'kind'
-	var h = unitKeyHasher(c.cache.base, kind: kind, inputs: UnitKeyInputs.of(p.moduleAt(m), order: order), text: text)
-	addNamedSummaries(h, c: c, p: p, m: m, digests: digests)
-	return h.digest()
-end 'keyOf'
+	var names = unitNaming(c.cache.base, kind: kind, inputs: UnitKeyInputs.of(p.moduleAt(m), order: order), place: own.place, text: text)
+	addNamedSummaries(names.key, c: c, p: p, m: m, digests: digests)
+	return names.name()
+end 'unitNameOf'
 
-// UnitKeyKind is which of a module's keys a hasher begins: its unit's (keyOf), or the one the summary its last lower made is
+// CacheName is the name of a module's file in the build cache, its slot, and the key its head holds (NameHasher).
+type CacheName
+	var slot as table.Digest
+	var key as table.Digest
+
+	static function none() returns CacheName
+		return CacheName.make(table.Digest.none(), key: table.Digest.none())
+	end 'none'
+
+	static function make(consumes slot table.Digest, consumes key table.Digest) returns CacheName
+		return CacheName{slot: slot, key: key}
+	end 'make'
+end 'CacheName'
+
+// NameHasher makes a CacheName of one list of inputs, each of them the slot's or the content's. The slot's are every input that
+// no edit of a source changes, and are in the slot and the key; the content's, a source or what a module reads of another, are in
+// the key alone, which a writer adds to `key` itself. An input added to a name is one or the other, so a compile after an edit
+// replaces the file of the slot that the compile before it wrote.
+type NameHasher
+	var slot as table.Hasher
+	var key as table.Hasher
+
+	static function new() returns NameHasher
+		return NameHasher{slot: table.Hasher.new(), key: table.Hasher.new()}
+	end 'new'
+
+	function slotDigest(mutates self, d table.Digest)
+		slot.addDigest(d)
+		key.addDigest(d)
+	end 'slotDigest'
+
+	function slotText(mutates self, text String)
+		slot.addText(text)
+		key.addText(text)
+	end 'slotText'
+
+	function slotCount(mutates self, n Count)
+		slot.addCount(n)
+		key.addCount(n)
+	end 'slotCount'
+
+	function name() returns CacheName
+		return CacheName.make(slot.digest(), key: key.digest())
+	end 'name'
+end 'NameHasher'
+
+// UnitKeyKind is which of a module's keys a hasher begins: its unit's (unitNameOf), or the one the summary its last lower made is
 // kept under.
 enum UnitKeyKind
 	unit
@@ -749,17 +809,19 @@ function inputsDigest(inputs UnitKeyInputs) returns table.Digest
 	return h.digest()
 end 'inputsDigest'
 
-// unitKeyHasher begins every key of a module's unit: it holds base, the compile's (CompileKeyInputs), kind, the module's inputs
-// and text, the digest of its source for its unit's key and of its shown text for its speculation key. A module that names no
-// other module has the key it gives (the runtime's, which loadedRuntime finds before any stage of its compile has run).
-function unitKeyHasher(base table.Digest, kind UnitKeyKind, inputs UnitKeyInputs, text table.Digest) returns table.Hasher
-	var h = table.Hasher.new()
-	h.addDigest(base)
-	h.addCount(kind.ordinal)
-	digestUnitKeyInputs(h, v: inputs)
-	h.addDigest(text)
-	return h
-end 'unitKeyHasher'
+// unitNaming begins every name of a module's unit. Its slot holds base, the compile's (CompileKeyInputs), kind, the module's
+// inputs and the place of its directory (directoryPlace); its key adds text, the digest of its source for its unit's name and of
+// its shown text for its speculation key. A module that names no other module has the name it gives (the runtime's, which
+// loadedRuntime finds before any stage of its compile has run).
+function unitNaming(base table.Digest, kind UnitKeyKind, inputs UnitKeyInputs, place table.Digest, text table.Digest) returns NameHasher
+	var names = NameHasher.new()
+	names.slotDigest(base)
+	names.slotCount(kind.ordinal)
+	names.slotDigest(inputsDigest(inputs))
+	names.slotDigest(place)
+	names.key.addDigest(text)
+	return names
+end 'unitNaming'
 
 // addNamedSummaries adds to h the summaries of the modules whose stages those of module m wait on, and the public text of each
 // module that m names by typealiases of instances alone (ast.stageReads), which is all m's code reads of it, shown holding
@@ -783,7 +845,7 @@ end 'addNamedSummaries'
 
 // aliasedModulesMark separates in a key the summaries of the modules a module reads from the public texts of those it names by
 // typealiases alone, where there are any: the key of a module that names none, the runtime's among them, is the one that
-// unitKeyHasher begins (loadedRuntime).
+// unitNaming begins (loadedRuntime).
 let aliasedModulesMark = "aliased"
 
 // FoundEntry is the entry found under a module's key, or none.
@@ -803,35 +865,34 @@ type CachedEntry
 	end 'make'
 end 'CachedEntry'
 
-function entryPath(dir String, key table.Digest) returns String
-	return FilePath.joinedSpelling(dir, name: "{key.hex()}{entryExtension}")
+function entryPath(dir String, name CacheName) returns String
+	return FilePath.joinedSpelling(dir, name: "{name.slot.hex()}{entryExtension}")
 end 'entryPath'
 
-// readEntry is the entry of the cache at dir under key, or nothing when there is none, or a file there that is no whole entry
-// of this layout under that key, which is then no entry.
-function readEntry(setup CacheSetup, key table.Digest) returns Option with CachedEntry
-	let path = entryPath(setup.dir, key: key)
+// readEntry is the entry of the cache at dir under name, or nothing when its slot holds none, or a file under another key or of
+// another layout, which a write replaces, or one that is no whole entry under the key, which is deleted (dropMissed).
+function readEntry(setup CacheSetup, name CacheName) returns Option with CachedEntry
+	let path = entryPath(setup.dir, name: name)
 	var r as table.ByteReader
 	match consumes readUsed(setup.now, path: path) 'read'
 		some(read) then r = read
 		none then return Option.none
 	end 'read'
-	let head = readsHead(r, magic: entryMagic, format: entryFormat, key: key)
+	if not readsHead(r, magic: entryMagic, format: entryFormat, key: name.key) then return Option.none
 	let summary = r.digest()
 	let check = r.digest()
 	let payload = r.text()
 	let effects = r.text()
-	if not head or r.broken or not r.atEnd() 'none'
+	if r.broken or not r.atEnd() 'damaged'
 		dropMissed(path)
 		return Option.none
-	end 'none'
+	end 'damaged'
 	return Option.some(CachedEntry.make(summary, check: check, payload: payload, effects: effects))
 end 'readEntry'
 
-// writeEntry keeps unit, effects and references, of a module whose summary is summary, in the cache of setup under key: written whole to a
-// file of its own and moved to the entry's name (writeWhole), so that no reader meets half of it. An entry that another compile
-// wrote first is the same bytes, and is kept.
-function writeEntry(setup CacheSetup, key table.Digest, summary table.Digest, unit backend.CodeUnit, effects opt.ModuleEffects, references check.ModuleReferences)
+// writeEntry keeps unit, effects and references, of a module whose summary is summary, in the cache of setup under name: it
+// replaces the file of its slot (replaceSlot).
+function writeEntry(setup CacheSetup, name CacheName, summary table.Digest, unit backend.CodeUnit, effects opt.ModuleEffects, references check.ModuleReferences)
 	var body = table.ByteWriter.new()
 	backend.writeUnit(unit, w: body, modules: setup.modules)
 	var facts = table.CacheWriter.new()
@@ -841,25 +902,25 @@ function writeEntry(setup CacheSetup, key table.Digest, summary table.Digest, un
 	var check = table.Hasher.new()
 	check.addBytes(body.bytes)
 	check.addBytes(factBytes)
-	var w = headWriter(entryMagic, format: entryFormat, key: key)
+	var w = headWriter(entryMagic, format: entryFormat, key: name.key)
 	w.digest(summary)
 	w.digest(check.digest())
 	w.run(body.bytes)
 	w.run(factBytes)
-	writeWhole(entryPath(setup.dir, key: key), bytes: w.bytes)
+	replaceSlot(entryPath(setup.dir, name: name), magic: entryMagic, format: entryFormat, key: name.key, bytes: w.bytes)
 end 'writeEntry'
 
-// requireWhole panics where entry, found under key, does not hold the bytes it was written with: damage of the cache that no
+// requireWhole panics where entry, found under name, does not hold the bytes it was written with: damage of the cache that no
 // compile can go on from, as the module's stages that would make what it holds did not run.
-function requireWhole(entry CachedEntry, setup CacheSetup, key table.Digest)
+function requireWhole(entry CachedEntry, setup CacheSetup, name CacheName)
 	var check = table.Hasher.new()
 	check.addText(entry.payload)
 	check.addText(entry.effects)
-	if not check.digest().equals(entry.check) then panicDamaged(setup, key: key)
+	if not check.digest().equals(entry.check) then panicDamaged(setup, name: name)
 end 'requireWhole'
 
-function panicDamaged(setup CacheSetup, key table.Digest)
-	panic("driver: the build cache's entry {entryPath(setup.dir, key: key)} is damaged; delete it")
+function panicDamaged(setup CacheSetup, name CacheName)
+	panic("driver: the build cache's entry {entryPath(setup.dir, name: name)} is damaged; delete it")
 end 'panicDamaged'
 
 // LintFacts are what a compile that checks the lint tier reads of a module besides its unit: its effect facts and its references.
@@ -877,36 +938,36 @@ end 'LintFacts'
 // numbers it.
 function loadedFacts(work ModuleWork, setup CacheSetup) returns LintFacts
 	return match work.found 'f'
-		some(entry) gives factsIn(entry, setup: setup, key: work.key, module: work.home.module)
+		some(entry) gives factsIn(entry, setup: setup, name: work.entryName, module: work.home.module)
 		none panic("driver: the lint facts of an entry that was not found")
 	end 'f'
 end 'loadedFacts'
 
-function factsIn(entry CachedEntry, setup CacheSetup, key table.Digest, module diag.ModuleID) returns LintFacts
-	requireWhole(entry, setup: setup, key: key)
+function factsIn(entry CachedEntry, setup CacheSetup, name CacheName, module diag.ModuleID) returns LintFacts
+	requireWhole(entry, setup: setup, name: name)
 	var r = table.CacheReader.from(entry.effects.clone(), start: 0)
 	var effects = opt.ModuleEffects.cacheLoad(r)
 	var references = check.ModuleReferences.cacheLoad(r)
-	if r.broken or not r.atEnd() then panicDamaged(setup, key: key)
+	if r.broken or not r.atEnd() then panicDamaged(setup, name: name)
 	effects.module = module
 	references.module = module
 	return LintFacts.make(effects, references: references)
 end 'factsIn'
 
-// unitOf is the unit that the entry found under key in the cache of setup holds.
-function unitOf(found Option with CachedEntry, setup CacheSetup, key table.Digest) returns backend.CodeUnit
+// unitOf is the unit that the entry found under name in the cache of setup holds.
+function unitOf(found Option with CachedEntry, setup CacheSetup, name CacheName) returns backend.CodeUnit
 	return match found 'f'
-		some(entry) gives unitIn(entry, setup: setup, key: key)
+		some(entry) gives unitIn(entry, setup: setup, name: name)
 		none panic("driver: the unit of an entry that was not found")
 	end 'f'
 end 'unitOf'
 
-// unitIn is the unit that entry, found under key, holds (requireWhole).
-function unitIn(entry CachedEntry, setup CacheSetup, key table.Digest) returns backend.CodeUnit
-	requireWhole(entry, setup: setup, key: key)
+// unitIn is the unit that entry, found under name, holds (requireWhole).
+function unitIn(entry CachedEntry, setup CacheSetup, name CacheName) returns backend.CodeUnit
+	requireWhole(entry, setup: setup, name: name)
 	var r = table.ByteReader.of(entry.payload.clone())
 	let unit = backend.readUnit(r, modules: setup.modules)
-	if r.broken or not r.atEnd() then panicDamaged(setup, key: key)
+	if r.broken or not r.atEnd() then panicDamaged(setup, name: name)
 	return unit
 end 'unitIn'
 
@@ -946,22 +1007,22 @@ union EntryFault implements Error
 	end 'text'
 end 'EntryFault'
 
-// CachePlan is what the order decides for one module from the cache: its key and the entry under it, where it could know
+// CachePlan is what the order decides for one module from the cache: its entry's name and the entry under it, where it could know
 // them, and how far its stages run.
 type CachePlan
-	var key as table.Digest
+	var entryName as CacheName
 	var found as Option with CachedEntry
 	var reach as Reach
 	// speculated is the summary the module is taken to make, where its key finds no entry and its speculation key a summary.
 	var speculated as bool
 	var summary as table.Digest
-	// checkedKey is the key of the module's checked state, where its key is known, and checked the state found under it for a
+	// checkedName is the name of the module's checked state, where its key is known, and checked the state found under it for a
 	// module that is restored.
-	var checkedKey as table.Digest
+	var checkedName as CacheName
 	var checked as FoundChecked
 
 	static function make(reach Reach) returns CachePlan
-		return CachePlan{key: table.Digest.none(), found: FoundEntry.none, reach: reach, speculated: false, summary: table.Digest.none(), checkedKey: table.Digest.none(), checked: FoundChecked.none}
+		return CachePlan{entryName: CacheName.none(), found: FoundEntry.none, reach: reach, speculated: false, summary: table.Digest.none(), checkedName: CacheName.none(), checked: FoundChecked.none}
 	end 'make'
 end 'CachePlan'
 
@@ -991,15 +1052,15 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if not c.compiled.compiles(m) then continue 'probe'
 		let slot = c.compiled.slotOf(m)
 		if (try reached.get(m) otherwise panic("reached: index out of range")) and namedSettled(c, p: p, m: m, settled: settled, plans: plans) 'named'
-			let key = keyOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))
-			(try plans.get(slot) otherwise panic("plans: index out of range")).key = key.clone()
-			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey = checkedKey(checkedBase, p: p, m: m, key: key)
-			(try plans.get(slot) otherwise panic("plans: index out of range")).found = readEntry(c.cache, key: key)
+			let name = unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))
+			(try plans.get(slot) otherwise panic("plans: index out of range")).entryName = name.clone()
+			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedName = checkedNameOf(checkedBase, p: p, m: m, unit: name)
+			(try plans.get(slot) otherwise panic("plans: index out of range")).found = readEntry(c.cache, name: name)
 			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isSome() 'hit'
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
 				try digests.summaries.set(slot, value: foundSummary((try plans.get(slot) otherwise panic("plans: index out of range")).found)) otherwise panic("summaries: index out of range")
 			end 'hit' else if c.cache.speculates 'speculate'
-				match readSpeculation(c.cache, key: keyOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))) 'last'
+				match readSpeculation(c.cache, key: unitNameOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range")).key) 'last'
 					some(summary) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), summaries: digests.summaries, slot: slot, summary: summary)
 					none then break
 				end 'last'
@@ -1018,7 +1079,7 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if (try settled.get(slot) otherwise panic("settled: index out of range")) and not (try checked.get(slot) otherwise panic("checked: index out of range")) 'ready'
 			(try plans.get(slot) otherwise panic("plans: index out of range")).reach = Reach.loaded
 		end 'ready' else if (try settled.get(slot) otherwise panic("settled: index out of range")) and not c.cache.verifies 'restored'
-			(try plans.get(slot) otherwise panic("plans: index out of range")).checked = findChecked(c.cache, key: (try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey)
+			(try plans.get(slot) otherwise panic("plans: index out of range")).checked = findChecked(c.cache, name: (try plans.get(slot) otherwise panic("plans: index out of range")).checkedName)
 			if (try plans.get(slot) otherwise panic("plans: index out of range")).checked.isSome() then (try plans.get(slot) otherwise panic("plans: index out of range")).reach = Reach.restored
 		end 'restored'
 	end 'loaded'
@@ -1125,18 +1186,32 @@ function writeSpeculation(dir String, key table.Digest, summary table.Digest)
 end 'writeSpeculation'
 
 // Every file of the cache is written whole to a file of its own beside its name and then renamed to the name, so that a reader
-// meets no file or a whole one (ast.replaceWhole); and a file that is there is written again only to set its time, as the Go
-// command's cache never writes an entry it has again: a reader on Windows that opens a file while a rename replaces it is
-// refused, and a rename over a file that a reader holds open is. Every read goes through readCacheFile, which reads a refused
-// file again, so the rare rename that replaces a file, of two compiles that wrote it at once, costs a reader a pause.
+// meets no file or a whole one (replaceFile). A file named by its key is written again only to set its time, as the Go command's
+// cache never writes an entry it has again (writeWhole); one named by its slot is replaced by a write under another key
+// (replaceSlot). A reader on Windows that opens a file while a rename replaces it is refused, and a rename over a file that a
+// reader holds open is: every read goes through readCacheFile, which reads a refused file again, so a replace costs a reader
+// that meets it a pause, and a refused replace leaves the file under its old key, which the next compile misses and replaces.
 
 // writeWhole writes bytes as the file at path where there is none yet: a file that another compile wrote there first holds the
 // same bytes, and is kept.
 function writeWhole(path String, bytes ByteArray)
 	if fileTime(path).isSome() then return
+	replaceFile(path, bytes: bytes)
+end 'writeWhole'
+
+// replaceSlot writes bytes, whose head holds key, as the file of a slot at path in place of the one there, unless that one's head
+// holds key already: it holds the same bytes, which another compile wrote.
+function replaceSlot(path String, magic String, format Count, key table.Digest, bytes ByteArray)
+	if headHolds(path, magic: magic, format: format, key: key) then return
+	replaceFile(path, bytes: bytes)
+end 'replaceSlot'
+
+// replaceFile writes bytes as the file at path, whole (ast.replaceWhole). A write that fails leaves the file as it was, which
+// costs a later compile a miss and never a wrong build, since every read holds a file to its head.
+function replaceFile(path String, bytes ByteArray)
 	let at = try FilePath.from(path) otherwise return
 	try ast.replaceWhole(at, bytes: bytes, mode: FilePermission.normal) otherwise ignore
-end 'writeWhole'
+end 'replaceFile'
 
 // readRetryMilliseconds bounds how long readCacheFile reads a refused file again, and firstReadPauseMilliseconds is its first
 // pause, each later one twice the last: the Go command's robustio, which retries for two seconds from a pause of a millisecond.
@@ -1144,16 +1219,22 @@ let readRetryMilliseconds = 2000 as Count
 
 let firstReadPauseMilliseconds = 1 as Count
 
-// readCacheFile is the whole text of the cache's file at path, or none where there is none or it cannot be read. A read that
-// the system refuses for a moment, busy (a sharing violation on Windows, which a rename replacing the file causes) or denied
-// (a file being deleted or replaced on Windows), is made again after a pause, as robustio reads on Windows: a file that is
-// not there is not waited for, since it may never be.
-function readCacheFile(path String) returns Option with String
+// CacheRead is how much of a file of the cache a read takes: all of it, or its first bytes, which hold its head (headKeyOf).
+union CacheRead
+	whole
+	head(bytes Count)
+end 'CacheRead'
+
+// readCacheFile is the text of the cache's file at path that extent takes, or none where there is none or it cannot be read. A
+// read that the system refuses for a moment, busy (a sharing violation on Windows, which a rename replacing the file causes) or
+// denied (a file being deleted or replaced on Windows), is made again after a pause, as robustio reads on Windows: a file that
+// is not there is not waited for, since it may never be.
+function readCacheFile(path String, extent CacheRead) returns Option with String
 	let at = try FilePath.from(path) otherwise return Option.none
 	var waited = 0 as Count
 	var pause = firstReadPauseMilliseconds
 	while true 'attempts'
-		let text = try File.readText(at.clone()) otherwise (e) 'refused'
+		let text = try readExtent(at.clone(), extent: extent) otherwise (e) 'refused'
 			if e != FileAccessError.busy and e != FileAccessError.accessDenied then return Option.none
 			let after = try waited + pause otherwise return Option.none
 			if after > readRetryMilliseconds then return Option.none
@@ -1167,11 +1248,29 @@ function readCacheFile(path String) returns Option with String
 	panic("driver: a read of the cache left its attempts")
 end 'readCacheFile'
 
+function readExtent(at FilePath, extent CacheRead) returns String throws FileAccessError
+	return match extent 'extent'
+		whole gives try File.readText(at)
+		head(bytes) gives try readFirstBytes(at, bytes: bytes)
+	end 'extent'
+end 'readExtent'
+
+// readFirstBytes is the first bytes of the file at, or all of it where it is shorter.
+function readFirstBytes(at FilePath, bytes Count) returns String throws FileAccessError
+	var reader = try File.openRead(at)
+	let read = try reader.readBytes(bytes as BytePos) otherwise 'unread'
+		try reader.source.close() otherwise ignore
+		throw FileAccessError.failed
+	end 'unread'
+	try reader.source.close()
+	return String.from(read)
+end 'readFirstBytes'
+
 // readUsed is a reader of the file of the cache at path, which the read marks used at now (markUsed), or nothing where the file
 // cannot be read (readCacheFile).
 function readUsed(now Option with Count, path String) returns Option with table.ByteReader
 	var text = ""
-	match consumes readCacheFile(path) 'read'
+	match consumes readCacheFile(path, extent: CacheRead.whole) 'read'
 		some(t) then text = t
 		none then return Option.none
 	end 'read'
@@ -1179,14 +1278,45 @@ function readUsed(now Option with Count, path String) returns Option with table.
 	return Option.some(table.ByteReader.of(text))
 end 'readUsed'
 
-// readsHead reads the head of a file of the cache, its magic, the format of its layout and its key, and is whether they are
-// magic, format and key: a file of another layout or under another key is a miss.
+// readsHead reads the head of a file of the cache and is whether it is of magic and format and holds key: a file of another
+// layout or under another key is a miss.
 function readsHead(mutates r table.ByteReader, magic String, format Count, key table.Digest) returns bool
+	return holdsKey(headIn(r, magic: magic, format: format), key: key)
+end 'readsHead'
+
+function holdsKey(head Option with table.Digest, key table.Digest) returns bool
+	return match head 'head'
+		some(found) gives found.equals(key)
+		none gives false
+	end 'head'
+end 'holdsKey'
+
+// headIn reads the head of a file of the cache, its magic, the format of its layout and its key, and is the key where the
+// magic and the format are magic and format.
+function headIn(mutates r table.ByteReader, magic String, format Count) returns Option with table.Digest
 	let foundMagic = r.text()
 	let foundFormat = r.count()
 	let found = r.digest()
-	return not r.broken and foundMagic == magic and foundFormat == format and found.equals(key)
-end 'readsHead'
+	if r.broken or foundMagic != magic or foundFormat != format then return Option.none
+	return Option.some(found)
+end 'headIn'
+
+// headKeyOf is the key in the head of the file of the cache at path, of magic and format, or none where there is no such file
+// or head: it reads the head alone, so that a probe of a slot reads none of the bytes of a checked state.
+function headKeyOf(path String, magic String, format Count) returns Option with table.Digest
+	let length = headWriter(magic, format: format, key: table.Digest.none()).bytes.count()
+	var r as table.ByteReader
+	match consumes readCacheFile(path, extent: CacheRead.head(length)) 'read'
+		some(text) then r = table.ByteReader.of(text)
+		none then return Option.none
+	end 'read'
+	return headIn(r, magic: magic, format: format)
+end 'headKeyOf'
+
+// headHolds is whether the head of the file of the cache at path is of magic and format and holds key.
+function headHolds(path String, magic String, format Count, key table.Digest) returns bool
+	return holdsKey(headKeyOf(path, magic: magic, format: format), key: key)
+end 'headHolds'
 
 // headWriter is a writer of a file of the cache that holds its head, which readsHead reads.
 function headWriter(magic String, format Count, key table.Digest) returns table.ByteWriter
@@ -1198,10 +1328,11 @@ function headWriter(magic String, format Count, key table.Digest) returns table.
 end 'headWriter'
 
 // dropMissed deletes the file of the cache at path, which a read takes for a miss that no compile will make a hit of as it is:
-// one that is no whole file of its kind under its name, which is damage, since every write is whole (writeWhole), or the
-// library's names index begun too soon after a file of the library was written (indexSettled). writeWhole would keep it
-// otherwise; this way the compile that misses it writes a whole file in its place. One that another process holds open is
-// left.
+// one that is no whole file of its kind under the key that its name or, for a file named by its slot, its head holds, which
+// is damage, since every write is whole
+// (replaceFile), or the library's names index begun too soon after a file of the library was written (indexSettled). A write
+// would keep it otherwise (writeWhole, replaceSlot); this way the compile that misses it writes a whole file in its place. One
+// that another process holds open is left.
 function dropMissed(path String)
 	let at = try FilePath.from(path) otherwise return
 	try File.delete(at) otherwise ignore
@@ -1249,8 +1380,7 @@ function markUsed(at Option with Count, path String, bytes String)
 		none then return
 	end 'w'
 	if not needsRefresh(written, now: now) then return
-	let at = try FilePath.from(path) otherwise return
-	try ast.replaceWhole(at, bytes: bytes.toByteArray(), mode: FilePermission.normal) otherwise ignore
+	replaceFile(path, bytes: bytes.toByteArray())
 end 'markUsed'
 
 // trimDue is whether a trim that was last done at stamp, where there was one, is due at now (trimIntervalSeconds).
@@ -1616,7 +1746,7 @@ function cacheRootCure() returns String
 end 'cacheRootCure'
 
 // The checked state of a module is kept beside its unit, under its key, the places of the modules whose handles it holds and
-// their sources (checkedKey): a handle names a module by its place, and a node of another module by its place in that
+// their sources (checkedNameOf): a handle names a module by its place, and a node of another module by its place in that
 // module's tree, which an edit of a body the module's summary does not show moves, so a state is read back only where every
 // place it names and every source it reached is the same, and nothing in it is ever relocated or checked after.
 let checkedExtension = ".checked"
@@ -1651,29 +1781,30 @@ function checkedKeyBase(c Compile, p ast.Project, known Known) returns CheckedKe
 	return CheckedKeyBase.make(h.digest(), sources: sources)
 end 'checkedKeyBase'
 
-// checkedKey is the key of the checked state of module m of p, whose key is key: what base holds, and the reach part of m
-// (addReach).
-function checkedKey(base CheckedKeyBase, p ast.Project, m Count, key table.Digest) returns table.Digest
-	var h = table.Hasher.new()
-	h.addDigest(key)
-	h.addText(checkedMagic)
-	h.addDigest(base.kept)
-	addReach(h, p: p, m: m, sources: base.sources)
-	return h.digest()
-end 'checkedKey'
+// checkedNameOf is the name of the checked state of module m of p, whose unit's name is unit: its slot is the unit's slot, what
+// base holds and the places in the reach part of m, and its key adds the unit's key and the sources of the reach part (addReach).
+function checkedNameOf(base CheckedKeyBase, p ast.Project, m Count, unit CacheName) returns CacheName
+	var names = NameHasher.new()
+	names.slotDigest(unit.slot)
+	names.key.addDigest(unit.key)
+	names.slotText(checkedMagic)
+	names.slotDigest(base.kept)
+	addReach(names, p: p, m: m, sources: base.sources)
+	return names.name()
+end 'checkedNameOf'
 
 // ModuleSources are the digests of the modules' sources, by module, or none where no parse made one.
 typealias ModuleSources = Array with table.Digest
 
-// addReach adds to h the reach part of the freshness of module m of p: the path and the index of m and of every module it
-// reaches, and the source of each (sources).
-function addReach(mutates h table.Hasher, p ast.Project, m Count, sources ModuleSources)
+// addReach adds to names the reach part of the freshness of module m of p: the path and the index of m and of every module it
+// reaches, which are the slot's, and the source of each (sources), the content's.
+function addReach(mutates names NameHasher, p ast.Project, m Count, sources ModuleSources)
 	var reached = ast.reachOf(p, m: m, fence: ast.EveryModule.new())
 	reached.sort()
 	for d in reached 'reached'
-		h.addText(p.moduleAt(d).path)
-		h.addCount(d)
-		addSourceDigest(h, source: try sources.get(d) otherwise panic("sources: index out of range"))
+		names.slotText(p.moduleAt(d).path)
+		names.slotCount(d)
+		addSourceDigest(names.key, source: try sources.get(d) otherwise panic("sources: index out of range"))
 	end 'reached'
 end 'addReach'
 
@@ -1689,8 +1820,8 @@ end 'addSourceDigest'
 
 let unparsedSourceMark = "unparsed"
 
-function checkedPath(dir String, key table.Digest) returns String
-	return FilePath.joinedSpelling(dir, name: "{key.hex()}{checkedExtension}")
+function checkedPath(dir String, name CacheName) returns String
+	return FilePath.joinedSpelling(dir, name: "{name.slot.hex()}{checkedExtension}")
 end 'checkedPath'
 
 // CheckedEntry is the checked state of a module as a compile found it: its bytes and their digest, which its load holds them
@@ -1715,30 +1846,32 @@ type CheckedEntry
 	end 'make'
 end 'CheckedEntry'
 
-// readChecked is the checked state that the cache holds under key, or none where it holds none, or a file there that is no
-// whole entry of this layout under that key.
-function readChecked(setup CacheSetup, key table.Digest) returns Option with CheckedEntry
-	let path = checkedPath(setup.dir, key: key)
+// readChecked is the checked state that the cache holds under name, or none where its slot holds none, or a file under another
+// key or of another layout, which a write replaces, or one that is no whole state under the key, which is deleted (dropMissed).
+function readChecked(setup CacheSetup, name CacheName) returns Option with CheckedEntry
+	let path = checkedPath(setup.dir, name: name)
 	var r as table.ByteReader
 	match consumes readUsed(setup.now, path: path) 'read'
 		some(read) then r = read
 		none then return Option.none
 	end 'read'
-	var check = checkedPayload(r, key: key)
-	let payload = r.text()
-	if not check.isSome() or r.broken or not r.atEnd() 'none'
-		dropMissed(path)
-		return Option.none
-	end 'none'
-	return Option.some(CheckedEntry.make(check.unwrap(), payload: payload))
+	var run as StatePayload
+	match consumes statePayload(r, key: name.key, path: path) 'run'
+		some(found) then run = found
+		none then return Option.none
+	end 'run'
+	let source = r.takeSource()
+	return Option.some(CheckedEntry.make(run.check, payload: source.sliceBytes(run.start, endPos: source.byteLength()).clone()))
 end 'readChecked'
 
-// findChecked is the file of the checked state that the cache holds under key, or none, for the bodies of the module to read
-// and load (restoreChecked), so that the order, which every module waits on, reads none of the states' bytes. A file that
-// was last used long enough ago to be refreshed (markUsed) is read and written again here, so that no trim of another
-// compile, which deletes only files unused for days, can take it before the bodies read it.
-function findChecked(setup CacheSetup, key table.Digest) returns FoundChecked
-	let path = checkedPath(setup.dir.clone(), key: key)
+// findChecked is the file of the checked state that the cache holds under name, or none, for the bodies of the module to read
+// and load (restoreChecked): the order, which every module waits on, reads the head of the slot's file alone, so that it plans
+// no restore of a state under another key and reads none of the states' bytes. A file that was last used long enough ago to
+// be refreshed (markUsed) is read and written again here, so that no trim of another compile, which deletes only files unused
+// for days, can take it before the bodies read it.
+function findChecked(setup CacheSetup, name CacheName) returns FoundChecked
+	let path = checkedPath(setup.dir.clone(), name: name)
+	if not headHolds(path, magic: checkedMagic, format: checkedFormat, key: name.key) then return FoundChecked.none
 	var written = 0 as Count
 	match fileTime(path) 'w'
 		some(t) then written = t
@@ -1753,30 +1886,44 @@ end 'findChecked'
 
 function refreshChecked(path String, written Count, now Count)
 	if not needsRefresh(written, now: now) then return
-	let at = try FilePath.from(path) otherwise return
-	match consumes readCacheFile(path) 'read'
-		some(text) then try ast.replaceWhole(at, bytes: text.toByteArray(), mode: FilePermission.normal) otherwise ignore
+	match consumes readCacheFile(path, extent: CacheRead.whole) 'read'
+		some(text) then replaceFile(path, bytes: text.toByteArray())
 		none then return
 	end 'read'
 end 'refreshChecked'
 
-// checkedPayload reads the head of a checked state's file under key, up to its payload, which is left as the rest of the
-// file: the payload's digest, or none for a file that is no whole entry of this layout under that key.
-function checkedPayload(mutates r table.ByteReader, key table.Digest) returns Option with table.Digest
-	let head = readsHead(r, magic: checkedMagic, format: checkedFormat, key: key)
-	let check = r.digest()
-	if not head or r.broken then return Option.none
-	return Option.some(check)
-end 'checkedPayload'
+// StatePayload is where the payload of a checked state's file starts in its text, and the digest it was written with.
+type StatePayload
+	var check as table.Digest
+	var start as Count
 
-// writeChecked keeps the checked state payload under key, written whole (writeWhole), as every entry is.
-function writeChecked(dir String, key table.Digest, payload ByteArray)
+	static function make(consumes check table.Digest, start Count) returns StatePayload
+		return StatePayload{check: check, start: start}
+	end 'make'
+end 'StatePayload'
+
+// statePayload reads the head of the checked state's file at path and the count of its payload, which is the rest of the file:
+// where the payload starts, or none where the head is of another layout or holds another key than key, a miss that a write
+// replaces, or where the file is no whole state, which is deleted (dropMissed).
+function statePayload(mutates r table.ByteReader, key table.Digest, path String) returns Option with StatePayload
+	if not readsHead(r, magic: checkedMagic, format: checkedFormat, key: key) then return Option.none
+	let check = r.digest()
+	let start = r.runStart()
+	if r.broken or not r.atEnd() 'damaged'
+		dropMissed(path)
+		return Option.none
+	end 'damaged'
+	return Option.some(StatePayload.make(check, start: start))
+end 'statePayload'
+
+// writeChecked keeps the checked state payload under name: it replaces the file of its slot (replaceSlot).
+function writeChecked(dir String, name CacheName, payload ByteArray)
 	var check = table.Hasher.new()
 	check.addBytes(payload)
-	var w = headWriter(checkedMagic, format: checkedFormat, key: key)
+	var w = headWriter(checkedMagic, format: checkedFormat, key: name.key)
 	w.digest(check.digest())
 	w.run(payload)
-	writeWhole(checkedPath(dir, key: key), bytes: w.bytes)
+	replaceSlot(checkedPath(dir, name: name), magic: checkedMagic, format: checkedFormat, key: name.key, bytes: w.bytes)
 end 'writeChecked'
 
 // CheckedParts are what the stages of a module after its constants made, as its lower left them, taken where its inline ends:
@@ -1794,8 +1941,8 @@ type CheckedParts
 	var code as frozen with ir.IrFunctionList
 	var path as String
 
-	static function of(work ModuleWork) returns CheckedParts
-		return CheckedParts{later: ast.ModuleLater.of(work.home, basis: work.basis), checked: work.checked.clone(), leaves: share(work.leaves), effects: share(work.effects), references: share(work.references), code: share(work.code), path: work.home.path()}
+	static function of(work ModuleWork, reads ast.TypeTable) returns CheckedParts
+		return CheckedParts{later: ast.ModuleLater.of(work.home, basis: work.basis, reads: reads), checked: work.checked.clone(), leaves: share(work.leaves), effects: share(work.effects), references: share(work.references), code: share(work.code), path: work.home.path()}
 	end 'of'
 end 'CheckedParts'
 
@@ -1840,10 +1987,11 @@ end 'Restored'
 
 // restoreChecked makes the checked state that the file the order found holds the module's, and is whether it did: its home's
 // parts at once, and what its verify and its lower give in work.restored. A file that is gone or cannot be read (readCacheFile),
-// or whose bytes are no whole entry under its key or not those it was written with, is a miss, which the module's own stages
-// make again (moduleTask); its digest and its sizes are checked before any of its values is read, so a miss changes nothing,
-// and every value is checked against its type as it is read, a value that is not being a fault of the compiler that wrote or
-// reads it, since the digest held.
+// whose head holds another key, which another compile wrote in its slot since the order found it, or whose bytes are no whole
+// state under its key or not those it was written with, is a miss, which the module's own stages make again (moduleTask); its
+// digest and its sizes are checked before any of its values is read, so a miss changes nothing, and every value is checked
+// against its type as it is read, a value that is not being a fault of the compiler that wrote or reads it, since the digest
+// held.
 function restoreChecked(mutates work ModuleWork) returns bool
 	var found = exchange(work.checkedFound, value: FoundChecked.none)
 	let path = match consumes found 'f'
@@ -1851,26 +1999,26 @@ function restoreChecked(mutates work ModuleWork) returns bool
 		none panic("driver: the checked state of a module that the cache holds none of")
 	end 'f'
 	var text = ""
-	match consumes readCacheFile(path) 'read'
+	match consumes readCacheFile(path, extent: CacheRead.whole) 'read'
 		some(t) then text = t
 		none then return false
 	end 'read'
 	var head = table.ByteReader.of(text)
-	let check = checkedPayload(head, key: work.checkedKey)
-	let start = head.runStart()
-	if not check.isSome() or head.broken or not head.atEnd() 'damaged'
-		dropMissed(path)
-		return false
-	end 'damaged'
+	var run as StatePayload
+	match consumes statePayload(head, key: work.checkedName.key, path: path) 'run'
+		some(found) then run = found
+		none then return false
+	end 'run'
+	let start = run.start
 	let source = head.takeSource()
 	var digest = table.Hasher.new()
 	digest.addRange(source, begin: start, finish: source.byteLength())
-	if not digest.digest().equals(check.unwrap()) 'changed'
+	if not digest.digest().equals(run.check) 'changed'
 		dropMissed(path)
 		return false
 	end 'changed'
 	var r = table.CacheReader.from(source, start: start)
-	try work.home.loadChecked(r, basis: work.basis, key: work.checkedKey) otherwise (fault) 'otherBasis'
+	try work.home.loadChecked(r, basis: work.basis, key: work.checkedName.key) otherwise (fault) 'otherBasis'
 		panic("driver: {fault.text()}")
 	end 'otherBasis'
 	let checked = check.ModuleChecked.cacheLoad(r)
@@ -1893,17 +2041,17 @@ function restoreChecked(mutates work ModuleWork) returns bool
 	return true
 end 'restoreChecked'
 
-// keepChecked keeps the checked state of parts under key; where the compile verifies the cache, a state found under that key is
+// keepChecked keeps the checked state of parts under name; where the compile verifies the cache, a state found under that name is
 // held to: a difference is a fault of the key, which leaves out something the state is made from.
-function keepChecked(c Compile, key table.Digest, parts CheckedParts)
+function keepChecked(c Compile, name CacheName, parts CheckedParts)
 	let state = checkedState(parts)
 	if c.cache.verifies 'verify'
-		match readChecked(c.cache, key: key) 'found'
+		match readChecked(c.cache, name: name) 'found'
 			some(entry) then holdToChecked(entry, state: state, path: parts.path)
-			none then writeChecked(c.cache.dir, key: key, payload: state)
+			none then writeChecked(c.cache.dir, name: name, payload: state)
 		end 'found'
 	end 'verify' else 'write'
-		writeChecked(c.cache.dir, key: key, payload: state)
+		writeChecked(c.cache.dir, name: name, payload: state)
 	end 'write'
 end 'keepChecked'
 

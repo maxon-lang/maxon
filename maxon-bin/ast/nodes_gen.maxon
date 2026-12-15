@@ -2869,3 +2869,357 @@ end 'closureExprChildren'
 function closureParamChildren(t Tree, id NodeID, mutates out ChildList)
 	pushChild(out, id: closureParamType(t, id: id))
 end 'closureParamChildren'
+
+// TreePart is a part of the tree that a record holds: a node, a list of nodes, a list of words that name no node, the parts of
+// a string literal, or the block of words of a record that has more fields than its own words hold.
+export union TreePart
+	node(id NodeID)
+	nodes(ref diag.U32)
+	words(ref diag.U32)
+	parts(ref diag.U32)
+	block(at diag.U32, words Count)
+end 'TreePart'
+
+export typealias TreeParts = Array with TreePart
+
+function pushHeld(mutates out TreeParts, id NodeID)
+	if id != 0 then out.push(TreePart.node(id))
+end 'pushHeld'
+
+export function heldOf(t Tree, id NodeID, mutates out TreeParts)
+	match t.kindOf(id) 'kind'
+		none panic("heldOf: a node of no kind")
+		funcType then funcTypeHeld(t, id: id, out: out)
+		funcTypeParam then funcTypeParamHeld(t, id: id, out: out)
+		typeRef then typeRefHeld(t, id: id, out: out)
+		letStmt then letStmtHeld(t, id: id, out: out)
+		destructStmt then destructStmtHeld(t, id: id, out: out)
+		tupleAssignStmt then tupleAssignStmtHeld(t, id: id, out: out)
+		discardStmt then discardStmtHeld(t, id: id, out: out)
+		assignStmt then assignStmtHeld(t, id: id, out: out)
+		exprStmt then exprStmtHeld(t, id: id, out: out)
+		ifStmt then ifStmtHeld(t, id: id, out: out)
+		ifTryStmt then ifTryStmtHeld(t, id: id, out: out)
+		requiresStmt then requiresStmtHeld(t, id: id, out: out)
+		whileStmt then whileStmtHeld(t, id: id, out: out)
+		forStmt then forStmtHeld(t, id: id, out: out)
+		loopSetting then loopSettingHeld(t, id: id, out: out)
+		tryStmt then tryStmtHeld(t, id: id, out: out)
+		handlerBlock then handlerBlockHeld(t, id: id, out: out)
+		throwStmt then throwStmtHeld(t, id: id, out: out)
+		returnStmt then returnStmtHeld(t, id: id, out: out)
+		matchStmt then matchStmtHeld(t, id: id, out: out)
+		matchCore then matchCoreHeld(t, id: id, out: out)
+		matchArm then matchArmHeld(t, id: id, out: out)
+		pattern then patternHeld(t, id: id, out: out)
+		memberExpr then memberExprHeld(t, id: id, out: out)
+		callExpr then callExprHeld(t, id: id, out: out)
+		fromExpr then fromExprHeld(t, id: id, out: out)
+		unaryExpr then unaryExprHeld(t, id: id, out: out)
+		asyncExpr then asyncExprHeld(t, id: id, out: out)
+		awaitExpr then awaitExprHeld(t, id: id, out: out)
+		castExpr then castExprHeld(t, id: id, out: out)
+		binaryExpr then binaryExprHeld(t, id: id, out: out)
+		rangeExpr then rangeExprHeld(t, id: id, out: out)
+		condExpr then condExprHeld(t, id: id, out: out)
+		tryExpr then tryExprHeld(t, id: id, out: out)
+		strLit then strLitHeld(t, id: id, out: out)
+		byteStrLit then byteStrLitHeld(t, id: id, out: out)
+		charLit then charLitHeld(t, id: id, out: out)
+		tupleExpr then tupleExprHeld(t, id: id, out: out)
+		structLitExpr then structLitExprHeld(t, id: id, out: out)
+		structField then structFieldHeld(t, id: id, out: out)
+		collectionLitExpr then collectionLitExprHeld(t, id: id, out: out)
+		arg then argHeld(t, id: id, out: out)
+		spawnExpr then spawnExprHeld(t, id: id, out: out)
+		panicExpr then panicExprHeld(t, id: id, out: out)
+		matchExpr then matchExprHeld(t, id: id, out: out)
+		typeQueryExpr then typeQueryExprHeld(t, id: id, out: out)
+		closureExpr then closureExprHeld(t, id: id, out: out)
+		closureParam then closureParamHeld(t, id: id, out: out)
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		bound or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig panic("heldOf: a declaration keeps its parts in its struct")
+		typeCount or
+		endLabel or
+		bindName or
+		assignTarget or
+		breakStmt or
+		continueStmt or
+		intLit or
+		floatLit or
+		boolLit or
+		nameExpr or
+		selfExpr then return
+	end 'kind'
+end 'heldOf'
+
+function funcTypeHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 2 as Count))
+	out.push(TreePart.nodes(funcTypeParamsRef(t, id: id)))
+	pushHeld(out, id: funcTypeReturns(t, id: id))
+end 'funcTypeHeld'
+
+function funcTypeParamHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: funcTypeParamType(t, id: id))
+end 'funcTypeParamHeld'
+
+function typeRefHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 4 as Count))
+	out.push(TreePart.words(typeRefQualifierRef(t, id: id)))
+	pushHeld(out, id: typeRefCount(t, id: id))
+	out.push(TreePart.nodes(typeRefTypeArgsRef(t, id: id)))
+	out.push(TreePart.nodes(typeRefElemsRef(t, id: id)))
+end 'typeRefHeld'
+
+function letStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 2 as Count))
+	pushHeld(out, id: letStmtInit(t, id: id))
+	pushHeld(out, id: letStmtType(t, id: id))
+end 'letStmtHeld'
+
+function destructStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.nodes(destructStmtNamesRef(t, id: id)))
+	pushHeld(out, id: destructStmtInit(t, id: id))
+end 'destructStmtHeld'
+
+function tupleAssignStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.nodes(tupleAssignStmtTargetsRef(t, id: id)))
+	pushHeld(out, id: tupleAssignStmtValue(t, id: id))
+end 'tupleAssignStmtHeld'
+
+function discardStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: discardStmtValue(t, id: id))
+end 'discardStmtHeld'
+
+function assignStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: assignStmtTarget(t, id: id))
+	pushHeld(out, id: assignStmtValue(t, id: id))
+end 'assignStmtHeld'
+
+function exprStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: exprStmtE(t, id: id))
+end 'exprStmtHeld'
+
+function ifStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 6 as Count))
+	pushHeld(out, id: ifStmtCond(t, id: id))
+	out.push(TreePart.nodes(ifStmtThenRef(t, id: id)))
+	pushHeld(out, id: ifStmtEnd(t, id: id))
+	out.push(TreePart.nodes(ifStmtElseRef(t, id: id)))
+	pushHeld(out, id: ifStmtElseEnd(t, id: id))
+end 'ifStmtHeld'
+
+function ifTryStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 8 as Count))
+	pushHeld(out, id: ifTryStmtCall(t, id: id))
+	out.push(TreePart.nodes(ifTryStmtThenRef(t, id: id)))
+	pushHeld(out, id: ifTryStmtEnd(t, id: id))
+	out.push(TreePart.nodes(ifTryStmtElseRef(t, id: id)))
+	pushHeld(out, id: ifTryStmtElseEnd(t, id: id))
+end 'ifTryStmtHeld'
+
+function requiresStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: requiresStmtCond(t, id: id))
+end 'requiresStmtHeld'
+
+function whileStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 4 as Count))
+	pushHeld(out, id: whileStmtCond(t, id: id))
+	pushHeld(out, id: whileStmtInvariant(t, id: id))
+	out.push(TreePart.nodes(whileStmtBodyRef(t, id: id)))
+	pushHeld(out, id: whileStmtEnd(t, id: id))
+end 'whileStmtHeld'
+
+function forStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 7 as Count))
+	out.push(TreePart.nodes(forStmtSettingsRef(t, id: id)))
+	out.push(TreePart.nodes(forStmtVarsRef(t, id: id)))
+	pushHeld(out, id: forStmtFrom(t, id: id))
+	pushHeld(out, id: forStmtTo(t, id: id))
+	out.push(TreePart.nodes(forStmtBodyRef(t, id: id)))
+	pushHeld(out, id: forStmtEnd(t, id: id))
+end 'forStmtHeld'
+
+function loopSettingHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: loopSettingValue(t, id: id))
+end 'loopSettingHeld'
+
+function tryStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 6 as Count))
+	out.push(TreePart.nodes(tryStmtBodyRef(t, id: id)))
+	pushHeld(out, id: tryStmtEnd(t, id: id))
+	out.push(TreePart.nodes(tryStmtHandlerRef(t, id: id)))
+	pushHeld(out, id: tryStmtHandlerEnd(t, id: id))
+end 'tryStmtHeld'
+
+function handlerBlockHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 2 as Count))
+	out.push(TreePart.nodes(handlerBlockBodyRef(t, id: id)))
+	pushHeld(out, id: handlerBlockEnd(t, id: id))
+end 'handlerBlockHeld'
+
+function throwStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: throwStmtValue(t, id: id))
+end 'throwStmtHeld'
+
+function returnStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: returnStmtValue(t, id: id))
+end 'returnStmtHeld'
+
+function matchStmtHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: matchStmtMatch(t, id: id))
+end 'matchStmtHeld'
+
+function matchCoreHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 3 as Count))
+	pushHeld(out, id: matchCoreSubject(t, id: id))
+	out.push(TreePart.nodes(matchCoreArmsRef(t, id: id)))
+	pushHeld(out, id: matchCoreEnd(t, id: id))
+end 'matchCoreHeld'
+
+function matchArmHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 2 as Count))
+	out.push(TreePart.nodes(matchArmPatternsRef(t, id: id)))
+	pushHeld(out, id: matchArmAction(t, id: id))
+	pushHeld(out, id: matchArmValue(t, id: id))
+end 'matchArmHeld'
+
+function patternHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 6 as Count))
+	pushHeld(out, id: patternHigh(t, id: id))
+	out.push(TreePart.words(patternBindingsRef(t, id: id)))
+	pushHeld(out, id: patternValue(t, id: id))
+end 'patternHeld'
+
+function memberExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: memberExprObj(t, id: id))
+end 'memberExprHeld'
+
+function callExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: callExprCallee(t, id: id))
+	out.push(TreePart.nodes(callExprArgsRef(t, id: id)))
+end 'callExprHeld'
+
+function fromExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: fromExprHead(t, id: id))
+	pushHeld(out, id: fromExprValue(t, id: id))
+end 'fromExprHeld'
+
+function unaryExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: unaryExprE(t, id: id))
+end 'unaryExprHeld'
+
+function asyncExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: asyncExprCall(t, id: id))
+end 'asyncExprHeld'
+
+function awaitExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: awaitExprE(t, id: id))
+end 'awaitExprHeld'
+
+function castExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: castExprE(t, id: id))
+	pushHeld(out, id: castExprTarget(t, id: id))
+end 'castExprHeld'
+
+function binaryExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: binaryExprL(t, id: id))
+	pushHeld(out, id: binaryExprR(t, id: id))
+end 'binaryExprHeld'
+
+function rangeExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: rangeExprLow(t, id: id))
+	pushHeld(out, id: rangeExprHigh(t, id: id))
+end 'rangeExprHeld'
+
+function condExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 2 as Count))
+	pushHeld(out, id: condExprThen(t, id: id))
+	pushHeld(out, id: condExprCond(t, id: id))
+	pushHeld(out, id: condExprElse(t, id: id))
+end 'condExprHeld'
+
+function tryExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 6 as Count))
+	pushHeld(out, id: tryExprE(t, id: id))
+	pushHeld(out, id: tryExprHandler(t, id: id))
+	pushHeld(out, id: tryExprRet(t, id: id))
+	pushHeld(out, id: tryExprBrk(t, id: id))
+	pushHeld(out, id: tryExprCont(t, id: id))
+	pushHeld(out, id: tryExprThr(t, id: id))
+	pushHeld(out, id: tryExprValue(t, id: id))
+end 'tryExprHeld'
+
+function strLitHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.parts(strLitPartsRef(t, id: id)))
+end 'strLitHeld'
+
+function byteStrLitHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.parts(byteStrLitPartsRef(t, id: id)))
+end 'byteStrLitHeld'
+
+function charLitHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.parts(charLitPartsRef(t, id: id)))
+end 'charLitHeld'
+
+function tupleExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.nodes(tupleExprElemsRef(t, id: id)))
+end 'tupleExprHeld'
+
+function structLitExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.nodes(structLitExprFieldsRef(t, id: id)))
+end 'structLitExprHeld'
+
+function structFieldHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: structFieldValue(t, id: id))
+end 'structFieldHeld'
+
+function collectionLitExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.nodes(collectionLitExprElemsRef(t, id: id)))
+	out.push(TreePart.nodes(collectionLitExprValuesRef(t, id: id)))
+end 'collectionLitExprHeld'
+
+function argHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: argValue(t, id: id))
+end 'argHeld'
+
+function spawnExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: spawnExprCall(t, id: id))
+end 'spawnExprHeld'
+
+function panicExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: panicExprMessage(t, id: id))
+end 'panicExprHeld'
+
+function matchExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: matchExprMatch(t, id: id))
+end 'matchExprHeld'
+
+function typeQueryExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: typeQueryExprType(t, id: id))
+end 'typeQueryExprHeld'
+
+function closureExprHeld(t Tree, id NodeID, mutates out TreeParts)
+	out.push(TreePart.block(t.recordAt(id as Count).b, words: 2 as Count))
+	out.push(TreePart.nodes(closureExprParamsRef(t, id: id)))
+	pushHeld(out, id: closureExprReturns(t, id: id))
+	out.push(TreePart.nodes(closureExprBodyRef(t, id: id)))
+end 'closureExprHeld'
+
+function closureParamHeld(t Tree, id NodeID, mutates out TreeParts)
+	pushHeld(out, id: closureParamType(t, id: id))
+end 'closureParamHeld'

@@ -112,21 +112,21 @@ type ModuleWork
 	var unit as backend.CodeUnit
 	// reach is how far the module's stages run, which the order decides.
 	var reach as Reach
-	// digests are what the module's key and summary are made from, and key and found its key in the cache and the entry the
+	// digests are what the module's key and summary are made from, and entryName and found its name in the cache and the entry the
 	// order found under it, which its emit links in place of the unit it would make.
 	var digests as ModuleDigests
-	var key as table.Digest
+	var entryName as CacheName
 	var found as Option with CachedEntry
 	// speculated is whether the order took the module's summary to be the one it made the last time (CacheSetup.speculates),
 	// and mispredicted whether its lower then made another.
 	var speculated as bool
 	var mispredicted as bool
 	// checkedParts are what the module's stages after its constants made, as its lower left them, which its keep keeps under
-	// checkedKey; checkedFound is the state the order found there for a module it restores, and restored what that state gives
+	// checkedName; checkedFound is the state the order found there for a module it restores, and restored what that state gives
 	// the module's verify and lower once its bodies loaded it. basis is the digest of the basis that state is made on or held
 	// to (ast.ModuleHome.basisDigest).
 	var checkedParts as TakenParts
-	var checkedKey as table.Digest
+	var checkedName as CacheName
 	var checkedFound as FoundChecked
 	var restored as Restored
 	var basis as table.Digest
@@ -160,7 +160,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedParts: TakenParts.none, checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), lines: 0}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), lines: 0}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -171,12 +171,12 @@ type ModuleWork
 		checkState = check.startModule(home.module, typing: typing, role: held.inputs.order.role())
 		checkState.checker.errorSites = exchange(earlySites, value: ast.U32List.create(0))
 		reach = held.inputs.reach
-		key = held.key
+		entryName = held.entryName
 		found = exchange(held.found, value: FoundEntry.none)
 		if found.isSome() then digests.summary = foundSummary(found)
 		speculated = held.speculated
 		if speculated then digests.summary = held.summary.clone()
-		checkedKey = held.checkedKey
+		checkedName = held.checkedName
 		checkedFound = exchange(held.checked, value: FoundChecked.none)
 		order = exchange(held.inputs.order, value: OrderInputs.none())
 		checkState.checker.nameIds = order.nameIds.clone()
@@ -253,15 +253,15 @@ end 'CheckInputs'
 type CheckStart
 	var reads as ast.SlotList
 	var inputs as CheckInputs
-	var key as table.Digest
+	var entryName as CacheName
 	var found as Option with CachedEntry
 	var speculated as bool
 	var summary as table.Digest
-	var checkedKey as table.Digest
+	var checkedName as CacheName
 	var checked as FoundChecked
 
 	static function make(consumes reads ast.SlotList, consumes inputs CheckInputs) returns CheckStart
-		return CheckStart{reads: reads, inputs: inputs, key: table.Digest.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), checkedKey: table.Digest.none(), checked: FoundChecked.none}
+		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), checkedName: CacheName.none(), checked: FoundChecked.none}
 	end 'make'
 
 	// none is the start of no check, which a start taken out of a list leaves in its place.
@@ -273,11 +273,11 @@ end 'CheckStart'
 // plannedStart is the start of a module's check that reads reads with inputs, and takes what the cache planned for it.
 function plannedStart(consumes reads ast.SlotList, consumes inputs CheckInputs, mutates plan CachePlan) returns CheckStart
 	var start = CheckStart.make(reads, inputs: inputs)
-	start.key = plan.key.clone()
+	start.entryName = plan.entryName.clone()
 	start.found = exchange(plan.found, value: FoundEntry.none)
 	start.speculated = plan.speculated
 	start.summary = plan.summary.clone()
-	start.checkedKey = plan.checkedKey.clone()
+	start.checkedName = plan.checkedName.clone()
 	start.checked = exchange(plan.checked, value: FoundChecked.none)
 	return start
 end 'plannedStart'
@@ -697,6 +697,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	if c.cache.enabled() 'digests'
 		ms.parsed.sourceDigest = definedDigest(ms.parsed.sourceDigest, claims: work.claims, defines: c.options.defines)
 		work.digests.source = ms.parsed.sourceDigest.clone()
+		work.digests.place = directoryPlace(view.moduleAt(m).dir)
 		work.digests.files = sourceReadsOf(ms.source.filePaths, digests: fileDigests)
 		if not view.moduleAt(m).tier.isRuntime 'shown'
 			work.digests.shown = definedDigest(publicDigest(ms.source.path, text: ms.parsed.tree.text, files: ms.parsed.files), claims: work.claims, defines: c.options.defines)
@@ -1176,7 +1177,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 			work.mispredicted = true
 		end 'differs'
 		if not work.found.isSome() 'kept'
-			writeSpeculation(c.cache.dir, key: keyOf(c, p: view, m: m, kind: UnitKeyKind.speculation, own: work.digests, digests: known, order: work.order), summary: summary)
+			writeSpeculation(c.cache.dir, key: unitNameOf(c, p: view, m: m, kind: UnitKeyKind.speculation, own: work.digests, digests: known, order: work.order).key, summary: summary)
 		end 'kept'
 		work.digests.summary = summary
 	end 'summary'
@@ -1184,7 +1185,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
 	work.code = freeze(fns)
 	let product = giveTask(work, ms: ms, stage: Stage.inline)
-	if keepsChecked(c, work: work) then work.checkedParts = TakenParts.some(CheckedParts.of(work))
+	if keepsChecked(c, work: work) then work.checkedParts = TakenParts.some(CheckedParts.of(work, reads: view.types))
 	return product
 end 'inlineTask'
 
@@ -1250,17 +1251,17 @@ end 'preemptibleFunctions'
 function emitModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns Option with frozen with Product
 	let m = ast.modIndex(work.home.module)
 	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
-		work.unit = unitOf(work.found, setup: c.cache, key: work.key)
+		work.unit = unitOf(work.found, setup: c.cache, name: work.entryName)
 		return Option.none
 	end 'kept'
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader, view: view)
 	if c.cache.enabled() and not work.found.isSome() 'probe'
-		work.key = keyOf(c, p: view, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order)
-		work.checkedKey = checkedKey(checkedKeyBase(c, p: view, known: known), p: view, m: m, key: work.key)
-		work.found = readEntry(c.cache, key: work.key)
+		work.entryName = unitNameOf(c, p: view, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order)
+		work.checkedName = checkedNameOf(checkedKeyBase(c, p: view, known: known), p: view, m: m, unit: work.entryName)
+		work.found = readEntry(c.cache, name: work.entryName)
 		if work.found.isSome() and not c.cache.verifies 'hit'
-			work.unit = unitOf(work.found, setup: c.cache, key: work.key)
+			work.unit = unitOf(work.found, setup: c.cache, name: work.entryName)
 			return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 		end 'hit'
 	end 'probe'
@@ -1273,7 +1274,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			holdToEntry(work.found, unit: work.unit, setup: c.cache, path: work.home.path())
 		end 'verify' else 'write'
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
-			writeEntry(c.cache, key: work.key, summary: work.digests.summary, unit: work.unit, effects: work.effects, references: work.references)
+			writeEntry(c.cache, name: work.entryName, summary: work.digests.summary, unit: work.unit, effects: work.effects, references: work.references)
 		end 'write'
 	end 'keep'
 	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
@@ -1285,7 +1286,7 @@ end 'emitModule'
 function keepTask(c Compile, mutates work ModuleWork, known Known) returns Option with frozen with Product
 	if mispredicted(known) then return Option.none
 	match consumes exchange(work.checkedParts, value: TakenParts.none) 'parts'
-		some(parts) then keepChecked(c, key: work.checkedKey, parts: parts)
+		some(parts) then keepChecked(c, name: work.checkedName, parts: parts)
 		none then break
 	end 'parts'
 	return Option.none

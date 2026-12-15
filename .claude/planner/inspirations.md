@@ -74,6 +74,7 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Publishing a build's output | Go cmd/go `moveOrCopyFile`/`copyFile` (Windows `dst~`); the old compiler's `publishStagedImage` |
 | Heap profile (`--heap-profile`, `maxon heap`) | Go `runtime/mprof.go` (`MemProfileRate`, `nextSample`, `mProf_Malloc`/`mProf_Free`, `profstackdepth`); `runtime/pprof/protomem.go` (`scaleHeapSample`) |
 | Layout and formatter (`maxon fmt`, #714) | gofmt (`gofmt -l`, its idempotence tests); the old compiler's `Formatter.maxon`; Python's implicit line joining inside brackets |
+| Checked state contents (#721) | Go's export data (`noder/linker.go`, `exportBody`) |
 
 ## Where the sources are
 

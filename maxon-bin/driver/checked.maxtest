@@ -1,0 +1,119 @@
+// exportedText is a module whose bodies other modules read in every way the checked state keeps one for (a generic function,
+// a method of a generic type, a closure inside a generic body, an expanded function, a literal factory read by a constant),
+// beside what it keeps outside every body (a parameter's default, a constant, a tuple brand), a leaf that calls a private leaf,
+// and churn, a body no other module reads, of churns statements.
+function exportedText(churns Count) returns String
+	var b = "export typealias Pair = (Count, Count)\n\nexport let step = 3 as Count\n\n"
+	b = "{b}export type Box uses T\n\tvar items as Array with T\n\n\texport static function of(consumes items Array with T) returns Self\n\t\treturn Self\{items: items\}\n\tend 'of'\n\n"
+	b = "{b}\texport function size() returns Count\n\t\treturn items.count()\n\tend 'size'\nend 'Box'\n\n"
+	b = "{b}export function counted(items Array with T) uses T returns Count\n\tlet count = function() gives items.count()\n\treturn count()\nend 'counted'\n\n"
+	b = "{b}export function either(pick bool, lazy other Count) returns Count\n\tif pick then return 1\n\treturn other\nend 'either'\n\n"
+	b = "{b}export type Point\n\texport var x as Count\n\texport var y as Count\n\n\texport static function at(x Count, y Count) returns Point\n\t\treturn Point\{x: x, y: y\}\n\tend 'at'\nend 'Point'\n\n"
+	b = "{b}export let origin = Point.at(1, y: 2)\n\nexport function scaled(x Count, by Count = 2) returns Count\n\treturn try x * by otherwise 0\nend 'scaled'\n\n"
+	b = "{b}export function pairOf(a Count, b Count) returns Pair\n\treturn (a, b)\nend 'pairOf'\n\n"
+	b = "{b}function low(x Count) returns Count\n\tif x > 1000 then return 0\n\treturn x\nend 'low'\n\nexport function bumped(x Count) returns Count\n\treturn try low(x) + 1 otherwise 0\nend 'bumped'\n\n"
+	b = "{b}function churn(start Count) returns Count\n\tvar n = start\n"
+	for _ in 0 upto churns 'churns'
+		b = "{b}\tn = bumped(n)\n"
+	end 'churns'
+	return "{b}\treturn n\nend 'churn'\n\nexport function churned(x Count) returns Count\n\treturn churn(x)\nend 'churned'\n"
+end 'exportedText'
+
+let exportedMain = "typealias Boxes = base.Box with Count\n\ntypealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tlet box = Boxes.of(Counts from [1, 2])\n\tlet pair = base.pairOf(base.step, b: base.origin.y)\n\tlet (a, b) = pair\n\tlet total = try box.size() + base.counted(Counts from [7]) + base.either(false, other: 4) + base.scaled(a) + b + base.bumped(5) + base.churned(1) otherwise 0\n\tif total == 0 then return 1\n\treturn 0\nend 'main'\n"
+
+// ExportedProgram is a program of main and base, whose text exportedText gives, written below a test's directory.
+type ExportedProgram
+	let root as FilePath
+	let exe as String
+
+	static function make(made TestDirectory, name String, churns Count) returns ExportedProgram
+		let root = made.root.join(name)
+		table.madeDirectory(root.join("base"))
+		try File.writeText(root.join("main.maxon"), content: exportedMain) otherwise panic("main cannot be written")
+		try File.writeText(root.join("base").join("base.maxon"), content: exportedText(churns)) otherwise panic("base cannot be written")
+		return ExportedProgram{root: root, exe: FilePath.joinedSpelling(made.path, name: "{name}{executableExtension(hostTarget())}")}
+	end 'make'
+
+	function build(options Options, what String)
+		let built = buildPath(root.path, output: exe, options: options, hold: Option.none).unstopped()
+		if built.errors.count() > 0 then panic("the {what} reports {joinErrors(built.errors)}")
+	end 'build'
+
+	function touchMain(mark Count)
+		let file = root.join("main.maxon")
+		let text = try File.readText(file) otherwise panic("main cannot be read")
+		try File.writeText(file, content: "{text}// touched {mark}\n") otherwise panic("main cannot be written")
+	end 'touchMain'
+
+	function image() returns ByteArray
+		return try File.readBinary(try FilePath.from(exe) otherwise panic("{exe} is not a path")) otherwise panic("{exe} cannot be read")
+	end 'image'
+end 'ExportedProgram'
+
+// checkedBytes is the size of every checked state of the build cache at dir.
+function checkedBytes(dir String) returns Count
+	var total = 0 as Count
+	for name in cachedNames(dir) 'names'
+		if not name.endsWith(checkedExtension) then continue 'names'
+		let bytes = try File.readBinary(try FilePath.from(FilePath.joinedSpelling(dir, name: name)) otherwise panic("{name} is not a path")) otherwise panic("{name} cannot be read")
+		total = try total + bytes.count() otherwise panic("more checked bytes than memory")
+	end 'names'
+	return total
+end 'checkedBytes'
+
+let doorBase = "export function same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n\nexport function plain(x Count) returns Count\n\tif x > 7 then return 0\n\treturn x\nend 'plain'\n"
+
+let doorMain = "function main() returns ExitCode\n\tif base.plain(base.same(1 as Count)) == 2 then return 1\n\treturn 0\nend 'main'\n"
+
+test 'the door to the body of another module refuses one no other module reads and lets one through that they read'
+	var files = heldMain(doorMain)
+	addHeld(files, name: "base/base.maxon", text: doorBase)
+	var errs = diag.ErrorList.create(0)
+	var p = loadTestFiles(files, errs: errs)
+	_ = checkedCleanly(p, makesProgram: true, errs: errs, what: "the program of the door")
+	let reader = ast.lendProject(p)
+	let base = p.moduleAt(modulePlace(p, path: "base")).id
+	let plain = ast.functionNamed(p, ms: reader, module: base, name: "plain")
+	let same = ast.functionNamed(p, ms: reader, module: base, name: "same")
+	let refusal = match ast.bodyRefusal(p, ms: reader, f: plain) 'plain'
+		some(text) gives text.clone()
+		none panic("the door lets another module read the body of base's plain, which no other module reads")
+	end 'plain'
+	if not refusal.contains("'plain'") then panic("the door's refusal of plain does not name it: {refusal}")
+	if ast.bodyRefusal(p, ms: reader, f: same).isSome() then panic("the door refuses another module the body of base's generic same, whose instances it lowers")
+end 'the door to the body of another module refuses one no other module reads and lets one through that they read'
+
+test 'a checked state is as large whatever the length of a body no other module reads'
+	var made = TestDirectory.make("checked-size", of: "exported")
+	let shortOptions = cachedOptions(made, name: "short")
+	let longOptions = cachedOptions(made, name: "long")
+	ExportedProgram.make(made, name: "short", churns: 32).build(shortOptions, what: "build of the short churn")
+	ExportedProgram.make(made, name: "long", churns: 128).build(longOptions, what: "build of the long churn")
+	let short = checkedBytes(shortOptions.cacheDir)
+	let long = checkedBytes(longOptions.cacheDir)
+	made.ended()
+	if short == 0 then panic("the build kept no checked state")
+	if long != short then panic("the checked states of a program whose private body is four times as long hold {long} bytes, where they held {short}: the checked state keeps a body no other module reads")
+end 'a checked state is as large whatever the length of a body no other module reads'
+
+// The build after a touch of main restores base's checked state, whose bodies no other module reads are holes, and lowers main
+// from it; a cold build of the same source reads base whole.
+test 'a build that restores a checked state makes the executable a cold build makes'
+	var made = TestDirectory.make("checked-image", of: "exported")
+	let warm = cachedOptions(made, name: "warm")
+	let cold = cachedOptions(made, name: "cold")
+	let program = ExportedProgram.make(made, name: "exported", churns: 8)
+	program.build(warm, what: "first build")
+	program.touchMain(1)
+	var measured = warm.clone()
+	measured.metrics = made.root.join("metrics.tsv").path.clone()
+	try File.writeText(made.root.join("metrics.tsv"), content: "") otherwise panic("the metrics cannot be emptied")
+	program.build(measured, what: "build after a touch of main")
+	let restored = program.image()
+	let lowered = loweredIn(made.root.join("metrics.tsv"))
+	program.build(cold, what: "cold build")
+	let fresh = program.image()
+	made.ended()
+	if lowered != 1 then panic("the build after a touch of main lowered {lowered} modules, not main alone: it restored no checked state of base")
+	if not restored.equals(fresh) then panic("the build that restored base's checked state made an executable of {restored.count()} bytes that differs from the cold build's of {fresh.count()}")
+end 'a build that restores a checked state makes the executable a cold build makes'

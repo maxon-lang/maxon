@@ -2380,15 +2380,20 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   text does not print (`addLeafDebug`): the span of each instruction, the module of each of their origins by its path, and the
   debug list, a type by its debug key (below, "Debug info"), so an edit that only moves a leaf in its file changes the summary.
   Editing any other body changes the module's key, and its summary only where the edit changes its facts.
-- **The key** of a module (`keyOf`) is the digest of the compile's base (`CompileKeyInputs`: the compiler's identity, the
+- **The key** of a module (`unitNameOf`) is the digest of the compile's base (`CompileKeyInputs`: the compiler's identity, the
   target, the options that change what a module compiles to, whether the compile keeps spans, which a build that writes debug
   info does and whose IR and units then carry them, the order the parse reads each module's files and declarations in
   (`MAXON_SOURCE_ORDER`), which the source's digest, taken in the order of the paths, leaves out, and for a program the
   runtime's source), the module's own inputs
-  (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), its
-  source and the summaries and shown texts the summary holds of other modules. Both are records whose digests `tools/gen/cache`
-  generates (`digest` rows), so a field added to one is in every key, and `unitKeyHasher` is the one place a key of a module's
-  unit begins. Handles, the project's directory, the schedule and the number of workers are in no key. Every compile asks one
+  (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), the
+  physical identity of its directory (`directoryPlace`, as a project's record is found by, since one cache serves every project
+  of a user and a module's path, as `main`, is not one per project), its source and the summaries and shown texts the summary
+  holds of other modules. Both are records whose digests `tools/gen/cache` generates (`digest` rows), so a field added to one is
+  in every key, and `unitNaming` is the one place a name of a module's unit begins. Every key comes with a *slot*: the digest of
+  the inputs of the key that no edit of a source changes, the base, the module's inputs and its directory, and for a checked
+  state the places below; the source and what the module reads of others are in the key alone. One list of inputs makes both
+  (`NameHasher`: each input is the slot's or the content's), so an input added to a key is one or the other. Handles, the
+  schedule and the number of workers are in no key. Every compile asks one
   predicate whether it uses the cache (`usesBuildCache`): a compile that keeps what a module taken from the cache does not make
   again (its IR, every error or every finding of the owner analysis) uses none. A module whose key found an entry
   and that reports an error sited in itself stops the compile with an internal error naming the module and the code: no
@@ -2404,8 +2409,8 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   internal error naming both (`projectForProgram`).
 - **The runtime is not compiled where the cache holds its code.** Before any stage of the runtime's compile, `prepareRuntime`
   (`loadedRuntime`) reads the files of the runtime's directory, makes the digest of their source (`project.sourceDigest`, the one
-  the parse makes) and looks for the entry under the key the runtime's own compile finds its unit under (`unitKeyHasher` of the
-  base, `runtimeProbeInputs` and that digest; the runtime names no module). `runtimeProbeInputs` are the runtime's module's
+  the parse makes) and looks for the entry under the name the runtime's own compile finds its unit under (`unitNaming` of the
+  base, `runtimeProbeInputs`, the runtime directory's identity and that digest; the runtime names no module). `runtimeProbeInputs` are the runtime's module's
   inputs in its own compile: its path, the runtime's tier alone and no order inputs, and that compile's emit stops with an
   internal error if it keys the runtime's unit with any others (`holdToRuntimeProbe`), so no entry is written that the probe
   could not find. On a hit it links that unit and keeps the runtime's module as a
@@ -2423,26 +2428,32 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   as it is with the zeros, before Mach-O signs it (`backend.stampBuildId`), so the compiler reads its identity from a constant
   instead of hashing its executable, a tenth of a warm build. It is the same for the same image on every machine, so C2 == C3
   holds. A compiler whose link wrote none, as the seeds', hashes its executable whole.
-- **An entry** (`<key>.entry`) holds a magic text, the layout's version, the key, the module's summary, the digest of the unit's
+- **An entry** (`<slot>.entry`) holds a magic text, the layout's version, the key, the module's summary, the digest of the unit's
   bytes and the unit (`backend.writeUnit`: its code, fixups, data, pieces, pointers, symbols and sections, and its rows, their
   origins and inline sites, its frames, its locals and their types, each array written straight). A unit carries its drop and
   copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their debug keys
   (`backend.closeUnitTypes`), and names the module of each origin of its spans by its path (`backend.UnitModules`), so it holds
   no handle and nothing is relocated when it is read back (`backend.readUnit`). Every file of the cache is written to a file of its own and renamed to its name,
-  and only where nothing is there yet (`writeWhole`), so a reader never meets half of one and a file a reader found is replaced
-  under it only when two compiles wrote it at once; a file that is no whole entry of this layout under its key is no entry, and one whose unit's bytes differ
-  from their digest stops the compile, naming the file to delete.
+  so a reader never meets half of one. An entry and a checked state are named by their slot, and a write replaces the slot's file
+  unless its head holds the same key already (`replaceSlot`): a compile after an edit replaces the module's entry and state, so
+  the cache holds one of each per module, directory and set of compile inputs however many edits it has seen, and builds with
+  other targets or options have other slots and never replace each other's files. A file whose head is of another layout or holds
+  another key is a miss and is left for the write to replace; one whose head holds the key and that is no whole entry is
+  deleted, and one whose unit's bytes differ from their digest stops the compile, naming the file to delete. Superseded entries
+  are not kept: a revert of an edit compiles the module once, as the edit did. A summary and the library's names index are
+  named by their key and written only where nothing is there yet (`writeWhole`).
 - **Eviction** is Go's: a file's time on the file system says when a compile last used it. A compile that reads an entry, a
   checked state, a summary or the library's names index whose time is more than an hour old writes it again whole (`markUsed`), so a use costs one `File.info` and, at
   most once an hour, a write; the end of a compile that used the cache, when `trim.txt` is a day old, writes `trim.txt`
   first and then deletes every entry, checked state, summary, names index and temporary file unused for five days (`trimWhenDue`; the periods are named
-  constants of `cache.maxon`). Every time is the file system's own: a compile reads "now" as the time of a file it writes
-  and deletes, so no clock of the machine is held against a file's. Several compilers at once are safe, as the Go command's are:
-  a file is replaced only by the write that sets its time (`ast.replaceWhole`), every read goes through `readCacheFile`, which reads
+  constants of `cache.maxon`), which takes the slots no compile uses any more: a deleted project, options no longer built, a
+  moved or removed module. Every time is the file system's own: a compile reads "now" as the time of a file it writes
+  and deletes, so no clock of the machine is held against a file's. Several compilers at once are safe: every write renames a
+  whole file over the name (`ast.replaceWhole`), every read goes through `readCacheFile`, which reads
   again for up to two seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio
   does), a delete that meets a file another process holds open, or one that is gone, is left, and a checked state that cannot be
-  read, or is no whole one of its key, is a miss whose module runs its own stages (`moduleTask`); at worst a compile misses an
-  entry and makes it again. `maxon cache` reports, `cache trim`
+  read, holds another key or is no whole one of its key, is a miss whose module runs its own stages (`moduleTask`). Two compiles
+  that write one slot at once leave the last rename, and the other's next compile misses and makes it again. `maxon cache` reports, `cache trim`
   trims now and `cache clear` deletes every file the cache wrote (the table above).
 - **The order decides** (`planModules`), in the modules' order: a module is *settled* when every module it names is and the
   cache holds an entry under its key, whose summary it then has. A module that is not settled, and every module it names,
@@ -2450,18 +2461,31 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   of them: one of those that is settled and whose checked state the cache holds loads it (`Reach.restored`), and the others
   run their check and lower; a settled module that none of them names runs nothing after its constants (`Reach.loaded`: its
   check ends where its constants did, which gives the entry function and the tests), and its emit links the entry's unit.
-- **The checked state** of a module (`<key'>.checked`) is what its stages after its constants made, as its inline left
+- **The checked state** of a module (`<slot'>.checked`) is what its stages after its constants made, as its inline left
   them (`ast.ModuleLater`): the segments of its slots of the type and function tables from the bodies' on, with the shells
   the bodies and later stages left and the instances of generics they made, the parts of its `ModuleTables` from the bodies'
   on, its tree as the bodies desugared it, its `Typing`, its `check.ModuleChecked`, and its leaves with their IR (a function
-  of its code that is no leaf is kept as its handle, since what reads the code of a module it names reads its leaves alone),
-  with the digest of its *basis*: what the stages up to its constants published (`ast.ModuleBasis`: those segments, shells,
+  of its code that is no leaf is kept as its handle, since what reads the code of a module it names reads its leaves alone,
+  and a stored function leaves out its lazy regions, which every stored function holds empty), with no part that no later
+  compile reads: not the functions and callers of its check, the typing's discards, the instances its later stages made, nor
+  the tree's lines. It is the module's export data, as Go's is (`exportBody`): of the bodies of its functions its tree and
+  typing hold only those the stages of other modules read (`ast.readsBodyAcross`: a generic function, a method of a generic
+  type among them, whose instances are lowered where they are called; an expanded one, which each call copies; and one of the
+  shape of a literal factory, which the check and the lower of another module's constant read), with the closures inside them.
+  Every other body is a hole (`ast.KeptParts`): its records, list words, strings, node types, locals and the typing's entries
+  keyed by its nodes are stored as runs of the places kept, and load as empty values at every other place, so every node keeps
+  its place, which is its handle. What lies outside every body (a constant's value, a parameter's or a field's default, a
+  case's raw value) is always kept. A stage reads another module's body or expression only through one door
+  (`ast.enterBody`, `ast.enterExpr`), which stops the compile with an internal error where the body is one the predicate
+  leaves out, whether that module was compiled anew or restored, so a reader the predicate misses fails every build at once.
+  The state is stored with the digest of its *basis*: what the stages up to its constants published (`ast.ModuleBasis`: those segments, shells,
   instances and parts before the bodies', and the resolve's tree), taken as its bodies begin. `publish` cuts a slot by
   segment and picks shells by stage, so the home as the inline left it gives each of those stages' products exactly. A
   restore never replaces what this compile's stages up to the constants published, which other modules' tasks may already
   have read: it appends the later segments and parts to them, and replaces the tree. A state whose basis is not the one this
   compile's stages made stops the compile with an internal error naming the module and the checked key, never a miss: the
-  state belongs to its key, so its key leaves out something the module's declarations are made from. The order only finds the file (`findChecked`, which writes again one that `markUsed` would,
+  state belongs to its key, so its key leaves out something the module's declarations are made from. The order only finds the
+  file and reads its head, so that it restores no state of another key (`findChecked`, which writes again one that `markUsed` would,
   so that no trim takes it first), and a restored module's bodies read and load it on the module's own core (`restoreChecked`:
   its head, sizes and digest before any value, a file that fails them being a miss, and each value against its type), its verify gives what its check
   ended with and its lower its leaves, and none of them, nor its inline, checks or lowers anything. Every module a compile
@@ -2479,7 +2503,8 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   and loaded as the same frozen values the stages publish. A handle names a module by its place, and a node of another
   module by its place in that module's tree, which an edit of a body that module's summary does not show moves, so the key
   adds to the module's key the paths of the modules before the compiled ones, the place and path of the module and of each
-  module it reaches, and the source digest of each compiled module it reaches (`checkedKey`): a state is read back only where
+  module it reaches, which are its slot's with the module's slot, and the source digest of each compiled module it reaches
+  (`checkedNameOf`): a state is read back only where
   every place it holds and every source it reached are the same, and it is never relocated or checked after it is read;
   adding or removing a module moves the places after it, and a module whose layout moved, or one of whose reached modules'
   source changed, runs its check again. Two fields are no
@@ -2490,7 +2515,7 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   found an error never gets one, and every stage that can report an error, before the bodies, always runs.
 - **Speculation.** A module whose source changed has no entry, so the modules that name it could not know their keys before its
   lower. The order takes for its summary the one it made the last time its shown text and the summaries of the modules it names
-  were what they are (`keyOf` of `UnitKeyKind.speculation`, a `<key>.summary` file each lower writes), so they find their entries at once; if its
+  were what they are (`unitNameOf` of `UnitKeyKind.speculation`, a `<key>.summary` file each lower writes), so they find their entries at once; if its
   lower then makes another summary (the IR of a leaf or a fact changed), the compile links nothing and is done again without
   speculating (`finishCompile`, and `compileFrom` for the compiles of the test and spec runners),
   and its output is that second compile's.

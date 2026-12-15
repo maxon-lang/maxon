@@ -722,8 +722,9 @@ end 'prepareRuntime'
 
 // loadedRuntime is the runtime's code from the build cache, or none where the cache holds none for the runtime's source on disk:
 // the runtime's module stays what discoverRuntime made of it, a shell with its files' names, none of their text, and its source's
-// digest, which the program's keys hold. The key is the one the runtime's own compile, with runtimeOptions, finds its unit
-// under (unitKeyHasher, as the runtime names no module, with runtimeProbeInputs), and an entry exists only for a compile that
+// digest, which the program's keys hold. The name is the one the runtime's own compile, with runtimeOptions, finds its unit
+// under (unitNaming, as the runtime names no module, with runtimeProbeInputs and the place of the runtime's directory, which
+// discoverRuntime set as that compile's parse reads it), and an entry exists only for a compile that
 // passed the check of the compiler's functions (checkRuntimeFunctions) of the same compiler, so a hit has nothing left to check,
 // and nothing after the runtime's compile reads its declarations, types or bodies, which are what its stages would make.
 function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Option with Ready
@@ -735,13 +736,12 @@ function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Op
 		none then return Option.none
 	end 'digested'
 	let digest = project.sourceDigest(p.moduleAt(0).path, filePaths: p.moduleAt(0).filePaths, fileDigests: fileDigests)
-	var h = unitKeyHasher(setup.base, kind: UnitKeyKind.unit, inputs: runtimeProbeInputs(), text: digest)
-	let key = h.digest()
-	let found = readEntry(setup, key: key)
+	let name = unitNaming(setup.base, kind: UnitKeyKind.unit, inputs: runtimeProbeInputs(), place: directoryPlace(p.moduleAt(0).dir), text: digest).name()
+	let found = readEntry(setup, name: name)
 	if not found.isSome() then return Option.none
 	p.moduleToChange(0).sourceDigest = digest
 	var units = backend.UnitList.create(0)
-	units.push(unitOf(found, setup: setup, key: key))
+	units.push(unitOf(found, setup: setup, name: name))
 	var ready = Ready.make(freeze(units), reported: KnownProducts.create(0))
 	ready.reads = sourceReadsOf(p.moduleAt(0).filePaths, digests: fileDigests)
 	return Option.some(ready)

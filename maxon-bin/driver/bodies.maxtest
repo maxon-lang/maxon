@@ -83,6 +83,16 @@ function checkedInTest(mutates p ast.Project, makesProgram bool, mutates errs di
 	return checked
 end 'checkedInTest'
 
+// checkedCleanly is checkedInTest of p, of which what is the name in the panic when it reports an error.
+function checkedCleanly(mutates p ast.Project, makesProgram bool, mutates errs diag.ErrorList, what String) returns check.Checked
+	let checked = checkedInTest(p, makesProgram: makesProgram, errs: errs)
+	if errs.count() > 0 'failed'
+		ast.locateAllErrors(p, errs: errs)
+		panic("{what} reports {joinErrors(errs)}")
+	end 'failed'
+	return checked
+end 'checkedCleanly'
+
 // loweredInTest is lowerSource of the program of text, called path, against the checkout's runtime and library as the corpus
 // compiles it, in a process of its own.
 function loweredInTest(path String, text String) returns diag.ErrorList
@@ -173,11 +183,7 @@ test 'files of tests'
 	let files = heldSuite(emptyMain, suite: "enum ApiError implements Error\n\tnotFound\nend 'ApiError'\n\nfunction lookup() throws ApiError\n\tthrow ApiError.notFound\nend 'lookup'\n\ntest 'a call that throws needs no try'\n\tlookup()\nend 'a call that throws needs no try'\n\ntest 'a bare try takes any error'\n\ttry lookup()\nend 'a bare try takes any error'\n")
 	var errs = diag.ErrorList.create(0)
 	var p = loadTestFiles(files, errs: errs)
-	let checked = checkedInTest(p, makesProgram: false, errs: errs)
-	if errs.count() > 0 'failed'
-		ast.locateAllErrors(p, errs: errs)
-		panic("test files: unexpected error {(try errs.get(0) otherwise panic("errs: index out of range")).format()}")
-	end 'failed'
+	let checked = checkedCleanly(p, makesProgram: false, errs: errs, what: "the project of test files")
 	for m in 0 upto checked.functions.count() 'modules'
 		for i in 0 upto checked.functions.get(m).count() 'functions'
 			if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: checked.functions.get(m).get(i)).isTest 'test'

@@ -144,6 +144,7 @@ end 'requireErasable'
 function readsTypeParams(p ast.Project, ms ast.ModuleState, fn ast.FuncID, mutates seen ast.FuncIDList) returns bool
 	if seen.contains(fn) then return false
 	seen.push(fn)
+	ast.enterBody(p, ms: ms, f: fn)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
 	if ast.mentionsTypeParam(ms.types, reads: p.types, t: entry.retTy) then return true
 	for t in entry.paramTypes 'params'
@@ -318,6 +319,7 @@ end 'instantiateMethod'
 // visitUses finds the instances that the calls a function records need, a for's calls of the iteration protocol among them,
 // with the type parameters of the code bound and the conformances it was given.
 function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	ast.enterBody(p, ms: ms, f: fn)
 	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).nodeID
 	var recorded = ast.NodeIDList.create(0)
 	var recordedSlot as Count
@@ -464,6 +466,7 @@ function visitConstant(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	if info.decl.module == module and not instance.isSome() then return true
 	let ref = info.decl.clone()
 	let owner = ref.module
+	ast.enterExpr(p, module: owner, node: ast.constValueNode(p, ref: ref))
 	let calls = try p.typingAt(ast.modIndex(owner)).fieldUses.get(ast.constValueNode(p, ref: ref) as Count) otherwise return true
 	if instance.isSome() 'perInstance'
 		let params = constantParams(p, ms: ms, ref: ref)
@@ -481,6 +484,7 @@ function visitDefaults(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 		if info.ordered.get(i) != 0 or info.paramSpecAt(i).defaultExpr == 0 then continue 'each'
 		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
 		if owner == diag.stdlibID then continue 'each'
+		ast.enterExpr(p, module: owner, node: info.paramSpecAt(i).defaultExpr)
 		var calls = ast.NodeIDList.create(0)
 		let list = try p.typingAt(ast.modIndex(owner)).fieldUses.get(info.paramSpecAt(i).defaultExpr as Count) otherwise continue 'each'
 		calls = list.clone()

@@ -204,7 +204,7 @@ function emitMaxonNodes(m Model) returns String throws Problem
 		end 'struct'
 		w = "{w}{emitMaxonRecord(m, node: n)}"
 	end 'nodes'
-	return "{w}{emitMaxonChildren(m)}"
+	return "{w}{emitMaxonChildren(m)}{emitMaxonHeld(m)}"
 end 'emitMaxonNodes'
 
 // statementSet is the set of nodes a block's list holds: a list of it is a block, which a walk tells from other lists.
@@ -217,7 +217,24 @@ function emitMaxonChildren(m Model) returns String
 	w = "{w}export union Child\n\tnode(id NodeID)\n\tstatements(ref diag.U32)\n\tnodes(ref diag.U32)\nend 'Child'\n"
 	w = "{w}\nexport typealias ChildList = Array with Child\n"
 	w = "{w}\nfunction pushChild(mutates out ChildList, id NodeID)\n\tif id != 0 then out.push(Child.node(id))\nend 'pushChild'\n"
-	var arms = "\tmatch t.kindOf(id) 'kind'\n\t\tnone panic(\"childrenOf: a node of no kind\")\n"
+	return "{w}{emitWalk(m, walk: RecordWalk.children)}"
+end 'emitMaxonChildren'
+
+// RecordWalk is what a generated function over every kind of node appends of a record: its children (childrenOf) or every
+// part of the tree it holds (heldOf).
+enum RecordWalk
+	children
+	held
+end 'RecordWalk'
+
+// emitWalk writes the function of walk, which matches a node's kind and calls the function of its record's kind, and that
+// function of every record that appends anything.
+function emitWalk(m Model, walk RecordWalk) returns String
+	let (fn, suffix, parts, kept) = match walk 'walk'
+		children gives ("childrenOf", "Children", "ChildList", "children")
+		held gives ("heldOf", "Held", "TreeParts", "parts")
+	end 'walk'
+	var arms = "\tmatch t.kindOf(id) 'kind'\n\t\tnone panic(\"{fn}: a node of no kind\")\n"
 	var structs = ""
 	var leaves = ""
 	var helpers = ""
@@ -227,37 +244,45 @@ function emitMaxonChildren(m Model) returns String
 			structs = "{structs}\t\t{kind} or\n"
 			continue 'nodes'
 		end 'struct'
-		let body = recordChildren(m, node: n)
+		let body = recordWalk(m, node: n, walk: walk)
 		if body == "" 'leaf'
 			leaves = "{leaves}\t\t{kind} or\n"
 			continue 'nodes'
 		end 'leaf'
-		let helper = "{kind}Children"
+		let helper = "{kind}{suffix}"
 		arms = "{arms}\t\t{kind} then {helper}(t, id: id, out: out)\n"
-		helpers = "{helpers}\nfunction {helper}(t Tree, id NodeID, mutates out ChildList)\n{body}end '{helper}'\n"
+		helpers = "{helpers}\nfunction {helper}(t Tree, id NodeID, mutates out {parts})\n{body}end '{helper}'\n"
 	end 'nodes'
-	if structs != "" then arms = "{arms}{try structs.cutSuffix(" or\n") otherwise panic("grammargen: no struct arm")} panic(\"childrenOf: a declaration keeps its children in its struct\")\n"
+	if structs != "" then arms = "{arms}{try structs.cutSuffix(" or\n") otherwise panic("grammargen: no struct arm")} panic(\"{fn}: a declaration keeps its {kept} in its struct\")\n"
 	if leaves != "" then arms = "{arms}{try leaves.cutSuffix(" or\n") otherwise panic("grammargen: no leaf arm")} then return\n"
-	w = "{w}\nexport function childrenOf(t Tree, id NodeID, mutates out ChildList)\n{arms}\tend 'kind'\nend 'childrenOf'\n"
-	return "{w}{helpers}"
-end 'emitMaxonChildren'
+	return "\nexport function {fn}(t Tree, id NodeID, mutates out {parts})\n{arms}\tend 'kind'\nend '{fn}'\n{helpers}"
+end 'emitWalk'
 
-// recordChildren is the body of the function that appends the children of a record, or "" for a record with none.
-function recordChildren(m Model, node Count) returns String
+// recordWalk is the body of the function of walk for a record, or "" for a record of which it appends nothing.
+function recordWalk(m Model, node Count, walk RecordWalk) returns String
 	let p = try m.plans.get(node) otherwise panic("grammargen: no plan of node {node}")
 	let prefix = lowerFirst(m.node(node).name)
 	var w = ""
+	if walk == RecordWalk.held and p.blockWords() > 0 then w = "\tout.push(TreePart.block(t.recordAt(id as Count).b, words: {p.blockWords()} as Count))\n"
 	for fp in p.fields 'fields'
 		let field = m.field(fp.f)
 		let getter = "{prefix}{field.name}"
 		match fp.place 'place'
 			flag or
 			choice then continue 'fields'
-			words(storage, _) then w = "{w}{storedChild(storage, getter: getter, typ: field.typ)}"
+			words(storage, _) then w = "{w}{storedLine(storage, getter: getter, typ: field.typ, walk: walk)}"
 		end 'place'
 	end 'fields'
 	return w
-end 'recordChildren'
+end 'recordWalk'
+
+// storedLine is the line of walk for a field kept in words, of the type typ.
+function storedLine(storage WordStorage, getter String, typ String, walk RecordWalk) returns String
+	return match walk 'walk'
+		children gives storedChild(storage, getter: getter, typ: typ)
+		held gives storedHeld(storage, getter: getter)
+	end 'walk'
+end 'storedLine'
 
 // storedChild is the line that appends a field kept in words, of the type typ, when it holds a child, and "" otherwise.
 function storedChild(storage WordStorage, getter String, typ String) returns String
@@ -276,6 +301,32 @@ function listChild(typ String) returns String
 	if (try typ.cutPrefix(listPrefix) otherwise typ) == statementSet then return "statements"
 	return "nodes"
 end 'listChild'
+
+// emitMaxonHeld writes heldOf, which appends every part of the tree a record holds beside its own: the nodes it names, the
+// lists of nodes and of words, the parts of a string, and its block of words. A checked state leaves out what the records of a
+// body hold (ast.KeptParts), so a field added to a record is a part of it here or fails generation.
+function emitMaxonHeld(m Model) returns String
+	var w = "\n// TreePart is a part of the tree that a record holds: a node, a list of nodes, a list of words that name no node, the parts of\n"
+	w = "{w}// a string literal, or the block of words of a record that has more fields than its own words hold.\n"
+	w = "{w}export union TreePart\n\tnode(id NodeID)\n\tnodes(ref diag.U32)\n\twords(ref diag.U32)\n\tparts(ref diag.U32)\n\tblock(at diag.U32, words Count)\nend 'TreePart'\n"
+	w = "{w}\nexport typealias TreeParts = Array with TreePart\n"
+	w = "{w}\nfunction pushHeld(mutates out TreeParts, id NodeID)\n\tif id != 0 then out.push(TreePart.node(id))\nend 'pushHeld'\n"
+	return "{w}{emitWalk(m, walk: RecordWalk.held)}"
+end 'emitMaxonHeld'
+
+// storedHeld is the line that appends a field kept in words where it names a part of the tree, and "" where it holds the
+// part in its own word: a text's offset, a label's or an integer.
+function storedHeld(storage WordStorage, getter String) returns String
+	return match storage 'storage'
+		text or
+		label or
+		i128 gives ""
+		node gives "\tpushHeld(out, id: {getter}(t, id: id))\n"
+		list gives "\tout.push(TreePart.nodes({getter}Ref(t, id: id)))\n"
+		texts gives "\tout.push(TreePart.words({getter}Ref(t, id: id)))\n"
+		word gives "\tout.push(TreePart.parts({getter}Ref(t, id: id)))\n"
+	end 'storage'
+end 'storedHeld'
 
 // emitMaxonRecord writes a record's constructor and the accessors of its fields.
 function emitMaxonRecord(m Model, node Count) returns String

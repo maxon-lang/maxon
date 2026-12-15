@@ -1,0 +1,268 @@
+// A module's checked state is its export data, as Go's is (noder/linker.go, exportBody): of the bodies of its functions it holds
+// only those another module's stages read, and every stage enters another module's body through one door that holds the body to
+// that. A body left out is a hole that keeps every place of the module's tree and typing, since a node's place is its handle
+// (#454).
+
+// readsBodyAcross is whether the stages of other modules read the body of f, a function its module declares: a generic one,
+// whose instances are lowered where they are called (a method of a generic type and one that an extension of an interface adds
+// are generic over its parameters); an expanded one, which each call copies; and one of the shape of a literal factory, which
+// the check and the lower of a constant of another module read. tree is f's module's.
+export function readsBodyAcross(f FuncEntry, tree Tree, tt TypeSlot, reads TypeTable) returns bool
+	if f.generics.count() > 0 then return true
+	if expandedBy(f, tt: tt, reads: reads) != Expansion.notExpanded then return true
+	return literalShaped(f, tree: tree)
+end 'readsBodyAcross'
+
+// literalShaped is whether f has the shape of a literal factory: a function whose body is one `return` of a record literal.
+// It is what check.isLiteralFactory and ir.datumCall ask of the tree, so every function either folds has it. A body left out reads as
+// none, which has no statement.
+function literalShaped(f FuncEntry, tree Tree) returns bool
+	if f.bodyRef == 0 or tree.listLen(f.bodyRef) != 1 then return false
+	let s = tree.listAt(f.bodyRef, index: 0) as NodeID
+	if tree.kindOf(s) != NodeKind.returnStmt then return false
+	let value = returnStmtValue(tree, id: s)
+	return value != 0 and tree.kindOf(value) == NodeKind.structLitExpr
+end 'literalShaped'
+
+// bodyReadable is whether a stage of the module of ms may read the body of f, or of the generic f is an instance of: one of its
+// own module, one of the standard library, which no checked state holds, or one the stages of other modules read.
+export function bodyReadable(p Project, ms ModuleState, f FuncID) returns bool
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
+	if entry.module == ms.module or entry.module == diag.stdlibID then return true
+	return readsBodyAcross(entry, tree: p.moduleAt(modIndex(entry.module)).tree, tt: ms.types, reads: p.types)
+end 'bodyReadable'
+
+// enterBody is the door through which a stage of the module of ms reads the body of f: it stops the compile where the body is
+// one that a checked state of f's module leaves out, whether that module was compiled whole or restored, so that a reader the
+// predicate misses fails every build at once.
+export function enterBody(p Project, ms ModuleState, f FuncID)
+	match bodyRefusal(p, ms: ms, f: f) 'refusal'
+		some(text) panic("{text}")
+		none then return
+	end 'refusal'
+end 'enterBody'
+
+// bodyRefusal is what enterBody stops the compile with where a stage of the module of ms reads the body of f.
+export function bodyRefusal(p Project, ms ModuleState, f FuncID) returns Option with String
+	if bodyReadable(p, ms: ms, f: f) then return Option.none
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
+	return Option.some("ast: module {ms.module} reads the body of '{entry.name}' of module {entry.module}, which no other module's stages read (readsBodyAcross), so its checked state leaves it out")
+end 'bodyRefusal'
+
+// enterExpr is the door through which a stage reads an expression of module that lies outside every body (a constant's value,
+// a parameter's default, a field's default, a case's raw value), which a checked state keeps: it stops the compile where node
+// is a hole.
+export function enterExpr(p Project, module diag.ModuleID, node NodeID)
+	if module == diag.stdlibID then return
+	if p.moduleAt(modIndex(module)).tree.kindOf(node) == NodeKind.none then panic("ast: a read of the expression at node {node} of module {module}, which its checked state leaves out")
+end 'enterExpr'
+
+// KeptBy is how a part of a module's tree or typing is placed, which says whether a checked state keeps it: by a node, by the
+// function a body is (its declaration's node), by a word of the tree's lists, by a string of the tree, or by a local.
+export enum KeptBy
+	node
+	body
+	word
+	string
+	local
+end 'KeptBy'
+
+typealias KeptFlags = Array with bool
+
+// KeptRun is a run of places a checked state keeps, from until before until.
+export type KeptRun
+	export var from as Count
+	export var until as Count
+
+	static function make(from Count, until Count) returns KeptRun
+		return KeptRun{from: from, until: until}
+	end 'make'
+
+	export function length() returns Count
+		return try until - from otherwise panic("KeptRun: a run that ends before it starts")
+	end 'length'
+end 'KeptRun'
+
+export typealias KeptRuns = Array with KeptRun
+
+// KeptParts are the places of a module's tree and typing that its checked state leaves out, by what places them: what the
+// bodies no other module reads hold (readsBodyAcross). A flag past an array's end is a place kept, so whole keeps all.
+export type KeptParts
+	var nodes as KeptFlags
+	var words as KeptFlags
+	var strings as KeptFlags
+	var locals as KeptFlags
+	var bodies as table.IntMap with bool
+
+	// whole keeps every part.
+	export static function whole() returns KeptParts
+		return KeptParts{nodes: KeptFlags.create(0), words: KeptFlags.create(0), strings: KeptFlags.create(0), locals: KeptFlags.create(0), bodies: table.IntMap.new()}
+	end 'whole'
+
+	// of are the parts of the module of home that its checked state keeps: every part but what the body of each of its
+	// functions that no other module reads holds, where no function inside it, a closure, is one another module reads. reads are
+	// the types its stages read, which hold those of the parameters of its functions.
+	export static function of(home ModuleHome, reads TypeTable) returns KeptParts
+		return KeptParts.ofTree(home, tree: home.record.tree, reads: reads)
+	end 'of'
+
+	static function ofTree(home ModuleHome, tree Tree, reads TypeTable) returns KeptParts
+		var kept = KeptParts.whole()
+		kept.nodes.resize(tree.records.count())
+		kept.words.resize(tree.lists.count())
+		kept.strings.resize(tree.strings.count())
+		var read = NodeIDList.create(0)
+		var left = LeftBodies.create(0)
+		for l in 0 upto home.funcs.listCount() 'lists'
+			for i in 0 upto home.funcs.listLength(l) 'entries'
+				let f = home.funcs.entryIn(l, index: i)
+				if f.module != home.module or f.genericOrigin != noFunc or f.bodyRef == 0 or f.endNode == 0 then continue 'entries'
+				if readsBodyAcross(f, tree: tree, tt: home.types, reads: reads) 'read'
+					read.push(f.nodeID)
+				end 'read' else if not f.isClosure 'left'
+					left.push(LeftBody.make(f.nodeID, endNode: f.endNode, body: f.bodyRef))
+				end 'left'
+			end 'entries'
+		end 'lists'
+		for f in left 'left'
+			if holdsAny(read, after: f.node, upTo: f.endNode) then continue 'left'
+			kept.bodies.insert(f.node as Count, value: true)
+			kept.leaveBody(tree, body: f.body)
+		end 'left'
+		let locals = home.typing.locals.count()
+		kept.locals.resize(locals)
+		for k in 0 upto locals 'locals'
+			let at = home.typing.locals.get(k).definedAt
+			if at != 0 and not kept.keeps(KeptBy.node, at: at as Count) then try kept.locals.set(k, value: true) otherwise panic("KeptParts.locals: a local past the typing's")
+		end 'locals'
+		return kept
+	end 'ofTree'
+
+	// keeps is whether the checked state keeps the part at, placed by by.
+	export function keeps(by KeptBy, at Count) returns bool
+		return match by 'by'
+			node gives not flagAt(nodes, at: at)
+			body gives not bodies.has(at) and not flagAt(nodes, at: at)
+			word gives not flagAt(words, at: at)
+			string gives not flagAt(strings, at: at)
+			local gives not flagAt(locals, at: at)
+		end 'by'
+	end 'keeps'
+
+	// runsOf are the runs of the first count places by by that the checked state keeps, in order.
+	export function runsOf(by KeptBy, count Count) returns KeptRuns
+		var runs = KeptRuns.create(0)
+		var at = 0 as Count
+		while at < count 'runs'
+			if not self.keeps(by, at: at) 'hole'
+				at = at + 1
+				continue 'runs'
+			end 'hole'
+			var until = at + 1
+			while until < count and self.keeps(by, at: until) 'run'
+				until = until + 1
+			end 'run'
+			runs.push(KeptRun.make(at, until: until))
+			at = until
+		end 'runs'
+		return runs
+	end 'runsOf'
+
+	// leaveBody leaves out the list of statements body of tree and every part its nodes hold.
+	function leaveBody(mutates self, tree Tree, body diag.U32)
+		var pending = NodeIDList.create(0)
+		self.leaveList(tree, ref: body, pending: pending)
+		var held = TreeParts.create(0)
+		var made = U32List.create(0)
+		while pending.count() > 0 'nodes'
+			let id = pending.pop()
+			if flagAt(self.nodes, at: id as Count) then continue 'nodes'
+			setFlag(self.nodes, at: id as Count)
+			held.clear()
+			heldOf(tree, id: id, out: held)
+			for h in held 'held'
+				match h 'part'
+					node(n) then pending.push(n)
+					nodes(ref) then self.leaveList(tree, ref: ref, pending: pending)
+					words(ref) then self.leaveWords(ref, count: table.successor(tree.listLen(ref)))
+					parts(ref) then self.leaveParts(tree, ref: ref, pending: pending, made: made)
+					block(first, count) then self.leaveWords(first, count: count)
+				end 'part'
+			end 'held'
+			self.leaveCaptures(tree, use: id)
+		end 'nodes'
+	end 'leaveBody'
+
+	// leaveList leaves out the words of the list of nodes at ref and adds its nodes to pending.
+	function leaveList(mutates self, tree Tree, ref diag.U32, mutates pending NodeIDList)
+		if ref == 0 then return
+		let n = tree.listLen(ref)
+		self.leaveWords(ref, count: table.successor(n))
+		for i in 0 upto n 'items'
+			pending.push(tree.listAt(ref, index: i) as NodeID)
+		end 'items'
+	end 'leaveList'
+
+	// leaveParts leaves out the list of string parts at ref, the strings it names, and adds its expressions to pending.
+	function leaveParts(mutates self, tree Tree, ref diag.U32, mutates pending NodeIDList, mutates made U32List)
+		self.leaveWords(ref, count: table.successor(tree.listLen(ref)))
+		made.clear()
+		tree.partsHeld(ref, exprs: pending, named: made)
+		for s in made 'made'
+			setFlag(self.strings, at: s as Count)
+		end 'made'
+	end 'leaveParts'
+
+	function leaveWords(mutates self, at diag.U32, count Count)
+		if at == 0 then return
+		for k in 0 upto count 'words'
+			setFlag(self.words, at: try (at as Count) + k otherwise panic("KeptParts: a word past memory"))
+		end 'words'
+	end 'leaveWords'
+
+	// leaveCaptures leaves out the names that a closure reads the name at use by (Tree.captureRef), one for each closure level,
+	// which the tree holds one after another from the record that use's second word names, and which no record of the grammar
+	// names.
+	function leaveCaptures(mutates self, tree Tree, use NodeID)
+		let kind = tree.kindOf(use)
+		if kind != NodeKind.nameExpr and kind != NodeKind.selfExpr then return
+		let first = tree.recordAt(use as Count).b as Count
+		if first == 0 then return
+		let name = tree.recordAt(first).a
+		let start = tree.recordAt(first).start
+		var at = first
+		while at < tree.records.count() and tree.recordAt(at).kind == NodeKind.nameExpr and tree.recordAt(at).a == name and tree.recordAt(at).start == start 'refs'
+			setFlag(self.nodes, at: at)
+			at = at + 1
+		end 'refs'
+	end 'leaveCaptures'
+end 'KeptParts'
+
+// LeftBody is a function whose body no other module reads: its declaration's node, the node of its end label and its body.
+type LeftBody
+	var node as NodeID
+	var endNode as NodeID
+	var body as diag.U32
+
+	static function make(node NodeID, endNode NodeID, body diag.U32) returns LeftBody
+		return LeftBody{node: node, endNode: endNode, body: body}
+	end 'make'
+end 'LeftBody'
+
+typealias LeftBodies = Array with LeftBody
+
+// holdsAny is whether read holds a node after after up to upTo: a function inside the body between them.
+function holdsAny(read NodeIDList, after NodeID, upTo NodeID) returns bool
+	for n in read 'read'
+		if n > after and n <= upTo then return true
+	end 'read'
+	return false
+end 'holdsAny'
+
+function flagAt(flags KeptFlags, at Count) returns bool
+	return at < flags.count() and flags.get(at)
+end 'flagAt'
+
+function setFlag(mutates flags KeptFlags, at Count)
+	try flags.set(at, value: true) otherwise panic("KeptParts: a place past the tree's")
+end 'setFlag'

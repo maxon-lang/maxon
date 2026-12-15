@@ -75,7 +75,7 @@ end 'orderWith'
 function unitKeyWith(tier ast.ModuleTier, order OrderInputs) returns table.Digest
 	var m = ast.Module.new(0 as diag.ModuleID, path: "m", files: ast.FileSpanList.create(0))
 	m.tier = tier.clone()
-	return unitKeyHasher(table.Digest.none(), kind: UnitKeyKind.unit, inputs: UnitKeyInputs.of(m, order: order), text: table.Digest.none()).digest()
+	return unitNaming(table.Digest.none(), kind: UnitKeyKind.unit, inputs: UnitKeyInputs.of(m, order: order), place: table.Digest.none(), text: table.Digest.none()).name().key.clone()
 end 'unitKeyWith'
 
 // TierFlag is a flag of a module's tier.
@@ -310,11 +310,6 @@ test 'the link stamps a field of the build ID prefix and leaves one of another a
 	if not other.equals(bytesOf("maxon build ix {zeros}")) then panic("the link stamped a field of another prefix")
 end 'the link stamps a field of the build ID prefix and leaves one of another as it is'
 
-// cachedFiles is the count of the files of the build cache at dir.
-function cachedFiles(dir String) returns Count
-	return (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")).count()
-end 'cachedFiles'
-
 let erringCaseText = "missing()"
 
 test 'a build that judges a given library whole keeps its staged spec cases in the build cache as any module, and checks a changed one again'
@@ -331,9 +326,9 @@ test 'a build that judges a given library whole keeps its staged spec cases in t
 	takeCache(options, dir: cacheDir, compiler: compilerIdentity())
 	let exe = FilePath.joinedSpelling(made.path, name: "staged{executableExtension(hostTarget())}")
 	let first = buildPath(program.path, output: exe, options: options, hold: Option.none).unstopped()
-	let afterFirst = cachedFiles(cacheDir)
+	let afterFirst = cachedNames(cacheDir).count()
 	let second = buildPath(program.path, output: exe, options: options, hold: Option.none).unstopped()
-	let afterSecond = cachedFiles(cacheDir)
+	let afterSecond = cachedNames(cacheDir).count()
 	try File.writeText(specs.join("first.md"), content: stagedSpecText("first").replace("one()", with: erringCaseText)) otherwise panic("the spec file cannot be written")
 	let third = buildPath(program.path, output: exe, options: options, hold: Option.none).unstopped()
 	made.ended()
@@ -410,16 +405,21 @@ type LayeredProgram
 		measured.metrics = metrics.path.clone()
 		let built = buildPath(root.path, output: exe, options: measured, hold: Option.none).unstopped()
 		if built.errors.count() > 0 then panic("the {what} reports {joinErrors(built.errors)}")
-		let prefix = "{metricsCountRow}{metricsColumnSeparator}modulesLowered{metricsColumnSeparator}"
-		var count = 0 as Count
-		for row in (try File.readText(metrics) otherwise panic("the metrics cannot be read")).split("\n") 'rows'
-			if not row.startsWith(prefix) then continue 'rows'
-			let n = try Count.fromString(trimSpace(afterPrefix(row, prefix: prefix))) otherwise panic("the metrics row {row} counts no modules")
-			count = try count + n otherwise panic("more modules lowered than memory")
-		end 'rows'
-		return count
+		return loweredIn(metrics)
 	end 'lowered'
 end 'LayeredProgram'
+
+// loweredIn is the count of the modules the compiles of a build lowered, as the rows of its metrics file say.
+function loweredIn(metrics FilePath) returns Count
+	let prefix = "{metricsCountRow}{metricsColumnSeparator}modulesLowered{metricsColumnSeparator}"
+	var count = 0 as Count
+	for row in (try File.readText(metrics) otherwise panic("the metrics cannot be read")).split("\n") 'rows'
+		if not row.startsWith(prefix) then continue 'rows'
+		let n = try Count.fromString(trimSpace(afterPrefix(row, prefix: prefix))) otherwise panic("the metrics row {row} counts no modules")
+		count = try count + n otherwise panic("more modules lowered than memory")
+	end 'rows'
+	return count
+end 'loweredIn'
 
 let layeredMain = "main"
 
@@ -455,6 +455,70 @@ test 'a build after a touch of one module lowers that module alone, whatever the
 	if afterBase != 1 then panic("the build after a touch of base and then of top lowered {afterBase} modules, not top alone: the build that compiled base anew kept no checked state of it")
 end 'a build after a touch of one module lowers that module alone, whatever the build before it compiled anew'
 
+test 'a touch of one module replaces its entry and its checked state, and the build cache holds the files it held'
+	var made = TestDirectory.make("cache-slots", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	var program = LayeredProgram.make(made)
+	_ = program.lowered(options, what: "cold build")
+	let held = cachedNames(options.cacheDir).joined(separator: "\n")
+	var states = headedNames(options.cacheDir, ending: checkedExtension, magic: checkedMagic, format: checkedFormat)
+	var entries = headedNames(options.cacheDir, ending: entryExtension, magic: entryMagic, format: entryFormat)
+	var faults = ast.StringList.create(0)
+	for mark in 1 upto 3 'touches'
+		program.touch("top", mark: mark)
+		_ = program.lowered(options, what: "build after touch {mark} of top")
+		let holds = cachedNames(options.cacheDir).joined(separator: "\n")
+		if holds != held then faults.push("after touch {mark} of top the build cache holds\n{holds}\nwhere it held\n{held}")
+		let touchedStates = headedNames(options.cacheDir, ending: checkedExtension, magic: checkedMagic, format: checkedFormat)
+		let touchedEntries = headedNames(options.cacheDir, ending: entryExtension, magic: entryMagic, format: entryFormat)
+		let rekeyedStates = changedLines(states, after: touchedStates)
+		let rekeyedEntries = changedLines(entries, after: touchedEntries)
+		if rekeyedStates != 1 or rekeyedEntries != 1 then faults.push("touch {mark} of top gave {rekeyedStates} checked states and {rekeyedEntries} entries another key, not top's one of each")
+		states = touchedStates
+		entries = touchedEntries
+	end 'touches'
+	made.ended()
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+end 'a touch of one module replaces its entry and its checked state, and the build cache holds the files it held'
+
+test 'a build with other options keeps its own checked states and leaves those of the other'
+	var made = TestDirectory.make("cache-options", of: "layered")
+	let plain = cachedOptions(made, name: "cache")
+	var spanned = plain.clone()
+	spanned.debugInfo = not plain.debugInfo
+	var program = LayeredProgram.make(made)
+	_ = program.lowered(plain, what: "cold build")
+	_ = program.lowered(spanned, what: "cold build that keeps spans otherwise")
+	program.touch("top", mark: 1)
+	let ofPlain = program.lowered(plain, what: "build after a touch of top")
+	let ofSpanned = program.lowered(spanned, what: "build after a touch of top that keeps spans otherwise")
+	made.ended()
+	if ofPlain != 1 then panic("the build after a touch of top lowered {ofPlain} modules, not top alone: the build with other options took its checked states")
+	if ofSpanned != 1 then panic("the build with other options after a touch of top lowered {ofSpanned} modules, not top alone: the first build took its checked states")
+end 'a build with other options keeps its own checked states and leaves those of the other'
+
+// cachedNames are the names of the files of the build cache at dir, sorted.
+function cachedNames(dir String) returns ast.StringList
+	var names = ast.StringList.create(0)
+	for entry in (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")) 'entries'
+		names.push(ast.lastComponent(entry.path).clone())
+	end 'entries'
+	names.sort()
+	return names
+end 'cachedNames'
+
+// changedLines is the count of the lines of after that differ from those of before at the same place.
+function changedLines(before String, after String) returns Count
+	let was = before.split("\n")
+	let now = after.split("\n")
+	if was.count() != now.count() then return now.count()
+	var changed = 0 as Count
+	for i in 0 upto now.count() 'lines'
+		if was.get(i) != now.get(i) then changed = changed + 1
+	end 'lines'
+	return changed
+end 'changedLines'
+
 // An export added to base changes what it shows top, so the build after it takes no summary of base from before and finds no
 // entry of base: base's checked state is the one that build keeps.
 let addedExport = "end 'one'\n\nexport function zero() returns Count\n\treturn 0\nend 'zero'\n"
@@ -482,18 +546,23 @@ test 'a build done again for a summary it took wrongly keeps the checked states 
 	plain.speculates = false
 	var program = LayeredProgram.make(made)
 	program.editedAfterCold(Array from [speculating.clone(), plain.clone()], before: "return 1", after: editedBase, touched: ast.StringList from [layeredMain])
-	let kept = checkedNames(speculating.cacheDir)
-	let expected = checkedNames(plain.cacheDir)
+	let kept = headedNames(speculating.cacheDir, ending: checkedExtension, magic: checkedMagic, format: checkedFormat)
+	let expected = headedNames(plain.cacheDir, ending: checkedExtension, magic: checkedMagic, format: checkedFormat)
 	made.ended()
 	table.assertEqStr(kept, expected: expected, label: "the checked states of the builds that speculate, against those of the builds that do not")
 end 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
 
-// checkedNames are the names of the checked states of the build cache at dir, sorted, a line each.
-function checkedNames(dir String) returns String
+// headedNames are the names of the files of the build cache at dir whose names end with ending, sorted, a line each, with the
+// key each one's head holds: a file is named by its slot, which a build after an edit keeps.
+function headedNames(dir String, ending String, magic String, format Count) returns String
 	var names = ast.StringList.create(0)
-	for entry in (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")) 'entries'
-		if entry.path.endsWith(checkedExtension) then names.push(ast.lastComponent(entry.path).clone())
-	end 'entries'
-	names.sort()
+	for name in cachedNames(dir) 'names'
+		if not name.endsWith(ending) then continue 'names'
+		let key = match headKeyOf(FilePath.joinedSpelling(dir, name: name), magic: magic, format: format) 'head'
+			some(found) gives found.hex()
+			none panic("the file {name} of the build cache holds no head of its kind")
+		end 'head'
+		names.push("{name} {key}")
+	end 'names'
 	return names.joined(separator: "\n")
-end 'checkedNames'
+end 'headedNames'

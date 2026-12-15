@@ -5,7 +5,8 @@
 // type is covered without a word here, and a field of a type it cannot store or digest fails generation, naming it. The
 // table maxon-bin/driver/cache.tsv names the stored types (its roots), the fields a stored value leaves out (derived), the
 // digested types (digest), the records whose digest is that of what their store writes (basis), the one field a digest of a
-// record writes (only) and the keys of a digested map (keys).
+// record writes (only), the keys of a digested map (keys), the fields a checked state holds in part (kept) and how each field
+// of a record held in part places its places (part).
 
 let tablePath = "maxon-bin/driver/cache.tsv"
 
@@ -23,7 +24,47 @@ enum RowKind
 	only = tsv.Shape.of(3)
 	keys = tsv.Shape.of(3)
 	option = tsv.Shape.of(5)
+	kept = tsv.Shape.of(3)
+	part = tsv.Shape.of(4)
 end 'RowKind'
+
+// PartBy is how a part row places each place of its field (ast.KeptBy): whole, the field as it is; parts, a record held in
+// part by its own part rows; or one of the kinds of place a KeptParts keeps.
+enum PartBy
+	whole
+	parts
+	node
+	body
+	word
+	string
+	local
+end 'PartBy'
+
+// PartRow is a part row: its field, how it places the field's places, and where the field is an array placed by its index, the
+// hole a place left out loads as, or the field of each element that places it (a word that starts with a dot).
+type PartRow
+	var field as String
+	var by as PartBy
+	var hole as Option with String
+	var line as Count
+
+	static function make(consumes field String, by PartBy, consumes hole Option with String, line Count) returns PartRow
+		return PartRow{field: field, by: by, hole: hole, line: line}
+	end 'make'
+
+	// keyField is the field of each element of an array that places it, none for an array placed by its index.
+	function keyField() returns Option with String
+		if not hole.isSome() then return Option.none
+		let text = tsv.held(hole, what: "hole of a part row")
+		if not text.startsWith(keyFieldMark) then return Option.none
+		return Option.some(tail(text, at: keyFieldMark.byteLength()))
+	end 'keyField'
+end 'PartRow'
+
+typealias PartRows = Map with String, PartRow
+
+// keyFieldMark starts the cell of a part row that names the field of each element of an array that places it.
+let keyFieldMark = "."
 
 // OptionClass is what an option of a build changes: the key of every module (a field of the compile's key inputs); the link,
 // what is written beside the output or which files the build reads (a field of the build's key inputs); none, neither the output
@@ -121,6 +162,9 @@ export union Problem implements Error
 	unobservable(line Count, field String, ty String)
 	noScope(line Count, field String)
 	badScope(line Count, field String, class String)
+	keeperNotDerived(line Count, field String, keeper String)
+	unplaced(place String, record String)
+	badPart(line Count, field String, by String, ty String)
 
 	export function text() returns String
 		return match self 'problem'
@@ -158,6 +202,9 @@ export union Problem implements Error
 			unobservable(line, field, ty) gives "{tablePath}:{line}: the option {field} is of class observe, and its type {ty} is none that {observesFunction} tests: an observe row names a field of bool (set), String (not empty) or an `Array with` alias (not empty)"
 			noScope(line, field) gives "{tablePath}:{line}: the key option {field} has no scope: write {KeyScope.runtime.name}, where the runtime's own compile is made with the option, or {KeyScope.program.name}, where only the program's is"
 			badScope(line, field, class) gives "{tablePath}:{line}: the option {field} is of class {class}: only a key row has a scope ({KeyScope.runtime.name} or {KeyScope.program.name}): write -"
+			keeperNotDerived(line, field, keeper) gives "{tablePath}:{line}: {field} is held in part by the field {keeper} of its record, which no derived row leaves out of what is stored"
+			unplaced(place, record) gives "{place}: a field of {record}, which a checked state holds in part, has no part row saying how each of its places is placed: whole, parts (a record held in part), or a place of ast.KeptBy, with the hole a place left out loads as for an array placed by its index"
+			badPart(line, field, by, ty) gives "{tablePath}:{line}: {field} is of the type {ty}, which a part row of {by} does not place: whole takes any, parts a record, and a place a table.IntMap by its key or an array by its index (with its hole) or by a field of its elements (.field)"
 		end 'problem'
 	end 'text'
 end 'Problem'
@@ -240,10 +287,20 @@ type Table
 	var keys as FieldRowList
 	var derived as Derived
 	var options as OptionRows
+	var kept as FieldRowList
+	var parts as PartRows
 
 	static function new() returns Table
-		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), only: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0)}
+		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), only: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0), kept: FieldRowList.create(0), parts: PartRows.create()}
 	end 'new'
+
+	// keeperOf is the field of its record whose KeptParts place what a checked state keeps of field, none for a field held whole.
+	function keeperOf(field String) returns Option with String
+		for row in kept 'kept'
+			if row.field == field then return Option.some(row.value.clone())
+		end 'kept'
+		return Option.none
+	end 'keeperOf'
 end 'Table'
 
 // LayerFiles are the code of each layer's file, in the order of the layers, none for a layer that stores no type.
@@ -296,10 +353,29 @@ function readTable(src String) returns Table throws Problem
 			only then table.only.push(try fieldOf(named, row: row, kind: kind))
 			keys then table.keys.push(try fieldOf(named, row: row, kind: kind))
 			option then table.options.push(try optionOf(named, row: row))
+			kept then table.kept.push(try fieldOf(named, row: row, kind: kind))
+			part then table.parts.upsert(row.column(1), value: try partOf(named, row: row))
 		end 'kind'
 	end 'rows'
+	try holdKeepers(table)
 	return table
 end 'readTable'
+
+// partOf is the part row row, which no part row above it names.
+function partOf(mutates named Keys, row tsv.Row) returns PartRow throws Problem
+	let field = (try fieldOf(named, row: row, kind: RowKind.part)).field.clone()
+	let by = try PartBy.fromName(row.column(2)) otherwise throw Problem.cell(row.notWord(2, words: PartBy.allCaseNames))
+	return PartRow.make(field, by: by, hole: row.optional(3), line: row.line)
+end 'partOf'
+
+// holdKeepers holds each kept row to a keeper that a derived row of its record leaves out: what places the parts it keeps is no
+// part of what is stored.
+function holdKeepers(table Table) throws Problem
+	for row in table.kept 'kept'
+		let keeper = "{row.record()}.{row.value}"
+		if not table.derived.contains(keeper) then throw Problem.keeperNotDerived(row.line, field: row.field.clone(), keeper: keeper)
+	end 'kept'
+end 'holdKeepers'
 
 // optionOf is the option row row, which no option row above it names, with a target where its class feeds one.
 function optionOf(mutates named Keys, row tsv.Row) returns OptionRow throws Problem
@@ -426,6 +502,7 @@ extension Gen
 			store gives RowKind.root.name
 			digest gives RowKind.digest.name
 			basis gives RowKind.basis.name
+			kept panic("cache: a root of a kept spec, which only a kept row claims")
 		end 'kind'
 		for r in roots 'roots'
 			if r.module != module then continue 'roots'

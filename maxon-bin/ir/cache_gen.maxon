@@ -285,27 +285,6 @@ function loadArrayOfIrKind(mutates r table.CacheReader) returns Array with IrKin
 	return a
 end 'loadArrayOfIrKind'
 
-function storeArrayOfLazyRegion(mutates w table.CacheWriter, v Array with LazyRegion)
-	w.word64(v.count() as Word64)
-	for item in v 'items'
-		storeLazyRegion(w, v: item)
-	end 'items'
-end 'storeArrayOfLazyRegion'
-
-function loadArrayOfLazyRegion(mutates r table.CacheReader) returns Array with LazyRegion
-	let n = r.items()
-	var a as Array with LazyRegion
-	a = Array.create(0)
-	a.reserve(n)
-	let first = r.block(40, count: n)
-	if r.broken then return a
-	for i in 0 upto n 'items'
-		let at = try first + i * 40 otherwise panic("cache: a place past memory")
-		a.push(LazyRegion.cacheLoadAt(r, at: at))
-	end 'items'
-	return a
-end 'loadArrayOfLazyRegion'
-
 function storeArrayOfRefusal(mutates w table.CacheWriter, v Array with Refusal)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -634,7 +613,6 @@ export function storeIrFunction(mutates w table.CacheWriter, v IrFunction)
 	storeArrayOfWitnessTable(w, v: v.tables)
 	storeArrayOfDatum(w, v: v.datums)
 	storeArrayOfRefusal(w, v: v.refusals)
-	storeArrayOfLazyRegion(w, v: v.lazyRegions)
 	w.flag(v.usesArrays)
 	w.flag(v.usesBytes)
 	w.flag(v.usesOs)
@@ -681,7 +659,7 @@ extension IrFunction
 		let theTables = loadArrayOfWitnessTable(r)
 		let theDatums = loadArrayOfDatum(r)
 		let theRefusals = loadArrayOfRefusal(r)
-		let theLazyRegions = loadArrayOfLazyRegion(r)
+		let theLazyRegions = LazyRegionList.create(0)
 		let theUsesArrays = r.flag()
 		let theUsesBytes = r.flag()
 		let theUsesOs = r.flag()
@@ -710,34 +688,6 @@ extension IrFunction
 		return IrFunction{decl: theDecl, name: theName, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, floatStarts: theFloatStarts, floatMasks: theFloatMasks, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened}
 	end 'cacheLoad'
 end 'IrFunction'
-
-function storeLazyRegion(mutates w table.CacheWriter, v LazyRegion)
-	w.word64(v.entry as Word64)
-	w.word64(v.exit as Word64)
-	w.word64(v.value as Word64)
-	w.word64(v.release as Word64)
-	w.word64(v.releaseExit as Word64)
-end 'storeLazyRegion'
-
-extension LazyRegion
-	static function cacheLoad(mutates r table.CacheReader) returns LazyRegion
-		let theEntry = try (r.int64() as BlockID) otherwise panic("cache: a stored BlockID is out of its range")
-		let theExit = try (r.int64() as BlockID) otherwise panic("cache: a stored BlockID is out of its range")
-		let theValue = try (r.int64() as Reg) otherwise panic("cache: a stored Reg is out of its range")
-		let theRelease = try (r.int64() as BlockID) otherwise panic("cache: a stored BlockID is out of its range")
-		let theReleaseExit = try (r.int64() as BlockID) otherwise panic("cache: a stored BlockID is out of its range")
-		return LazyRegion{entry: theEntry, exit: theExit, value: theValue, release: theRelease, releaseExit: theReleaseExit}
-	end 'cacheLoad'
-
-	static function cacheLoadAt(r table.CacheReader, at Count) returns LazyRegion
-		let theEntry = try (r.int64At(at, offset: 0) as BlockID) otherwise panic("cache: a stored BlockID is out of its range")
-		let theExit = try (r.int64At(at, offset: 8) as BlockID) otherwise panic("cache: a stored BlockID is out of its range")
-		let theValue = try (r.int64At(at, offset: 16) as Reg) otherwise panic("cache: a stored Reg is out of its range")
-		let theRelease = try (r.int64At(at, offset: 24) as BlockID) otherwise panic("cache: a stored BlockID is out of its range")
-		let theReleaseExit = try (r.int64At(at, offset: 32) as BlockID) otherwise panic("cache: a stored BlockID is out of its range")
-		return LazyRegion{entry: theEntry, exit: theExit, value: theValue, release: theRelease, releaseExit: theReleaseExit}
-	end 'cacheLoadAt'
-end 'LazyRegion'
 
 function storeRefusal(mutates w table.CacheWriter, v Refusal)
 	w.word64(v.module as Word64)

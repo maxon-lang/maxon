@@ -213,16 +213,21 @@ function placeByIdentity(consumes folder CacheFolder, path String, extension Str
 	let identity = try places.physicalIdentityOf(project.absolutePath(path)) otherwise (e) 'unresolved'
 		return RecordPlace.unidentified(e.text())
 	end 'unresolved'
-	var hasher = table.Hasher.new()
-	hasher.addText(FilePath.canonicalForCompare(identity))
-	let key = hasher.digest().hex().sliceBytes(0, endPos: recordKeyDigits).clone()
+	let key = identityDigest(identity).hex().sliceBytes(0, endPos: recordKeyDigits).clone()
 	return RecordPlace.at(FilePath.joinedSpelling(dir, name: "{key}{extension}"))
 end 'placeByIdentity'
+
+// identityDigest is the digest of a place's physical identity (project.Places), which names it however a path spells it.
+function identityDigest(identity String) returns table.Digest
+	var hasher = table.Hasher.new()
+	hasher.addText(FilePath.canonicalForCompare(identity))
+	return hasher.digest()
+end 'identityDigest'
 
 // recordedReleaseOf is the release the record of the project at projectDir names.
 function recordedReleaseOf(projectDir String) returns RecordedRelease throws RecordError
 	return match consumes recordPlaceOf(projectDir, mode: CacheRootMode.find) 'place'
-		at(path) gives try recordedReleaseIn(path, content: readCacheFile(path))
+		at(path) gives try recordedReleaseIn(path, content: readCacheFile(path, extent: CacheRead.whole))
 		none or
 		unidentified gives RecordedRelease.absent
 	end 'place'
@@ -387,7 +392,7 @@ end 'recordAfter'
 // directory to mostRecords.
 function keepRecord(path String)
 	let line = "{recordedTextOf(compilerRelease())}{lineEnd}"
-	if readCacheFile(path).holds(line) then return
+	if readCacheFile(path, extent: CacheRead.whole).holds(line) then return
 	let at = try FilePath.from(path) otherwise return
 	try ast.replaceWhole(at, bytes: line.toByteArray(), mode: FilePermission.normal) otherwise ignore
 	boundRecords(project.parentDir(path))
