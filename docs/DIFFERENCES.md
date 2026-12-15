@@ -118,6 +118,12 @@
     and there is no `LogField`, `LogValue` or frozen record;
   - `Logger.console()` writes to standard output by default, where maxon's default sink writes to standard error;
   - a root's console sinks outlive its `end`, since the streams are the process's.
+- A Windows console is written and read as UTF-8 whatever its code page, through one writer and one reader of every handle
+  (the runtime's `writeSlot` and `readSlot`). A write converts its UTF-8 into UTF-16 for `WriteConsoleW` a sequence at a time:
+  each byte that starts no well-formed sequence is U+FFFD, where maxon's runtime wrote such a write's bytes as they were, and a
+  sequence that a write leaves unfinished is finished by the next write, where maxon's converted each write alone; one that
+  never is shows as U+FFFD for each of its bytes. A console read is `ReadConsoleW` converted to UTF-8, as Go's is, where maxon's
+  `ReadFile` gave the bytes of the console's input code page, and a line that starts with Ctrl-Z ends the input.
 
   maxon's spec tests that name its log types are skipped with the reason "logging has no program-wide default"
   (`tools/convert/droppedlibrary.maxon`); one that names only `LogLevel` converts.

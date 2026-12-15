@@ -273,7 +273,7 @@
 
 	// refuse ends a binary given a marker without the arguments of its form.
 	function refuse(message String)
-		writeHandleBytes(stderrFd, data: __Raw.stringBytes(message), length: __Raw.stringLength(message))
+		writeText(standardError(), text: message)
 		exitProcess(reaperRefusedExitCode)
 	end 'refuse'
 
@@ -625,11 +625,13 @@
 	// launchFailed says on the fd of errors that the launcher could not execute the program at path, with the errno, and exits as a
 	// shell's exec does.
 	function launchFailed(path Count, errno Count, errors Count)
-		writeHandle(errors, text: launchFailedPrefix)
-		writeHandleBytes(errors, data: path, length: cLength(path))
-		writeHandle(errors, text: launchFailedErrno)
-		writeHandleDecimal(errors, n: errno)
-		writeHandle(errors, text: launchFailedEnd)
+		let slot = __Raw.frameBuffer(slotBytes)
+		initSlot(slot, handle: errors)
+		writeText(slot, text: launchFailedPrefix)
+		_ = writeSlot(slot, data: path, length: cLength(path))
+		writeText(slot, text: launchFailedErrno)
+		writeSlotDecimal(slot, n: errno)
+		writeText(slot, text: launchFailedEnd)
 		exitProcess(launchNotFoundExitCode if errno == linuxEnoent else launchUnexecutedExitCode)
 	end 'launchFailed'
 
@@ -678,7 +680,9 @@
 			let length = foundReport(found, report: 0, capacity: 0)
 			let report = allocUncounted(__Raw.wrappingAdd(length, right: 1))
 			_ = foundReport(found, report: report, capacity: length)
-			writeFramedLines(errors, report: report, length: length, token: token, tokenLength: cLength(token))
+			let slot = __Raw.frameBuffer(slotBytes)
+			initSlot(slot, handle: errors)
+			writeFramedLines(slot, report: report, length: length, token: token, tokenLength: cLength(token))
 			freeUncounted(report)
 			if complete == 0 then launchEndIncomplete(errors, unended: unended)
 		end 'report'
@@ -690,22 +694,24 @@
 	// launchEndIncomplete says on the error stream that the end of the program's tree was not complete: the id of the process that
 	// still ran after it, or that the tree could not be listed.
 	function launchEndIncomplete(errors Count, unended Count)
+		let slot = __Raw.frameBuffer(slotBytes)
+		initSlot(slot, handle: errors)
 		if unended == 0 'unlisted'
-			writeHandle(errors, text: launchUnlistedMessage)
+			writeText(slot, text: launchUnlistedMessage)
 			return
 		end 'unlisted'
-		writeHandle(errors, text: launchSurvivedPrefix)
-		writeHandleDecimal(errors, n: unended)
-		writeHandle(errors, text: launchSurvivedSuffix)
+		writeText(slot, text: launchSurvivedPrefix)
+		writeSlotDecimal(slot, n: unended)
+		writeText(slot, text: launchSurvivedSuffix)
 	end 'launchEndIncomplete'
 
-	// writeHandleDecimal writes n in decimal to a handle, allocating nothing, as the launcher must.
-	function writeHandleDecimal(handle Count, n Count)
+	// writeSlotDecimal writes n in decimal to a slot, allocating nothing, as the launcher must.
+	function writeSlotDecimal(slot Count, n Count)
 		let digits = __Raw.frameBuffer(wordDigitsBytes)
 		let length = decimalLength(n, unsigned: true)
 		writeDecimal(digits, n: n, unsigned: true, length: length)
-		writeHandleBytes(handle, data: digits, length: length)
-	end 'writeHandleDecimal'
+		_ = writeSlot(slot, data: digits, length: length)
+	end 'writeSlotDecimal'
 
 	// endAsProgram ends the launcher as its program ended, which WSL reports for it: with its exit code, or by the signal that ended
 	// it, with no core file of the launcher's.

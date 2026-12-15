@@ -1,0 +1,661 @@
+// A console takes and gives UTF-8 whatever its code page: the runtime writes it with WriteConsoleW and reads it with ReadConsoleW,
+// converting, where WriteFile's bytes and ReadFile's would be decoded and encoded in the console's code pages. The program makes
+// the console itself, a pseudo console (ConPTY), whose output is UTF-8 whatever the code page, and runs itself on it as a child,
+// which sets both of the console's code pages to 437 (the runtime never sets one) and writes and reads through every door of
+// the runtime's: print, printError, writeStandard, a File on CONOUT$ and on CONIN$, standard input and a panic. The harness
+// reads what the console rendered, and types into it once the child says `[ready]`. Each byte that starts no well-formed
+// sequence reaches the console as U+FFFD, and so does each byte a write left unfinished where the next write does not finish it,
+// a File closes or the process ends. A child whose standard output is a pipe gets its bytes as they are.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> print writes its text: true
+//> printError writes its text: true
+//> a sequence split across two writes is one character: true
+//> a byte that starts no sequence is U+FFFD: true
+//> an unfinished sequence the next write does not finish is U+FFFD for each of its bytes: true
+//> an overlong, a surrogate and a code point past U+10FFFF are U+FFFD for each byte: true
+//> an astral character at the end of a chunk of UTF-16 is not split: true
+//> an astral character just past the end of a chunk is not split: true
+//> a File on CONOUT$ writes its text: true
+//> a File's unfinished sequence at its close is U+FFFD for each byte: true
+//> a panic's message reaches the console: true
+//> standard input reads typed text as UTF-8, a surrogate pair through a room of 3 bytes: true
+//> a File on CONIN$ reads typed text as UTF-8: true
+//> a line that starts with Ctrl-Z ends the input: true
+//> standard output's unfinished sequence at the end of the process is U+FFFD for each byte: true
+//> a pipe gets the bytes as they were written: true
+
+let consoleMode = "console"
+
+let exitCarryMode = "exit-carry"
+
+let pipeMode = "pipe"
+
+// The modes of the program as the first green thread is given them: the harness, and the three children.
+let harnessRole = 0 as Count
+
+let consoleRole = 1 as Count
+
+let exitCarryRole = 2 as Count
+
+let pipeRole = 3 as Count
+
+// The OEM code page of the United States, which encodes neither an em dash nor most of what the child writes.
+let oemUnitedStates = 437 as Count
+
+let codePageRefusedCode = 3 as Count
+
+let standardOutput = 0 as Count
+
+// The child's writes, each with an ASCII marker the harness finds it by, and the bytes after it, the lowest first. An em dash
+// (E2 80 94) cut after its first byte; a byte that starts no sequence; an em dash cut after two bytes that the next write does
+// not finish; an overlong slash (C0 AF), a surrogate (ED A0 80) and U+110000's place (F4 90 80 80); the start of a euro sign (E2
+// 82) that a File's close finds; and the start of an astral character (F0 9F) that the process's end finds.
+let splitHead = 0xE2 as Count
+
+let splitTail = 0x0A9480 as Count
+
+let strayByte = 0x0AFF as Count
+
+let cutHead = 0x80E2 as Count
+
+let cutTail = 0x0A41 as Count
+
+let invalidLow = 0x80A0EDAFC0 as Count
+
+let invalidHigh = 0x0A808090F4 as Count
+
+let fileCarry = 0x82E2 as Count
+
+let exitCarry = 0x9FF0 as Count
+
+let lineFeed = 0x0A as Count
+
+let carriageReturn = 0x0D as Count
+
+let controlZ = 0x1A as Count
+
+// What the pipe child writes: 0xFF, then an em dash cut after its first byte, finished by a second write.
+let pipeExpected = 0x9480E2FF as Count
+
+let pipeExpectedBytes = 4 as Count
+
+// The text of a chunk's edge: lines of 100 é and a line end, 101 UTF-16 units, then an astral character (U+1D11E, F0 9D 84 9E),
+// which the runtime's chunk of consoleChunkUnits holds whole when it starts two units before the chunk's end, its last place that
+// holds two, and puts at the start of the next chunk when it would start one unit before it.
+let edgeLineLetters = 100 as Count
+
+let edgeLineUnits = 101 as Count
+
+let edgeLastPair = consoleChunkUnits - 2
+
+let edgeLastUnit = consoleChunkUnits - 1
+
+let astral = "𝄞"
+
+// The child reads standard input through a room of 3 bytes, so that a read asks the console for one unit, a surrogate pair's
+// first comes alone and the pair's 4 bytes overflow the room.
+let stdinRoom = 3 as Count
+
+let lineRoom = 256 as Count
+
+let consoleInputPath = "CONIN$"
+
+let consoleOutputPath = "CONOUT$"
+
+// What the harness types: three lines, the last of them Ctrl-Z alone.
+let typedFirst = "é—𝄞"
+
+let typedSecond = "é—"
+
+let readyMarker = "[ready]"
+
+let endMarker = "[end]"
+
+// How long the harness waits for each thing it reads.
+let readyWaitNanos = 5000000000 as Count
+
+let endWaitNanos = 5000000000 as Count
+
+let exitCarryWaitNanos = 2000000000 as Count
+
+let childEndWaitMs = 4000 as Count
+
+// The size of the pseudo console, as a COORD that a call takes by value: 120 columns in the low half and 100 rows in the high,
+// so that nothing the child writes scrolls.
+let consoleSize = 6553720 as Count
+
+// PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, and the sizes of the records of the calls.
+let attributePseudoConsole = 0x20016 as Count
+
+let processInformationBytes = 24 as Count
+
+let processInformationThreadOffset = 8 as Count
+
+let waitSignalled = 0 as Count
+
+let handleBytes = 8 as Count
+
+let outputRoomBytes = 65536 as Count
+
+// The words of a run on a pseudo console: the address of what the console rendered, its length and the child's exit code.
+let runOutputOffset = 0 as Count
+
+let runLengthOffset = 8 as Count
+
+let runCodeOffset = 16 as Count
+
+let runResultBytes = 24 as Count
+
+let panicExitCode = 2 as Count
+
+let hexDigits = "0123456789abcdef"
+
+// The bytes of the escape sequences the console writes: ESC, a control sequence's [ and its final byte's range, an operating
+// system command's ], BEL, and the \ of the string terminator ESC \.
+let escapeByte = 0x1B as Count
+
+let controlIntroducer = 0x5B as Count
+
+let finalByteLow = 0x40 as Count
+
+let finalByteHigh = 0x7E as Count
+
+let commandIntroducer = 0x5D as Count
+
+let bellByte = 0x07 as Count
+
+let stringTerminatorByte = 0x5C as Count
+
+// modeOf is the mode that this program was started with, the text of its first argument, or empty for none.
+function modeOf(args Count) returns String
+	if collectionLength(args) < 2 then return ""
+	let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	let length = __Raw.stringLengthAt(data, offset: offset)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'modeOf'
+
+// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
+function dropArguments(args Count)
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	for index in 0 upto collectionLength(args) 'each'
+		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
+			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		end 'room'
+	end 'each'
+	free(data)
+	free(args)
+end 'dropArguments'
+
+function main() returns ExitCode
+	let own = osArgs()
+	let mode = modeOf(own)
+	dropArguments(own)
+	var role = harnessRole
+	if streq(mode, right: consoleMode) then role = consoleRole
+	if streq(mode, right: exitCarryMode) then role = exitCarryRole
+	if streq(mode, right: pipeMode) then role = pipeRole
+	let started = greenSpawn(__Raw.codeAddress("coordinator"))
+	greenSetArgument(started, index: 0, value: role)
+	greenReady(started)
+	let code = greenAwait(started)
+	if code == 0 then return 0
+	return 3
+end 'main'
+
+// coordinator is the green thread that main's work runs on, which parks where it waits for the event queue.
+function coordinator(g Count) returns Count
+	let role = greenArgument(g, index: 0)
+	if role == consoleRole then return consoleChild()
+	if role == exitCarryRole then return exitCarryChild()
+	if role == pipeRole then return pipeChild()
+	return harness()
+end 'coordinator'
+
+// appendText adds the bytes of a text to a byte array.
+function appendText(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+end 'appendText'
+
+// appendLow adds the count lowest bytes of a word to a byte array, the lowest first.
+function appendLow(blob Count, word Count, count Count)
+	var rest = word
+	for i in 0 upto count 'bytes'
+		let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+		__Raw.storeByte(at, offset: 0, value: (rest and 0xFF) as Byte)
+		rest = rest shr 8
+	end 'bytes'
+end 'appendLow'
+
+// bytesWith is a new byte array of a text and then the count lowest bytes of a word.
+function bytesWith(text String, word Count, count Count) returns Count
+	let blob = bytesNew()
+	appendText(blob, text: text)
+	appendLow(blob, word: word, count: count)
+	return blob
+end 'bytesWith'
+
+function dropBytes(blob Count)
+	free(collectionData(blob))
+	free(blob)
+end 'dropBytes'
+
+// writeWith writes a text and then the count lowest bytes of a word to standard output, as writeStandard does, in one write.
+function writeWith(text String, word Count, count Count)
+	let blob = bytesWith(text, word: word, count: count)
+	osWriteStandard(standardOutput, bytes: blob)
+	dropBytes(blob)
+end 'writeWith'
+
+// writeEdge writes, in one write, lines of é and the é of a line after them, units UTF-16 units in all, then the astral character,
+// a marker and a line end.
+function writeEdge(units Count, marker String)
+	let blob = bytesNew()
+	for line in 0 upto units / edgeLineUnits 'lines'
+		for letter in 0 upto edgeLineLetters 'letters'
+			appendText(blob, text: "é")
+		end 'letters'
+		appendLow(blob, word: lineFeed, count: 1)
+	end 'lines'
+	for letter in 0 upto units mod edgeLineUnits 'tail'
+		appendText(blob, text: "é")
+	end 'tail'
+	appendText(blob, text: astral)
+	appendText(blob, text: marker)
+	appendLow(blob, word: lineFeed, count: 1)
+	osWriteStandard(standardOutput, bytes: blob)
+	dropBytes(blob)
+end 'writeEdge'
+
+// hexLine writes a marker and the bytes at an address as lowercase hex, each after a space, and a line end, all ASCII.
+function hexLine(marker String, bytes Count, length Count)
+	let blob = bytesNew()
+	appendText(blob, text: marker)
+	for i in 0 upto length 'bytes'
+		let value = __Raw.loadByte(bytes, offset: i) as Count
+		appendLow(blob, word: 0x20, count: 1)
+		appendLow(blob, word: __Raw.loadByte(__Raw.stringBytes(hexDigits), offset: value shr 4) as Count, count: 1)
+		appendLow(blob, word: __Raw.loadByte(__Raw.stringBytes(hexDigits), offset: value and 0xF) as Count, count: 1)
+	end 'bytes'
+	appendLow(blob, word: lineFeed, count: 1)
+	osWriteStandard(standardOutput, bytes: blob)
+	dropBytes(blob)
+end 'hexLine'
+
+// endsLine says whether a byte array holds a line feed.
+function endsLine(blob Count) returns bool
+	for i in 0 upto collectionLength(blob) 'bytes'
+		if (__Raw.loadByte(collectionData(blob), offset: i) as Count) == lineFeed then return true
+	end 'bytes'
+	return false
+end 'endsLine'
+
+// openConsole opens a console's file by its name in a way, and ends the test where it cannot.
+function openConsole(path String, how Count) returns Count
+	let name = bytesWith(path, word: 0, count: 0)
+	var failure = 0 as Count
+	let file = fileOpen(name, how: how, errorAddress: __Raw.addressOf(failure))
+	dropBytes(name)
+	if failure != 0 then panic("{path} was not opened: {failure}")
+	return file
+end 'openConsole'
+
+function writeFileWith(file Count, text String, word Count, count Count)
+	let blob = bytesWith(text, word: word, count: count)
+	var failure = 0 as Count
+	_ = fileWrite(file, buffer: blob, errorAddress: __Raw.addressOf(failure))
+	dropBytes(blob)
+	if failure != 0 then panic("a write to {consoleOutputPath} failed: {failure}")
+end 'writeFileWith'
+
+function closeFile(file Count)
+	var failure = 0 as Count
+	fileClose(file, errorAddress: __Raw.addressOf(failure))
+	if failure != 0 then panic("a console's file did not close: {failure}")
+end 'closeFile'
+
+// consoleChild sets the console's code pages to 437, writes through each door, says it is ready, reads the three lines the
+// harness types and ends with a panic.
+function consoleChild() returns Count
+	if dword(__Raw.callImport1("SetConsoleOutputCP", arg1: oemUnitedStates)) == 0 then return codePageRefusedCode
+	if dword(__Raw.callImport1("SetConsoleCP", arg1: oemUnitedStates)) == 0 then return codePageRefusedCode
+	print("[print] —é\n")
+	printError("[printError] ✓ ½\n")
+	writeWith("[split] ", word: splitHead, count: 1)
+	writeWith("", word: splitTail, count: 3)
+	writeWith("[stray] ", word: strayByte, count: 2)
+	writeWith("[cut] ", word: cutHead, count: 2)
+	writeWith("", word: cutTail, count: 2)
+	let invalid = bytesWith("[invalid] ", word: invalidLow, count: 5)
+	appendLow(invalid, word: invalidHigh, count: 5)
+	osWriteStandard(standardOutput, bytes: invalid)
+	dropBytes(invalid)
+	writeEdge(edgeLastPair, marker: "[last pair]")
+	writeEdge(edgeLastUnit, marker: "[last unit]")
+	let output = openConsole(consoleOutputPath, how: openToWrite)
+	writeFileWith(output, text: "[file] é\n", word: 0, count: 0)
+	writeFileWith(output, text: "[file-carry]", word: fileCarry, count: 2)
+	closeFile(output)
+	print("\n{readyMarker}\n")
+	let typed = bytesNew()
+	while not endsLine(typed) 'stdin'
+		let got = osReadStdin(stdinRoom)
+		let count = collectionLength(got)
+		if count != 0 then appendBytesOf(typed, address: collectionData(got), length: count)
+		dropBytes(got)
+		if count == 0 then break 'stdin'
+	end 'stdin'
+	hexLine("[stdin]", bytes: collectionData(typed), length: collectionLength(typed))
+	dropBytes(typed)
+	let input = openConsole(consoleInputPath, how: openToRead)
+	let line = bytesNewWith(lineRoom)
+	while not endsLine(line) 'conin'
+		var failure = 0 as Count
+		let got = fileReadAppending(input, buffer: line, most: spareBytes(line), errorAddress: __Raw.addressOf(failure))
+		if failure != 0 then panic("a read of {consoleInputPath} failed: {failure}")
+		if got == 0 then break 'conin'
+	end 'conin'
+	closeFile(input)
+	hexLine("[conin]", bytes: collectionData(line), length: collectionLength(line))
+	dropBytes(line)
+	let ended = osReadStdin(lineRoom)
+	print("[eof] {collectionLength(ended)}\n")
+	dropBytes(ended)
+	panic("[panic] — {endMarker}")
+end 'consoleChild'
+
+// exitCarryChild leaves the start of an astral character unfinished on standard output and returns.
+function exitCarryChild() returns Count
+	writeWith("[exit-carry]", word: exitCarry, count: 2)
+	return 0
+end 'exitCarryChild'
+
+// pipeChild writes 0xFF and an em dash in two writes to standard output, a pipe.
+function pipeChild() returns Count
+	writeWith("", word: 0xFF, count: 1)
+	writeWith("", word: splitHead, count: 1)
+	writeWith("", word: 0x9480, count: 2)
+	return 0
+end 'pipeChild'
+
+// harness runs the children and says what each wrote or read.
+function harness() returns Count
+	let run = alloc(runResultBytes)
+	runOnPseudoConsole(consoleMode, typing: true, awaited: endMarker, nanos: endWaitNanos, result: run)
+	let output = __Raw.loadWord(run, offset: runOutputOffset)
+	let length = __Raw.loadWord(run, offset: runLengthOffset)
+	let code = __Raw.loadWord(run, offset: runCodeOffset)
+	var all = true
+	all = report("print writes its text", held: holds(output, length: length, text: "[print] —é")) and all
+	all = report("printError writes its text", held: holds(output, length: length, text: "[printError] ✓ ½")) and all
+	all = report("a sequence split across two writes is one character", held: holds(output, length: length, text: "[split] —")) and all
+	all = report("a byte that starts no sequence is U+FFFD", held: holds(output, length: length, text: "[stray] �")) and all
+	all = report("an unfinished sequence the next write does not finish is U+FFFD for each of its bytes", held: holds(output, length: length, text: "[cut] ��A")) and all
+	all = report("an overlong, a surrogate and a code point past U+10FFFF are U+FFFD for each byte", held: holds(output, length: length, text: "[invalid] ���������")) and all
+	all = report("an astral character at the end of a chunk of UTF-16 is not split", held: holds(output, length: length, text: "é{astral}[last pair]")) and all
+	all = report("an astral character just past the end of a chunk is not split", held: holds(output, length: length, text: "é{astral}[last unit]")) and all
+	all = report("a File on CONOUT$ writes its text", held: holds(output, length: length, text: "[file] é")) and all
+	all = report("a File's unfinished sequence at its close is U+FFFD for each byte", held: holds(output, length: length, text: "[file-carry]��")) and all
+	all = report("a panic's message reaches the console", held: code == panicExitCode and holds(output, length: length, text: "panic at ") and holds(output, length: length, text: ": [panic] — {endMarker}")) and all
+	all = report("standard input reads typed text as UTF-8, a surrogate pair through a room of 3 bytes", held: holds(output, length: length, text: "[stdin] c3 a9 e2 80 94 f0 9d 84 9e 0d 0a")) and all
+	all = report("a File on CONIN$ reads typed text as UTF-8", held: holds(output, length: length, text: "[conin] c3 a9 e2 80 94 0d 0a")) and all
+	all = report("a line that starts with Ctrl-Z ends the input", held: holds(output, length: length, text: "[eof] 0")) and all
+	if not all then showOutput(output, length: length)
+	free(output)
+	let exitCarried = "[exit-carry]��"
+	runOnPseudoConsole(exitCarryMode, typing: false, awaited: exitCarried, nanos: exitCarryWaitNanos, result: run)
+	let carryOutput = __Raw.loadWord(run, offset: runOutputOffset)
+	let carryLength = __Raw.loadWord(run, offset: runLengthOffset)
+	let carried = holds(carryOutput, length: carryLength, text: exitCarried)
+	_ = report("standard output's unfinished sequence at the end of the process is U+FFFD for each byte", held: carried)
+	if not carried then showOutput(carryOutput, length: carryLength)
+	free(carryOutput)
+	free(run)
+	_ = report("a pipe gets the bytes as they were written", held: pipeHoldsBytes())
+	return 0
+end 'harness'
+
+function report(claim String, held bool) returns bool
+	print("{claim}: {held}\n")
+	return held
+end 'report'
+
+// showOutput writes the plain text a console rendered, each control byte as <hex>, for a run whose claims did not hold.
+function showOutput(bytes Count, length Count)
+	let blob = bytesNew()
+	appendText(blob, text: "the console rendered: ")
+	for i in 0 upto length 'bytes'
+		let value = __Raw.loadByte(bytes, offset: i) as Count
+		if value < 0x20 or value == 0x7F 'control'
+			appendLow(blob, word: 0x3C, count: 1)
+			appendLow(blob, word: __Raw.loadByte(__Raw.stringBytes(hexDigits), offset: value shr 4) as Count, count: 1)
+			appendLow(blob, word: __Raw.loadByte(__Raw.stringBytes(hexDigits), offset: value and 0xF) as Count, count: 1)
+			appendLow(blob, word: 0x3E, count: 1)
+		end 'control' else 'shown'
+			appendLow(blob, word: value, count: 1)
+		end 'shown'
+	end 'bytes'
+	appendLow(blob, word: lineFeed, count: 1)
+	osWriteStandard(standardOutput, bytes: blob)
+	dropBytes(blob)
+end 'showOutput'
+
+// holds says whether the first length bytes at an address hold the bytes of a text.
+function holds(bytes Count, length Count, text String) returns bool
+	let need = __Raw.stringLength(text)
+	if length < need then return false
+	let places = __Raw.wrappingAdd(__Raw.wrappingSub(length, right: need), right: 1)
+	for at in 0 upto places 'places'
+		var same = true
+		for i in 0 upto need 'letters'
+			if __Raw.loadByte(bytes, offset: __Raw.wrappingAdd(at, right: i)) != __Raw.loadByte(__Raw.stringBytes(text), offset: i) 'differs'
+				same = false
+				break 'letters'
+			end 'differs'
+		end 'letters'
+		if same then return true
+	end 'places'
+	return false
+end 'holds'
+
+// pipeHoldsBytes runs the pipe child with its standard output collected, and says whether it holds the bytes written.
+function pipeHoldsBytes() returns bool
+	var unset = 0 as Count
+	let executable = osExecutablePath(__Raw.addressOf(unset))
+	if unset != 0 then panic("the program's own path is unknown")
+	let blob = bytesNew()
+	appendText(blob, text: executable)
+	appendLow(blob, word: 0, count: 1)
+	appendText(blob, text: pipeMode)
+	appendLow(blob, word: 0, count: 1)
+	let handle = subprocessSpawn(blob, argc: 2, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(blob)
+	if handle == 0xFFFFFFFFFFFFFFFF then panic("the pipe child did not start")
+	let result = subprocessWaitCollect(handle, ms: 0)
+	let out = subprocessResultStdout(result)
+	let expected = bytesWith("", word: pipeExpected, count: pipeExpectedBytes)
+	var same = collectionLength(out) == pipeExpectedBytes
+	for i in 0 upto collectionLength(out) 'bytes'
+		if i < pipeExpectedBytes and __Raw.loadByte(collectionData(out), offset: i) != __Raw.loadByte(collectionData(expected), offset: i) then same = false
+	end 'bytes'
+	dropBytes(expected)
+	dropBytes(out)
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(handle)
+	return same
+end 'pipeHoldsBytes'
+
+// runOnPseudoConsole starts this program as a child of a mode on a pseudo console of its own and reads what the console renders
+// until it holds a text or the wait runs out; a child that types gets the three lines once it says it is ready. Into result it
+// stores the address of what was read, which the caller frees, its length and the child's exit code.
+function runOnPseudoConsole(mode String, typing bool, awaited String, nanos Count, result Count)
+	let outputEnds = alloc(pipeEndBytes)
+	let inputEnds = alloc(pipeEndBytes)
+	if eventChildPipe(outputEnds, childWrites: true) != 0 then panic("the pseudo console's output pipe was not made")
+	if eventChildPipe(inputEnds, childWrites: false) != 0 then panic("the pseudo console's input pipe was not made")
+	let ourOutput = __Raw.loadWord(outputEnds, offset: 0)
+	let consoleOutput = __Raw.loadWord(outputEnds, offset: wordBytes)
+	let consoleInput = __Raw.loadWord(inputEnds, offset: 0)
+	let ourInput = __Raw.loadWord(inputEnds, offset: wordBytes)
+	free(outputEnds)
+	free(inputEnds)
+	let consoleHandle = alloc(handleBytes)
+	let created = dword(__Raw.callImport5("CreatePseudoConsole", arg1: consoleSize, arg2: consoleInput, arg3: consoleOutput, arg4: 0, arg5: consoleHandle))
+	if created != 0 then panic("CreatePseudoConsole failed with {created}: no pseudo console on this system")
+	let console = __Raw.loadWord(consoleHandle, offset: 0)
+	free(consoleHandle)
+	// The console holds its own copies of the ends it was given.
+	closeHandle(consoleInput)
+	closeHandle(consoleOutput)
+	let outputEntry = eventRegister(ourOutput)
+	if outputEntry == noEntry then panic("the event queue refused the console's output pipe")
+	let inputEntry = eventRegister(ourInput)
+	if inputEntry == noEntry then panic("the event queue refused the console's input pipe")
+	let process = alloc(processInformationBytes)
+	startOnConsole(mode, console: console, process: process)
+	let child = __Raw.loadWord(process, offset: 0)
+	let thread = __Raw.loadWord(process, offset: processInformationThreadOffset)
+	free(process)
+	closeHandle(thread)
+	let room = alloc(outputRoomBytes)
+	let plain = alloc(outputRoomBytes)
+	var total = 0 as Count
+	if typing 'typing'
+		total = readUntil(outputEntry, room: room, plain: plain, total: total, text: readyMarker, nanos: readyWaitNanos)
+		if not holds(plain, length: plainOf(room, length: total, plain: plain), text: readyMarker) 'unready'
+			_ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
+			panic("the child did not say {readyMarker} on its pseudo console")
+		end 'unready'
+		typeLines(inputEntry)
+	end 'typing'
+	total = readUntil(outputEntry, room: room, plain: plain, total: total, text: awaited, nanos: nanos)
+	let plainLength = plainOf(room, length: total, plain: plain)
+	free(room)
+	enterBlocking()
+	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: childEndWaitMs))
+	exitBlocking()
+	var code = killedExitCode as Count
+	if waited == waitSignalled 'ended'
+		var exitCode = 0 as Count
+		_ = __Raw.callImport2("GetExitCodeProcess", arg1: child, arg2: __Raw.addressOf(exitCode))
+		code = dword(exitCode)
+	end 'ended'
+	if waited != waitSignalled then _ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
+	enterBlocking()
+	_ = __Raw.callImport1("ClosePseudoConsole", arg1: console)
+	exitBlocking()
+	__Raw.storeWord(result, offset: runOutputOffset, value: plain)
+	__Raw.storeWord(result, offset: runLengthOffset, value: plainLength)
+	__Raw.storeWord(result, offset: runCodeOffset, value: code)
+	closeHandle(child)
+	eventForget(outputEntry)
+	eventForget(inputEntry)
+	closeSystemHandle(ourOutput)
+	closeSystemHandle(ourInput)
+end 'runOnPseudoConsole'
+
+// typeLines types the three lines into the console's input: two of text and one of Ctrl-Z alone.
+function typeLines(entry Count)
+	let typed = bytesNew()
+	appendText(typed, text: typedFirst)
+	appendLow(typed, word: carriageReturn, count: 1)
+	appendText(typed, text: typedSecond)
+	appendLow(typed, word: carriageReturn, count: 1)
+	appendLow(typed, word: controlZ, count: 1)
+	appendLow(typed, word: carriageReturn, count: 1)
+	let length = collectionLength(typed)
+	let sent = eventTransfer(entry, mode: eventWrite, buffer: collectionData(typed), length: length, deadline: eventDeadline(readyWaitNanos))
+	dropBytes(typed)
+	if sent != length then panic("the harness typed {sent} of {length} bytes")
+end 'typeLines'
+
+// readUntil reads the console's output into a room after the total read so far until its plain text holds a text, the wait runs
+// out or the room is full, and gives the new total.
+function readUntil(entry Count, room Count, plain Count, total Count, text String, nanos Count) returns Count
+	let deadline = eventDeadline(nanos)
+	var read = total
+	while read < outputRoomBytes and not holds(plain, length: plainOf(room, length: read, plain: plain), text: text) 'read'
+		let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.wrappingAdd(room, right: read), length: __Raw.wrappingSub(outputRoomBytes, right: read), deadline: deadline)
+		if got == 0 or got >= transferCancelled then break 'read'
+		read = __Raw.wrappingAdd(read, right: got)
+	end 'read'
+	return read
+end 'readUntil'
+
+// plainOf copies what a console rendered to plain without its escape sequences and gives the length copied. The console renders
+// the child's writes in frames, between which it moves the cursor and sets the window's title, so a text the child wrote in two
+// writes is whole only in what is left.
+function plainOf(bytes Count, length Count, plain Count) returns Count
+	var kept = 0 as Count
+	var at = 0 as Count
+	while at < length 'each'
+		let value = __Raw.loadByte(bytes, offset: at)
+		if (value as Count) == escapeByte 'sequence'
+			at = sequenceEnd(bytes, length: length, at: at)
+		end 'sequence' else 'text'
+			__Raw.storeByte(plain, offset: kept, value: value)
+			kept = __Raw.wrappingAdd(kept, right: 1)
+			at = __Raw.wrappingAdd(at, right: 1)
+		end 'text'
+	end 'each'
+	return kept
+end 'plainOf'
+
+// sequenceEnd is the place after the escape sequence whose ESC is at an index: a control sequence (ESC [) ends at its final byte,
+// from @ to ~, an operating system command (ESC ]) at BEL or ESC \, and any other escape at the byte after the ESC.
+function sequenceEnd(bytes Count, length Count, at Count) returns Count
+	let kind = __Raw.wrappingAdd(at, right: 1)
+	if kind >= length then return length
+	let introducer = __Raw.loadByte(bytes, offset: kind) as Count
+	var next = __Raw.wrappingAdd(kind, right: 1)
+	if introducer == controlIntroducer 'control'
+		while next < length 'final'
+			let value = __Raw.loadByte(bytes, offset: next) as Count
+			next = __Raw.wrappingAdd(next, right: 1)
+			if value >= finalByteLow and value <= finalByteHigh then return next
+		end 'final'
+		return length
+	end 'control'
+	if introducer == commandIntroducer 'command'
+		while next < length 'terminator'
+			let value = __Raw.loadByte(bytes, offset: next) as Count
+			next = __Raw.wrappingAdd(next, right: 1)
+			if value == bellByte then return next
+			if value == escapeByte and next < length and (__Raw.loadByte(bytes, offset: next) as Count) == stringTerminatorByte then return __Raw.wrappingAdd(next, right: 1)
+		end 'terminator'
+		return length
+	end 'command'
+	return next
+end 'sequenceEnd'
+
+// startOnConsole starts this program with a mode as its argument on a pseudo console, into the process information that the
+// record at process is, and ends the test where it cannot. No handle is inherited, and the standard handles are given as none, so
+// that the child takes the console for its own and none of this program's pipes.
+function startOnConsole(mode String, console Count, process Count)
+	var unset = 0 as Count
+	let executable = osExecutablePath(__Raw.addressOf(unset))
+	if unset != 0 then panic("the program's own path is unknown")
+	let command = wideOf("\"{executable}\" {mode}")
+	var listBytes = 0 as Count
+	// The call that asks for the size fails by design.
+	_ = __Raw.callImport4("InitializeProcThreadAttributeList", arg1: noAttributeList, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))
+	let list = alloc(listBytes)
+	if dword(__Raw.callImport4("InitializeProcThreadAttributeList", arg1: list, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))) == 0 then panic("the attribute list was not made: {win32Error()}")
+	if dword(__Raw.callImport7("UpdateProcThreadAttribute", arg1: list, arg2: noAttributeFlags, arg3: attributePseudoConsole, arg4: console, arg5: handleBytes, arg6: noPreviousValue, arg7: noReturnSize)) == 0 then panic("the pseudo console was not set as an attribute: {win32Error()}")
+	let startup = alloc(startupBytes)
+	zeroRange(startup, from: 0, count: startupBytes as ZeroedBytes)
+	__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
+	__Raw.storeWord32(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
+	__Raw.storeWord(startup, offset: startupAttributeListOffset, value: list)
+	zeroRange(process, from: 0, count: processInformationBytes as ZeroedBytes)
+	let started = dword(__Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: 0, arg6: extendedStartupInfoPresent, arg7: noEnvironment, arg8: noCurrentDirectory, arg9: startup, arg10: process))
+	let failure = win32Error()
+	_ = __Raw.callImport1("DeleteProcThreadAttributeList", arg1: list)
+	free(list)
+	free(startup)
+	free(command)
+	if started == 0 then panic("the child was not started: {failure}")
+end 'startOnConsole'

@@ -24,7 +24,7 @@ function heldRound(scheduler Count, hold Count, name String)
 	let first = eventRegister(__Raw.loadWord(ends, offset: 0))
 	if first == noEntry then panic("cannot register the first pipe")
 	testHoldsChange(scheduler, clear: everyHold, add: hold)
-	write(__Raw.loadWord(ends, offset: wordBytes), text: "x")
+	writeTo(__Raw.loadWord(ends, offset: wordBytes), text: "x")
 	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testTakenReadHeld) == 0 'pulled'
 		greenYield()
 	end 'pulled'
@@ -40,7 +40,7 @@ function heldRound(scheduler Count, hold Count, name String)
 	let waited = "yes" if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testReleaseDraining) != 0 else "no"
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let state = "empty" if __Raw.loadAcquire(fresh, offset: eventRead) == eventNobody else "holds the old pipe's event"
-	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "{name}: the release waited {waited}, the new handle's read state {state}\n")
+	write(standardOutputStream, text: "{name}: the release waited {waited}, the new handle's read state {state}\n")
 	eventRelease(fresh)
 	closeEnds(ends)
 	freeUncounted(ends)
@@ -51,3 +51,10 @@ function closeEnds(ends Count)
 	closeFd(__Raw.loadWord(ends, offset: 0))
 	closeFd(__Raw.loadWord(ends, offset: wordBytes))
 end 'closeEnds'
+
+// writeTo writes a text whole to a pipe's end through a slot of its own, as the runtime writes every handle.
+function writeTo(handle Count, text String)
+	let slot = __Raw.frameBuffer(slotBytes)
+	initSlot(slot, handle: handle)
+	_ = writeSlotBlocking(slot, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+end 'writeTo'

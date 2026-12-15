@@ -25,16 +25,301 @@ let boundsTestsMessage = "bounds tests: "
 
 let lineEnd = "\n"
 
+let pendingSurrogateOffset = 4 as Count
+
+// The verdicts of a slot's handle: not decided yet, a console, which takes text as UTF-16, and anything else, which takes bytes.
+let consoleUndecided = 0 as Count
+
+let consoleYes = 1 as Count
+
+let consoleNo = 2 as Count
+
+// initSlot makes the memory at an address the slot of a handle, undecided with nothing held.
+function initSlot(slot Count, handle Count)
+	__Raw.storeWord(slot, offset: slotHandleOffset, value: handle)
+	__Raw.storeWord(slot, offset: slotVerdictOffset, value: consoleUndecided)
+	__Raw.storeWord(slot, offset: slotCarryOffset, value: 0)
+	__Raw.storeWord(slot, offset: slotPendingOffset, value: 0)
+end 'initSlot'
+
+function slotHandle(slot Count) returns Count
+	return __Raw.loadWord(slot, offset: slotHandleOffset)
+end 'slotHandle'
+
+// standardSlot is the slot of standard output (0) or standard error (1).
+function standardSlot(stream Count) returns Count
+	if stream == standardErrorStream then return __Raw.stderrAddress()
+	if stream == standardOutputStream then return __Raw.stdoutAddress()
+	panic("standardSlot: no standard stream {stream}")
+end 'standardSlot'
+
 #if os(Windows)
 	// noOverlapped is WriteFile's lpOverlapped for a handle that is written in order.
 	let noOverlapped = 0 as Count
 
-	// writeHandleBytes writes the bytes at an address to a handle, all of them in one WriteFile, which a console or a pipe takes
-	// whole.
-	function writeHandleBytes(handle Count, data Count, length Count)
-		var written = 0 as Count
-		_ = __Raw.callImport5("WriteFile", arg1: handle, arg2: data, arg3: length, arg4: __Raw.addressOf(written), arg5: noOverlapped)
-	end 'writeHandleBytes'
+	// consoleChunkUnits is how many UTF-16 units a write's chunk holds, a code point taking at most two: Go's runtime console
+	// buffer (utf16ConsoleBack [1000]uint16). A funnel's frame is on every fatal path, so its depth adds to the callee stack depth
+	// of every caller, which the AES-GCM entries wipe on each call.
+	let consoleChunkUnits = 1000 as Count
+
+	// consoleChunkBytes is each frame buffer of the console's funnels: the units a write converts into, and the units a read
+	// takes and the bytes it converts them into.
+	let consoleChunkBytes = consoleChunkUnits * wideUnitBytes
+
+	// consoleReadUnits is the most units a read asks for: with a high surrogate held from the read before, each converts into at
+	// most maxUtf8BytesPerUnit bytes of the chunk.
+	let consoleReadUnits = consoleChunkBytes / maxUtf8BytesPerUnit - 1
+
+	// The most bytes a slot holds between two calls: the rest of a sequence a write cut, or converted bytes a read had no room for.
+	let heldBytesMost = 3 as Count
+
+	// errorWriteFault is the Win32 error of a console write the system says it made but that took nothing, ERROR_WRITE_FAULT.
+	let errorWriteFault = 29 as Count
+
+	// consoleEndOfInput is Ctrl-Z, which at the start of a console read is the end of the input, as Go's readConsole reads it.
+	let consoleEndOfInput = 0x1A as Count
+
+	// slotVerdict is whether a slot's handle is a console, decided once by GetConsoleMode succeeding, never by GetFileType, which
+	// says FILE_TYPE_CHAR of NUL too. Two threads that decide it at once store the same answer, so it takes no lock.
+	function slotVerdict(slot Count) returns Count
+		let verdict = __Raw.loadWord(slot, offset: slotVerdictOffset)
+		if verdict != consoleUndecided then return verdict
+		var mode = 0 as Count
+		let decided = consoleYes if dword(__Raw.callImport2("GetConsoleMode", arg1: slotHandle(slot), arg2: __Raw.addressOf(mode))) != 0 else consoleNo
+		__Raw.storeWord(slot, offset: slotVerdictOffset, value: decided)
+		return decided
+	end 'slotVerdict'
+
+	function slotHeldCount(slot Count, offset Count) returns Count
+		return __Raw.loadByte(slot, offset: offset) as Count
+	end 'slotHeldCount'
+
+	function heldByte(slot Count, offset Count, index Count) returns Count
+		return __Raw.loadByte(slot, offset: __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(index, right: 1))) as Count
+	end 'heldByte'
+
+	// holdBytes keeps count bytes at an address in a slot's carry or pending bytes, at most heldBytesMost.
+	function holdBytes(slot Count, offset Count, data Count, count Count)
+		if count > heldBytesMost then slotFatal("a slot holds more bytes than its room")
+		__Raw.storeByte(slot, offset: offset, value: count mod 256)
+		for i in 0 upto count 'bytes'
+			__Raw.storeByte(slot, offset: __Raw.wrappingAdd(offset, right: __Raw.wrappingAdd(i, right: 1)), value: byteAt(data, offset: i) mod 256)
+		end 'bytes'
+	end 'holdBytes'
+
+	// slotFatal ends the process on a broken invariant of the funnel, its ASCII reason written as bytes: a panic writes through the
+	// funnel, so one raised inside it would recurse, and the link refuses a call that recurses on a fatal path.
+	function slotFatal(reason String)
+		let slot = standardError()
+		_ = writeSlotBytes(slot, data: __Raw.stringBytes(fatalPrefix), length: __Raw.stringLength(fatalPrefix))
+		_ = writeSlotBytes(slot, data: __Raw.stringBytes(reason), length: __Raw.stringLength(reason))
+		_ = writeSlotBytes(slot, data: __Raw.stringBytes(fatalLineEnd), length: __Raw.stringLength(fatalLineEnd))
+		__Raw.exitProcess(fatalExitCode)
+	end 'slotFatal'
+
+	// writeSlot is the one writer of a handle on Windows (Go's poll.FD.Write and the runtime's write1 in one): it writes the bytes
+	// at an address whole and gives the Win32 error that stopped it, or 0. A console is written UTF-16 by WriteConsoleW, since it
+	// decodes WriteFile's bytes in its output code page; anything else gets the bytes. A write of ASCII with nothing carried goes
+	// to WriteFile without deciding which (Go's write1). It takes no lock and allocates nothing, so a fatal path writes through it.
+	function writeSlot(slot Count, data Count, length Count) returns Count
+		if slotHeldCount(slot, offset: slotCarryOffset) == 0 and asciiOnly(data, length: length) then return writeSlotBytes(slot, data: data, length: length)
+		if slotVerdict(slot) == consoleNo then return writeSlotBytes(slot, data: data, length: length)
+		return writeConsole(slot, data: data, length: length)
+	end 'writeSlot'
+
+	function asciiOnly(data Count, length Count) returns bool
+		for i in 0 upto length 'bytes'
+			if byteAt(data, offset: i) >= asciiLimit then return false
+		end 'bytes'
+		return true
+	end 'asciiOnly'
+
+	function writeSlotBytes(slot Count, data Count, length Count) returns Count
+		var done = 0 as Count
+		while done < length 'write'
+			var written = 0 as Count
+			let ok = __Raw.callImport5("WriteFile", arg1: slotHandle(slot), arg2: __Raw.wrappingAdd(data, right: done), arg3: dword(length - done), arg4: __Raw.addressOf(written), arg5: noOverlapped)
+			if dword(ok) == 0 then return win32Error()
+			done = __Raw.wrappingAdd(done, right: dword(written))
+		end 'write'
+		return 0
+	end 'writeSlotBytes'
+
+	// writeConsole converts the bytes, after what the slot carries, one sequence at a time into UTF-16 chunks for WriteConsoleW.
+	// Each byte that starts no well-formed sequence is U+FFFD, and so is each byte of a carry that the bytes cannot complete; a
+	// proper prefix at the end is carried to the next write (Go's FD.lastbits).
+	function writeConsole(slot Count, data Count, length Count) returns Count
+		let units = __Raw.frameBuffer(consoleChunkBytes)
+		var filled = 0 as Count
+		var index = 0 as Count
+		let carried = slotHeldCount(slot, offset: slotCarryOffset)
+		if carried != 0 'carry'
+			// The carry and the bytes that may complete it, side by side in one word, decoded as one text.
+			var joined = 0 as Count
+			let joinedAt = __Raw.addressOf(joined)
+			var joinedLength = 0 as Count
+			for i in 0 upto carried 'carried'
+				__Raw.storeByte(joinedAt, offset: i, value: heldByte(slot, offset: slotCarryOffset, index: i) mod 256)
+			end 'carried'
+			joinedLength = carried
+			while joinedLength < wordBytes and __Raw.wrappingSub(joinedLength, right: carried) < length 'more'
+				__Raw.storeByte(joinedAt, offset: joinedLength, value: byteAt(data, offset: __Raw.wrappingSub(joinedLength, right: carried)) mod 256)
+				joinedLength = __Raw.wrappingAdd(joinedLength, right: 1)
+			end 'more'
+			__Raw.storeWord(slot, offset: slotCarryOffset, value: 0)
+			let width = utf8SequenceWidth(joinedAt, index: 0, byteLength: joinedLength)
+			if width != 0 'completed'
+				filled = storeSequenceUtf16(joinedAt, index: 0, width: width, dst: units, filled: filled)
+				if width <= carried then slotFatal("a carry as long as the sequence it began")
+				index = __Raw.wrappingSub(width, right: carried)
+			end 'completed' else 'cut'
+				if utf8PrefixHeld(joinedAt, index: 0, byteLength: joinedLength) 'still'
+					holdBytes(slot, offset: slotCarryOffset, data: joinedAt, count: joinedLength)
+					return 0
+				end 'still'
+				for i in 0 upto carried 'replaced'
+					filled = storeUtf16(units, index: filled, codepoint: replacementCodepoint)
+				end 'replaced'
+			end 'cut'
+		end 'carry'
+		while index < length 'each'
+			if filled > consoleChunkUnits - 2 'flush'
+				let failed = writeConsoleUnits(slot, units: units, count: filled)
+				if failed != 0 then return failed
+				filled = 0
+			end 'flush'
+			let width = utf8SequenceWidth(data, index: index, byteLength: length)
+			if width == 0 and utf8PrefixHeld(data, index: index, byteLength: length) 'held'
+				holdBytes(slot, offset: slotCarryOffset, data: __Raw.wrappingAdd(data, right: index), count: length - index)
+				break 'each'
+			end 'held'
+			filled = storeSequenceUtf16(data, index: index, width: width, dst: units, filled: filled)
+			index = __Raw.wrappingAdd(index, right: sequenceTaken(width))
+		end 'each'
+		return writeConsoleUnits(slot, units: units, count: filled)
+	end 'writeConsole'
+
+	// writeConsoleUnits writes count UTF-16 units to a console, all of them: WriteConsoleW's error is the write's, and a call that
+	// succeeds but takes nothing ends it with errorWriteFault, since there is no other way to write to a console.
+	function writeConsoleUnits(slot Count, units Count, count Count) returns Count
+		var done = 0 as Count
+		while done < count 'write'
+			var written = 0 as Count
+			let ok = __Raw.callImport5("WriteConsoleW", arg1: slotHandle(slot), arg2: __Raw.wrappingAdd(units, right: unitOffset(done)), arg3: __Raw.wrappingSub(count, right: done), arg4: __Raw.addressOf(written), arg5: 0)
+			if dword(ok) == 0 then return win32Error()
+			if dword(written) == 0 then return errorWriteFault
+			done = __Raw.wrappingAdd(done, right: dword(written))
+		end 'write'
+		return 0
+	end 'writeConsoleUnits'
+
+	// flushSlot writes each byte a slot still carries as U+FFFD, never dropping it, at a File's close and at the process's end.
+	function flushSlot(slot Count)
+		let carried = slotHeldCount(slot, offset: slotCarryOffset)
+		if carried == 0 then return
+		__Raw.storeWord(slot, offset: slotCarryOffset, value: 0)
+		let units = __Raw.frameBuffer(consoleChunkBytes)
+		var filled = 0 as Count
+		for i in 0 upto carried 'replaced'
+			filled = storeUtf16(units, index: filled, codepoint: replacementCodepoint)
+		end 'replaced'
+		_ = writeConsoleUnits(slot, units: units, count: filled)
+	end 'flushSlot'
+
+	// readSlot is the one reader of a handle on Windows: one read of up to length bytes, in the blocking bracket, giving its count,
+	// 0 at the end, or 0 with the Win32 error at osErrorAddress. A console is read UTF-16 by ReadConsoleW and given as UTF-8, as Go's
+	// readConsole gives it: a high surrogate at a read's end waits for its partner, converted bytes past the caller's room are
+	// given first next time, and Ctrl-Z at the start of a read is the end of the input.
+	function readSlot(slot Count, buffer Count, length Count, osErrorAddress Count) returns Count
+		if length == 0 then return 0
+		var got = 0 as Count
+		var win32 = 0 as Count
+		enterBlocking()
+		if slotVerdict(slot) == consoleYes 'console'
+			got = readConsole(slot, buffer: buffer, length: length, win32Address: __Raw.addressOf(win32))
+		end 'console' else 'bytes'
+			if dword(__Raw.callImport5("ReadFile", arg1: slotHandle(slot), arg2: buffer, arg3: dword(length), arg4: __Raw.addressOf(got), arg5: noOverlapped)) == 0 'failed'
+				win32 = dword(win32Error())
+			end 'failed'
+			got = dword(got)
+		end 'bytes'
+		exitBlocking()
+		if win32 == errorHandleEof or win32 == errorBrokenPipe then return 0
+		if win32 != 0 'refused'
+			__Raw.storeWord(osErrorAddress, offset: 0, value: win32)
+			return 0
+		end 'refused'
+		return got
+	end 'readSlot'
+
+	// givePending gives up to length of the bytes a slot holds from the read before, and keeps the rest.
+	function givePending(slot Count, buffer Count, length Count) returns Count
+		let pending = slotHeldCount(slot, offset: slotPendingOffset)
+		let given = pending if pending < length else length
+		for i in 0 upto given 'give'
+			__Raw.storeByte(buffer, offset: i, value: heldByte(slot, offset: slotPendingOffset, index: i) mod 256)
+		end 'give'
+		var rest = 0 as Count
+		let restAt = __Raw.addressOf(rest)
+		for i in given upto pending 'keep'
+			__Raw.storeByte(restAt, offset: i - given, value: heldByte(slot, offset: slotPendingOffset, index: i) mod 256)
+		end 'keep'
+		let surrogate = __Raw.loadWord16(slot, offset: slotPendingOffset + pendingSurrogateOffset)
+		holdBytes(slot, offset: slotPendingOffset, data: restAt, count: pending - given)
+		__Raw.storeWord16(slot, offset: slotPendingOffset + pendingSurrogateOffset, value: surrogate)
+		return given
+	end 'givePending'
+
+	function readConsole(slot Count, buffer Count, length Count, win32Address Count) returns Count
+		if slotHeldCount(slot, offset: slotPendingOffset) != 0 then return givePending(slot, buffer: buffer, length: length)
+		let units = __Raw.frameBuffer(consoleChunkBytes)
+		let bytes = __Raw.frameBuffer(consoleChunkBytes)
+		var wanted = length / maxUtf8BytesPerUnit
+		if wanted == 0 then wanted = 1
+		if wanted > consoleReadUnits then wanted = consoleReadUnits
+		while true 'read'
+			var filled = 0 as Count
+			let held = __Raw.loadWord16(slot, offset: slotPendingOffset + pendingSurrogateOffset)
+			if held != 0 'held'
+				storeUnit(units, index: 0, value: held)
+				filled = 1
+				__Raw.storeWord16(slot, offset: slotPendingOffset + pendingSurrogateOffset, value: 0)
+			end 'held'
+			var read = 0 as Count
+			if dword(__Raw.callImport5("ReadConsoleW", arg1: slotHandle(slot), arg2: __Raw.wrappingAdd(units, right: filled * wideUnitBytes), arg3: wanted, arg4: __Raw.addressOf(read), arg5: 0)) == 0 'failed'
+				__Raw.storeWord(win32Address, offset: 0, value: dword(win32Error()))
+				return 0
+			end 'failed'
+			read = dword(read)
+			if read == 0 and filled == 0 then return 0
+			if filled == 0 and unitAt(units, index: 0) == consoleEndOfInput then return 0
+			filled = __Raw.wrappingAdd(filled, right: read)
+			let last = unitAt(units, index: try filled - 1 otherwise panic("readConsole: no unit read"))
+			if last >= highSurrogateFloor and last <= highSurrogateCeiling and read != 0 'unpaired'
+				__Raw.storeWord16(slot, offset: slotPendingOffset + pendingSurrogateOffset, value: last)
+				filled = try filled - 1 otherwise panic("readConsole: no unit read")
+			end 'unpaired'
+			if filled != 0 'converted'
+				let converted = utf8FromUtf16(units, units: filled, dst: bytes)
+				let given = converted if converted < length else length
+				copyBytes(bytes, target: buffer, count: given)
+				holdBytes(slot, offset: slotPendingOffset, data: __Raw.wrappingAdd(bytes, right: given), count: converted - given)
+				return given
+			end 'converted'
+		end 'read'
+		panic("readConsole: a read loop that ended")
+	end 'readConsole'
+#endif
+
+#if os(Linux) or os(macOS)
+	// writeSlot is the one writer of an fd: the bytes at an address written whole, giving the errno that stopped it, or 0. A
+	// terminal takes bytes as they are, so a slot's other words are unused here.
+	function writeSlot(slot Count, data Count, length Count) returns Count
+		return writeAll(slotHandle(slot), data: data, length: length)
+	end 'writeSlot'
+
+	function flushSlot(slot Count)
+	end 'flushSlot'
 #endif
 
 #if os(Linux) or os(macOS)
@@ -53,38 +338,48 @@ let lineEnd = "\n"
 	end 'endOnBrokenStandardStream'
 #endif
 
-// write is the program's write to a handle, which a pipe or a console may block: a blocking call, whose thread's processor
-// the monitor may hand to another thread meanwhile. A panic writes with writeHandle alone, since it may come from code that
-// holds the scheduler's lock. Once a log sink has joined a standard stream to its lock (logsinks.maxon), a write to that stream
-// takes the lock, so it never splits a log record; until then the check is one load and a branch.
-function write(handle Count, text String)
-	if loggedStreams() != 0 'logged'
-		logStandardWrite(standardOutputStream if handle == __Raw.loadWord(__Raw.stdoutAddress(), offset: 0) else standardErrorStream, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-		return
-	end 'logged'
-	enterBlocking()
-	#if os(Windows)
-		writeHandle(handle, text: text)
-	#else
-		_ = endOnBrokenStandardStream(handle, errno: writeAll(handle, data: __Raw.stringBytes(text), length: __Raw.stringLength(text)))
-	#endif
-	exitBlocking()
+// write is the program's write to a standard stream by its number, which a pipe or a console may block: a blocking call, whose
+// thread's processor the monitor may hand to another thread meanwhile. A panic writes with writeText alone, since it may come
+// from code that holds the scheduler's lock. Once a log sink has joined a standard stream to its lock (logsinks.maxon), a write to
+// that stream takes the lock, so it never splits a log record; until then the check is one load and a branch.
+function write(stream Count, text String)
+	writeStandardBytes(stream, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
 end 'write'
 
-// The standard streams that osWriteStandard writes, by their number.
-let standardOutputStream = 0 as Count
-
-let standardErrorStream = 1 as Count
-
-// osWriteStandard writes the bytes of a byte array whole to standard output or standard error, as write writes a String, in the
-// blocking bracket, under the stream's log sink's lock as write takes it; a failure is dropped, as print's is.
+// osWriteStandard writes the bytes of a byte array whole to standard output or standard error, as write writes a String; a
+// failure is dropped, as print's is.
 function osWriteStandard(stream Count, bytes Count)
+	writeStandardBytes(stream, data: collectionData(bytes), length: collectionLength(bytes))
+end 'osWriteStandard'
+
+// writeStandardBytes is write's and osWriteStandard's one path: in the blocking bracket, under the stream's log sink's lock once
+// one has joined it.
+function writeStandardBytes(stream Count, data Count, length Count)
 	if loggedStreams() != 0 'logged'
-		logStandardWrite(stream, data: collectionData(bytes), length: collectionLength(bytes))
+		logStandardWrite(stream, data: data, length: length)
 		return
 	end 'logged'
-	_ = writeFileHandle(standardHandle(stream), buffer: collectionData(bytes), length: collectionLength(bytes))
-end 'osWriteStandard'
+	_ = writeSlotBlocking(standardSlot(stream), data: data, length: length)
+end 'writeStandardBytes'
+
+// readStandardInput reads up to count bytes of standard input to room and gives how many it read: 0 at the end of the stream,
+// which a closed handle, a broken pipe and a failure are as well, as maxon's runtime does not tell them apart.
+function readStandardInput(room Count, count Count) returns Count
+	var osError = 0 as Count
+	return readSlot(__Raw.stdinAddress(), buffer: room, length: count, osErrorAddress: __Raw.addressOf(osError))
+end 'readStandardInput'
+
+// writeSlotBlocking is writeSlot in the blocking bracket; on Linux and macOS a write to a standard stream whose reader has gone
+// ends the process by SIGPIPE (endOnBrokenStandardStream).
+function writeSlotBlocking(slot Count, data Count, length Count) returns Count
+	enterBlocking()
+	var failed = writeSlot(slot, data: data, length: length)
+	#if os(Linux) or os(macOS)
+		failed = endOnBrokenStandardStream(slotHandle(slot), errno: failed)
+	#endif
+	exitBlocking()
+	return failed
+end 'writeSlotBlocking'
 
 // The fatal door, Go's fatalpanic and fatalthrow, which a panic, a fatal error, a runtime abort and a fault all go through: the
 // exit claim is taken before a byte is written (Go's startpanic_m, whose lock of paniclk is held here for good), then the
@@ -95,10 +390,10 @@ end 'osWriteStandard'
 // panicWith is what a panic runs: it writes the message to standard error and ends the process through the fatal door.
 function panicWith(message String)
 	fatalClaim()
-	let handle = standardError()
-	writeHandle(handle, text: panicPrefix)
-	writeHandle(handle, text: message)
-	writeHandle(handle, text: panicEnd)
+	let slot = standardError()
+	writeText(slot, text: panicPrefix)
+	writeText(slot, text: message)
+	writeText(slot, text: panicEnd)
 	fatalEnd(noRegisters)
 end 'panicWith'
 
@@ -106,8 +401,8 @@ end 'panicWith'
 function panicAt(location String, message String)
 	fatalClaim()
 	writePanicSite(location)
-	writeHandle(standardError(), text: message)
-	writeHandle(standardError(), text: panicEnd)
+	writeText(standardError(), text: message)
+	writeText(standardError(), text: panicEnd)
 	fatalEnd(noRegisters)
 end 'panicAt'
 
@@ -116,11 +411,11 @@ end 'panicAt'
 function panicEmptySlot(location String, index Count)
 	fatalClaim()
 	writePanicSite(location)
-	let handle = standardError()
-	writeHandle(handle, text: emptySlotPrefix)
-	writeHandle(handle, text: itoa(index, unsigned: true))
-	writeHandle(handle, text: emptySlotSuffix)
-	writeHandle(handle, text: panicEnd)
+	let slot = standardError()
+	writeText(slot, text: emptySlotPrefix)
+	writeText(slot, text: itoa(index, unsigned: true))
+	writeText(slot, text: emptySlotSuffix)
+	writeText(slot, text: panicEnd)
 	fatalEnd(noRegisters)
 end 'panicEmptySlot'
 
@@ -148,10 +443,10 @@ end 'fatalHold'
 
 // writePanicSite writes the opening of a panic at a location, up to its message.
 function writePanicSite(location String)
-	let handle = standardError()
-	writeHandle(handle, text: panicAtPrefix)
-	writeHandle(handle, text: location)
-	writeHandle(handle, text: panicAtSeparator)
+	let slot = standardError()
+	writeText(slot, text: panicAtPrefix)
+	writeText(slot, text: location)
+	writeText(slot, text: panicAtSeparator)
 end 'writePanicSite'
 
 // fatalEnd is the rest of the fatal door once the message is written, Go's dopanic_m and exit(2): the stack of every green thread,
@@ -200,21 +495,21 @@ end 'lockFatal'
 
 // writeFatal writes the fatal error of a reason, with no lock.
 function writeFatal(reason String)
-	let handle = standardError()
-	writeHandle(handle, text: fatalPrefix)
-	writeHandle(handle, text: reason)
-	writeHandle(handle, text: fatalLineEnd)
+	let slot = standardError()
+	writeText(slot, text: fatalPrefix)
+	writeText(slot, text: reason)
+	writeText(slot, text: fatalLineEnd)
 end 'writeFatal'
 
 // runtimeAbort writes the abort of a code and its name, through the fatal door.
 function runtimeAbort(code Count, name String)
 	fatalClaim()
-	let handle = standardError()
-	writeHandle(handle, text: abortPrefix)
-	writeHandle(handle, text: itoa(code, unsigned: true))
-	writeHandle(handle, text: abortNameStart)
-	writeHandle(handle, text: name)
-	writeHandle(handle, text: abortNameEnd)
+	let slot = standardError()
+	writeText(slot, text: abortPrefix)
+	writeText(slot, text: itoa(code, unsigned: true))
+	writeText(slot, text: abortNameStart)
+	writeText(slot, text: name)
+	writeText(slot, text: abortNameEnd)
 	fatalEnd(noRegisters)
 end 'runtimeAbort'
 
@@ -227,12 +522,12 @@ let refusalExitCode = 1 as Count
 // refuseVariable ends the process before main over a variable's value of length bytes at an address, with maxon's message of a
 // malformed MAXON_HASH_SEED: the prefix, the value cut to refusalShownBytes, then the tail.
 function refuseVariable(prefix String, value Count, length Count, tail String)
-	let handle = standardError()
-	writeHandle(handle, text: prefix)
+	let slot = standardError()
+	writeText(slot, text: prefix)
 	var shown = length
 	if shown > refusalShownBytes then shown = refusalShownBytes
-	writeHandle(handle, text: stringOfBytes(value, length: shown))
-	writeHandle(handle, text: tail)
+	writeText(slot, text: stringOfBytes(value, length: shown))
+	writeText(slot, text: tail)
 	exitProgram(refusalExitCode, ending: ProgramEnd.aborted)
 end 'refuseVariable'
 
@@ -251,10 +546,10 @@ function checkLeaks(code Count) returns Count
 	sweepScratch(__Raw.threadContext())
 	let live = liveBoxes()
 	if live == 0 then return code
-	let handle = standardError()
-	writeHandle(handle, text: leakMessage)
-	writeHandle(handle, text: itoa(live, unsigned: true))
-	writeHandle(handle, text: lineEnd)
+	let slot = standardError()
+	writeText(slot, text: leakMessage)
+	writeText(slot, text: itoa(live, unsigned: true))
+	writeText(slot, text: lineEnd)
 	exitProgram(leakExitCode, ending: ProgramEnd.returned)
 end 'checkLeaks'
 
@@ -262,10 +557,10 @@ end 'checkLeaks'
 // tests the program ran, which the stub read from the word they were counted in, on standard error, and gives back main's
 // exit code.
 function reportBoundsTests(code Count, count Count) returns Count
-	let handle = standardError()
-	writeHandle(handle, text: boundsTestsMessage)
-	writeHandle(handle, text: itoa(count, unsigned: true))
-	writeHandle(handle, text: lineEnd)
+	let slot = standardError()
+	writeText(slot, text: boundsTestsMessage)
+	writeText(slot, text: itoa(count, unsigned: true))
+	writeText(slot, text: lineEnd)
 	return code
 end 'reportBoundsTests'
 
@@ -314,20 +609,22 @@ function boundsTestsAtExit(code Count) returns Count
 	return code
 end 'boundsTestsAtExit'
 
-// writeHandle writes a string to a handle, all of it, as writeHandleBytes writes bytes, the runtime's write that takes no lock and
-// allocates nothing.
-function writeHandle(handle Count, text String)
-	writeHandleBytes(handle, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-end 'writeHandle'
+// writeText writes a string to a slot, all of it, through writeSlot, which takes no lock and allocates nothing; a failure is dropped.
+function writeText(slot Count, text String)
+	_ = writeSlot(slot, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+end 'writeText'
 
+// standardError is the slot of standard error, which every fatal path writes through.
 function standardError() returns Count
-	return __Raw.loadWord(__Raw.stderrAddress(), offset: 0)
+	return __Raw.stderrAddress()
 end 'standardError'
 
 // exitProcess ends the process, every thread of it, with a code. On Windows it takes the exit claim first, so that ExitProcess
 // never meets a thread the monitor has suspended and one thread alone closes the gate of the starts, and then closes it, so that
 // every child the system has made for a start is in the guard that ends it with the process (startsClosed).
 function exitProcess(code Count)
+	flushSlot(__Raw.stdoutAddress())
+	flushSlot(__Raw.stderrAddress())
 	#if os(Windows)
 		takeExitClaim(__Raw.threadContext())
 		startsClosed(__Raw.threadContext())

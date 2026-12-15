@@ -14,14 +14,16 @@
 // has none (noEntry), and its reads and writes are plain calls in the blocking bracket. One owner holds the handle and a read or
 // a write takes it mutates, so no two calls are ever on one handle and no wait is in progress when it is closed.
 
-let fileHandleOffset = 0 as Count
+// The box begins with the slot its handle is read and written through (writeSlot, readSlot), so that a File on a console has
+// one verdict and one carry.
+let fileHandleOffset = slotHandleOffset
 
-let fileKeyOffset = 8 as Count
+let fileKeyOffset = slotBytes
 
 // fileWritesOffset is where the box holds 1 for a file open for writing, which its close on Linux takes off the writers' list.
-let fileWritesOffset = 16 as Count
+let fileWritesOffset = slotBytes + 8
 
-let fileBoxBytes = 24 as Count
+let fileBoxBytes = slotBytes + 16
 
 // The ways an open opens a file, which each system's openFileBytes maps to its own flags: to read; to write, made where it is
 // not there and emptied where it is; the same, a file it makes getting the executable mode where the system has modes; and to
@@ -83,7 +85,7 @@ function fileOpen(path Count, how Count, errorAddress Count) returns Count
 		return 0
 	end 'unwaited'
 	let box = alloc(fileBoxBytes)
-	__Raw.storeWord(box, offset: fileHandleOffset, value: handle)
+	initSlot(box, handle: handle)
 	storeEntryKey(box, offset: fileKeyOffset, entry: entry)
 	__Raw.storeWord(box, offset: fileWritesOffset, value: 0 if how == openToRead else 1)
 	succeed(errorAddress)
@@ -103,7 +105,7 @@ function fileReadAppending(handle Count, buffer Count, most Count, errorAddress 
 	var got = 0 as Count
 	if entry == noEntry 'plain'
 		var osError = 0 as Count
-		got = readFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: room, length: most, osErrorAddress: __Raw.addressOf(osError))
+		got = readSlot(handle, buffer: room, length: most, osErrorAddress: __Raw.addressOf(osError))
 		if osError != 0 'refused'
 			endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
 			return 0
@@ -126,7 +128,7 @@ function fileWrite(handle Count, buffer Count, errorAddress Count) returns Count
 	let data = collectionData(buffer)
 	let entry = entryOfWord(handle, offset: fileKeyOffset)
 	if entry == noEntry 'plain'
-		let osError = writeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: data, length: length)
+		let osError = writeSlotBlocking(handle, data: data, length: length)
 		if osError != 0 'refused'
 			endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 			return 0
@@ -204,6 +206,7 @@ end 'fileUnlock'
 function fileClose(handle Count, errorAddress Count)
 	let entry = entryOfWord(handle, offset: fileKeyOffset)
 	if entry != noEntry then eventRelease(entry)
+	flushSlot(handle)
 	let osError = closeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), writes: __Raw.loadWord(handle, offset: fileWritesOffset) != 0)
 	free(handle)
 	endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)

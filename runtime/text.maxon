@@ -4,8 +4,9 @@
 
 let wideUnitBytes = 2
 
-// textUnitLimit is the number of units that no text converted here reaches. It is what lets the byte offset of a unit
-// be computed without a check: a text that long would not fit the heap's boxes anyway.
+// textUnitLimit is the number of units that no text converted here reaches: a converter refuses a longer text before it
+// converts, and a text that long would not fit the heap's boxes anyway. So unitOffset's reduction never changes an index; it lets
+// the offset be computed with no check that could panic, which the console write funnel, on every fatal path, cannot reach.
 let textUnitLimit = 0x100000000
 
 // maxUtf8BytesPerUnit bounds the UTF-8 length of a UTF-16 text: a unit of the basic plane is at most 3 bytes, and a
@@ -81,53 +82,72 @@ end 'byteAt'
 
 // unitAt is the UTF-16 unit at an index of a text at an address.
 function unitAt(address Count, index Count) returns Count
-	if index >= textUnitLimit then panic("text too long to convert")
-	return __Raw.loadWord16(address, offset: index * wideUnitBytes)
+	return __Raw.loadWord16(address, offset: unitOffset(index))
 end 'unitAt'
 
 function storeUnit(address Count, index Count, value Count)
-	if index >= textUnitLimit then panic("text too long to convert")
-	__Raw.storeWord16(address, offset: index * wideUnitBytes, value: value)
+	__Raw.storeWord16(address, offset: unitOffset(index), value: value)
 end 'storeUnit'
 
-// continuationAt is whether the byte ahead of an index is in range lowest..highest, which a byte past the end never is.
-function continuationAt(source Count, index Count, ahead Count, byteLength Count, lowest Count, highest Count) returns bool
-	let position = __Raw.wrappingAdd(index, right: ahead)
-	if position >= byteLength then return false
-	let value = byteAt(source, offset: position)
+function unitOffset(index Count) returns Count
+	return (index mod textUnitLimit) * wideUnitBytes
+end 'unitOffset'
+
+// leadWidth is the length of the sequence a lead byte starts, 1 to 4, or 0 for a byte that starts none.
+function leadWidth(lead Count) returns Count
+	if lead < asciiLimit then return 1
+	if lead < twoByteLeadFloor then return 0
+	if lead < threeByteLead then return 2
+	if lead < fourByteLead then return 3
+	if lead < leadCeiling then return 4
+	return 0
+end 'leadWidth'
+
+// continuationFits is whether a byte may be the one ahead of a lead byte in a well-formed sequence: the second byte's range
+// is narrowed where the lead would otherwise allow an overlong, a surrogate or a code point past U+10FFFF.
+function continuationFits(lead Count, ahead Count, value Count) returns bool
+	var lowest = continuationFloor as Count
+	var highest = continuationCeiling as Count
+	if ahead == 1 'second'
+		if lead == threeByteLead then lowest = threeByteOverlongSecondFloor
+		if lead == fourByteLead then lowest = fourByteOverlongSecondFloor
+		if lead == surrogateRangeLead then highest = surrogateRangeSecondCeiling
+		if lead == fourByteLastLead then highest = fourByteLastSecondCeiling
+	end 'second'
 	return value >= lowest and value <= highest
-end 'continuationAt'
+end 'continuationFits'
+
+// fittingBytes is how many bytes from an index, the lead among them, fit the sequence of a width that the lead starts before
+// a byte does not or the text ends: the width itself for a whole sequence.
+function fittingBytes(source Count, index Count, byteLength Count, width Count) returns Count
+	let lead = byteAt(source, offset: index)
+	var ahead = 1 as Count
+	while ahead < width 'each'
+		let position = __Raw.wrappingAdd(index, right: ahead)
+		if position >= byteLength then return ahead
+		if not continuationFits(lead, ahead: ahead, value: byteAt(source, offset: position)) then return ahead
+		ahead = __Raw.wrappingAdd(ahead, right: 1)
+	end 'each'
+	return width
+end 'fittingBytes'
 
 // utf8SequenceWidth is the length of the well-formed sequence that starts at an index, 1 to 4, or 0 for a byte that
 // starts none: a stray continuation, an overlong or surrogate or out-of-range encoding, or a sequence cut short.
 function utf8SequenceWidth(source Count, index Count, byteLength Count) returns Count
-	let lead = byteAt(source, offset: index)
-	if lead < asciiLimit then return 1
-	if lead < twoByteLeadFloor then return 0
-	if lead < threeByteLead 'twoByte'
-		if continuationAt(source, index: index, ahead: 1, byteLength: byteLength, lowest: continuationFloor, highest: continuationCeiling) 'complete'
-			return 2
-		end 'complete'
-		return 0
-	end 'twoByte'
-	if lead < fourByteLead 'threeByte'
-		let secondLowest = threeByteOverlongSecondFloor if lead == threeByteLead else continuationFloor
-		let secondHighest = surrogateRangeSecondCeiling if lead == surrogateRangeLead else continuationCeiling
-		if continuationAt(source, index: index, ahead: 1, byteLength: byteLength, lowest: secondLowest, highest: secondHighest) and continuationAt(source, index: index, ahead: 2, byteLength: byteLength, lowest: continuationFloor, highest: continuationCeiling) 'complete'
-			return 3
-		end 'complete'
-		return 0
-	end 'threeByte'
-	if lead < leadCeiling 'fourByte'
-		let secondLowest = fourByteOverlongSecondFloor if lead == fourByteLead else continuationFloor
-		let secondHighest = fourByteLastSecondCeiling if lead == fourByteLastLead else continuationCeiling
-		if continuationAt(source, index: index, ahead: 1, byteLength: byteLength, lowest: secondLowest, highest: secondHighest) and continuationAt(source, index: index, ahead: 2, byteLength: byteLength, lowest: continuationFloor, highest: continuationCeiling) and continuationAt(source, index: index, ahead: 3, byteLength: byteLength, lowest: continuationFloor, highest: continuationCeiling) 'complete'
-			return 4
-		end 'complete'
-		return 0
-	end 'fourByte'
+	let width = leadWidth(byteAt(source, offset: index))
+	if width == 0 then return 0
+	if fittingBytes(source, index: index, byteLength: byteLength, width: width) == width then return width
 	return 0
 end 'utf8SequenceWidth'
+
+// utf8PrefixHeld is whether the bytes from an index to the end of a text are a proper prefix of a well-formed sequence, which
+// more bytes could still complete: the decoder's state between two writes of one stream (Go's FD.lastbits).
+function utf8PrefixHeld(source Count, index Count, byteLength Count) returns bool
+	let width = leadWidth(byteAt(source, offset: index))
+	if width < 2 then return false
+	let fitting = fittingBytes(source, index: index, byteLength: byteLength, width: width)
+	return fitting < width and __Raw.wrappingAdd(index, right: fitting) == byteLength
+end 'utf8PrefixHeld'
 
 // Payload is what a continuation byte carries: its low 6 bits.
 typealias Payload = int(0 to 63)
@@ -207,18 +227,24 @@ function utf16FromUtf8(source Count, byteLength Count, dst Count) returns Count
 	var written = 0 as Count
 	while index < byteLength 'each'
 		let width = utf8SequenceWidth(source, index: index, byteLength: byteLength)
-		var codepoint = replacementCodepoint as Count
-		var consumed = 1 as Count
-		if width != 0 'valid'
-			codepoint = utf8Codepoint(source, index: index, width: width)
-			consumed = width
-		end 'valid'
-		written = storeUtf16(dst, index: written, codepoint: codepoint)
-		index = __Raw.wrappingAdd(index, right: consumed)
+		written = storeSequenceUtf16(source, index: index, width: width, dst: dst, filled: written)
+		index = __Raw.wrappingAdd(index, right: sequenceTaken(width))
 	end 'each'
 	storeUnit(dst, index: written, value: 0)
 	return written
 end 'utf16FromUtf8'
+
+// storeSequenceUtf16 stores at unit filled of dst the UTF-16 of the UTF-8 sequence at an index that utf8SequenceWidth gave a
+// width, U+FFFD where it gave 0, and gives the units filled after it.
+function storeSequenceUtf16(source Count, index Count, width Count, dst Count, filled Count) returns Count
+	if width == 0 then return storeUtf16(dst, index: filled, codepoint: replacementCodepoint)
+	return storeUtf16(dst, index: filled, codepoint: utf8Codepoint(source, index: index, width: width))
+end 'storeSequenceUtf16'
+
+// sequenceTaken is how many bytes a sequence of a width takes: a byte that starts no well-formed sequence, width 0, is one.
+function sequenceTaken(width Count) returns Count
+	return width if width != 0 else 1
+end 'sequenceTaken'
 
 // utf8FromUtf16 writes the UTF-8 bytes of a UTF-16 text at dst, and gives the number of bytes, at most
 // maxUtf8BytesPerUnit for each unit. A surrogate that has no partner is U+FFFD.

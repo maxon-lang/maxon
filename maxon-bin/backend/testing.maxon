@@ -189,7 +189,7 @@ function windowsRuntimeUnit(count bool) returns CodeUnit
 	u.asm.mov(r8, src: x64InternalArg(2))
 	u.asm.mov(rdx, src: x64InternalArg(1))
 	asmHeldBytes(u, word: r8, first: rdx, at: windowsHeldDisp)
-	u.asm.mov(rcx, src: x64InternalArg(0))
+	asmStandardHandle(u, dst: rcx, stream: x64InternalArg(0))
 	u.asm.lea(r9, base: rsp, disp: 40)
 	u.asm.bitXor(rax, src: rax)
 	u.asm.store(rsp, disp: 32, src: rax)
@@ -232,7 +232,7 @@ function linuxRuntimeUnit(count bool) returns CodeUnit
 	u.asm.bind(freed)
 	u.asm.ret()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtWrite))
-	u.asm.mov(rdi, src: x64InternalArg(0))
+	asmStandardHandle(u, dst: rdi, stream: x64InternalArg(0))
 	u.asm.mov(rsi, src: x64InternalArg(1))
 	u.asm.mov(rdx, src: x64InternalArg(2))
 	u.asm.subImm(rsp, imm: stubHeldBytes)
@@ -284,7 +284,7 @@ function arm64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	u.asm.arm64BranchIf(MCond.less, label: held)
 	u.asm.arm64ShrImm(arm64StubArg(2), src: arm64InternalArg(2), shift: stringLengthShift as Arm64Imm6)
 	u.asm.arm64Mov(arm64StubArg(1), src: arm64InternalArg(1))
-	u.asm.arm64Mov(arm64StubArg(0), src: arm64InternalArg(0))
+	arm64StandardHandle(u, dst: arm64StubArg(0), stream: arm64InternalArg(0))
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubWrite)
 	u.asm.arm64Leave()
 	u.asm.arm64Ret()
@@ -295,7 +295,7 @@ function arm64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	u.asm.arm64ShrImm(arm64StubArg(2), src: arm64InternalArg(2), shift: stringCountShift as Arm64Imm6)
 	u.asm.arm64MovImm(stubTemp, value: inlineBitCount)
 	u.asm.arm64Sub(arm64StubArg(2), left: arm64StubArg(2), right: stubTemp)
-	u.asm.arm64Mov(arm64StubArg(0), src: arm64InternalArg(0))
+	arm64StandardHandle(u, dst: arm64StubArg(0), stream: arm64InternalArg(0))
 	u.asm.arm64AddImm(arm64StubArg(1), src: target.Arm64Register.sp, value: 0)
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubWrite)
 	u.asm.arm64Pop(stubTemp, second: stubSecond)
@@ -342,6 +342,31 @@ let testItoaText = "?"
 let stubHeldBytes = 16
 
 let windowsHeldDisp = 48
+
+// asmStandardHandle leaves in dst the handle of the standard stream whose number is in stream: the first word of its slot.
+function asmStandardHandle(mutates u CodeUnit, dst target.X64Register, stream target.X64Register)
+	let output = u.asm.newLabel()
+	let done = u.asm.newLabel()
+	u.asm.test(stream, right: stream)
+	u.asm.jcc(MCond.equal, label: output)
+	u.asm.loadSymbol(dst, symbol: ir.rtSymbol(ir.Rt.rtStderr))
+	u.asm.jmp(done)
+	u.asm.bind(output)
+	u.asm.loadSymbol(dst, symbol: ir.rtSymbol(ir.Rt.rtStdout))
+	u.asm.bind(done)
+end 'asmStandardHandle'
+
+// arm64StandardHandle is asmStandardHandle on arm64.
+function arm64StandardHandle(mutates u CodeUnit, dst target.Arm64Register, stream target.Arm64Register)
+	let output = u.asm.newLabel()
+	let done = u.asm.newLabel()
+	u.asm.arm64BranchIfZero(stream, label: output)
+	u.asm.arm64LoadSymbol(dst, symbol: ir.rtSymbol(ir.Rt.rtStderr))
+	u.asm.arm64Jump(done)
+	u.asm.bind(output)
+	u.asm.arm64LoadSymbol(dst, symbol: ir.rtSymbol(ir.Rt.rtStdout))
+	u.asm.bind(done)
+end 'arm64StandardHandle'
 
 // asmHeldBytes leaves in word the length of the String whose words are first and word, and in first the address of its
 // bytes: where it holds them in its words (runtime/inline.maxon), the room at rsp plus at, which they are written to.

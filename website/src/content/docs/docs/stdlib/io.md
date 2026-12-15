@@ -8,7 +8,8 @@ sidebar:
 ## File
 
 `File` reads, writes, renames, deletes and inspects files. Every method is static and takes a
-[FilePath](#filepath). On Windows a path of any length works, past the legacy 260-unit limit included.
+[FilePath](#filepath). On Windows a path of any length works, past the legacy 260-unit limit included, and `CONOUT$`
+and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard output and standard input are ([Console](#console)).
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
@@ -443,7 +444,8 @@ It prints `true`, then `a.txt false` and `nested true` in the order the OS lists
 ## Console
 
 `Console.stdin()` returns a [StreamReader](#stream) over standard input, a `StdinReader`. Keep one reader for
-the life of the program: a new reader does not see input an earlier one already buffered.
+the life of the program: a new reader does not see input an earlier one already buffered. On Windows a console's input
+is read as UTF-8 whatever its code page, and a line that starts with Ctrl-Z ends it.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|

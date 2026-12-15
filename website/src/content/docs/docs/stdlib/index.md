@@ -234,6 +234,10 @@ These are free functions and compiler builtins available everywhere.
 
 To print something that is not a `String`, interpolate it: `print("{count}\n")`.
 
+On Windows a console takes the text as UTF-8 whatever its code page: `print`, `printError` and a logger write it as
+Unicode, each byte that starts no well-formed UTF-8 sequence shows as U+FFFD, and a sequence split across two writes is one
+character. A pipe or a file gets the bytes as they were written.
+
 ### Numeric builtins
 
 | Function | Returns | Description |

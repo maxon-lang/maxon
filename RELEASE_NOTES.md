@@ -408,6 +408,12 @@ release's version as its heading when the release is cut.
   Fix: write `p.path`, `"{p.path}"`.
 - `HeapStats.allocationsTagged`, `HeapStats.bytesTagged` and `HeapBucketIndex` are removed: they answered 0 in every build.
   Fix: delete the reads.
+- On Windows a console is read and written as UTF-8 whatever its code page: `Console.stdin()`, a `File` on `CONIN$` and
+  standard input give the typed text as UTF-8, where they gave the bytes of the console's input code page, and `print`,
+  `printError`, a logger and a `File` on `CONOUT$` show UTF-8 text as written, where the console showed its bytes in its
+  output (OEM) code page. A byte that starts no well-formed UTF-8 sequence shows as U+FFFD. A pipe or a file still gets the
+  bytes as written.
+  Fix: a program that converted the console's code page itself drops that conversion and reads and writes UTF-8.
 
 ### Fixed
 

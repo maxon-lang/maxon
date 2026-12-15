@@ -1,0 +1,227 @@
+// A program whose standard output and standard error are one handle, as a parent that passes one handle for both makes them, still
+// writes printError as standard error: under standard error's log sink's lock where a sink has joined standard error, and under no
+// lock of standard output's. The stream is named by its number all the way to the sink, never found again by comparing handles.
+// The program runs itself as a child twice, with both streams one inherited handle of a file. The child joins one stream to its
+// sink, holds the sink's lock, and starts a green thread that calls printError; once that thread waits on the lock or has written,
+// the child writes a line of its own to the handle and lets the lock go. The file then says which came first.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> with standard error's sink held, printError waits for it: true
+//> with standard output's sink held, printError does not wait for it: true
+
+let errorHeldMode = "error-held"
+
+let outputHeldMode = "output-held"
+
+// The modes of the program as the first green thread is given them: the harness, and the two children.
+let harnessRole = 0 as Count
+
+let errorHeldRole = 1 as Count
+
+let outputHeldRole = 2 as Count
+
+let outputStream = 0 as Count
+
+let errorStream = 1 as Count
+
+let holderLine = "[holder]\n"
+
+let writerLine = "[printError]\n"
+
+// How long the holder waits for the writer to wait on the lock or to have written, past any correct run's need.
+let writerWaitNanos = 2000000000 as Count
+
+let pollMs = 1 as Count
+
+let childEndWaitMs = 5000 as Count
+
+let waitSignalled = 0 as Count
+
+// CreateFileW's rights, sharing and disposition for the file the children write, and SECURITY_ATTRIBUTES, whose bInheritHandle
+// makes its handle one a child inherits.
+let genericReadWrite = 0xC0000000 as Count
+
+let shareReadWrite = 3 as Count
+
+let createAlwaysDisposition = 2 as Count
+
+let normalAttributes = 0x80 as Count
+
+let securityBytes = 24 as Count
+
+let securityInheritOffset = 16 as Count
+
+let invalidFileHandle = 0xFFFFFFFFFFFFFFFF as Count
+
+// STARTUPINFOW, which a CreateProcessW with no attribute list takes.
+let startupInfoBytes = 104 as Count
+
+let inheritHandles = 1 as Count
+
+let noCreationFlags = 0 as Count
+
+let processInformationBytes = 24 as Count
+
+let processInformationThreadOffset = 8 as Count
+
+let readRoomBytes = 256 as Count
+
+// modeOf is the mode that this program was started with, the text of its first argument, or empty for none.
+function modeOf(args Count) returns String
+	if collectionLength(args) < 2 then return ""
+	let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	let length = __Raw.stringLengthAt(data, offset: offset)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'modeOf'
+
+// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
+function dropArguments(args Count)
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	for index in 0 upto collectionLength(args) 'each'
+		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
+			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		end 'room'
+	end 'each'
+	free(data)
+	free(args)
+end 'dropArguments'
+
+function main() returns ExitCode
+	let own = osArgs()
+	let mode = modeOf(own)
+	dropArguments(own)
+	var role = harnessRole
+	if streq(mode, right: errorHeldMode) then role = errorHeldRole
+	if streq(mode, right: outputHeldMode) then role = outputHeldRole
+	let started = greenSpawn(__Raw.codeAddress("coordinator"))
+	greenSetArgument(started, index: 0, value: role)
+	greenReady(started)
+	let code = greenAwait(started)
+	if code == 0 then return 0
+	return 3
+end 'main'
+
+// coordinator is the green thread that main's work runs on, which parks where it sleeps or takes a lock.
+function coordinator(g Count) returns Count
+	let role = greenArgument(g, index: 0)
+	if role == errorHeldRole then return heldChild(errorStream)
+	if role == outputHeldRole then return heldChild(outputStream)
+	return harness()
+end 'coordinator'
+
+// heldChild joins a stream to its sink, holds the sink's lock while a green thread calls printError, and writes its own line to the
+// one handle once that thread waits on the lock or has written.
+function heldChild(stream Count) returns Count
+	_ = logStream(stream)
+	let record = logRecord(__Raw.wrappingAdd(stream, right: firstLogGeneration))
+	mutexLock(record, offset: logMutexOffset)
+	let written = alloc(wordBytes)
+	__Raw.storeWord(written, offset: 0, value: 0)
+	let writer = greenSpawn(__Raw.codeAddress("errorWriter"))
+	greenSetArgument(writer, index: 0, value: written)
+	greenReady(writer)
+	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: writerWaitNanos)
+	while not lockWaited(record) and __Raw.loadAcquire(written, offset: 0) == 0 and nanotime(__Raw.threadContext()) < deadline 'wait'
+		sleepMs(pollMs)
+	end 'wait'
+	let handle = __Raw.loadWord(__Raw.stderrAddress(), offset: 0)
+	var done = 0 as Count
+	_ = __Raw.callImport5("WriteFile", arg1: handle, arg2: __Raw.stringBytes(holderLine), arg3: __Raw.stringLength(holderLine), arg4: __Raw.addressOf(done), arg5: 0)
+	mutexUnlock(record, offset: logMutexOffset)
+	_ = greenAwait(writer)
+	free(written)
+	return 0
+end 'heldChild'
+
+// lockWaited is whether a green thread waits on the lock of a sink's record.
+function lockWaited(record Count) returns bool
+	return (__Raw.loadAcquire(__Raw.wrappingAdd(record, right: logMutexOffset), offset: mutexStateOffset) shr mutexWaiterShift) != 0
+end 'lockWaited'
+
+// errorWriter calls printError and says it has.
+function errorWriter(g Count) returns Count
+	let written = greenArgument(g, index: 0)
+	printError(writerLine)
+	__Raw.storeRelease(written, offset: 0, value: 1)
+	return 0
+end 'errorWriter'
+
+function harness() returns Count
+	print("with standard error's sink held, printError waits for it: {childWrote(errorHeldMode, first: holderLine, second: writerLine)}\n")
+	print("with standard output's sink held, printError does not wait for it: {childWrote(outputHeldMode, first: writerLine, second: holderLine)}\n")
+	return 0
+end 'harness'
+
+// childWrote runs this program as a child of a mode with both standard streams one handle of a file of its own, named by this
+// process so that copies of the test run at once do not share it, and says whether the file holds two lines in an order.
+function childWrote(mode String, first String, second String) returns bool
+	var unset = 0 as Count
+	let executable = osExecutablePath(__Raw.addressOf(unset))
+	if unset != 0 then panic("the program's own path is unknown")
+	let processId = dword(__Raw.callImport0("GetCurrentProcessId"))
+	let path = "{executable}.{processId}.{mode}"
+	let security = alloc(securityBytes)
+	zeroRange(security, from: 0, count: securityBytes as ZeroedBytes)
+	__Raw.storeWord32(security, offset: 0, value: securityBytes)
+	__Raw.storeWord32(security, offset: securityInheritOffset, value: 1)
+	let widePath = wideOf(path)
+	let file = __Raw.callImport7("CreateFileW", arg1: widePath, arg2: genericReadWrite, arg3: shareReadWrite, arg4: security, arg5: createAlwaysDisposition, arg6: normalAttributes, arg7: 0)
+	free(security)
+	if file == invalidFileHandle then panic("the file of the child's streams was not made: {win32Error()}")
+	let command = wideOf("\"{executable}\" {mode}")
+	let startup = alloc(startupInfoBytes)
+	zeroRange(startup, from: 0, count: startupInfoBytes as ZeroedBytes)
+	__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupInfoBytes)
+	__Raw.storeWord32(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
+	__Raw.storeWord(startup, offset: startupOutputOffset, value: file)
+	__Raw.storeWord(startup, offset: startupErrorOffset, value: file)
+	let process = alloc(processInformationBytes)
+	zeroRange(process, from: 0, count: processInformationBytes as ZeroedBytes)
+	let started = dword(__Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: noCreationFlags, arg7: noEnvironment, arg8: noCurrentDirectory, arg9: startup, arg10: process))
+	let failure = win32Error()
+	free(startup)
+	free(command)
+	closeHandle(file)
+	if started == 0 then panic("the child was not started: {failure}")
+	let child = __Raw.loadWord(process, offset: 0)
+	closeHandle(__Raw.loadWord(process, offset: processInformationThreadOffset))
+	free(process)
+	enterBlocking()
+	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: childEndWaitMs))
+	exitBlocking()
+	if waited != waitSignalled then _ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
+	closeHandle(child)
+	let wrote = fileText(path)
+	_ = __Raw.callImport1("DeleteFileW", arg1: widePath)
+	free(widePath)
+	let same = streq(wrote, right: "{first}{second}")
+	if not same then print("the {mode} child wrote: {wrote}")
+	return same
+end 'childWrote'
+
+// fileText is the text of a file, as far as one room of it.
+function fileText(path String) returns String
+	let name = bytesNew()
+	appendBytesOf(name, address: __Raw.stringBytes(path), length: __Raw.stringLength(path))
+	var failure = 0 as Count
+	let file = fileOpen(name, how: openToRead, errorAddress: __Raw.addressOf(failure))
+	free(collectionData(name))
+	free(name)
+	if failure != 0 then panic("the file of the child's streams was not opened: {failure}")
+	let read = bytesNewWith(readRoomBytes)
+	while spareBytes(read) != 0 'read'
+		let got = fileReadAppending(file, buffer: read, most: spareBytes(read), errorAddress: __Raw.addressOf(failure))
+		if failure != 0 then panic("the file of the child's streams was not read: {failure}")
+		if got == 0 then break 'read'
+	end 'read'
+	fileClose(file, errorAddress: __Raw.addressOf(failure))
+	let length = collectionLength(read)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(collectionData(read), target: room, count: length)
+	free(collectionData(read))
+	free(read)
+	return stringOfRoom(room, length: length)
+end 'fileText'

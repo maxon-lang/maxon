@@ -2669,7 +2669,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   its thread instead, outside the event queue (a regular file's read or write on every system, a FIFO's on macOS, as Go's
   `os.File` keeps them, and a read of standard input or a write of standard output or error, a plain call in the blocking
   bracket whatever the stream is, as Go's `os.Stdin` and `os.Stdout` make them on a stream they inherit blocking), is not interrupted: the cancel waits for it to return. A FIFO's read on macOS waits in `poll` with a
-  timeout that grows from 1 ms to 50 ms (`readFileHandle`), not in a blocking `read`: macOS can lose the wakeup of its last
+  timeout that grows from 1 ms to 50 ms (`readSlot`), not in a blocking `read`: macOS can lose the wakeup of its last
   writer's close, after which a sleeping read waits for good (Go's `os.File` has the same hazard), and gives no poll event for
   that close, so the end of the file is read when a timeout ends. An open of a FIFO that a signal breaks off
   is made again (`openPathBytes`, as Go's `os.OpenFile` on macOS, golang.org/issue/11180), so a writer that opens, writes,

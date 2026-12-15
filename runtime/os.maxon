@@ -271,6 +271,14 @@ let infoNotReportedFlag = 4
 
 	let pipePrefixBytes = 9 as Count
 
+	// devicePrefix is how a path that names a device starts, as namesConsoleOutput reads it; consoleOutputName and consoleName are
+	// the device names of a console's output, CON being the console's output when it is written.
+	let devicePrefix = "\\\\.\\"
+
+	let consoleOutputName = "conout$"
+
+	let consoleName = "con"
+
 	let asciiUpperA = 0x41
 
 	let asciiUpperZ = 0x5A
@@ -1109,7 +1117,12 @@ let nanosPerFileTimeStep = 100 as Count
 		end 'lock'
 		// A named pipe is opened overlapped, so that its reads and writes wait on the completion port (fileEntryOf).
 		let flags = fileFlagOverlapped if isPipePath(path, length: length) else fileAttributeNormal
-		let file = openWide(widePathOfBytes(path, length: length), access: access, disposition: disposition, flags: flags, win32Address: osErrorAddress)
+		var file = invalidHandle as Count
+		if how == openToRead 'read'
+			file = openWide(widePathOfBytes(path, length: length), access: access, disposition: disposition, flags: flags, win32Address: osErrorAddress)
+		end 'read' else 'written'
+			file = openWritten(path, length: length, access: access, disposition: disposition, flags: flags, win32Address: osErrorAddress)
+		end 'written'
 		if file == invalidHandle then return 0
 		return file
 	end 'openFileBytes'
@@ -1118,7 +1131,7 @@ let nanosPerFileTimeStep = 100 as Count
 	// made where it is not there, as Go's syscall.Open for O_APPEND opens it, which no child inherits; or it stores the Win32 error
 	// at osErrorAddress and gives 0. It is never opened overlapped, since its writes are plain calls.
 	function openLogFile(path Count, length Count, osErrorAddress Count) returns Count
-		let file = openWide(widePathOfBytes(path, length: length), access: appendAccess, disposition: openAlways, flags: fileAttributeNormal, win32Address: osErrorAddress)
+		let file = openWritten(path, length: length, access: appendAccess, disposition: openAlways, flags: fileAttributeNormal, win32Address: osErrorAddress)
 		if file == invalidHandle then return 0
 		return file
 	end 'openLogFile'
@@ -1158,53 +1171,38 @@ let nanosPerFileTimeStep = 100 as Count
 	// isPipePath is whether the bytes of a path name a named pipe, \\.\pipe\ and its name, either separator and any case of
 	// pipe, as Windows reads them.
 	function isPipePath(path Count, length Count) returns bool
-		if length <= pipePrefixBytes then return false
-		for i in 0 upto pipePrefixBytes 'prefix'
-			var byte = __Raw.loadByte(path, offset: i)
-			if isPathSeparator(byte as Count) then byte = pathSeparator
-			if byte >= asciiUpperA and byte <= asciiUpperZ then byte = byte + asciiCaseOffset
-			if byte != stringByteAt(pipePrefix, index: i) then return false
-		end 'prefix'
-		return true
+		return length > pipePrefixBytes and foldedAt(path, length: length, at: 0, text: pipePrefix)
 	end 'isPipePath'
 
-	// readFileHandle is one read of up to length bytes of an open file's HANDLE that does not wait on the event queue, in the
-	// blocking bracket: its count, 0 at the end of the file, or 0 with the Win32 error at osErrorAddress, read before
-	// exitBlocking.
-	function readFileHandle(file Count, buffer Count, length Count, osErrorAddress Count) returns Count
-		var got = 0 as Count
-		var win32 = 0 as Count
-		enterBlocking()
-		if dword(__Raw.callImport5("ReadFile", arg1: file, arg2: buffer, arg3: dword(length), arg4: __Raw.addressOf(got), arg5: noOverlapped)) == 0 'failed'
-			win32 = dword(win32Error())
-		end 'failed'
-		exitBlocking()
-		if win32 == errorHandleEof or win32 == errorBrokenPipe then return 0
-		if win32 != 0 'refused'
-			__Raw.storeWord(osErrorAddress, offset: 0, value: win32)
-			return 0
-		end 'refused'
-		return dword(got)
-	end 'readFileHandle'
+	// foldedAt is whether the bytes of a path from an index are a text of lower-case letters and backslashes, read with either
+	// separator and any case of a letter, as Windows reads them.
+	function foldedAt(path Count, length Count, at Count, text String) returns bool
+		let count = stringLength(text)
+		if length < __Raw.wrappingAdd(at, right: count) then return false
+		for i in 0 upto count 'each'
+			var byte = __Raw.loadByte(path, offset: __Raw.wrappingAdd(at, right: i))
+			if isPathSeparator(byte as Count) then byte = pathSeparator
+			if byte >= asciiUpperA and byte <= asciiUpperZ then byte = byte + asciiCaseOffset
+			if byte != stringByteAt(text, index: i) then return false
+		end 'each'
+		return true
+	end 'foldedAt'
 
-	// writeFileHandle writes length bytes to an open file's HANDLE that does not wait on the event queue, all of them, in the
-	// blocking bracket, and gives the Win32 error that stopped it, or 0.
-	function writeFileHandle(file Count, buffer Count, length Count) returns Count
-		var win32 = 0 as Count
-		var done = 0 as Count
-		enterBlocking()
-		while done < length and win32 == 0 'write'
-			var written = 0 as Count
-			let ok = __Raw.callImport5("WriteFile", arg1: file, arg2: __Raw.wrappingAdd(buffer, right: done), arg3: dword(length - done), arg4: __Raw.addressOf(written), arg5: noOverlapped)
-			if dword(ok) == 0 'failed'
-				win32 = win32Error()
-			end 'failed' else 'more'
-				done = __Raw.wrappingAdd(done, right: dword(written))
-			end 'more'
-		end 'write'
-		exitBlocking()
-		return win32
-	end 'writeFileHandle'
+	// namesConsoleOutput is whether the bytes of a path name a console's output, CONOUT$ or CON, alone or after \\.\, in any case.
+	function namesConsoleOutput(path Count, length Count) returns bool
+		let at = stringLength(devicePrefix) if foldedAt(path, length: length, at: 0, text: devicePrefix) else 0
+		let rest = __Raw.wrappingSub(length, right: at)
+		if rest == stringLength(consoleOutputName) and foldedAt(path, length: length, at: at, text: consoleOutputName) then return true
+		return rest == stringLength(consoleName) and foldedAt(path, length: length, at: at, text: consoleName)
+	end 'namesConsoleOutput'
+
+	// openWritten opens the bytes of a path to write. A console's output is opened as CONOUT$ to read as well, the access
+	// CreateFileW's documentation prefers for it: GetConsoleMode, which is writeSlot's test of a console, refuses a handle that
+	// cannot read, and its writes would then reach the console in its output code page.
+	function openWritten(path Count, length Count, access Count, disposition Count, flags Count, win32Address Count) returns Count
+		if namesConsoleOutput(path, length: length) then return openWide(widePathOf(consoleOutputName), access: genericRead or genericWrite, disposition: openExisting, flags: fileAttributeNormal, win32Address: win32Address)
+		return openWide(widePathOfBytes(path, length: length), access: access, disposition: disposition, flags: flags, win32Address: win32Address)
+	end 'openWritten'
 
 	// syncFileHandle is FlushFileBuffers of an open file's HANDLE, as Go's File.Sync makes it, in the blocking bracket since a
 	// file system may hold it: its Win32 error, read before exitBlocking, or 0. A handle that was not opened to write and a console
@@ -1291,23 +1289,11 @@ let nanosPerFileTimeStep = 100 as Count
 		return file
 	end 'openWide'
 
-	// readStandardInput reads up to count bytes of standard input to room and gives how many it read: 0 at the end of the
-	// stream, which a closed handle, a broken pipe and a failure are as well, as maxon's runtime does not tell them apart.
-	function readStandardInput(room Count, count Count) returns Count
-		let input = __Raw.callImport1("GetStdHandle", arg1: stdInputHandle)
-		var got = 0 as Count
-		enterBlocking()
-		let ok = __Raw.callImport5("ReadFile", arg1: input, arg2: room, arg3: count, arg4: __Raw.addressOf(got), arg5: noOverlapped)
-		exitBlocking()
-		if dword(ok) == 0 then return 0
-		return dword(got)
-	end 'readStandardInput'
-
 	// fileTypeChar is GetFileType's answer for a character device: a console, which a redirect to a file or a pipe is not.
 	let fileTypeChar = 2
 
 	function stdoutIsCharacterDevice() returns bool
-		return dword(__Raw.callImport1("GetFileType", arg1: __Raw.callImport1("GetStdHandle", arg1: stdOutputHandle))) == fileTypeChar
+		return dword(__Raw.callImport1("GetFileType", arg1: slotHandle(__Raw.stdoutAddress()))) == fileTypeChar
 	end 'stdoutIsCharacterDevice'
 
 	// readFileRoom is the whole content of a file in a string room that the caller owns: it stores the length at lengthAddress and
@@ -1341,18 +1327,10 @@ let nanosPerFileTimeStep = 100 as Count
 		var win32 = 0 as Count
 		let file = openFile(path, access: genericWrite, disposition: createAlways, win32Address: __Raw.addressOf(win32))
 		if file == invalidHandle then return win32
-		var done = 0 as Count
-		enterBlocking()
-		while done < length and win32 == 0 'write'
-			var written = 0 as Count
-			let ok = __Raw.callImport5("WriteFile", arg1: file, arg2: __Raw.wrappingAdd(data, right: done), arg3: length - done, arg4: __Raw.addressOf(written), arg5: noOverlapped)
-			if dword(ok) == 0 'failed'
-				win32 = win32Error()
-			end 'failed' else 'more'
-				done = __Raw.wrappingAdd(done, right: written)
-			end 'more'
-		end 'write'
-		exitBlocking()
+		let slot = __Raw.frameBuffer(slotBytes)
+		initSlot(slot, handle: file)
+		win32 = writeSlotBlocking(slot, data: data, length: length)
+		flushSlot(slot)
 		closeHandle(file)
 		return win32
 	end 'writeFile'
@@ -1417,6 +1395,8 @@ function readRoomToEnd(handle Count, size Count, owned bool, lengthAddress Count
 	var capacity = boxCapacity(room)
 	var done = 0 as Count
 	var osError = 0 as Count
+	let slot = __Raw.frameBuffer(slotBytes)
+	initSlot(slot, handle: handle)
 	var reading = true
 	while reading 'read'
 		if done == capacity 'full'
@@ -1433,7 +1413,7 @@ function readRoomToEnd(handle Count, size Count, owned bool, lengthAddress Count
 			end 'uncounted'
 			capacity = boxCapacity(room)
 		end 'full'
-		let chunk = readFileHandle(handle, buffer: __Raw.wrappingAdd(room, right: done), length: __Raw.wrappingSub(capacity, right: done), osErrorAddress: __Raw.addressOf(osError))
+		let chunk = readSlot(slot, buffer: __Raw.wrappingAdd(room, right: done), length: __Raw.wrappingSub(capacity, right: done), osErrorAddress: __Raw.addressOf(osError))
 		if chunk == 0 'end'
 			reading = false
 		end 'end' else 'more'

@@ -211,6 +211,16 @@ const	contextDumpHandlerOffset	20	words	runtime backend	-	where the main thread'
 const	contextSystemRecordOffset	24	words	backend debugger	-	where a thread's context holds the record of where the thread's code called into the system's code it is in (Go's m.libcallsp and m.libcallpc), a system record, which a call of a library function or of code at an address writes before it where the record's sp is 0 and clears after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A call that finds the sp not 0, one made in a callback from the system, a signal's handler among them, writes room of its own frame instead, so it leaves the outer call's record.
 const	contextBytes	27	words	runtime backend	-	the size of a thread's context.
 
+# A slot: what the runtime writes or reads a system's handle through (writeSlot, readSlot). The standard streams' slots are
+# g.stdin, g.stdout and g.stderr, which the entry stub defines and stores the handle of in the first word.
+const	slotHandleOffset	0	words	runtime	-	where a slot holds its handle, the word the fault stub loads as the handle of standard error.
+const	slotVerdictOffset	1	words	runtime	-	where a slot holds whether its handle is a console: consoleUndecided until a write or a read decides it.
+const	slotCarryOffset	2	words	runtime	-	where a slot holds the trailing bytes of a UTF-8 sequence a write to a console has not finished: a count in the first byte, the bytes after it.
+const	slotPendingOffset	3	words	runtime	-	where a slot holds the converted bytes a read from a console has not given yet, laid out as the carry, with a high surrogate it has not paired at pendingSurrogateOffset.
+const	slotBytes	4	words	runtime backend	-	the size of a slot; a zeroed slot beside its handle is undecided with nothing held.
+const	standardOutputStream	0	plain	runtime ir	-	the number of standard output, as rt.write, writeStandard and a stream's log sink name it.
+const	standardErrorStream	1	plain	runtime ir	-	the number of standard error, as standardOutputStream.
+
 # The system record: where a thread's code called into the system's code, which a debugger walks the thread from while its
 # program counter is outside the image. A thread with no context, and a call made while the context's record is another call's,
 # writes it to room of the call's own frame, which nothing reads.
@@ -1602,6 +1612,7 @@ import	windows	GetActiveProcessorCount	-
 import	windows	GetCommandLineW	-
 import	windows	GetComputerNameExW	-
 import	windows	GetConsoleCP	-
+import	windows	GetConsoleMode	-
 import	windows	GetConsoleProcessList	-
 import	windows	GetConsoleWindow	-
 import	windows	GetCurrentDirectoryW	-
@@ -1665,13 +1676,16 @@ import	windows	QueryPerformanceCounter	-
 import	windows	QueryPerformanceFrequency	-
 import	windows	QueryThreadCycleTime	-
 import	windows	RaiseException	-
+import	windows	ReadConsoleW	-
 import	windows	ReadFile	-
 import	windows	ReadProcessMemory	-
 import	windows	RegGetValueW	-
 import	windows	RemoveDirectoryW	-
 import	windows	ResetEvent	-
 import	windows	ResumeThread	-
+import	windows	SetConsoleCP	-
 import	windows	SetConsoleCtrlHandler	-
+import	windows	SetConsoleOutputCP	-
 import	windows	SetEnvironmentVariableW	-
 import	windows	SetErrorMode	-
 import	windows	SetEvent	-
@@ -1707,6 +1721,7 @@ import	windows	WaitForMultipleObjects	-
 import	windows	WaitForSingleObject	-
 import	windows	WerGetFlags	-
 import	windows	WerSetFlags	-
+import	windows	WriteConsoleW	-
 import	windows	WriteFile	-
 import	windows	WriteProcessMemory	-
 

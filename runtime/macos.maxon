@@ -22,7 +22,7 @@
 		return __Raw.wrappingSub(0, right: macosAtCwdNegated)
 	end 'atCwd'
 
-	// fifoPollFirstMs and fifoPollMostMs bound a FIFO read's wait for data (readFileHandle): poll's first timeout, doubled at each
+	// fifoPollFirstMs and fifoPollMostMs bound a FIFO read's wait for data (readSlot): poll's first timeout, doubled at each
 	// timeout to the most. macOS gives a FIFO's reader no poll event for its last writer's close, so the end of the file is read
 	// when a timeout ends: one of 1 ms reads it at once where the writer closes as it writes its last, as a writer mostly does,
 	// and one of 50 ms reads it within 50 ms after a writer that waited, while a reader that waits on a quiet writer wakes 20
@@ -393,7 +393,7 @@
 		return nonblockingEntry(fd)
 	end 'fileEntryOf'
 
-	// readWithoutWaitingForClose makes a FIFO's fd that only reads non-blocking, so that readFileHandle never sleeps in read(2)
+	// readWithoutWaitingForClose makes a FIFO's fd that only reads non-blocking, so that readSlot never sleeps in read(2)
 	// waiting for the end of the file. macOS can lose that wakeup: its FIFO is a pair of local sockets, and the last writer's close
 	// marks the read side ended and wakes its sleeper, which a read that has checked the mark but not yet slept misses, and then
 	// sleeps for good with no writer left (a plain C program of posix_spawn, open and two reads stalls so about once in a hundred
@@ -406,13 +406,14 @@
 		setFdStatusFlags(fd, flags: flags or macosOpenNonblock)
 	end 'readWithoutWaitingForClose'
 
-	// readFileHandle is one read of up to length bytes of an open file's fd that does not wait on the event queue, in the
+	// readSlot is the one reader of an fd: one read of up to length bytes of an open file's fd that does not wait on the event queue, in the
 	// blocking bracket, made again after a signal: its count, 0 at the end of the file, or 0 with the errno at osErrorAddress. A
 	// FIFO's fd is non-blocking (readWithoutWaitingForClose): where it has nothing yet, the read waits in poll(2), whose
 	// timeout grows from fifoPollFirstMs to fifoPollMostMs, and reads again, so that data ends the wait at once and the end of
 	// the file, which macOS gives no poll event for, is read within one timeout. It never cancels a call in progress, and checks
 	// for none between polls, as a blocking read does not.
-	function readFileHandle(fd Count, buffer Count, length Count, osErrorAddress Count) returns Count
+	function readSlot(slot Count, buffer Count, length Count, osErrorAddress Count) returns Count
+		let fd = slotHandle(slot)
 		enterBlocking()
 		var result = sysRead(fd, buffer: buffer, length: length)
 		var timeout = fifoPollFirstMs
@@ -429,7 +430,7 @@
 			return 0
 		end 'refused'
 		return result
-	end 'readFileHandle'
+	end 'readSlot'
 
 	// pollReadable waits up to timeoutMs in poll(2) for data on fd, or its end, and says whether either came: a read after it does not
 	// wait then.
@@ -441,15 +442,6 @@
 	end 'pollReadable'
 
 	let pollReventsShift = 48 as Count
-
-	// writeFileHandle writes length bytes to an open file's fd that does not wait on the event queue, all of them, in the
-	// blocking bracket, and gives the errno that stopped it, or 0.
-	function writeFileHandle(fd Count, buffer Count, length Count) returns Count
-		enterBlocking()
-		let errno = endOnBrokenStandardStream(fd, errno: writeAll(fd, data: buffer, length: length))
-		exitBlocking()
-		return errno
-	end 'writeFileHandle'
 
 	// syncFileHandle is a sync of an open file's fd as Go's File.Sync makes it on macOS, in the blocking bracket since a file
 	// system may hold it, made again after a signal: the errno that it fails with, read before exitBlocking, or 0. A pipe, a FIFO
