@@ -1,0 +1,88 @@
+// A task that a receiver slows by the length of its queue alone is let go when the receiver empties its queue between the
+// task's decision, under the receiver's lock, and its entry on the receiver's ring. The release that empties the queue looks for
+// the senders that wait on it without the lock, so it must count the task from its reserve, whose compare-exchange counts its
+// place parked, and not from its entry on the ring: a look that misses it leaves the task parked with no start to come, and every
+// thread idle. The slowed-join hold (testHoldSlowedJoin) puts each party at its point:
+// - main awaits a reply of the receiver first, so its factory, a behaviour that takes no place in the gate, has run;
+// - every processor but main's then runs a spinner until the receiver's look, so the receiver's first message starts only once
+//   main's sends are made and main is held: turnBehaviours messages are queued ahead of main's, the receiver runs them in one turn,
+//   which leaves it not behind, and only the length of its queue slows main;
+// - main's slowed send is held after its decision, with the receiver's lock, until the release that empties the receiver's queue
+//   has looked (testCatchUpLooked); the handler of the first message waits for that decision (testJoinDecided).
+// One processor cannot hold the case: the receiver, waiting at the lock main holds, holds it.
+//> a task slowed as its receiver emptied its queue was let go
+
+service SlowedJoinReceiver
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ready() returns bool
+		return true
+	end 'ready'
+
+	export function step(first bool)
+		if first then waitForJoin()
+	end 'step'
+end 'SlowedJoinReceiver'
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) >= 2 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldSlowedJoin or testHoldNoPreempt)
+		let receiver = spawn SlowedJoinReceiver.create()
+		let r = receiver.handle
+		if not (try await r.ready() otherwise false) then panic("the receiver did not start")
+		let others = __Raw.wrappingSub(procCount(scheduler), right: 1)
+		let started = alloc(wordBytes)
+		__Raw.storeWord(started, offset: 0, value: 0)
+		let spinners = alloc(spinnerOffset(others))
+		for i in 0 upto others 'spawn'
+			let spinner = greenSpawn(__Raw.codeAddress("spin"))
+			greenSetArgument(spinner, index: 0, value: started)
+			greenReady(spinner)
+			__Raw.storeWord(spinners, offset: spinnerOffset(i), value: spinner)
+		end 'spawn'
+		// main keeps its processor while the spinners are stolen from it, so that they take every other one.
+		while __Raw.loadAcquire(started, offset: 0) != others 'starting'
+			__Raw.spinPause()
+		end 'starting'
+		for i in 0 to turnBehaviours 'send'
+			try r.step(i == 0) otherwise panic("an open mailbox takes the send")
+		end 'send'
+		for i in 0 upto others 'await'
+			_ = greenAwait(__Raw.loadWord(spinners, offset: spinnerOffset(i)))
+		end 'await'
+		free(spinners)
+		free(started)
+		receiver.handle.shutdown()
+		receiver.wait()
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+	end 'held'
+	print("a task slowed as its receiver emptied its queue was let go\n")
+	return 0
+end 'main'
+
+// waitForJoin holds the receiver's first message until main's slowed send has decided to join the receiver's ring, in a blocking
+// call, so that its processor runs the other parties.
+function waitForJoin()
+	let scheduler = schedulerOf(__Raw.threadContext())
+	enterBlocking()
+	holdUntil(scheduler, bits: testJoinDecided, value: testJoinDecided)
+	exitBlocking()
+end 'waitForJoin'
+
+// spin holds its processor, never yielding, until the receiver's emptying release has looked for its waiting senders.
+function spin(g Count) returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: 0, value: 1)
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testCatchUpLooked) == 0 'held'
+		__Raw.spinPause()
+	end 'held'
+	return 0
+end 'spin'
+
+// spinnerOffset is where main keeps the spinner of an index.
+function spinnerOffset(index Count) returns Count
+	return try index * wordBytes otherwise panic("a spinner past the words of a processor count")
+end 'spinnerOffset'

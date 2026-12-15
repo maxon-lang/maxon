@@ -103,7 +103,9 @@
 // Why muting never stops the program, with no service, task or behaviour that can run (the progress argument): a sender
 // is listed on a receiver under the receiver's lock while the receiver slows senders, with a mark that counts only
 // messages queued or on their way to the queue that wait on nobody (slowedMark leaves out the places of parked tasks),
-// so a receiver that runs reaches every mark; and its catching up takes its whole list under that lock. A receiver
+// so a receiver that runs reaches every mark; and its catching up takes its whole list under that lock, which the release
+// that empties its queue takes whenever a sender waits (sendersWait): a task from its reserve on, before it decides under the
+// lock and joins the ring, so none joins unseen after the last start. A receiver
 // listed on another lets its senders go when it catches up or is muted, and while it drains on it runs. So every entry
 // is unmuted once its receiver has run through what was ahead of it, caught up or been muted. A receiver that
 // is not muted runs, since a handler never waits on another service. So a muted sender could wait for ever only in a
@@ -1189,7 +1191,7 @@ function senderSlowed(receiver Count, parks bool)
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	if parks 'task'
-		parkSender(context, receiver: receiver, g: g)
+		parkSender(receiver, g: g)
 		return
 	end 'task'
 	if g == noGreen then return
@@ -1309,8 +1311,9 @@ end 'unparkPlaces'
 // (slowedMark), or catches up, or is muted. A mark that counts nothing ahead is passed by the receiver's next start, or
 // its queue empties; the task parks all the same, since a task that went on at once while the receiver drains on, listed
 // on another, would hand it one more message each time it reached its last, and the drain would never end. The unmute that
-// readies it may hand it the rest of the list, which it unmutes in turn.
-function parkSender(context Count, receiver Count, g Count)
+// readies it may hand it the rest of the list, which it unmutes in turn. The test's hold can move the task to another thread
+// (slowedJoinHold), so its context is read at the park.
+function parkSender(receiver Count, g Count)
 	__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
 	lock(receiver, offset: serviceMutedLockOffset)
 	let newest = __Raw.loadWord(receiver, offset: serviceMutedOffset)
@@ -1319,16 +1322,51 @@ function parkSender(context Count, receiver Count, g Count)
 		unlock(receiver, offset: serviceMutedLockOffset)
 		return
 	end 'caughtUp'
+	slowedJoinHold()
 	__Raw.storeWord(g, offset: greenMarkOffset, value: ringMark(receiver, newest: newest))
 	__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: ringAdd(newest, entry: g))
 	unlock(receiver, offset: serviceMutedLockOffset)
-	park(context)
+	park(__Raw.threadContext())
 	let rest = __Raw.loadWord(g, offset: greenMuteOffset)
 	if rest != noSender 'rest'
 		__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
 		unmuteFrom(rest)
 	end 'rest'
 end 'parkSender'
+
+// The slowed-join hold: bits of schedTestHoldsOffset that a test of the runtime sets (testHoldSlowedJoin) to hold a task that a
+// receiver slows between its decision under the receiver's lock and its entry on the receiver's ring until the release that
+// empties the receiver's queue has looked, without the lock, for the senders that wait on it (caughtUpIfSlowing), which no timing
+// reaches otherwise. Each of the other bits is set once by its one party and waited for by another.
+let testHoldSlowedJoin = 17179869184 as Count
+
+// testJoinDecided is set by the task once it has decided to join the ring (slowedJoinHold); the test's receiver waits for it.
+let testJoinDecided = 34359738368 as Count
+
+// testCatchUpLooked is set by the release that empties the queue after its look, once testJoinDecided is set
+// (catchUpLookedHold); the task waits for it before it joins the ring.
+let testCatchUpLooked = 68719476736 as Count
+
+// slowedJoinHold marks testJoinDecided and sleeps until testCatchUpLooked is set, where a test holds it (testHoldSlowedJoin); one
+// load of the word otherwise. The task sleeps in a blocking call, as endHold's green thread does, so that its processor runs the
+// receiver, and holds the receiver's lock meanwhile.
+function slowedJoinHold()
+	let scheduler = schedulerOfThread()
+	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldSlowedJoin) == 0 then return
+	testHoldsChange(scheduler, clear: 0, add: testJoinDecided)
+	enterBlocking()
+	holdUntil(scheduler, bits: testCatchUpLooked, value: testCatchUpLooked)
+	exitBlocking()
+end 'slowedJoinHold'
+
+// catchUpLookedHold marks testCatchUpLooked at the look of a release that empties a queue once a task held by the slowed-join
+// hold has decided (testJoinDecided); one load of the word otherwise.
+function catchUpLookedHold()
+	let scheduler = schedulerOfThread()
+	if scheduler == noScheduler then return
+	let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
+	if (holds and (testJoinDecided or testCatchUpLooked)) == testJoinDecided then testHoldsChange(scheduler, clear: 0, add: testCatchUpLooked)
+end 'catchUpLookedHold'
 
 // slowsSenders is whether a service is behind or muted, read under the lock of its list, which its catching up and its
 // mute take the list under.
@@ -1345,8 +1383,17 @@ end 'slowsSenders'
 function drainsOn(svc Count, record Count) returns bool
 	if queueEmpty(record) then return false
 	let gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
-	return (gate and serviceBehind) != 0 or (gate and serviceQueued) >= turnBehaviours or __Raw.loadAcquire(svc, offset: serviceMutedOffset) != noSender
+	return (gate and serviceQueued) >= turnBehaviours or sendersWait(svc, gate: gate)
 end 'drainsOn'
+
+// sendersWait is whether a sender waits on a service, read without the lock of its list from its gate: it is behind, a slowed
+// task holds a place it has not queued, or a sender is on its ring. A task counts from its reserve's compare-exchange, which adds
+// its serviceParkedUnit before it takes the lock to decide and join the ring, and only a lock holder that lets it go takes the
+// unit off, so a reader that sees none has no task between its decision and its entry on the ring. Its look at the ring alone
+// would miss that task, which then parks on a service that never runs again.
+function sendersWait(svc Count, gate Count) returns bool
+	return (gate and (serviceBehind or serviceParked)) != 0 or __Raw.loadAcquire(svc, offset: serviceMutedOffset) != noSender
+end 'sendersWait'
 
 // queueEmpty is whether no message is queued, or being queued, after a behaviour.
 function queueEmpty(record Count) returns bool
@@ -1439,9 +1486,13 @@ end 'releasedIdle'
 // between the two can take the lock after the service has filled again, when a catch-up would let go senders that sent
 // into a full queue. A message queued since holds the tail, and the release that next finds the queue empty catches up,
 // or a start passes the marks of its senders (takeProgress). An empty queue is where every mark is passed but those that
-// count a place still on its way to the queue.
+// count a place still on its way to the queue. The look before the lock must see every waiter from its reserve on
+// (sendersWait): a task that has decided under the lock and not yet joined the ring is let go here once the lock is had, and by
+// nothing else, since no start is left to pass its mark.
 function caughtUpIfSlowing(svc Count)
-	if (__Raw.loadAcquire(svc, offset: serviceGateOffset) and serviceBehind) != 0 or __Raw.loadAcquire(svc, offset: serviceMutedOffset) != noSender 'slowing'
+	let slowing = sendersWait(svc, gate: __Raw.loadAcquire(svc, offset: serviceGateOffset))
+	catchUpLookedHold()
+	if slowing 'slowing'
 		lock(svc, offset: serviceMutedLockOffset)
 		if __Raw.loadAcquire(svc, offset: serviceTailOffset) != notQueued 'refilled'
 			unlock(svc, offset: serviceMutedLockOffset)
