@@ -917,6 +917,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | e9e3b762 | The seed archive carries its runtime and library, fetch-seed stages them apart, and the tools spell a pid as the compiler does | 262498 | 4594 | 4713 | 4693 | 11860580 | 1081.3 | 1124.9 | eric-pc x64-windows |  | 2956 | 76029 |
 | 2026-12-14 | f9868980 | The build record holds whether exactly scriptlib/ is there | 262545 | 4095 | 3992 | 3973 | 11860580 | 1094.2 | 1140.9 | desky x64-windows |  | 2324 | 76029 |
 | 2026-12-14 | 5275906a | The gate and the generators build with the seed's staged copy, against the runtime and library of the seed's release | 262545 | 4664 | 4744 | 4701 | 11860580 | 1079.6 | 1124.9 | eric-pc x64-windows |  | 2967 | 76029 |
+| 2026-12-14 | e04afc16 | The compiler knows the build condition bootstrap(true) / bootstrap(false) and the flag --bootstrap | 265177 | 4783 | 4888 | 4767 | 11954020 | 1090.5 | 1135.7 | eric-pc x64-windows |  | 2983 | 76246 |
 
 ## Growth with the size of a program
 
@@ -991,6 +992,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-14 | e9e3b762 | eric-pc x64-windows | 6 | 61809938 | 10201.3 | 10218 | 1078.8 | 1.999 | 2.08 | 1.84 | — | 155800748 | 2.000 |
 | 2026-12-14 | f9868980 | desky x64-windows | 6 | 61806019 | 10200.3 | 7968 | 1087.0 | 1.999 | 2.11 | 1.86 | — | 155794539 | 2.000 |
 | 2026-12-14 | 5275906a | eric-pc x64-windows | 6 | 61811270 | 10201.3 | 10218 | 1078.8 | 1.999 | 2.16 | 1.86 | — | 155801970 | 2.000 |
+| 2026-12-14 | e04afc16 | eric-pc x64-windows | 6 | 61861466 | 10203.5 | 10296 | 1086.4 | 1.999 | 2.09 | 1.85 | — | 155709272 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
