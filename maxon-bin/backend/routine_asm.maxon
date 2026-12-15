@@ -120,9 +120,7 @@ function rPrologue(mutates u CodeUnit, a ast.TargetArch, words Count)
 end 'rPrologue'
 
 function x64RoutinePrologue(mutates u CodeUnit, bytes Count)
-	u.asm.push(rbp)
-	u.asm.mov(rbp, src: rsp)
-	u.asm.subImm(rsp, imm: imm32Of(bytes))
+	x64EnterFrame(u, start: u.asm.pos(), below: bytes)
 	u.asm.store(rbp, disp: routineArg, src: argWord())
 end 'x64RoutinePrologue'
 
@@ -158,14 +156,32 @@ function arm64LeaveFrame(mutates u CodeUnit)
 	u.asm.arm64Leave()
 end 'arm64LeaveFrame'
 
-// rEnterStub and rLeaveStub bracket a routine with no frame of its own that calls: on arm64 the call writes the link
-// register, which the bracket keeps; x64's call keeps its return address on the stack.
+// rEnterStub and rLeaveStub bracket a routine with no frame of its own that calls, with a frame record: a walk of the frames
+// below the top goes from record to record, so a routine that calls without one ends every walk through it. On arm64 the
+// record also keeps the link register, which the call writes.
 function rEnterStub(mutates u CodeUnit, a ast.TargetArch)
 	match a 'arch'
-		x64 then return
+		x64 then x64EnterFrame(u, start: u.asm.pos(), below: 0)
 		arm64 then arm64EnterFrame(u, below: 0)
 	end 'arch'
 end 'rEnterStub'
+
+// x64EnterFrame begins the frame of a function written here, its frame record over the return address and below bytes under
+// it, and describes the frame of the function that starts at start.
+function x64EnterFrame(mutates u CodeUnit, start Count, below Count)
+	x64PushFrameRecord(u)
+	if below > 0 then u.asm.subImm(rsp, imm: imm32Of(below))
+	_ = describeWrittenFrame(u, start: start, size: try x64FrameRecordPushes * wordBytes + below otherwise panic("backend: a frame past memory"))
+end 'x64EnterFrame'
+
+// x64FrameRecordPushes is how many words x64PushFrameRecord pushes under the return address: the caller's frame pointer.
+let x64FrameRecordPushes = 1
+
+// x64PushFrameRecord pushes the caller's frame pointer over the return address and points the frame pointer at them.
+function x64PushFrameRecord(mutates u CodeUnit)
+	u.asm.push(rbp)
+	u.asm.mov(rbp, src: rsp)
+end 'x64PushFrameRecord'
 
 // arm64EnterFrame begins the frame of a function written here, its frame record at the frame's top and below bytes under
 // it, and describes the frame: an arm64 walk finds a caller's stack pointer by the frame's size alone, so a frame left
@@ -188,7 +204,7 @@ end 'describeWrittenFrame'
 
 function rLeaveStub(mutates u CodeUnit, a ast.TargetArch)
 	match a 'arch'
-		x64 then return
+		x64 then u.asm.pop(rbp)
 		arm64 then u.asm.arm64Leave()
 	end 'arch'
 end 'rLeaveStub'

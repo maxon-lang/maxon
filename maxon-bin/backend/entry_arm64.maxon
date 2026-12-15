@@ -142,7 +142,7 @@ type MapNumbers
 end 'MapNumbers'
 
 // emitArm64LinuxEntry writes the executable's entry point, where the kernel starts the process with sp at the argument
-// count and every other register 0.
+// count. It zeroes the frame pointer before it runs main, as x64's does (emitDeepestFrame).
 function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
 	u.asm.arm64Mov(stubTemp, src: target.Arm64Register.sp)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: stubTemp)
@@ -158,6 +158,7 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
 	emitArm64MainStack(u, system: ast.TargetSystem.linux, unmapped: unmapped)
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
 	emitArm64FaultActions(u, system: ast.TargetSystem.linux)
+	emitArm64DeepestFrame(u)
 	emitArm64RunMainAndExit(u, count: count)
 	emitArm64StubPanic(u, at: unmapped, message: stackUnmapped)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
@@ -254,6 +255,7 @@ function emitArm64ThreadStart(mutates u CodeUnit)
 	u.asm.arm64BranchIfZero(arm64LinuxSyscallResult, label: child)
 	u.asm.arm64Ret()
 	u.asm.bind(child)
+	emitArm64DeepestFrame(u)
 	let unstacked = u.asm.newLabel()
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
 	emitArm64CallWithStackWord(u, entry: ir.Rt.rtWorkerMain, disp: 0)
@@ -261,6 +263,11 @@ function emitArm64ThreadStart(mutates u CodeUnit)
 	arm64StubSyscall(u, number: arm64LinuxSysExit)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64ThreadStart'
+
+// emitArm64DeepestFrame zeroes the frame pointer, which marks the deepest frame of a thread, as x64's emitDeepestFrame does.
+function emitArm64DeepestFrame(mutates u CodeUnit)
+	u.asm.arm64MovImm(arm64FramePointer, value: 0)
+end 'emitArm64DeepestFrame'
 
 // emitArm64CallWithStackWord calls a runtime entry with the word at disp above the stack pointer, the one word it takes.
 function emitArm64CallWithStackWord(mutates u CodeUnit, entry ir.Rt, disp FullRangeInt)

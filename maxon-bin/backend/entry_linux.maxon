@@ -29,6 +29,8 @@ let stackUnmapped = "the runtime could not map the main thread's stack"
 let signalStackUnmapped = "the runtime could not give a thread its signal stack (mmap, mprotect or sigaltstack failed)"
 
 // emitLinuxEntry writes the executable's entry point, where the kernel starts the process with rsp at the argument count.
+// It zeroes the frame pointer before it runs main, as System V has the deepest frame mark itself, which ends a walk of the
+// main thread's frames at the entry.
 function emitLinuxEntry(mutates u CodeUnit, count bool)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: rsp)
 	u.asm.movImm(rax, imm: linuxStdoutFd)
@@ -50,11 +52,19 @@ function emitLinuxEntry(mutates u CodeUnit, count bool)
 	emitSignalStack(u, failed: unstacked)
 	emitFaultActions(u)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.linux)
+	emitDeepestFrame(u)
 	emitRunMainAndExit(u, count: count)
 	emitContextlessPanic(u, at: unpublished, message: tlsUnpublished)
 	emitContextlessPanic(u, at: unstacked, message: signalStackUnmapped)
 	emitStubPanic(u, at: unmapped, message: stackUnmapped)
 end 'emitLinuxEntry'
+
+// emitDeepestFrame zeroes the frame pointer, which marks the deepest frame of a thread: a walk of its frames ends at a frame
+// record that holds 0. A thread that clone starts holds its parent's frame pointer, which would lead a walk into the parent's
+// stack.
+function emitDeepestFrame(mutates u CodeUnit)
+	u.asm.bitXor(rbp, src: rbp)
+end 'emitDeepestFrame'
 
 // emitContextlessPanic writes, at a label, the panic of a step of a thread's start that failed where the runtime's panic
 // is not to run: before fs points at the main thread's context, which it reads at its exit door, or before the thread has
@@ -136,6 +146,7 @@ function emitLinuxThreadStart(mutates u CodeUnit)
 	u.asm.mov(resultWord(), src: rax)
 	u.asm.ret()
 	u.asm.bind(child)
+	emitDeepestFrame(u)
 	let unstacked = u.asm.newLabel()
 	emitSignalStack(u, failed: unstacked)
 	u.asm.load(argWord(), base: rsp, disp: 0)

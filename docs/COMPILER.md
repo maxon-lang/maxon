@@ -2874,7 +2874,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     stop wrote, and x64's stub stands on that word or keeps a record over it from its first instruction. A selection (`gt <id>`) reads its thread's innermost program frame from that frame's fp, and a register local is
     `unavailable` (`in-register`) unless the frame is the top of a stopped OS thread. A hold writes `greenHeld` into the record
     and counts it in `schedHoldsOffset` ("Green threads" of the runtime); the engine lets every hold go (`liftHolds`) before a
-    detach, a kill and the session's end.
+    detach, a kill and the session's end. Every thread's walk ends at `rt.entry` (the main thread) or `rt.threadStart` (a
+    worker): on Windows its frame record returns into the system, on Linux the entry and a new thread zero the frame pointer, and on
+    arm64-macos dyld's chain ends outside the image. A backtrace therefore shows the `rt.entry` and `rt.mainGreen` frames.
   - **The debug stream.** `--trace` runs the program with the debug stream on, as `maxon monitor` does ("The debug stream"
     in SUBSET.md): the session publishes the segment (`stream.maxon`, the one reader of the ring and decoder of the log
     family, the monitor's) and launches the program with `MAXON_DEBUGSTREAM` naming it, the debugger's own environment

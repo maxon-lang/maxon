@@ -120,9 +120,10 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 	emitStartData(u, options: options)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
+	let entryStart = u.asm.pos()
 	keepDebugStreamNames(u, options: options, a: target.arch)
 	match stub 'entry'
-		x64Windows then emitEntry(u, count: count)
+		x64Windows then emitEntry(u, start: entryStart, count: count)
 		x64Linux then emitLinuxEntry(u, count: count)
 		arm64Linux then emitArm64LinuxEntry(u, count: count)
 		arm64Macos then emitArm64MacosEntry(u, count: count)
@@ -204,9 +205,11 @@ end 'callRuntime'
 
 // emitEntry writes the executable's entry point: it sets up the heap, the standard handles, the fault handler and the main
 // thread's context, runs main (or each test) by rt.runMain, which with the scheduler runs it as a green thread and ends the
-// process when it returns (start.maxon), and exits with what main returns (0 after the tests).
-function emitEntry(mutates u CodeUnit, count bool)
-	u.asm.subImm(rsp, imm: windowsShadowSize)
+// process when it returns (start.maxon), and exits with what main returns (0 after the tests). Its frame record, over the return
+// into the system, ends a walk of the main thread's frames there. start is where the entry starts: the instruction of
+// keepDebugStreamNames may come before the record.
+function emitEntry(mutates u CodeUnit, start Count, count bool)
+	x64EnterFrame(u, start: start, below: windowsStubFrameBytes(x64FrameRecordPushes))
 	u.asm.callImport(ast.HostImport.getProcessHeap)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtHeap), src: rax)
 	u.asm.movImm(rcx, imm: stdOutputHandle)
@@ -346,21 +349,27 @@ function emitThreadRestores(mutates u CodeUnit)
 	end 'saved'
 end 'emitThreadRestores'
 
-// threadFrameBytes is the frame below a thread's saved registers: windowsShadowSize, and a word more when the return
-// address and the pushes leave rsp off the alignment a DLL function's call needs.
-function threadFrameBytes(pushed Count) returns Count
-	let above = try (pushed + 1) * wordBytes otherwise panic("backend: a thread's start past memory")
-	let below = try target.alignUp(above + windowsShadowSize, alignment: x64StackAlignment) - above otherwise panic("backend: a thread's start past memory")
+// windowsStubFrameBytes is the frame below the words a Windows stub has pushed under its return address, its frame record's
+// among them: windowsShadowSize, and a word more when they leave rsp off the alignment a DLL function's call needs.
+function windowsStubFrameBytes(pushed Count) returns Count
+	let above = try (pushed + 1) * wordBytes otherwise panic("backend: a stub's frame past memory")
+	let below = try target.alignUp(above + windowsShadowSize, alignment: x64StackAlignment) - above otherwise panic("backend: a stub's frame past memory")
 	return below
-end 'threadFrameBytes'
+end 'windowsStubFrameBytes'
 
 // emitThreadStart writes the code a thread the runtime makes starts at, which CreateThread calls by Win64 with the
 // thread's context in rcx: it keeps stack for the fault handler, stores the context in the thread-local slot, and calls
-// the runtime's workerMain with it by the internal convention.
+// the runtime's workerMain with it by the internal convention. Its frame record, over the return into the system, ends a
+// walk of the thread's frames there.
 function emitThreadStart(mutates u CodeUnit)
 	let context = threadContextRegister()
-	let frame = imm32Of(threadFrameBytes(emitThreadSaves(u)))
+	let start = u.asm.pos()
+	x64PushFrameRecord(u)
+	let pushed = try x64FrameRecordPushes + emitThreadSaves(u) otherwise panic("backend: a stub's frame past memory")
+	let below = windowsStubFrameBytes(pushed)
+	let frame = imm32Of(below)
 	u.asm.subImm(rsp, imm: frame)
+	_ = describeWrittenFrame(u, start: start, size: try pushed * wordBytes + below otherwise panic("backend: a stub's frame past memory"))
 	u.asm.mov(context, src: x64WindowsHostArg(0))
 	emitStackGuarantee(u)
 	u.asm.mov(rdx, src: context)
@@ -368,6 +377,7 @@ function emitThreadStart(mutates u CodeUnit)
 	callRuntime(u, entry: ir.Rt.rtWorkerMain, arg: context)
 	u.asm.addImm(rsp, imm: frame)
 	emitThreadRestores(u)
+	u.asm.pop(rbp)
 	u.asm.movImm(x64WindowsHostResult, imm: threadExitCode)
 	u.asm.ret()
 end 'emitThreadStart'
