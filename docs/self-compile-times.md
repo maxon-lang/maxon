@@ -948,6 +948,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 30efa2b7 | MAXON_WER is read with no box of the program's heap, the OS-call profile case is sized past its floor by its own work, and a landing's row is timed by the gate of the commit it pushed | 269969 | 4786 | 4763 | 4751 | 12192036 | 1102.0 | 1145.8 | eric-pc x64-windows |  | 2945 | 78724 | 1.6 | 15.4 | 1.6 |
 | 2026-12-15 | 25c9a9e8 | The compiler's cost is linear in a declaration's width: a struct, enum, union case, interface or tuple of 65,536 members builds in seconds, and a tuple past 256 items compiles | 269957 | 4814 | 4771 | 4753 | 12191524 | 1092.3 | 1139.6 | eric-pc x64-windows |  | 2940 | 78706 | 2.4 | 15.5 | 1.3 |
 | 2026-12-15 | aa6e3775 | A module's checked state holds what other modules read, and a rebuild replaces it in place | 270875 | 4211 | 4253 | 4166 | 12227684 | 1109.8 | 1157.1 | desky x64-windows |  | 2529 | 78724 | 3.4 | 9.5 | 2.3 |
+| 2026-12-15 | cee058c2 | The runtime records each run of a green thread on a processor, for --trace's lanes | 270932 | 4961 | 5141 | 4333 | 12229988 | 1102.9 | 1150.9 | desky x64-windows | busy machine | 2517 | 78915 | 11.7 | 4.8 | 2.3 |
 
 ## Growth with the size of a program
 
@@ -1053,6 +1054,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 30efa2b7 | eric-pc x64-windows | 6 | 63822506 | 10280.7 | 10468 | 1114.0 | 1.999 | 2.09 | 1.86 | — | 167491291 | 2.015 |
 | 2026-12-15 | 25c9a9e8 | eric-pc x64-windows | 6 | 63821648 | 10281.3 | 10562 | 1118.6 | 1.999 | 2.11 | 1.87 | — | 167491654 | 2.015 |
 | 2026-12-15 | aa6e3775 | desky x64-windows | 6 | 63817247 | 10279.6 | 8843 | 1122.5 | 1.999 | 1.75 | 1.78 | — | 167483806 | 2.015 |
+| 2026-12-15 | cee058c2 | desky x64-windows | 6 | 63863501 | 10284.7 | 8859 | 1114.9 | 1.999 | 1.76 | 1.76 | — | 167493333 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
