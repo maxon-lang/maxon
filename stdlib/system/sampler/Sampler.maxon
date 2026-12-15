@@ -225,20 +225,17 @@
 		// `owed` is the signal the stop was holding for delivery, and the detach hands it back: detaching
 		// with `NoTraceSignal` from a signal-delivery-stop cancels it, and a cancelled preemption `SIGURG`
 		// leaves that machine unpreempted for the rest of the run.
+		// `left` is a thread that is leaving (TraceThreadState.isLeaving), which no stop will hold, and `unstopped` one that did
+		// not stop within TraceStopBudgetNanos.
 		union StopArrival
-			lost
+			left
+			unstopped
 			held(owed debuggee.DebuggeeSignal)
-
-			function isHeld() returns bool
-				return match self 'which'
-					lost gives false
-					held gives true
-				end 'which'
-			end 'isHeld'
 
 			function owedSignal() returns debuggee.DebuggeeSignal
 				return match self 'which'
-					lost gives debuggee.NoTraceSignal
+					left or
+					unstopped gives debuggee.NoTraceSignal
 					held(owed) gives owed
 				end 'which'
 			end 'owedSignal'
@@ -669,27 +666,39 @@
 			if self.pid == (try Process.id() as debuggee.RegisterWord otherwise panic("out of range")) then throw SamplerError.ownProcess
 			#if os(Linux)
 				let id = try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")
-				match self.seizeForStop(id, stateKnown: false) 'seized'
+				match self.seizeForStop(id) 'seized'
 					uninterruptible then return SampleHold.unreadable
 					gone then return SampleHold.threadGone
 					held then break
 				end 'seized'
-				let arrival = self.interruptedAndHeld(id)
-				if not arrival.isHeld() 'neverStopped'
-					_ = self.letGo(id, owed: arrival.owedSignal())
-					return SampleHold.unreadable
-				end 'neverStopped'
-				self.heldTable.owe(raw, signal: arrival.owedSignal() as debuggee.RegisterWord)
+				match self.interruptedAndHeld(id) 'arrival'
+					left then return self.letGoAs(id, hold: SampleHold.threadGone)
+					unstopped then return self.letGoAs(id, hold: SampleHold.unreadable)
+					held(owed) then self.heldTable.owe(raw, signal: owed as debuggee.RegisterWord)
+				end 'arrival'
 			#else
 				if not self.heldTable.suspend(raw) then return SampleHold.threadGone
 			#endif
 			let registers = self.heldRegisters(raw)
 			if not registers.isSome() 'noRegisters'
-				_ = self.heldTable.letGo(thread.rawHandle())
-				return SampleHold.unreadable
+				_ = self.heldTable.letGo(raw)
+				return self.unreadHold(raw)
 			end 'noRegisters'
 			return SampleHold.held(HeldThread.of(thread, registers: registers.unwrap()))
 		end 'hold'
+
+		// unreadHold is the hold of a thread let go after its registers could not be read, which is gone where it ended meanwhile.
+		// On Linux a read fails only once the stop has ended, which a SIGKILL does without the tracer: such a thread is leaving,
+		// and letGo has collected it. On macOS a thread the exit of its task terminated answers no state and no information.
+		function unreadHold(raw debuggee.RegisterWord) returns SampleHold
+			#if os(Linux)
+				if self.threadState(raw).isLeaving() then return SampleHold.threadGone
+			#endif
+			#if os(Macos)
+				if not self.machReadBasicInfo(raw) then return SampleHold.threadGone
+			#endif
+			return SampleHold.unreadable
+		end 'unreadHold'
 
 		#if os(Macos)
 			// machLows are `count` words of the held thread's state of `flavor`, `stride` words apart from its first; `unreadable`
@@ -854,14 +863,14 @@
 
 			function canBeTraced() returns TraceProbe
 				let leader = try self.pid as debuggee.DebuggeeThreadId otherwise panic("out of range")
-				var outcome = self.seizeForStop(leader, stateKnown: false)
+				var outcome = self.seizeForStop(leader)
 				let started = Clock.nowNanos()
 				while outcome == SeizeOutcome.uninterruptible and Clock.elapsedNanos(started) <= TraceStopBudgetNanos 'untilItWakes'
 					self.pauseAfterSpinning(started)
-					outcome = self.seizeForStop(leader, stateKnown: false)
+					outcome = self.seizeForStop(leader)
 				end 'untilItWakes'
 				match outcome 'seized'
-					gone then return TraceProbe.killed if self.threadState(self.pid).hasLeft() else TraceProbe.refused
+					gone then return TraceProbe.killed if self.threadState(self.pid).isLeaving() else TraceProbe.refused
 					uninterruptible then return TraceProbe.traceable
 					held then break
 				end 'seized'
@@ -869,10 +878,11 @@
 				return TraceProbe.traceable if self.letGo(leader, owed: arrival.owedSignal()) else TraceProbe.killed
 			end 'canBeTraced'
 
-			function seizeForStop(thread debuggee.DebuggeeThreadId, stateKnown bool) returns SeizeOutcome
-				if not stateKnown and self.threadState(try thread as debuggee.RegisterWord otherwise panic("out of range")).isIn(debuggee.TraceProcessState.uninterruptible) 'asleepInTheKernel'
-					return SeizeOutcome.uninterruptible
-				end 'asleepInTheKernel'
+			// A thread that is leaving is gone before it is seized: the seize would succeed and no stop would follow.
+			function seizeForStop(thread debuggee.DebuggeeThreadId) returns SeizeOutcome
+				let state = self.threadState(try thread as debuggee.RegisterWord otherwise panic("out of range"))
+				if state.isLeaving() then return SeizeOutcome.gone
+				if state.isIn(debuggee.TraceProcessState.uninterruptible) then return SeizeOutcome.uninterruptible
 				if not self.holdForStop(thread) then return SeizeOutcome.gone
 				return SeizeOutcome.held
 			end 'seizeForStop'
@@ -893,14 +903,21 @@
 				return self.heldTable.resume(raw)
 			end 'letGo'
 
+			// letGoAs lets go of a seized thread that never stopped, which owes no signal, and answers its hold.
+			function letGoAs(thread debuggee.DebuggeeThreadId, consumes hold SampleHold) returns SampleHold
+				_ = self.letGo(thread, owed: debuggee.NoTraceSignal)
+				return hold
+			end 'letGoAs'
+
 			function pauseAfterSpinning(started InstantNanos)
 				if Clock.elapsedNanos(started) > TraceStopSpinNanos 'spunLongEnough'
 					__Builtins.profileSleepMicros(TraceStopPollMicros)
 				end 'spunLongEnough'
 			end 'pauseAfterSpinning'
 
+			// An interrupt of a seized thread is refused only once the thread has released its signal handlers on its way out.
 			function interruptedAndHeld(thread debuggee.DebuggeeThreadId) returns StopArrival
-				if not self.trace.interrupt(thread) then return StopArrival.lost
+				if not self.trace.interrupt(thread) then return StopArrival.left
 				return self.awaitStop(thread)
 			end 'interruptedAndHeld'
 
@@ -912,12 +929,12 @@
 					if self.trace.readGeneralRegisters(thread) 'stopped'
 						return StopArrival.held(self.trace.signalAwaitingDelivery(thread))
 					end 'stopped'
-					if Clock.elapsedNanos(started) > TraceStopSpinNanos and self.threadState(try thread as debuggee.RegisterWord otherwise panic("out of range")).hasLeft() 'exited'
-						return StopArrival.lost
-					end 'exited'
+					if Clock.elapsedNanos(started) > TraceStopSpinNanos and self.threadState(try thread as debuggee.RegisterWord otherwise panic("out of range")).isLeaving() 'leaving'
+						return StopArrival.left
+					end 'leaving'
 					self.pauseAfterSpinning(started)
 				end 'untilItHasStopped'
-				return StopArrival.lost
+				return StopArrival.unstopped
 			end 'awaitStop'
 		#endif
 

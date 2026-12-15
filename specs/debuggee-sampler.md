@@ -678,6 +678,78 @@ the child ran on true
 0
 ```
 
+<!-- test: a-thread-that-exits-while-it-is-held-is-gone-and-never-unreadable -->
+<!-- process: own -->
+A thread that exits while `hold` stops it is `threadGone`, never `unreadable`: a hold of it found no registers because
+the thread was leaving, which is the thread's end and not a failure to read it. The program runs itself as a child that
+fills a large heap and waits for a line, then holds every thread of the child, one after another and again, from the
+moment it sends the line until each is gone. The child's exit spends milliseconds tearing the heap down, so holds land
+while it exits: on Linux the seize of an exiting thread succeeds and no stop follows (the kernel stops a thread for its
+tracer only on its way back to user code), and a thread an exit kills leaves a stop it was held in.
+
+```maxon
+let HeapBytes = 268435456
+
+let GoneDeadlineMs = 20000
+
+typealias HoldCount = int(0 to i64.max)
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 'asTheChild'
+		let heap = ByteArray.filled(HeapBytes, value: 1)
+		print("ready {heap.count()}\n")
+		var input = Console.stdin()
+		_ = try input.readLine() otherwise return 9
+		return 0
+	end 'asTheChild'
+	let me = try Process.executablePath() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
+	_ = try readiness.readLine() otherwise return 7
+	let pid = try child.processId() otherwise return 3
+	var sampled = try SampledProcess.open(pid) otherwise return 4
+	let threads = sampled.threads()
+	try child.writeStdinLine("go") otherwise return 5
+	let unreadable = heldUntilGone(sampled, threads: threads)
+	sampled.close()
+	_ = try child.wait(MxWaitDeadline.within(GoneDeadlineMs)) otherwise 0
+	child.release()
+	print("threads {threads.count() > 0}, unreadable holds {unreadable}\n")
+	return 0
+end 'main'
+
+// heldUntilGone holds and resumes each thread in turn until every one is gone, and counts the holds that answered unreadable.
+function heldUntilGone(mutates sampled SampledProcess, threads SampledThreadArray) returns HoldCount
+	let started = Clock.nowMs()
+	var unreadableHolds = 0 as HoldCount
+	var left = threads.clone()
+	while left.count() > 0 'passes'
+		if Clock.remainingMs(started, deadlineMs: GoneDeadlineMs) == 0 then panic("a thread of the ended child was never answered gone")
+		var kept = SampledThreadArray.create(0)
+		for thread in left 'eachThread'
+			let outcome = try sampled.hold(thread) otherwise panic("a listed thread of the child is holdable")
+			match outcome 'result'
+				held(stopped) then try sampled.resume(stopped) otherwise panic("a held thread resumes once")
+				threadGone then continue 'eachThread'
+				unreadable then unreadableHolds = try unreadableHolds + 1 otherwise panic("a count of holds past a word")
+			end 'result'
+			kept.push(thread.clone())
+		end 'eachThread'
+		left = kept
+	end 'passes'
+	return unreadableHolds
+end 'heldUntilGone'
+```
+```stdout
+threads true, unreadable holds 0
+```
+```exitcode
+0
+```
+
 <!-- test: a-child-held-inside-its-loader-has-no-module-list-until-it-is-released -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- process: own -->

@@ -931,6 +931,14 @@ let TraceProcStateDead = "X"
 
 let TraceProcStateTraceStopped = "t"
 
+let TraceProcFieldSeparator = " "
+
+// The kernel's flags word is the seventh field of a stat record after the command, the state letter being the first (proc(5)).
+let TraceProcFlagsField = 6
+
+// PF_EXITING of the kernel's include/linux/sched.h, which do_exit sets before it tears the thread down.
+let TraceProcFlagExiting = 0x4
+
 let WaitSignalMask = 0x7F
 
 let WaitStoppedMask = 0xFF
@@ -970,9 +978,18 @@ public union TraceThreadState
 	public function hasLeft() returns bool
 		return match self 'state'
 			absent gives true
-			present(code) gives code.startsWith(TraceProcStateZombie) or code.startsWith(TraceProcStateDead)
+			present(code) gives hasLeftIn(code)
 		end 'state'
 	end 'hasLeft'
+
+	// The kernel stops a thread for its tracer only on its way back to user code, which an exiting thread never makes: a
+	// PTRACE_INTERRUPT of one succeeds and no stop follows.
+	export function isLeaving() returns bool
+		return match self 'state'
+			absent gives true
+			present(code) gives hasLeftIn(code) or isExitingIn(code)
+		end 'state'
+	end 'isLeaving'
 
 	public function isIn(state TraceProcessState) returns bool
 		let letter = match state 'letter'
@@ -986,6 +1003,17 @@ public union TraceThreadState
 		end 'state'
 	end 'isIn'
 end 'TraceThreadState'
+
+function hasLeftIn(code String) returns bool
+	return code.startsWith(TraceProcStateZombie) or code.startsWith(TraceProcStateDead)
+end 'hasLeftIn'
+
+function isExitingIn(code String) returns bool
+	let fields = code.split(TraceProcFieldSeparator)
+	let field = try fields.get(TraceProcFlagsField) otherwise panic("a /proc stat record carries the thread's flags word")
+	let flags = try int.fromString(field) otherwise panic("a /proc stat record's flags word is a number")
+	return (flags and TraceProcFlagExiting) != 0
+end 'isExitingIn'
 
 public enum TraceProcessState
 	running
@@ -1206,3 +1234,6 @@ end 'stringAnchor'
 
 function charactersetAnchor(anchored characterset.CharSet)
 end 'charactersetAnchor'
+
+function parsableAnchor(anchored parsable.ParseError)
+end 'parsableAnchor'
