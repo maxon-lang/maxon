@@ -943,6 +943,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 86eec963 | Whether a process has ended is asked of its handle; Process.isAlive is gone | 268809 | 4182 | 4146 | 4075 | 12146340 | 1121.1 | 1170.5 | desky x64-windows | busy machine | 2448 | 78364 |
 | 2026-12-15 | d23881fe | Process.namespace() on macOS names the machine by gethostuuid() | 268814 | 4736 | 4711 | 4675 | 12146532 | 1110.1 | 1155.3 | eric-pc x64-windows |  | 2925 | 78387 |
 | 2026-12-15 | e61576df | A process that faults in the fatal door, or dies of an exception past every handler, always leaves a line or a dump | 269107 | 5489 | 5009 | 4822 | 12159716 | 1121.1 | 1168.2 | eric-pc x64-windows | busy machine | 2931 | 78409 |
+| 2026-12-15 | ca03bc52 | A plain build's exit door tests and calls nothing, a cached compile keeps every checked state, a process is opened only by its own handle, and the heap's peak no longer splits in two | 269399 | 4052 | 4056 | 4069 | 12174756 | 1091.6 | 1137.6 | desky x64-windows |  | 2357 | 78706 | 3.6 | 5.1 | 1.1 |
 
 ## Growth with the size of a program
 
@@ -1043,6 +1044,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 86eec963 | desky x64-windows | 6 | 61231320 | 10075.5 | 8125 | 1087.2 | 1.999 | 1.99 | 1.80 | — | 155639341 | 2.006 |
 | 2026-12-15 | d23881fe | eric-pc x64-windows | 6 | 61236507 | 10076.5 | 10140 | 1089.5 | 1.999 | 2.20 | 1.88 | — | 155646764 | 2.006 |
 | 2026-12-15 | e61576df | eric-pc x64-windows | 6 | 61242031 | 10077.3 | 10062 | 1092.1 | 1.999 | 2.06 | 1.85 | — | 155646786 | 2.006 |
+| 2026-12-15 | ca03bc52 | desky x64-windows | 6 | 61273382 | 10059.6 | 8468 | 1091.6 | 1.999 | 2.35 | 1.99 | — | 155641394 | 2.006 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
