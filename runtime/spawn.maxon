@@ -701,7 +701,7 @@ end 'storeText'
 // the system and frees it before it returns. With the flag detach the child is one that is never waited for: its streams are none,
 // discarded, inherited or files, it leads a tree of its own (a session on POSIX; on Windows a job of its own, named for its id:
 // leadOwnTree), which no walk of a tree by parent reaches, and no handle names it; on Windows it stays in the outer job of each run
-// whose tree this process is of (jobsNested), whose end ends it. The answer is its process id, or -2 (detachRefused) where the job that this process runs in does not allow the breakaway, with the
+// whose tree this process is of (jobsNested), whose end ends it. The answer is the word of its open process (osProcessOpen), opened while this process held it, or -2 (detachRefused) where the job that this process runs in does not allow the breakaway, with the
 // code of the system's refusal recorded. An attached start that failed after its child ran answers -3 (startTreeNotEnded) where its end
 // of the child's tree did not finish. A child of a POSIX system that has ended is waited for when the event queue takes its exit (eventProcessOrphan).
 function subprocessSpawn(argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, stdinLength Count) returns Count
@@ -737,8 +737,9 @@ function spawnServed(refused Count, argv Count, argc Count, cwd String, env Coun
 	return spawnAnswer(request, held: held, mode: mode)
 end 'spawnServed'
 
-// spawnAnswer starts the child that a request describes, which the start frees, and gives its handle, the process id of a detached one,
-// or the answer of a failed start with the failure recorded. The held copy of the input goes to the child's record, or is freed
+// spawnAnswer starts the child that a request describes, which the start frees, and gives its handle, the word of the open process of a
+// detached one (osProcessOpen), or the answer of a failed start with the failure recorded; a detached child that could not be opened
+// is ended, and its start fails. The held copy of the input goes to the child's record, or is freed
 // where there is none. A child of the mode streaming has its two output streams made, to be read on demand.
 function spawnAnswer(request Count, held Count, mode Count) returns Count
 	let detached = isDetached(request)
@@ -753,11 +754,21 @@ function spawnAnswer(request Count, held Count, mode Count) returns Count
 		return noHandle
 	end 'failed'
 	if detached 'detached'
-		let pid = wordAt(waitOf(run), offset: waitPidOffset)
-		noteDetached(pid)
+		let wait = waitOf(run)
+		// The open comes before detachLetGo: until then this process holds the child (unreaped on Linux and macOS, by the handle of its
+		// creation on Windows), so its id is its own; once let go, only the open names it exactly.
+		let opened = osProcessOpen(wordAt(wait, offset: waitPidOffset), start: 0, check: 0)
+		if opened == processOpenNotFound then panic("a detached child that this process holds was not found by its id")
+		let unopened = opened == processOpenNotPermitted or opened == processOpenFailed
+		if unopened then detachAbandon(wait)
+		detachLetGo(wait)
 		free(run)
 		if held != 0 then free(held)
-		return pid
+		if unopened 'unopened'
+			setLastError(lastErrorOf(setupFailure()))
+			return noHandle
+		end 'unopened'
+		return opened
 	end 'detached'
 	let wait = waitOf(run)
 	__Raw.storeWord(wait, offset: waitStartedOffset, value: osClockNanos())

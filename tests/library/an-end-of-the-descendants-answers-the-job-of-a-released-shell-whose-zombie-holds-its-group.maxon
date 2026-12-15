@@ -10,7 +10,7 @@
 //> the end answered the job: true
 //> the end answered only the job: true
 
-let script = "sh -c 'while [ $(ps -o ppid= -p $$) -eq \"$1\" ]; do :; done; exec sleep 61' sh $$ >/dev/null 2>&1 & echo $!"
+let identifyMode = "identify"
 
 let sleeperName = "sleep"
 
@@ -22,16 +22,30 @@ let lookPauseMs = 10 as Milliseconds
 // The wait that a job left running is given once this program has killed it.
 let endsWithinMs = 5000 as Count
 
-// jobOf reads the id of the job that the shell says.
-function jobOf(mutates shell StreamingSubprocess) returns Pid throws MxSubprocessError
+// The shell starts the job and runs this program again, which says the identity of the job while the shell, the job's parent, is
+// alive and holds it.
+function script() returns String
+	return "sh -c 'while [ $(ps -o ppid= -p $$) -eq \"$1\" ]; do :; done; exec sleep 61' sh $$ >/dev/null 2>&1 & \"$0\" {identifyMode} $!"
+end 'script'
+
+// identify says the identity of the process of the id it is given.
+function identify(id String) returns ExitCode
+	let pid = try Pid.fromString(id) otherwise return 2
+	let job = try Process.open(pid) otherwise return 3
+	print("{job.identity()}\n")
+	job.close()
+	return 0
+end 'identify'
+
+// jobOf reads the identity of the job that the shell says.
+function jobOf(mutates shell StreamingSubprocess) returns ProcessIdentity throws MxSubprocessError
 	var out = try shell.takeStdout()
 	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the shell's output could not be read")
 	let text = match said 'said'
 		line(text) gives text.clone()
 		ended gives ""
 	end 'said'
-	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not say an id")
-	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the shell said an id that is none")
+	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not say an identity")
 end 'jobOf'
 
 // shellEnded looks, as long as lookBoundMs, for the shell to have ended, which reaps nothing.
@@ -46,22 +60,28 @@ function shellEnded(shell StreamingSubprocess) returns bool
 	return false
 end 'shellEnded'
 
-// becameSleeper looks, as long as lookBoundMs, for the process of an id to be the sleeper.
-function becameSleeper(job Pid) returns bool
+// becameSleeper looks, as long as lookBoundMs, for the process of an identity to be the sleeper.
+function becameSleeper(job ProcessIdentity) returns bool
 	var waited = 0 as Milliseconds
 	while waited < lookBoundMs 'looks'
-		let entry = try Process.entry(job) otherwise return false
-		if entry.name() == sleeperName then return true
+		let entry = try Process.entry(job.pid) otherwise return false
+		let isJob = match entry.identity() 'read'
+			value(identity) gives identity == job
+			unsupported gives false
+			denied gives false
+			ended gives false
+		end 'read'
+		if isJob and entry.name() == sleeperName then return true
 		sleep(lookPauseMs)
 		waited = waited + lookPauseMs
 	end 'looks'
 	return false
 end 'becameSleeper'
 
-// endedOrLeft says whether the process of an id has ended; one that has not is ended by this program's own kill, so that nothing
-// outlives the test.
-function endedOrLeft(id Pid) returns bool
-	let handle = try Process.open(id) otherwise return true
+// endedOrLeft says whether the process of an identity has ended; one that has not is ended by this program's own kill, so that
+// nothing outlives the test.
+function endedOrLeft(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise return true
 	let ended = try handle.hasEnded() otherwise (e) 'unasked'
 		handle.close()
 		return false
@@ -75,11 +95,15 @@ function endedOrLeft(id Pid) returns bool
 end 'endedOrLeft'
 
 function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 and args.get(1) == identifyMode then return identify(args.get(2))
 	// The first end arms the tracking of the descendants, as every program that ends them does.
 	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
+	let own = try Process.executablePath() otherwise return 1
 	var arguments = StringArray.create(0)
 	arguments.push("-c")
-	arguments.push(script.clone())
+	arguments.push(script())
+	arguments.push(own.path.clone())
 	let path = try FilePath.from("/bin/sh") otherwise return 1
 	var shell = try StreamingSubprocess.spawn(Executable.path(path), arguments: arguments) otherwise return 1
 	let job = try jobOf(shell) otherwise (e) 'unsaid'
@@ -94,7 +118,7 @@ function main() returns ExitCode
 	var answered = false
 	var others = 0 as Count
 	for entry in found 'entries'
-		if entry.pid == job 'job'
+		if entry.pid == job.pid 'job'
 			answered = true
 		end 'job' else 'other'
 			others = try others + 1 otherwise panic("more processes than a count holds")

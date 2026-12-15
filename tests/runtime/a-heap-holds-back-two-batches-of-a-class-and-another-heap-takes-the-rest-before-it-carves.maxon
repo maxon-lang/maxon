@@ -1,0 +1,48 @@
+// A heap holds back at most two batches of a class's freed slots, and gives each batch past them to the central record, where
+// another heap takes one before it carves a slot of its own. Two heaps of their own on the process's page heap: the first carves
+// forty slots of the class of 2000-byte boxes and frees them, and keeps the slots its stack holds; the second takes a batch from
+// the central record, writes its own name into the header of each slot, and carves nothing. What each holds and counts pins the
+// bound and the move.
+// native-only
+//> batch 7
+//> first heap keeps 12 and counts 12 carved
+//> central holds 28
+//> second heap takes 7 and counts 7 carved
+//> central holds 21
+//> the taken slot names the second heap true
+//> the second heap carved no chunk true
+
+let testBoxBytes = 2000 as Count
+
+let testSlots = 40 as Count
+
+function testStacked(heap Count, key Count) returns Count
+	return stackHeld(heap, key: key) shr wordBytesShift
+end 'testStacked'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
+	let key = doublingKey(testBoxBytes)
+	let first = newClassRecord(pages)
+	let second = newClassRecord(pages)
+	let boxes = alloc(testSlots * wordBytes)
+	for i in 0 upto testSlots 'carve'
+		__Raw.storeWord(boxes, offset: i * wordBytes, value: allocFresh(first, key: key, bytes: testBoxBytes))
+	end 'carve'
+	for i in 0 upto testSlots 'free'
+		freeOwned(first, key: key, box: __Raw.loadWord(boxes, offset: i * wordBytes))
+	end 'free'
+	free(boxes)
+	print("batch {batchSlots(first, key: key) as Count}\n")
+	print("first heap keeps {testStacked(first, key: key)} and counts {__Raw.loadWord(first, offset: heapOutOffset)} carved\n")
+	print("central holds {testStacked(central, key: key)}\n")
+	let took = takeCentral(second, key: key)
+	print("second heap takes {testStacked(second, key: key)} and counts {__Raw.loadWord(second, offset: heapOutOffset)} carved\n")
+	print("central holds {testStacked(central, key: key)}\n")
+	let box = popSlot(second, key: key)
+	let header = __Raw.loadWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0)
+	print("the taken slot names the second heap {took and (header and heapRecordMask) == second and (header and heapKeyMask) == key}\n")
+	print("the second heap carved no chunk {__Raw.loadWord(second, offset: heapNextOffset) == 0}\n")
+	return 0
+end 'main'

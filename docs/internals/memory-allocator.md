@@ -29,9 +29,12 @@ Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc
 
 - **Small boxes (`<= largestSmallBytes`, 8192 bytes).** Divided into 52 size classes (`smallestBoxBytes = 16`,
   linear 8..256 by 8 bytes, then 4 classes per doubling up to 8192 bytes, `lastKey = 416`). Each class has a
-  non-intrusive per-thread free stack (`firstStackBytes = 4096`, doubling on overflow via `growStack`).
-  When a class stack is empty (`classMiss`), the thread drains its remote free list (`takeRemote`), or carves
-  from a per-heap bump chunk (`firstChunkBytes = 16384` doubling up to `chunkBytes = 1048576`) backed by
+  non-intrusive per-thread free stack (`firstStackBytes = 4096`, doubling on overflow via `growStack`), which
+  holds at most two batches of the class (`batchBytes = 16384` of slots, 2 to 256 of them): a free into a full
+  stack first moves the oldest batch to the page heap's central record (`spillBatch`, under
+  `pagesCentralLockOffset`), as Go's `mcache` returns a span to its `mcentral`. When a class stack is empty
+  (`classMiss`), the thread drains its remote free list (`takeRemote`), then takes a batch from the central record
+  (`takeCentral`, which writes its own heap into each slot's header), or carves from a per-heap bump chunk (`firstChunkBytes = 16384` doubling up to `chunkBytes = 1048576`) backed by
   `pageAlloc`.
 - **Large boxes (`> 8192` bytes).** Allocated as whole-page runs via `allocLarge` (`runtime/heap.maxon`),
   backed by `pageAlloc` (`runtime/pages.maxon`).

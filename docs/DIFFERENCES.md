@@ -962,7 +962,7 @@
   listing's own live process in 1 of 300 runs); the resident memory in the details of a process is exact, the sum that `VmRSS` of
   `/proc/<pid>/status` gives (never 0 for a live process in 800 runs), so a caller who needs the true figure opens the process
   (`ProcessEntry.open()`, then `details()`).
-- **`Process.open(pid)`, `ProcessEntry.open()` and `ProcessHandle` are minimaxon's, additions beyond maxon, which has no handle of another
+- **`Process.open(pid)`, `ProcessEntry.open()`, `ProcessHandle` and `ProcessIdentity` are minimaxon's, additions beyond maxon, which has no handle of another
   process** (`stdlib/system/process/ProcessHandle.maxon`, over `__Builtins.processOpen`, `processDetails` and `processClose`, below).
   `Process.open(pid)` opens the process that has the id and gives a `ProcessHandle`, `entry.open()` opens the process of a listed
   entry and holds it to the start the listing gave (`check` of the row), so that an id that another process has taken since the
@@ -2192,8 +2192,11 @@
 - `try p.get(k).n = v` is minimaxon's: a try before an assignment's target covers the call that lends the place and passes
   its failure on, where maxon has no place a call lends to be changed.
 - maxon's `Process.isAlive(pid)` is not in the library: another process can take an id once its process has ended, so no answer
-  about a bare id is exact. Whether a process has ended is asked of its handle, `Process.open(pid)` and then `hasEnded()` or
-  `waitExit`.
+  about a bare id is exact. Whether a process has ended is asked of its handle, whose `hasEnded()` and `waitExit` answer it: the
+  spawn's (`runDetached()` and `StreamingSubprocess.openProcess()` give the child's handle) or, for a process known only as text,
+  the one that a `ProcessIdentity` opens. An identity is an id and the host's raw start key, text `<pid>@<start>`, read only from
+  what holds the process (`ProcessHandle.identity()`, `ProcessEntry.identity()`); its `open()` is `notFound` exactly for an ended
+  process, and its `hasEnded()` and `waitExit` ask for it.
 - `Process.currentEnvironmentEntries()` and the rest of the environment functions are maxon's, but the interpreter has no way to
   walk its own environment that the compiler's seed compiles, so a program that calls one is `// native-only` and halts under
   the interpreter, as one that sets or reads its priority does, and as one that asks `Process.namespace` or

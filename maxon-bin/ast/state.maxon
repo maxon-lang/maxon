@@ -121,15 +121,9 @@ export type ModuleHome
 		return basisModuleBasis(ModuleBasis.of(self))
 	end 'basisDigest'
 
-	// storeChecked stores what the module's stages after its constants made of its home, as its lower left it, and the digest
-	// of the basis they were made on (basisDigest).
-	export function storeChecked(mutates w table.CacheWriter, basis table.Digest)
-		storeModuleLater(w, v: ModuleLater.of(self, basis: basis))
-	end 'storeChecked'
-
-	// loadChecked adds what storeChecked stored to what this compile's stages up to the constants made, which the modules that
-	// name the module took already and which stays as it is. The stored parts were made on a basis whose digest the state
-	// holds: a basis other than this compile's (basis) is a state its key should never have found.
+	// loadChecked adds what a checked state stored of the home (ModuleLater) to what this compile's stages up to the constants
+	// made, which the modules that name the module took already and which stays as it is. The stored parts were made on a basis
+	// whose digest the state holds: a basis other than this compile's (basis) is a state its key should never have found.
 	export function loadChecked(mutates self, mutates r table.CacheReader, basis table.Digest, key table.Digest) throws BasisFault
 		var later = ModuleLater.cacheLoad(r)
 		if not later.basis.equals(basis) then throw BasisFault.otherBasis(record.path.clone(), key: key.hex())
@@ -151,7 +145,7 @@ export type ModuleHome
 		var tree = exchange(later.tree, value: Tree.new(module, text: ""))
 		tree.text = record.tree.text.clone()
 		record.tree = freeze(tree)
-		typing = freeze(exchange(later.typing, value: Typing.new(module)))
+		typing = exchange(later.typing, value: freeze(Typing.new(module)))
 	end 'loadChecked'
 end 'ModuleHome'
 
@@ -241,7 +235,9 @@ end 'ModuleBasis'
 
 // ModuleLater is what a module's checked state holds of its home: what its stages after its constants made, the lists of
 // their segments of its slots, split as they were sealed, and the shells they left, the instances they made, their parts of
-// its tables, the bodies' tree, the typing, and the digest of the basis they were made on.
+// its tables, the bodies' tree, the typing, and the digest of the basis they were made on. It is taken of a home where the
+// module's inline ends and stored later, off the link's path, so what the home holds frozen it shares: the typing, which a
+// restore installs as it loads it. The tree is copied, as a restore gives it the module's text before it freezes it.
 export type ModuleLater
 	var typeSealed as SealedTypeLists
 	var typeOpen as TypeEntryLists
@@ -255,10 +251,12 @@ export type ModuleLater
 	var tablesOpen as TablesParts
 	var tablesPhase as Count
 	var tree as Tree
-	var typing as Typing
+	var typing as frozen with Typing
 	var basis as table.Digest
 
-	static function of(home ModuleHome, basis table.Digest) returns ModuleLater
+	// of is what the module's stages after its constants made of home, as its lower left it, made on the basis whose digest is
+	// basis (basisDigest).
+	export static function of(home ModuleHome, basis table.Digest) returns ModuleLater
 		let typeLists = segmentList(basisEnd.ordinal, kind: nominalTypes)
 		var typeSealed = SealedTypeLists.create(0)
 		for l in typeLists upto home.types.sealed.count() 'typeSealed'
@@ -276,7 +274,7 @@ export type ModuleLater
 		for k in basisEnd.ordinal upto home.tables.sealed.count() 'tablesSealed'
 			tablesSealed.push(share(home.tables.sealed.get(k)))
 		end 'tablesSealed'
-		return ModuleLater{typeSealed: typeSealed, typeOpen: home.types.lists.clone(), shells: shells, typePhase: home.types.phase, funcSealed: funcSealed, funcOpen: home.funcs.lists.clone(), instances: instancesOf(home.funcs, first: basisEnd.ordinal, later: true), funcPhase: home.funcs.phase, tablesSealed: tablesSealed, tablesOpen: home.tables.open.clone(), tablesPhase: home.tables.phase, tree: thaw(home.record.tree), typing: thaw(home.typing), basis: basis.clone()}
+		return ModuleLater{typeSealed: typeSealed, typeOpen: home.types.lists.clone(), shells: shells, typePhase: home.types.phase, funcSealed: funcSealed, funcOpen: home.funcs.lists.clone(), instances: instancesOf(home.funcs, first: basisEnd.ordinal, later: true), funcPhase: home.funcs.phase, tablesSealed: tablesSealed, tablesOpen: home.tables.open.clone(), tablesPhase: home.tables.phase, tree: thaw(home.record.tree), typing: share(home.typing), basis: basis.clone()}
 	end 'of'
 end 'ModuleLater'
 

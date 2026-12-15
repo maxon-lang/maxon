@@ -15,7 +15,8 @@
 // The leaves are decided and copied as the expansion of the primitives (expand.maxon) and the fold leave them, which run on
 // every function before the first copy, a leaf's size counted in the form the passes after inlining give its copy: its
 // element accesses split and displaced (splitAccesses) and what it computes twice merged (mergeCommon) (judge); a call is
-// replaced only outside a block that ends in a trap. A function whose calls were all copies of leaves is a leaf from then
+// replaced only outside a block that ends in a trap, but for a call of a leaf that does nothing (isEmptyBody), which is
+// erased wherever it is. A function whose calls were all copies of leaves is a leaf from then
 // on, as maxon's followPromotedLeaves makes it, so the functions are visited callees first (calleesFirst), and a caller
 // copies such a leaf with its copies in it: a predicate over a helper inlines whole. A copy of a function that throws joins the caller where the call did: its returns and its throws jump
 // to the block after the call with the value and the error the call would have given (0 for the one that is not there),
@@ -241,7 +242,7 @@ end 'putPlace'
 
 // InlineKind is what a function is to the inliner.
 enum InlineKind
-	// leaf is copied at every call outside a cold block.
+	// leaf is copied at every call outside a cold block, and at every call in one where it does nothing (isEmptyBody).
 	leaf
 	// body is copied where the call makes it cheap.
 	body
@@ -582,6 +583,17 @@ function isColdBlock(f ir.IrFunction, b Count) returns bool
 	return f.blockAt(b).term.kind == ir.TermKind.termTrap
 end 'isColdBlock'
 
+// isEmptyBody is whether f does nothing: one block that reads its parameters and constants and returns, so that a copy of
+// it at any call, a cold block's included, adds no code and erases the call.
+function isEmptyBody(f ir.IrFunction) returns bool
+	if f.blocks.count() != 1 or f.blockAt(0).term.kind != ir.TermKind.termRet then return false
+	for k in f.blocks.get(0).first upto f.blocks.get(0).endAt 'instrs'
+		let op = f.instrAt(k).op
+		if op != ir.Opcode.opLoadParam and op != ir.Opcode.opConst then return false
+	end 'instrs'
+	return true
+end 'isEmptyBody'
+
 // callsOut is whether an instruction calls code of the program, which a copy would call from each caller: a call of the
 // runtime stays one call in the copy, as it was one in the leaf, and so does the drop or the copy of a value. An
 // allocation does not: a factory is copied only where its caller makes slots of its box (unboxesResult).
@@ -870,7 +882,8 @@ export type InlinePlan
 	end 'forgetRound'
 end 'InlinePlan'
 
-// planInlining makes o.plan the copies into f in the round of that number: every call of a leaf outside a cold block, and
+// planInlining makes o.plan the copies into f in the round of that number: every call of a leaf outside a cold block, of one
+// that does nothing inside one too, and
 // where bodies, the calls of bodies that the call makes cheap (see the top of this file) while copied, what the copies of
 // bodies added to f so far, stays within maxCopiedOps. It gives whether the plan copies anything.
 function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, bodies bool, round Count, mutates copied Count) returns bool
@@ -881,12 +894,13 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 	var any = false
 	var bodyCalls = false
 	for b in 0 upto f.blocks.count() 'leaves'
-		if isColdBlock(f, b: b) then continue 'leaves'
+		let cold = isColdBlock(f, b: b)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			var fromOwn as bool
 			var list as Count
 			var place as Count
 			let kind = findInlinee(f.instrAt(k), f: f, own: own, named: named, fromOwn: fromOwn, list: list, place: place)
+			if cold and (kind != InlineKind.leaf or not isEmptyBody(inlineeOf(ownFns, named: named, fromOwn: fromOwn, list: list, place: place))) then continue 'instrs'
 			if kind == InlineKind.leaf 'leaf'
 				try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
 				any = true

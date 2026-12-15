@@ -1,11 +1,11 @@
 // A detached child leaves the jobs of its parent, which a job that does not allow breakaway refuses: the spawn answers -2, not -1,
-// and records the system's code (access denied, 5), and once the job allows the breakaway the same spawn answers the child's process
-// id. On Windows this program puts itself in a job of its own whose limits allow no breakaway, then in one that does; no other system
-// has jobs, where a detach is never refused and both spawns answer a process id. The child is this program run again, which runs
-// until the file that its parent names is deleted: the parent opens the child while that file holds it, so the id it opens is the
-// child's, then deletes the file and waits for the child's exit.
+// and records the system's code (access denied, 5), and once the job allows the breakaway the same spawn answers the word of the
+// child's open process, which the runtime opened while it held the child. On Windows this program puts itself in a job of its own
+// whose limits allow no breakaway, then in one that does; no other system has jobs, where a detach is never refused and both spawns
+// answer an open process. The child is this program run again, which runs until the file that its parent names is deleted: the
+// parent then deletes the file and waits on the open process for the child's exit.
 //> a detach that the job forbids is refused, and records access denied: true
-//> a detach that the job allows answers a process id: true
+//> a detach that the job allows answers an open process: true
 
 let detachMode = "quiet"
 
@@ -29,7 +29,7 @@ function detachAppend(blob Count, text String)
 end 'detachAppend'
 
 // detachSelf starts this program as a detached child held by the file that hold names, and gives what the spawn answered. A child
-// that started is waited for: opened while the file holds it, released by the file's delete, and waited for until it has ended.
+// that started is waited for: released by the file's delete, and waited for on its open process until it has ended.
 function detachSelf(hold String) returns Count
 	var unset = 0 as Count
 	let executable = osExecutablePath(__Raw.addressOf(unset))
@@ -44,16 +44,12 @@ function detachSelf(hold String) returns Count
 	let answer = subprocessSpawn(blob, argc: 3, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
 	free(collectionData(blob))
 	free(blob)
-	var open = processOpenNotFound
-	if answer != detachNoHandle and answer != detachRefusedAnswer 'started'
-		open = osProcessOpen(answer, start: 0, check: 0)
-		if open == processOpenNotFound or open == processOpenNotPermitted or open == processOpenFailed then panic("the held child {answer} did not open")
-	end 'started'
+	let started = answer != detachNoHandle and answer != detachRefusedAnswer
 	osDelete(hold, errorAddress: __Raw.addressOf(failed))
 	if failed != 0 then panic("the hold file {hold} was not deleted")
-	if open != processOpenNotFound 'opened'
-		if osProcessWait(open, ms: 0) != processWaitEnded then panic("the wait for the child {answer} did not see it end")
-		osProcessClose(open)
+	if started 'opened'
+		if osProcessWait(answer, ms: 0) != processWaitEnded then panic("the wait for the child {answer} did not see it end")
+		osProcessClose(answer)
 	end 'opened'
 	return answer
 end 'detachSelf'
@@ -146,6 +142,6 @@ function main() returns ExitCode
 	detachWrite("a detach that the job forbids is refused, and records access denied: {refused}\n")
 	detachAllowBreakaway(job)
 	let allowed = detachSelf(hold)
-	detachWrite("a detach that the job allows answers a process id: {allowed != detachNoHandle and allowed != detachRefusedAnswer}\n")
+	detachWrite("a detach that the job allows answers an open process: {allowed != detachNoHandle and allowed != detachRefusedAnswer}\n")
 	return 0
 end 'main'

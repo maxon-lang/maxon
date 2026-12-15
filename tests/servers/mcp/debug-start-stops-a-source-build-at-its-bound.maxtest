@@ -13,7 +13,7 @@ let StandInOrderEndedExitCode = 130
 // standInCompilerSource writes its own id to pidFile and then ends only at the order: as a checkout's compiler, its build of
 // the program to debug outlasts any bound.
 function standInCompilerSource(pidFile FilePath) returns String
-	return "function main() returns ExitCode\n\tlet path = try FilePath.from({Json.quote("{pidFile.path}")}) otherwise panic(\"not a path\")\n\ttry File.writeText(path, content: \"\{Process.id()\}\") otherwise panic(\"could not write the process id\")\n{AwaitTheOrderStatements}\treturn {StandInOrderEndedExitCode}\nend 'main'\n"
+	return "function main() returns ExitCode\n\tlet path = try FilePath.from({Json.quote("{pidFile.path}")}) otherwise panic(\"not a path\")\n{harness.ownIdentityText()}\ttry File.writeText(path, content: \"\{ownIdentity\}\") otherwise panic(\"could not write the process id\")\n{AwaitTheOrderStatements}\treturn {StandInOrderEndedExitCode}\nend 'main'\n"
 end 'standInCompilerSource'
 
 test 'debug_start stops the build of a path at its bound, ends its tree, and answers instead of launching'
@@ -31,8 +31,8 @@ test 'debug_start stops the build of a path at its bound, ends its tree, and ans
 	let unbounded = session.call(3, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
 	let ended = session.call(4, tool: DebugStopTool)
 	let code = session.close()
-	let pid = recordedPid(pidFile, launchedBy: bounded)
-	let gone = treeEnded(pid)
+	let identity = recordedIdentity(pidFile, launchedBy: bounded)
+	let gone = treeEnded(identity)
 	harness.discardStagedDir(harness.testScratchDir().join(SourceBuildBoundCaseDirName))
 	harness.discardStagedDir(harness.testScratchDir().join(StandInCaseDirName))
 	try Expect.equal(responseId(duringBuild), expected: DuringBuildId, message: "a debug command during the build is answered at once, ahead of the build")
@@ -40,7 +40,7 @@ test 'debug_start stops the build of a path at its bound, ends its tree, and ans
 	try Expect.isTrue(toolCallIsError(bounded), message: "a build that outlasts its {BuildBoundSeconds} s bound must be answered as a failure, not launched: {toolCallText(bounded)}")
 	try Expect.contains(toolCallText(bounded), needle: DeadlineMarker, message: "the failure must say the call ran past its deadline")
 	try Expect.equal(debugState(bounded), expected: EndedState, message: "no session is left after a build stopped at its bound")
-	try Expect.isTrue(gone, message: "the build {pid} is still alive after its bound ended its tree")
+	try Expect.isTrue(gone, message: "the build {identity} is still alive after its bound ended its tree")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
 	if not (try harness.sessionsRun()) 'refused'
 		try expectHostRefusal(unbounded)

@@ -31,7 +31,7 @@ function selfArguments(mode String, argument String) returns StringArray
 	return arguments
 end 'selfArguments'
 
-function detachMode(mode String, argument String) returns Pid throws MxSubprocessError
+function detachMode(mode String, argument String) returns ProcessHandle throws MxSubprocessError
 	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
 	var config = Configuration.create(Executable.path(own.clone()))
 	config.arguments = selfArguments(mode, argument: argument)
@@ -42,11 +42,13 @@ function pathOf(text String) returns FilePath
 	return try FilePath.from(text) otherwise panic("{text} is no path")
 end 'pathOf'
 
-// middle is the child: it detaches the sleeper, writes the sleeper's id to the file at path, whole, and ends.
+// middle is the child: it detaches the sleeper, writes the sleeper's identity to the file at path, whole, and ends.
 function middle(path String) returns ExitCode
 	let sleeper = try detachMode("sleeper", argument: "") otherwise return 2
 	let part = pathOf("{path}.part")
-	try File.writeText(part, content: "{sleeper}") otherwise return 3
+	let identity = "{sleeper.identity()}"
+	sleeper.close()
+	try File.writeText(part, content: identity) otherwise return 3
 	try File.rename(part, to: pathOf(path)) otherwise return 4
 	return 0
 end 'middle'
@@ -63,17 +65,16 @@ function parentOf(id Pid) returns Pid
 	panic("the status of process {id} names no parent")
 end 'parentOf'
 
-// sleeperOf is the id that the child wrote to the file at path, once it is there.
-function sleeperOf(path String) returns Pid
+// sleeperOf is the identity that the child wrote to the file at path, once it is there.
+function sleeperOf(path String) returns ProcessIdentity
 	var waited = 0 as Count
 	while not File.exists(pathOf(path)) and waited < withinMs 'polls'
 		sleep(lookMs)
 		waited = waited + lookMs
 	end 'polls'
-	let text = try File.readText(pathOf(path)) otherwise panic("the child wrote no id of the sleeper to {path} within {withinMs} ms")
+	let text = try File.readText(pathOf(path)) otherwise panic("the child wrote no identity of the sleeper to {path} within {withinMs} ms")
 	try File.delete(pathOf(path)) otherwise panic("{path} cannot be deleted")
-	let number = try int.fromString(text.trim()) otherwise panic("the child wrote no id: {text}")
-	return try number as Pid otherwise panic("the child wrote an id that is none: {text}")
+	return try ProcessIdentity.fromString(text.trim()) otherwise panic("the child wrote no identity: {text}")
 end 'sleeperOf'
 
 // adopterOf is the parent of the sleeper once it is no longer the child that started it.
@@ -89,8 +90,8 @@ function adopterOf(sleeper Pid, child Pid) returns Pid
 end 'adopterOf'
 
 // endSleeper ends the sleeper by its kill, which its adopter reaps.
-function endSleeper(sleeper Pid)
-	let handle = try Process.open(sleeper) otherwise panic("the sleeper cannot be opened")
+function endSleeper(sleeper ProcessIdentity)
+	let handle = try sleeper.open() otherwise panic("the sleeper cannot be opened")
 	try handle.kill() otherwise panic("the sleeper refused its kill")
 	let found = try handle.waitExit(WaitDeadline.within(withinMs)) otherwise panic("the sleeper's end cannot be waited for")
 	handle.close()
@@ -110,7 +111,8 @@ function main() returns ExitCode
 	let path = "/tmp/maxon-orphan-of-{Process.id()}"
 	let child = try detachMode("middle", argument: path) otherwise return 1
 	let sleeper = sleeperOf(path)
-	let adopter = adopterOf(sleeper, child: child)
+	let adopter = adopterOf(sleeper.pid, child: child.identity().pid)
+	child.close()
 	let comm = try File.readText(pathOf("/proc/{adopter}/comm")) otherwise panic("the name of process {adopter} cannot be read")
 	let name = comm.trim()
 	endSleeper(sleeper)

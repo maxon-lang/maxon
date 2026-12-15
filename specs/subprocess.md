@@ -608,25 +608,19 @@ end 'main'
 INCLUDED.** On Linux and macOS every Maxon program leads a process group
 of its own, so a child that is itself a Maxon program starts its grandchild outside the group the child leads. A kill that reaches only the child's group leaves that grandchild running,
 reparented, after the parent was told the tree had ended. On Linux the run's reaper holds the grandchild, and the deadline ends
-it. On macOS the tree is the process groups the run holds, so the deadline leaves it, and the parent ends it by its id.
+it. On macOS the tree is the process groups the run holds, so the deadline leaves it, and the parent ends it through its
+identity.
 
 The case runs itself three ways. The child starts a grandchild that sleeps far past every deadline, prints the
-grandchild's process id and waits for it. The parent passes both deadlines, `wait(WaitDeadline.within(...))` on a streaming
-child and `deadline:` on a collected run, and after each it gives the grandchild a second to be gone.
+grandchild's identity, read from a handle it opens while it holds the grandchild, and waits for it. The parent passes both
+deadlines, `wait(WaitDeadline.within(...))` on a streaming child and `deadline:` on a collected run, and after each it gives
+the grandchild of that identity a second to be gone.
 ```maxon
 let sleeperMs = 30000
 
 let deadlineMs = 2000
 
 let graceMs = 1000
-
-function grandchildIdFrom(line String) returns Pid throws ParseError
-	let parsed = try int.fromString(line.trim())
-	if parsed < 0 'negative'
-		throw ParseError.invalidFormat
-	end 'negative'
-	return parsed
-end 'grandchildIdFrom'
 
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
@@ -643,54 +637,52 @@ end 'argumentsFor'
 
 function startGrandchild(me Executable) returns ExitCode
 	var grandchild = try StreamingSubprocess.spawn(me, arguments: argumentsFor("grandchild")) otherwise return 3
-	let pid = try grandchild.processId() otherwise return 4
-	print("{pid}\n")
+	let held = try grandchild.openProcess() otherwise return 4
+	print("{held.identity()}\n")
+	held.close()
 	_ = try grandchild.wait() otherwise return 5
 	grandchild.release()
 	return 0
 end 'startGrandchild'
 
+function grandchildFrom(line String) returns ProcessIdentity
+	return try ProcessIdentity.fromString(line.trim()) otherwise panic("the child prints the grandchild's identity before the deadline: {line}")
+end 'grandchildFrom'
+
 function streamingVerdict(me Executable) returns String throws MxSubprocessError
 	var child = try StreamingSubprocess.spawn(me, arguments: argumentsFor("child"))
 	var reader = try child.takeStdout()
-	let line = textOf(try reader.readLine() otherwise panic("the child's stdout is readable"))
-	let pid = try grandchildIdFrom(line) otherwise panic("the child prints the grandchild's id")
-	let grandchild = try Process.open(pid) otherwise panic("the grandchild {pid} had ended before it was opened")
+	let grandchild = grandchildFrom(textOf(try reader.readLine() otherwise panic("the child's stdout is readable")))
 	var timedOut = false
 	try child.wait(MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
 		timedOut = e.timedOut()
 	end 'expired'
 	child.release()
-	let ended = endedOrLeft(grandchild)
-	grandchild.close()
-	return "wait: timed out {timedOut}, grandchild ended {ended}"
+	return "wait: timed out {timedOut}, grandchild ended {endedOrLeft(grandchild)}"
 end 'streamingVerdict'
 
 // endedOrLeft says whether the grandchild ended within the grace; one that did not is ended by its own kill, so that nothing
 // outlives the case.
-function endedOrLeft(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the grandchild failed")
+function endedOrLeft(grandchild ProcessIdentity) returns bool
+	let found = try grandchild.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the grandchild failed")
 	let endedInTime = match found 'found'
 		ended gives true
 		stillRunning gives false
 	end 'found'
-	if endedInTime then return true
-	try handle.kill() otherwise panic("the grandchild that the deadline left refused its kill")
-	_ = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the grandchild that the deadline left was not waited for")
-	return false
+	if not endedInTime then endLeft(grandchild)
+	return endedInTime
 end 'endedOrLeft'
 
-// endedOrLeftById is endedOrLeft for a grandchild whose id is known only once its run is over: an id that no process has any more
-// is a grandchild that ended.
-function endedOrLeftById(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the grandchild {pid} could not be opened")
-		return true
+// endLeft kills a grandchild that was found running; one that has ended since no longer opens, and is left.
+function endLeft(grandchild ProcessIdentity)
+	let handle = try grandchild.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the grandchild that the deadline left could not be opened")
 	end 'unopened'
-	let ended = endedOrLeft(handle)
+	try handle.kill() otherwise panic("the grandchild that the deadline left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the grandchild that the deadline left was not waited for")
 	handle.close()
-	return ended
-end 'endedOrLeftById'
+end 'endLeft'
 
 function collectedVerdict(me Executable) returns String
 	var partial = ""
@@ -709,8 +701,7 @@ function collectedVerdict(me Executable) returns String
 			detachRefused gives ""
 		end 'kind'
 	end 'expired'
-	let pid = try grandchildIdFrom(partial) otherwise panic("the child prints the grandchild's id before the deadline")
-	return "deadline: timed out {timedOut}, grandchild ended {endedOrLeftById(pid)}"
+	return "deadline: timed out {timedOut}, grandchild ended {endedOrLeft(grandchildFrom(partial))}"
 end 'collectedVerdict'
 
 function main() returns ExitCode
@@ -1091,7 +1082,9 @@ function main() returns ExitCode
 	end 'sleeper'
 	if mode == "member" 'member'
 		var sleeper = try StreamingSubprocess.spawn(me, arguments: argumentsFor("sleeper")) otherwise return 3
-		print("ready {try sleeper.processId() otherwise 0}\n")
+		let held = try sleeper.openProcess() otherwise return 4
+		print("ready {held.identity()}\n")
+		held.close()
 		sleep(SleeperLifeMs)
 		sleeper.release()
 		return 0
@@ -1113,24 +1106,30 @@ function main() returns ExitCode
 	let endedCleanly = treeEndedCleanly(shell.endTree())
 	shell.release()
 	let leaked = (try Process.endDescendants() otherwise panic("the descendants did not end")).count()
-	let sleeperPid = try int.fromString(ready.trim().replace("ready ", with: "")) otherwise panic("the member prints its child's id")
-	let sleeperEnded = endedOrLeft(try sleeperPid as Pid otherwise panic("out of range"))
+	let sleeper = try ProcessIdentity.fromString(ready.trim().replace("ready ", with: "")) otherwise panic("the member prints its child's identity: {ready}")
+	let sleeperEnded = endedOrLeft(sleeper)
 	print("armed={armed.count()} endedCleanly={endedCleanly} leaked={leaked} sleeperEnded={sleeperEnded}\n")
 	return 0
 end 'main'
 
-// endedOrLeft says whether the process of an id has ended, which the tree end waited for before it returned; one that has not is
-// ended by its own kill, so that nothing outlives the case.
-function endedOrLeft(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise return true
-	let ended = try handle.hasEnded() otherwise panic("the sleeper's end could not be asked")
-	if not ended 'left'
-		try handle.kill() otherwise panic("the sleeper that was left refused its kill")
-		_ = try handle.waitExit(WaitDeadline.within(SleeperLifeMs)) otherwise panic("the sleeper that was left was not waited for")
-	end 'left'
-	handle.close()
+// endedOrLeft says whether the sleeper has ended, which the tree end waited for before it returned; one that has not is ended by
+// its own kill, so that nothing outlives the case.
+function endedOrLeft(sleeper ProcessIdentity) returns bool
+	let ended = try sleeper.hasEnded() otherwise panic("the sleeper's end could not be asked")
+	if not ended then endLeft(sleeper)
 	return ended
 end 'endedOrLeft'
+
+// endLeft kills a sleeper that was found running; one that has ended since no longer opens, and is left.
+function endLeft(sleeper ProcessIdentity)
+	let handle = try sleeper.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the sleeper that was left could not be opened")
+	end 'unopened'
+	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(SleeperLifeMs)) otherwise panic("the sleeper that was left was not waited for")
+	handle.close()
+end 'endLeft'
 ```
 ```exitcode
 0
@@ -1149,9 +1148,10 @@ but stays in the run's outer job, which nothing leaves, and whose members are th
 it, and the deadline ends it. On macOS the tree is the process groups the run holds, and a detached process leads a
 session of its own, so the deadline leaves it there. (A program's own `runDetached()` belongs to none of its runs.)
 
-The case runs itself three ways. The child starts a detached grandchild, prints its process id and sleeps far
-past the deadline. The parent ends the child with a `deadline:` and looks at the grandchild: it is gone. A grandchild
-that survived is ended by its id, and its end waited for, so no process outlives the case.
+The case runs itself three ways. The child starts a detached grandchild, prints the identity of the handle its start
+gives and sleeps far past the deadline. The parent ends the child with a `deadline:` and asks the grandchild of that
+identity: it is gone. A grandchild that survived is ended through its identity, and its end waited for, so no process
+outlives the case.
 ```maxon
 let childSleepMs = 30000
 
@@ -1161,35 +1161,24 @@ let deadlineMs = 1000
 
 let endBoundMs = 5000
 
-function detachedIdFrom(line String) returns Pid throws ParseError
-	let parsed = try int.fromString(line.trim())
-	if parsed < 0 'negative'
-		throw ParseError.invalidFormat
-	end 'negative'
-	return parsed
-end 'detachedIdFrom'
-
-function killedAndEnded(handle ProcessHandle) returns bool
-	try handle.kill() otherwise return false
-	let found = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise return false
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'killedAndEnded'
-
 // survivedTheDeadline says whether the detached grandchild still runs after the deadline; one that does is ended by its own kill,
-// so that nothing outlives the case. An id that no process has any more is a grandchild that ended.
-function survivedTheDeadline(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the detached grandchild {pid} could not be opened")
-		return false
-	end 'unopened'
-	let ended = try handle.hasEnded() otherwise panic("the end of the detached grandchild could not be asked")
-	if not ended then _ = killedAndEnded(handle)
-	handle.close()
+// so that nothing outlives the case.
+function survivedTheDeadline(grandchild ProcessIdentity) returns bool
+	let ended = try grandchild.hasEnded() otherwise panic("the end of the detached grandchild could not be asked")
+	if not ended then endLeft(grandchild)
 	return not ended
 end 'survivedTheDeadline'
+
+// endLeft kills a grandchild that was found running; one that has ended since no longer opens, and is left.
+function endLeft(grandchild ProcessIdentity)
+	let handle = try grandchild.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the detached grandchild that the deadline left could not be opened")
+	end 'unopened'
+	try handle.kill() otherwise panic("the detached grandchild that the deadline left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the detached grandchild that the deadline left was not waited for")
+	handle.close()
+end 'endLeft'
 
 function argumentsFor(mode String) returns StringArray
 	var argv = StringArray.create(0)
@@ -1200,8 +1189,9 @@ end 'argumentsFor'
 function startDetached(me Executable) returns ExitCode
 	var config = Configuration.create(me)
 	config.arguments = argumentsFor("detached")
-	let pid = try config.runDetached() otherwise return 3
-	print("{pid}\n")
+	let detached = try config.runDetached() otherwise return 3
+	print("{detached.identity()}\n")
+	detached.close()
 	sleep(childSleepMs)
 	return 0
 end 'startDetached'
@@ -1233,8 +1223,8 @@ function main() returns ExitCode
 			detachRefused gives ""
 		end 'kind'
 	end 'expired'
-	let pid = try detachedIdFrom(partial) otherwise panic("the child prints the detached grandchild's id before the deadline")
-	let survived = survivedTheDeadline(pid)
+	let grandchild = try ProcessIdentity.fromString(partial.trim()) otherwise panic("the child prints the detached grandchild's identity before the deadline: {partial}")
+	let survived = survivedTheDeadline(grandchild)
 	print("timed out {timedOut}, detached grandchild ended with the child's tree {not survived}\n")
 	return 0
 end 'main'
@@ -1258,9 +1248,10 @@ Windows the run's job, which a detached process stays in, and on Linux the run's
 process groups the run holds, and a detached process leads a session of its own, so the end at the exit leaves it there
 (#660's stated limit, which a deadline shares).
 
-The case runs itself four ways. The child detaches a sleeper, prints its id and ends: by returning, or by a panic. The
-parent runs it flagged twice, once each way, and unflagged once, and then asks the sleeper's process whether it has
-ended. A sleeper that is still running is ended by its id, and its end waited for, so no process outlives the case.
+The case runs itself four ways. The child detaches a sleeper, prints the identity of the handle its start gives and
+ends: by returning, or by a panic. The parent runs it flagged twice, once each way, and unflagged once, and then asks the
+sleeper of that identity whether it has ended. A sleeper that is still running is ended through its identity, and its
+end waited for, so no process outlives the case.
 ```maxon
 let sleeperLifeMs = 30000
 
@@ -1278,12 +1269,13 @@ function argumentsFor(mode String) returns StringArray
 	return argv
 end 'argumentsFor'
 
-// startSleeper is the child: it detaches a sleeper, prints its id and ends, by a panic where it panics.
+// startSleeper is the child: it detaches a sleeper, prints its identity and ends, by a panic where it panics.
 function startSleeper(me Executable, panics bool) returns ExitCode
 	var config = Configuration.create(me.clone())
 	config.arguments = argumentsFor(sleeperMode)
-	let pid = try config.runDetached() otherwise return 3
-	print("{pid}\n")
+	let sleeper = try config.runDetached() otherwise return 3
+	print("{sleeper.identity()}\n")
+	sleeper.close()
 	if panics then panic("the child panics once its sleeper runs")
 	return 0
 end 'startSleeper'
@@ -1304,24 +1296,30 @@ function endText(found ExitTreeEnd, pid Pid) returns String
 end 'endText'
 
 // endedOrLeft says whether the sleeper has ended; one that has not is ended by its own kill, so that no process outlives the case.
-function endedOrLeft(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise return true
-	let ended = try handle.hasEnded() otherwise panic("the sleeper's end could not be asked")
-	if not ended 'left'
-		try handle.kill() otherwise panic("the sleeper that was left refused its kill")
-		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the sleeper that was left was not waited for")
-	end 'left'
-	handle.close()
+function endedOrLeft(sleeper ProcessIdentity) returns bool
+	let ended = try sleeper.hasEnded() otherwise panic("the sleeper's end could not be asked")
+	if not ended then endLeft(sleeper)
 	return ended
 end 'endedOrLeft'
+
+// endLeft kills a sleeper that was found running; one that has ended since no longer opens, and is left.
+function endLeft(sleeper ProcessIdentity)
+	let handle = try sleeper.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the sleeper that was left could not be opened")
+	end 'unopened'
+	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the sleeper that was left was not waited for")
+	handle.close()
+end 'endLeft'
 
 function verdict(me Executable, label String, mode String, endsTreeAtExit bool) returns String
 	var config = Configuration.create(me.clone())
 	config.arguments = argumentsFor(mode)
 	config.endsTreeAtExit = endsTreeAtExit
 	let ran = try config.run() otherwise panic("the run of the {label} threw")
-	let pid = try Pid.fromString(ran.stdout.trim()) otherwise panic("the {label} printed no sleeper's id: {ran.stdout}")
-	return "{label}: success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: pid)}, the sleeper has ended {endedOrLeft(pid)}"
+	let sleeper = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise panic("the {label} printed no sleeper's identity: {ran.stdout}")
+	return "{label}: success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: sleeper.pid)}, the sleeper has ended {endedOrLeft(sleeper)}"
 end 'verdict'
 
 function main() returns ExitCode
@@ -1359,7 +1357,9 @@ Without the end at the exit, a run collects until its output streams end, so a p
 holds the run until its deadline, which then throws `timeout`. With `endsTreeAtExit` that process is ended as the run sees
 the child exit, the streams end, and the run returns the child's own status, the holder named in `exitTreeEnd`. The child
 is a shell that leaves a sleep holding its standard output (on Windows, this program run again, which leaves a holder
-that shares its standard output and error); the run's deadline is far past the end.
+that shares its standard output and error); the run's deadline is far past the end. The child prints the holder's
+identity, which this program, run again by the shell to name the sleep it started, reads from the handle it opens while
+the shell holds the sleep.
 ```maxon
 let holderLifeMs = 30000
 
@@ -1371,30 +1371,44 @@ let holderMode = "holder"
 
 let childMode = "child"
 
+let identifyMode = "identify"
+
 function argumentsFor(mode String) returns StringArray
 	var argv = StringArray.create(0)
 	argv.push(mode.clone())
 	return argv
 end 'argumentsFor'
 
-// startHolder is the child on Windows: it starts a holder that shares its standard output and error, lets go of it, prints its
-// id and ends.
+// startHolder is the child on Windows: it starts a holder that shares its standard output and error, prints its identity,
+// lets go of it and ends.
 function startHolder(me Executable) returns ExitCode
 	var holder = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(holderMode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
-	let pid = try holder.processId() otherwise return 4
+	let held = try holder.openProcess() otherwise return 4
+	print("{held.identity()}\n")
+	held.close()
 	holder.release()
-	print("{pid}\n")
 	return 0
 end 'startHolder'
 
-function heldRun(me Executable) returns Configuration
+// identify prints the identity of the process of the id it is given: the sleep of the shell that runs it, which that shell holds
+// running for far longer than this takes.
+function identify(id String) returns ExitCode
+	let pid = try Pid.fromString(id) otherwise return 5
+	let member = try Process.open(pid) otherwise return 6
+	print("{member.identity()}\n")
+	member.close()
+	return 0
+end 'identify'
+
+function heldRun(me Executable, path String) returns Configuration
 	#if os(Windows)
 		var config = Configuration.create(me.clone())
 		config.arguments = argumentsFor(childMode)
 	#else
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is no path")))
 		config.arguments.push("-c")
-		config.arguments.push("sleep 30 & echo $!")
+		config.arguments.push("sleep 30 & \"$0\" {identifyMode} $!")
+		config.arguments.push(path.clone())
 	#endif
 	config.deadline = MxWaitDeadline.within(deadlineMs)
 	config.endsTreeAtExit = true
@@ -1417,28 +1431,36 @@ function endText(found ExitTreeEnd, pid Pid) returns String
 end 'endText'
 
 // endedOrLeft says whether the holder has ended; one that has not is ended by its own kill, so that no process outlives the case.
-function endedOrLeft(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise return true
-	let ended = try handle.hasEnded() otherwise panic("the holder's end could not be asked")
-	if not ended 'left'
-		try handle.kill() otherwise panic("the holder that was left refused its kill")
-		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the holder that was left was not waited for")
-	end 'left'
-	handle.close()
+function endedOrLeft(holder ProcessIdentity) returns bool
+	let ended = try holder.hasEnded() otherwise panic("the holder's end could not be asked")
+	if not ended then endLeft(holder)
 	return ended
 end 'endedOrLeft'
 
+// endLeft kills a holder that was found running; one that has ended since no longer opens, and is left.
+function endLeft(holder ProcessIdentity)
+	let handle = try holder.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the holder that was left could not be opened")
+	end 'unopened'
+	try handle.kill() otherwise panic("the holder that was left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the holder that was left was not waited for")
+	handle.close()
+end 'endLeft'
+
 function main() returns ExitCode
-	let me = Executable.path(try Process.executablePath() otherwise return 2)
+	let path = try Process.executablePath() otherwise return 2
+	let me = Executable.path(path.clone())
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	if mode == holderMode 'holder'
 		sleep(holderLifeMs)
 		return 0
 	end 'holder'
 	if mode == childMode then return startHolder(me)
-	let ran = try heldRun(me).run() otherwise panic("the run held by the holder threw")
-	let pid = try Pid.fromString(ran.stdout.trim()) otherwise panic("the child printed no holder's id: {ran.stdout}")
-	print("success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: pid)}, the holder has ended {endedOrLeft(pid)}\n")
+	if mode == identifyMode then return identify(try CommandLine.args().get(2) otherwise "")
+	let ran = try heldRun(me, path: path.path).run() otherwise panic("the run held by the holder threw")
+	let holder = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise panic("the child printed no holder's identity: {ran.stdout}")
+	print("success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: holder.pid)}, the holder has ended {endedOrLeft(holder)}\n")
 	return 0
 end 'main'
 ```
@@ -1508,7 +1530,8 @@ run end: timed out true
 that end did once a `wait` or a poll has seen the exit: `ended` with the processes it ended. It answers `notAsked` for a
 child spawned without the flag, and for one whose tree a `wait`'s deadline or `endTree()` ended first. On macOS the
 detached sleeper leads a session of its own, outside the groups the run holds, and the end leaves it (#660's stated
-limit). A sleeper that is still running is ended by its id, so no process outlives the case.
+limit). The child prints the identity of the handle its detach gives, and a sleeper of that identity that is still
+running is ended through it, so no process outlives the case.
 ```maxon
 let sleeperLifeMs = 30000
 
@@ -1537,8 +1560,9 @@ end 'spawned'
 function startSleeper(me Executable) returns ExitCode
 	var config = Configuration.create(me.clone())
 	config.arguments = argumentsFor(sleeperMode)
-	let pid = try config.runDetached() otherwise return 3
-	print("{pid}\n")
+	let sleeper = try config.runDetached() otherwise return 3
+	print("{sleeper.identity()}\n")
+	sleeper.close()
 	return 0
 end 'startSleeper'
 
@@ -1557,16 +1581,23 @@ function endText(found ExitTreeEnd, pid Pid) returns String
 	end 'found'
 end 'endText'
 
-function endedOrLeft(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise return true
-	let ended = try handle.hasEnded() otherwise panic("the sleeper's end could not be asked")
-	if not ended 'left'
-		try handle.kill() otherwise panic("the sleeper that was left refused its kill")
-		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the sleeper that was left was not waited for")
-	end 'left'
-	handle.close()
+// endedOrLeft says whether the sleeper has ended; one that has not is ended by its own kill, so that no process outlives the case.
+function endedOrLeft(sleeper ProcessIdentity) returns bool
+	let ended = try sleeper.hasEnded() otherwise panic("the sleeper's end could not be asked")
+	if not ended then endLeft(sleeper)
 	return ended
 end 'endedOrLeft'
+
+// endLeft kills a sleeper that was found running; one that has ended since no longer opens, and is left.
+function endLeft(sleeper ProcessIdentity)
+	let handle = try sleeper.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the sleeper that was left could not be opened")
+	end 'unopened'
+	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the sleeper that was left was not waited for")
+	handle.close()
+end 'endLeft'
 
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
@@ -1587,11 +1618,11 @@ function atExit(me Executable) returns String throws MxSubprocessError
 	var child = try spawned(me, mode: childMode, endsTreeAtExit: true)
 	var reader = try child.takeStdout()
 	let line = textOf(try reader.readLine() otherwise panic("the child's stdout is readable"))
-	let pid = try Pid.fromString(line.trim()) otherwise panic("the child printed no sleeper's id: {line}")
+	let sleeper = try ProcessIdentity.fromString(line.trim()) otherwise panic("the child printed no sleeper's identity: {line}")
 	let code = try child.wait()
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "exit: code {code}, {endText(found, pid: pid)}, the sleeper has ended {endedOrLeft(pid)}"
+	return "exit: code {code}, {endText(found, pid: sleeper.pid)}, the sleeper has ended {endedOrLeft(sleeper)}"
 end 'atExit'
 
 function afterDeadline(me Executable) returns String throws MxSubprocessError
@@ -1668,8 +1699,9 @@ frame of each at the end of the program's standard error, which `Wsl.leftRunning
 sends it once `wsl.exe` has ended, which a deadline of the Windows run does, the whole tree, the program first among them.
 
 The case runs on Linux the shell's line that `Wsl.maxonRun` gives `wsl.exe`, with its own path in place of the
-Windows one. The program starts a grandchild, which leads a group of its own, and a detached sleeper, prints their ids and
-writes a line on its standard error; then it ends, or sleeps until the hangup the case sends its launcher.
+Windows one. The program starts a grandchild, which leads a group of its own, and a detached sleeper, prints their
+identities, read from the handles it holds of them, and writes a line on its standard error; then it ends, or sleeps until
+the hangup the case sends its launcher.
 ```maxon
 let sleeperLifeMs = 30000
 
@@ -1695,16 +1727,19 @@ function argumentsFor(mode String) returns StringArray
 	return argv
 end 'argumentsFor'
 
-// startLeftovers is the program: it starts a grandchild and detaches a sleeper, prints their ids, writes a line on its standard
-// error, and ends, or lingers until it is ended.
+// startLeftovers is the program: it starts a grandchild and detaches a sleeper, prints their identities, writes a line on its
+// standard error, and ends, or lingers until it is ended.
 function startLeftovers(me Executable, lingers bool) returns ExitCode
 	var grandchild = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(sleeperMode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
-	let grandchildId = try grandchild.processId() otherwise return 4
+	let heldGrandchild = try grandchild.openProcess() otherwise return 4
+	let grandchildIdentity = heldGrandchild.identity()
+	heldGrandchild.close()
 	grandchild.release()
 	var detached = Configuration.create(me.clone())
 	detached.arguments = argumentsFor(sleeperMode)
-	let sleeperId = try detached.runDetached() otherwise return 5
-	print("{grandchildId} {sleeperId}\n")
+	let sleeper = try detached.runDetached() otherwise return 5
+	print("{grandchildIdentity} {sleeper.identity()}\n")
+	sleeper.close()
 	printError(saidLine)
 	if lingers then sleep(sleeperLifeMs)
 	return 0
@@ -1721,10 +1756,10 @@ function launchArguments(path String, mode String, endsTree bool) returns String
 	return argv
 end 'launchArguments'
 
-function idAt(ids StringArray, index Count) returns Pid
-	let text = try ids.get(index) otherwise panic("the program printed two ids")
-	return try Pid.fromString(text.trim()) otherwise panic("the program printed no id: {text}")
-end 'idAt'
+function identityAt(identities StringArray, index Count) returns ProcessIdentity
+	let text = try identities.get(index) otherwise panic("the program printed two identities")
+	return try ProcessIdentity.fromString(text.trim()) otherwise panic("the program printed no identity: {text}")
+end 'identityAt'
 
 function holds(left DescendantProcessArray, pid Pid) returns bool
 	for entry in left 'entries'
@@ -1734,16 +1769,22 @@ function holds(left DescendantProcessArray, pid Pid) returns bool
 end 'holds'
 
 // endedOrLeft says whether a process has ended; one that has not is ended by its own kill, so that no process outlives the case.
-function endedOrLeft(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise return true
-	let ended = try handle.hasEnded() otherwise panic("the end of process {pid} could not be asked")
-	if not ended 'left'
-		try handle.kill() otherwise panic("process {pid} refused its kill")
-		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("process {pid} was not waited for")
-	end 'left'
-	handle.close()
+function endedOrLeft(left ProcessIdentity) returns bool
+	let ended = try left.hasEnded() otherwise panic("the end of process {left} could not be asked")
+	if not ended then endLeft(left)
 	return ended
 end 'endedOrLeft'
+
+// endLeft kills a process that was found running; one that has ended since no longer opens, and is left.
+function endLeft(left ProcessIdentity)
+	let handle = try left.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("process {left} could not be opened")
+	end 'unopened'
+	try handle.kill() otherwise panic("process {left} refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("process {left} was not waited for")
+	handle.close()
+end 'endLeft'
 
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
@@ -1756,23 +1797,20 @@ function ending(shell Executable, path String) returns String
 	var config = Configuration.create(shell.clone())
 	config.arguments = launchArguments(path, mode: programMode, endsTree: true)
 	let ran = try config.run() otherwise panic("the launcher's run threw")
-	let ids = ran.stdout.trim().split(" ")
-	let grandchild = idAt(ids, index: 0)
-	let sleeper = idAt(ids, index: 1)
+	let identities = ran.stdout.trim().split(" ")
+	let grandchild = identityAt(identities, index: 0)
+	let sleeper = identityAt(identities, index: 1)
 	let found = Wsl.leftRunning(ran.stderr, token: endToken)
-	return "ending: success {ran.succeeded()}, left {found.left.count()}, the grandchild among them {holds(found.left, pid: grandchild)}, the sleeper among them {holds(found.left, pid: sleeper)}, the rest of the stderr is the program's {found.stderr == saidLine}, ended {endedOrLeft(grandchild)} {endedOrLeft(sleeper)}"
+	return "ending: success {ran.succeeded()}, left {found.left.count()}, the grandchild among them {holds(found.left, pid: grandchild.pid)}, the sleeper among them {holds(found.left, pid: sleeper.pid)}, the rest of the stderr is the program's {found.stderr == saidLine}, ended {endedOrLeft(grandchild)} {endedOrLeft(sleeper)}"
 end 'ending'
 
 function hangup(shell Executable, path String) returns String throws MxSubprocessError
 	var launcher = try StreamingSubprocess.spawn(shell.clone(), arguments: launchArguments(path, mode: lingeringMode, endsTree: false))
 	var reader = try launcher.takeStdout()
-	let ids = textOf(try reader.readLine() otherwise panic("the program's stdout is readable")).split(" ")
-	let grandchild = idAt(ids, index: 0)
-	let sleeper = idAt(ids, index: 1)
-	let launcherId = try launcher.processId()
-	let handle = try Process.open(launcherId) otherwise panic("the launcher opens")
-	try handle.signal(Signal.hangup) otherwise panic("the launcher takes a hangup")
-	handle.close()
+	let identities = textOf(try reader.readLine() otherwise panic("the program's stdout is readable")).split(" ")
+	let grandchild = identityAt(identities, index: 0)
+	let sleeper = identityAt(identities, index: 1)
+	try launcher.signal(Signal.hangup) otherwise panic("the launcher takes a hangup")
 	_ = try launcher.wait() otherwise 0
 	launcher.release()
 	return "hangup: ended {endedOrLeft(grandchild)} {endedOrLeft(sleeper)}"
@@ -1809,11 +1847,12 @@ throws `detachRefused`; a launch the operating system itself refuses never does.
 ```maxon
 function main() returns ExitCode
 	let config = Configuration.create(Executable.path(Directory.currentPath()))
-	var verdict = "started"
-	try config.runDetached() otherwise (e) 'refused'
-		verdict = "threw {e.name}"
+	if let started = try config.runDetached() 'started'
+		started.close()
+		print("started\n")
+	end 'started' else (e) 'refused'
+		print("threw {e.name}\n")
 	end 'refused'
-	print("{verdict}\n")
 	return 0
 end 'main'
 ```
@@ -3752,14 +3791,16 @@ let slowMs = 1500
 
 let endsWithinMs = 30000
 
-// A ping is held by its entry, taken as it starts: the entry opens only the process that started when it says, so a process that
-// takes the id of a ping that has ended is not mistaken for it.
+typealias PingArray = Array with ProcessIdentity
+
+// A ping is named by the identity of the handle its start gives, which opens only that ping, so a process that takes the id of a
+// ping that has ended is not mistaken for it.
 service Spawner
 	var started as Tally
-	var pings as ProcessEntryArray
+	var pings as PingArray
 
 	static function create() returns Self
-		return Self{started: 0, pings: ProcessEntryArray.create(0)}
+		return Self{started: 0, pings: PingArray.create(0)}
 	end 'create'
 
 	export function burst(mutates self)
@@ -3770,8 +3811,9 @@ service Spawner
 		var config = Configuration.create(Executable.name("ping"))
 		config.arguments = argv
 		for _ in 0 upto rounds 'spawn'
-			let pid = try config.runDetached() otherwise panic("ping starts")
-			self.pings.push(try Process.entry(pid) otherwise panic("the ping {pid} was not listed after it started"))
+			let ping = try config.runDetached() otherwise panic("ping starts")
+			self.pings.push(ping.identity())
+			ping.close()
 			self.started = try self.started + 1 otherwise panic("out of range")
 		end 'spawn'
 	end 'burst'
@@ -3782,13 +3824,8 @@ service Spawner
 
 	export function stillRunningAfterWaiting() returns Tally
 		var running = 0 as Tally
-		for entry in self.pings 'eachPing'
-			let handle = try entry.open() otherwise (e) 'unopened'
-				if e != ProcessError.notFound then panic("a ping could not be opened")
-				continue
-			end 'unopened'
-			let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of a ping failed")
-			handle.close()
+		for ping in self.pings 'eachPing'
+			let found = try ping.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of ping {ping} failed")
 			let endedInTime = match found 'found'
 				ended gives true
 				stillRunning gives false

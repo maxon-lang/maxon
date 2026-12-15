@@ -4,9 +4,10 @@ export type LoneJumps
 	var edgesIn as Array with Count
 	var next as SuccessorVisitor
 	var graph as Graph
+	var landings as Landings
 
 	export static function new() returns LoneJumps
-		return LoneJumps{edgesIn: Array.create(0), next: SuccessorVisitor.new(), graph: Graph.new()}
+		return LoneJumps{edgesIn: Array.create(0), next: SuccessorVisitor.new(), graph: Graph.new(), landings: Landings.new()}
 	end 'new'
 
 	// count counts the edges into each block of f: the failure of each instruction and each edge of each terminator.
@@ -22,14 +23,37 @@ export type LoneJumps
 		return joinsJumper(target, from: b, edgesIn: table.itemAt(edgesIn, at: target))
 	end 'endsInLoneJump'
 
-	// any is whether a block of f ends in the one edge into another block.
+	// any is whether a block of f ends in the one edge into another block, or in a branch or switch whose edges all land in
+	// one block with the same arguments past blocks that hold nothing (meets): either is what the fold leaves no more of.
 	export function any(mutates self, f IrFunction) returns bool
 		self.count(f)
 		for b in 0 upto f.blocks.count() 'blocks'
 			if self.endsInLoneJump(f, b: b) then return true
 		end 'blocks'
+		landings.begin(f.blocks.count())
+		for b in 0 upto f.blocks.count() 'empty'
+			table.setItemAt(landings.passable, at: b, value: f.blockAt(b).first == f.blockAt(b).endAt and f.blockAt(b).paramCount == 0)
+		end 'empty'
+		for b in 0 upto f.blocks.count() 'decides'
+			let kind = f.blockAt(b).term.kind
+			if (kind == TermKind.termBranch or kind == TermKind.termSwitch) and self.meets(f, b: b) then return true
+		end 'decides'
 		return false
 	end 'any'
+
+	// meets is whether every edge of block b's terminator lands in one block with the same arguments (Landings).
+	function meets(mutates self, f IrFunction, b Count) returns bool
+		visitBlock(next, f: f, b: b)
+		let lands = landings.landingOf(f, target: next.outAt(0), argsStart: next.argsStartAt(0))
+		let at = landings.landedAt
+		for e in 1 upto next.out.count() 'edges'
+			if landings.landingOf(f, target: next.outAt(e), argsStart: next.argsStartAt(e)) != lands then return false
+			for i in 0 upto f.blockAt(blockIndex(lands)).paramCount 'args'
+				if f.argAt(try at + i otherwise panic("ir: an edge's arguments past the pool")) != f.argAt(try landings.landedAt + i otherwise panic("ir: an edge's arguments past the pool")) then return false
+			end 'args'
+		end 'edges'
+		return true
+	end 'meets'
 end 'LoneJumps'
 
 // joinsJumper is whether block target, which edgesIn edges enter, one of them the jump of block from, is laid out at the end

@@ -113,7 +113,7 @@ public let LibraryLoadBeforeLine = "\tvar listener = try TcpListener.bind(\"127.
 // argument names exists, runs beforeLine, writes LateLine, says so by writing the file its third argument names, and then never
 // stops: its line can reach the server only after the case lets it write.
 public function lateLineSource(beforeLine String) returns String
-	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet pidName = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet goName = try given.get(2) otherwise panic(\"name the go file\")\n\tlet doneName = try given.get(3) otherwise panic(\"name the done file\")\n\tlet pid = try FilePath.from(pidName) otherwise panic(\"not a path: \{pidName\}\")\n\tlet go = try FilePath.from(goName) otherwise panic(\"not a path: \{goName\}\")\n\tlet done = try FilePath.from(doneName) otherwise panic(\"not a path: \{doneName\}\")\n\ttry File.writeText(pid, content: \"\{Process.id()\}\") otherwise panic(\"could not write \{pidName\}\")\n\twhile not File.exists(go) 'wait'\n\t\tsleep(10)\n\tend 'wait'\n{beforeLine}\tprint(\"the replaced session's last words\\n\")\n\ttry File.writeText(done, content: \"written\") otherwise panic(\"could not write \{doneName\}\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
+	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet pidName = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet goName = try given.get(2) otherwise panic(\"name the go file\")\n\tlet doneName = try given.get(3) otherwise panic(\"name the done file\")\n\tlet identity = try FilePath.from(pidName) otherwise panic(\"not a path: \{pidName\}\")\n\tlet go = try FilePath.from(goName) otherwise panic(\"not a path: \{goName\}\")\n\tlet done = try FilePath.from(doneName) otherwise panic(\"not a path: \{doneName\}\")\n{harness.ownIdentityText()}\ttry File.writeText(identity, content: \"\{ownIdentity\}\") otherwise panic(\"could not write \{pidName\}\")\n\twhile not File.exists(go) 'wait'\n\t\tsleep(10)\n\tend 'wait'\n{beforeLine}\tprint(\"the replaced session's last words\\n\")\n\ttry File.writeText(done, content: \"written\") otherwise panic(\"could not write \{doneName\}\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
 end 'lateLineSource'
 
 // lateLineSession starts a lateLineSource program from the executable built in caseDir as request 2 and runs it with `continue`
@@ -127,11 +127,11 @@ public function lateLineSession(mutates session McpSession, executable FilePath,
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone(), go.clone(), done.clone()]), stopTimeoutMember(ShortStopWaitSeconds)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: cleanupDirs)) then return Option.none
 	let continued = session.call(3, tool: DebugContinueTool)
-	let pid = try tryRecordedPid(pidFile, launchedBy: Option.some(continued.clone())) otherwise (e) 'noPid'
+	let identity = try tryRecordedIdentity(pidFile, launchedBy: Option.some(continued.clone())) otherwise (e) 'noPid'
 		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: cleanupDirs)
 	end 'noPid'
 	harness.writeStagedFile(go, content: GoFileName)
-	_ = try tryWrittenText(done, launchedBy: Option.some(continued.clone()), writer: Option.some(pid)) otherwise (e) 'unwritten'
+	_ = try tryWrittenText(done, launchedBy: Option.some(continued.clone()), writer: Option.some(identity)) otherwise (e) 'unwritten'
 		throw abortManagedTest(session.managed, reason: "the program under the debugger did not write its line once the case let it, after `{DebugContinueTool}` answered: {e.message()}", cleanupDirs: cleanupDirs)
 	end 'unwritten'
 	return Option.some(continued)
@@ -191,9 +191,9 @@ public function stepArgument(kind String) returns String
 	return argumentsOf(["\"{StepKindArgument}\":{Json.quote(kind)}"])
 end 'stepArgument'
 
-// sleeperSleepTarget is the breakpoint target of SleeperSource's sleep, which it reaches once it has written its process id.
+// sleeperSleepTarget is the breakpoint target of sleeperSource()'s sleep, which it reaches once it has written its process id.
 public function sleeperSleepTarget() returns String
-	return lineTarget(lineStartingWith(SleeperSource, text: SleepCall))
+	return lineTarget(lineStartingWith(sleeperSource(), text: SleepCall))
 end 'sleeperSleepTarget'
 
 // lineStartingWith is the line of a source that starts with text once its indentation is left out, counted from 1.
@@ -236,19 +236,19 @@ public function httpDebugStart(mutates server HttpMcpServer, argumentsJson Strin
 	return Option.none
 end 'httpDebugStart'
 
-// sleeperArgumentsJson is debug_start's arguments for SleeperSource built as executable, writing its id to pidFile.
+// sleeperArgumentsJson is debug_start's arguments for sleeperSource() built as executable, writing its id to pidFile.
 public function sleeperArgumentsJson(executable FilePath, pidFile FilePath) returns String
 	return argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(LongestStopWaitSeconds)])
 end 'sleeperArgumentsJson'
 
-// httpStoppedSleeper runs the SleeperSource an HTTP client's debug_start launched to its sleep as requests 3 and 4, so its
+// httpStoppedSleeper runs the sleeperSource() an HTTP client's debug_start launched to its sleep as requests 3 and 4, so its
 // process id is written and the session is open with no request in flight. It is the program's process id.
-public function httpStoppedSleeper(address HttpMcpAddress, sessionId Option with String, pidFile FilePath) returns Pid throws McpClientError
+public function httpStoppedSleeper(address HttpMcpAddress, sessionId Option with String, pidFile FilePath) returns ProcessIdentity throws McpClientError
 	let armed = try httpToolCall(address, sessionId: sessionId, id: 3, tool: DebugBreakTool, argumentsJson: targetArgument(sleeperSleepTarget()))
 	if toolCallIsError(armed) then throw McpClientError.failed("`{DebugBreakTool}` refused `{sleeperSleepTarget()}`: {toolCallText(armed)}")
 	let stopped = try httpToolCall(address, sessionId: sessionId, id: 4, tool: DebugContinueTool, argumentsJson: NoArguments)
 	if debugState(stopped) != StoppedState then throw McpClientError.failed("the sleeper did not stop at its sleep: {toolCallText(stopped)}")
-	return try tryRecordedPid(pidFile)
+	return try tryRecordedIdentity(pidFile)
 end 'httpStoppedSleeper'
 
 // anchorTarget is the breakpoint target of LoopProgramSource's anchored line.
@@ -380,14 +380,14 @@ public function sidecarsUnder(dir FilePath) returns Count
 	return harness.filesUnderEndingWith(dir, suffix: harness.DebugInfoSuffix).count()
 end 'sidecarsUnder'
 
-// HeldSession is a debug session whose program, SleeperSource, is running a `continue` that waits for a stop it never makes,
+// HeldSession is a debug session whose program, sleeperSource(), is running a `continue` that waits for a stop it never makes,
 // so the call stays in flight until the case acts.
 public type HeldSession
-	public var pid as Pid
+	public var identity as ProcessIdentity
 	public var caseDir as FilePath
 
-	static function make(pid Pid, consumes caseDir FilePath) returns HeldSession
-		return Self{pid: pid, caseDir: caseDir}
+	static function make(identity ProcessIdentity, consumes caseDir FilePath) returns HeldSession
+		return Self{identity: identity.clone(), caseDir: caseDir}
 	end 'make'
 end 'HeldSession'
 
@@ -395,7 +395,7 @@ end 'HeldSession'
 // `continueId`, unanswered, once the program has written its process id. It is none where the case ends at the start
 // (endsAtStart).
 public function holdSession(mutates session McpSession, caseDirName String, continueId RequestId, extra StringArray = StringArray.create(0)) returns Option with HeldSession throws TestFailure
-	let executable = harness.debuggeeIn(caseDirName, source: SleeperSource)
+	let executable = harness.debuggeeIn(caseDirName, source: sleeperSource())
 	let caseDir = harness.testScratchDir().join(caseDirName)
 	let pidFile = caseDir.join(harness.PidFileName)
 	let started = try startHeld(session, executable: executable, pidFile: pidFile) otherwise (e) 'unstarted'
@@ -406,10 +406,10 @@ public function holdSession(mutates session McpSession, caseDirName String, cont
 	for member in extra 'extra'
 		members.push(member.clone())
 	end 'extra'
-	let pid = try continueHeld(session, continueId: continueId, argumentsJson: argumentsOf(members), pidFile: pidFile) otherwise (e) 'unheld'
+	let identity = try continueHeld(session, continueId: continueId, argumentsJson: argumentsOf(members), pidFile: pidFile) otherwise (e) 'unheld'
 		throw abortManagedTest(session.managed, reason: "the held session did not start: {e.message()}", cleanupDirs: [caseDir.clone()])
 	end 'unheld'
-	return Option.some(HeldSession.make(pid, caseDir: caseDir))
+	return Option.some(HeldSession.make(identity, caseDir: caseDir))
 end 'holdSession'
 
 function startHeld(mutates session McpSession, executable FilePath, pidFile FilePath) returns JsonDoc throws McpClientError
@@ -418,9 +418,9 @@ function startHeld(mutates session McpSession, executable FilePath, pidFile File
 	return try session.tryResponse()
 end 'startHeld'
 
-function continueHeld(mutates session McpSession, continueId RequestId, argumentsJson String, pidFile FilePath) returns Pid throws McpClientError
+function continueHeld(mutates session McpSession, continueId RequestId, argumentsJson String, pidFile FilePath) returns ProcessIdentity throws McpClientError
 	try session.trySend(toolCallRequest(continueId, tool: DebugContinueTool, argumentsJson: argumentsJson))
-	return try tryRecordedPid(pidFile)
+	return try tryRecordedIdentity(pidFile)
 end 'continueHeld'
 
 let RefusedExitCode = 1

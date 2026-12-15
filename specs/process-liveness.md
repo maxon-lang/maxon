@@ -17,7 +17,9 @@ category: system
 | `ProcessHandle.close()` | lets go of the handle; the process is untouched |
 
 A bare id cannot say whether a process has ended, because an id is used again once its process is gone: the question
-is asked of the handle, which is the process it opened. An id no host can hand out — zero, one past the 32-bit range,
+is asked of the handle, which is the process it opened. A child the program starts is opened by its spawn
+(`Configuration.runDetached()` gives its handle, `StreamingSubprocess.openProcess()` opens it), and a process the program
+learns of as text by its `ProcessIdentity`. An id no host can hand out — zero, one past the 32-bit range,
 any `Pid` up to `u64.max` — opens as `notFound`, never a range panic, and an id that no process has now is the same
 `notFound`. A negative id is no `Pid`: a constant one is refused at compile time (`E3005`), because `Pid` has no sign.
 The runtime's floor of the open is the library-tier intrinsic `__Builtins.processOpen`, whose arity is pinned by a case
@@ -111,7 +113,8 @@ end 'main'
 <!-- test: process-liveness.an-exited-child-still-held-has-ended -->
 <!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-The handle is opened as soon as the child reports its id, while the program still holds the child, so it is the child's own process that is asked about after the program has waited for it.
+The handle is the child's own, opened from its spawn while the program holds the child, and names the process that reports
+its own id; after the program has waited for the child, the handle answers that it has ended.
 ```maxon
 function main() returns ExitCode
 	var argv = StringArray.create(0)
@@ -119,16 +122,27 @@ function main() returns ExitCode
 	argv.push("-Command")
 	argv.push("$PID")
 	var child = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: argv) otherwise return 2
-	var output = try child.takeStdout() otherwise return 4
-	let read = try output.readLine() otherwise return 4
+	let handle = try child.openProcess() otherwise panic("the child, which nothing has reaped, could not be opened")
+	var output = try child.takeStdout() otherwise 'untaken'
+		handle.close()
+		return 4
+	end 'untaken'
+	let read = try output.readLine() otherwise 'unread'
+		handle.close()
+		return 4
+	end 'unread'
 	let printed = match read 'read'
 		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
-	let pid = try int.fromString(printed.trim()) otherwise return 5
-	let handle = try Process.open(try pid as Pid otherwise panic("out of range")) otherwise (e) 'unopened'
-		panic("the child {pid} could not be opened")
-	end 'unopened'
+	let pid = try Pid.fromString(printed.trim()) otherwise 'unparsed'
+		handle.close()
+		return 5
+	end 'unparsed'
+	if pid != handle.identity().pid 'another'
+		handle.close()
+		return 7
+	end 'another'
 	let code = try child.wait() otherwise 'unwaited'
 		handle.close()
 		return 6
@@ -149,8 +163,8 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-reaped-childs-handle-has-ended -->
-The handle is opened while the run holds the child unreaped, so its id is still the child's; once the run has let the child
-go, the id may be another process's, and the handle still asks about the child.
+The handle is opened from the spawn while it holds the child unreaped; once the program has let the child go, its id may be
+another process's, and the handle still asks about the child.
 ```maxon
 let ChildEndsWithinMs = 30000
 
@@ -168,8 +182,7 @@ function main() returns ExitCode
 		argv.push("exit 0")
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 2
-	let pid = try child.processId() otherwise return 4
-	let handle = try Process.open(pid) otherwise panic("the child {pid}, which nothing has reaped, could not be opened")
+	let handle = try child.openProcess() otherwise panic("the child, which nothing has reaped, could not be opened")
 	let code = try child.wait() otherwise 'unwaited'
 		handle.close()
 		return 6
@@ -210,8 +223,7 @@ function main() returns ExitCode
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 2
-	let pid = try child.processId() otherwise return 4
-	let handle = try Process.open(pid) otherwise panic("the child {pid}, which nothing has reaped, could not be opened")
+	let handle = try child.openProcess() otherwise panic("the child, which nothing has reaped, could not be opened")
 	let runningAtStart = not (try handle.hasEnded() otherwise panic("the end of the child could not be asked"))
 	child.closeStdin()
 	let waited = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
@@ -237,9 +249,9 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-detached-child-reads-ended-once-it-ends -->
-A detached child is one this program does not hold: its id is its own only while it runs. It runs far longer than the
-program may, so the open finds it running; the program ends it, and its handle reads it ended, whether or not the
-child has been reaped yet.
+A detached child is one this program does not wait for, and its detach gives its handle, opened while the child was the
+program's own. It runs far longer than the program may, so the handle finds it running; the program ends it, and its handle
+reads it ended, whether or not the child has been reaped yet.
 ```maxon
 let ChildEndsWithinMs = 30000
 
@@ -253,8 +265,7 @@ function main() returns ExitCode
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("120")
 	#endif
-	let pid = try config.runDetached() otherwise return 2
-	let handle = try Process.open(pid) otherwise panic("the child {pid} had ended before it could be opened")
+	let handle = try config.runDetached() otherwise return 2
 	let runningAtStart = not (try handle.hasEnded() otherwise panic("the end of the child could not be asked"))
 	try handle.kill() otherwise panic("the child could not be ended")
 	let waited = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")

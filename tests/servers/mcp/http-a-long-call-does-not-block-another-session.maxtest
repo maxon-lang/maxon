@@ -5,7 +5,7 @@ let ConcurrentSleepMs = 1500
 let ConcurrentIdleTimeoutSeconds = 5
 
 function concurrentSleeperSource() returns String
-	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet named = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")\n\ttry File.writeText(path, content: \"\{Process.id()\}\") otherwise panic(\"could not write \{named\}\")\n\tsleep({ConcurrentSleepMs})\n\treturn 0\nend 'main'\n"
+	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet named = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")\n{harness.ownIdentityText()}\ttry File.writeText(path, content: \"\{ownIdentity\}\") otherwise panic(\"could not write \{named\}\")\n\tsleep({ConcurrentSleepMs})\n\treturn 0\nend 'main'\n"
 end 'concurrentSleeperSource'
 
 function runConcurrentSessionsCheck(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, bool, JsonDoc, HttpWireAnswer, HttpWireAnswer) throws McpClientError
@@ -24,13 +24,13 @@ end 'runConcurrentSessionsCheck'
 // listWhileSleeping opens the other session once the long call's program runs: opened earlier, the build of that program could
 // outlast the idle timeout and sweep it.
 function listWhileSleeping(server HttpMcpServer, pidFile FilePath) returns (Option with String, HttpWireAnswer, bool) throws McpClientError
-	let pid = try tryRecordedPid(pidFile)
-	let sleeper = try tryOpenedSleeper(pid)
+	let identity = try tryRecordedIdentity(pidFile)
+	let sleeper = try tryOpenedSleeper(identity)
 	let (otherSession, duringCall) = try listOnOtherSession(server) otherwise (e) 'err'
 		sleeper.close()
 		throw e
 	end 'err'
-	let running = isRunning(sleeper, pid: pid)
+	let running = isRunning(sleeper, identity: identity)
 	sleeper.close()
 	return (otherSession, duringCall, running)
 end 'listWhileSleeping'

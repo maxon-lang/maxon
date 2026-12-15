@@ -26,34 +26,33 @@ let GraceMs = 3000
 
 let PromptBoundMs = 30000
 
-function survivorIdIn(stdout String) returns Pid
+function survivorIdentityIn(stdout String) returns ProcessIdentity
 	for line in stdout.split("\n") 'eachLine'
-		if line.startsWith(SurvivorLine) then return try Pid.fromString(line.sliceBytes(SurvivorLine.byteLength(), endPos: line.byteLength()).trim()) otherwise panic("the survivor named no process id: {line}")
+		if line.startsWith(SurvivorLine) then return try ProcessIdentity.fromString(line.sliceBytes(SurvivorLine.byteLength(), endPos: line.byteLength()).trim()) otherwise panic("the survivor named no process identity: {line}")
 	end 'eachLine'
-	panic("the survivor named no process id: {stdout}")
-end 'survivorIdIn'
+	panic("the survivor named no process identity: {stdout}")
+end 'survivorIdentityIn'
 
-// endsWithinGrace says whether the survivor of an id, said only in the output that the run kept, has ended within the grace: an id
-// that no process has is an ended one.
-function endsWithinGrace(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'opened'
-		return match e 'error'
-			notFound gives true
-			notPermitted or
-			unsupported or
-			failed gives false
-		end 'error'
-	end 'opened'
-	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor {pid} could not be waited for")
-	handle.close()
+// endsWithinGrace says whether the survivor of an identity, said only in the output that the run kept, has ended within the grace: an
+// identity that no process has is an ended one.
+function endsWithinGrace(identity ProcessIdentity) returns bool
+	let found = try identity.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor {identity} could not be waited for")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
 	end 'found'
 end 'endsWithinGrace'
 
+// ownIdentity is the identity of this process, opened by its own id, which no other process has.
+function ownIdentity() returns ProcessIdentity
+	let own = try Process.open(Process.id()) otherwise panic("this process could not be opened")
+	let identity = own.identity()
+	own.close()
+	return identity
+end 'ownIdentity'
+
 function writeNoise() returns ExitCode
-	print("{SurvivorLine}{Process.id()}\n")
+	print("{SurvivorLine}{ownIdentity()}\n")
 	let begun = Clock.nowMs()
 	while Clock.elapsedMs(begun) < SurvivorLifeMs 'noise'
 		print("{NoiseLine}\n")
@@ -116,6 +115,6 @@ function main() returns ExitCode
 		outputBroken(_, _, r) gives r
 	end 'outcome'
 	let ended = "survivors ended" if survivorsEnded(report.survivors) else "survivors not ended"
-	print("ending {endingText(report.ending)}, {ended}, survivor gone {endsWithinGrace(survivorIdIn(report.stdout))}, prompt {report.elapsedMs < PromptBoundMs}\n")
+	print("ending {endingText(report.ending)}, {ended}, survivor gone {endsWithinGrace(survivorIdentityIn(report.stdout))}, prompt {report.elapsedMs < PromptBoundMs}\n")
 	return 0
 end 'main'

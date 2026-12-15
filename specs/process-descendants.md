@@ -56,8 +56,8 @@ function main() returns ExitCode
 		config.arguments.push("30")
 	#endif
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
-	let pid = try config.runDetached() otherwise return 3
-	let handle = try Process.open(pid) otherwise panic("the detached sleeper {pid} had ended before it was opened")
+	let handle = try config.runDetached() otherwise return 3
+	let pid = handle.identity().pid
 	let alive = not (try handle.hasEnded() otherwise panic("the end of the detached sleeper could not be asked"))
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var listed = false
@@ -130,8 +130,8 @@ function main() returns ExitCode
 	end 'copyFailed'
 	var config = Configuration.create(Executable.path(try FilePath.from("./{CopyName}") otherwise return 5))
 	config.arguments.push(ChildMode)
-	let pid = try config.runDetached() otherwise return 6
-	let handle = try Process.open(pid) otherwise panic("the detached copy {pid} had ended before it was opened")
+	let handle = try config.runDetached() otherwise return 6
+	let pid = handle.identity().pid
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let removed = runShell(RemoveScript, exePath: me)
 	var named = false
@@ -210,8 +210,8 @@ function main() returns ExitCode
 		config.arguments.push("rm -f {FlagName}; sleep 30")
 	#endif
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
-	let pid = try config.runDetached() otherwise return 5
-	let handle = try Process.open(pid) otherwise panic("the child {pid} had ended before it was opened")
+	let handle = try config.runDetached() otherwise return 5
+	let pid = handle.identity().pid
 	while File.exists(flag) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
@@ -238,18 +238,13 @@ armed=0 aliveAtSignal=true listed=true ended=true
 
 <!-- test: process-descendants.an-ended-detached-child-is-not-listed -->
 <!-- process: own -->
-A detached child nobody waits for stays an entry of the process table once it ends, so it is a zombie under
-POSIX. It has ended all the same, and it is not listed.
+A detached child that has ended is not listed, whether or not it has been reaped yet: the program asks the handle its
+detach gave until the child has ended, and then lists its descendants.
 ```maxon
 let EndsWithinMs = 30000
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the child {pid} could not be opened")
-		return true
-	end 'unopened'
+function endedWithin(handle ProcessHandle) returns bool
 	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the child failed")
-	handle.close()
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -268,8 +263,9 @@ function main() returns ExitCode
 		config.arguments.push("exit 0")
 	#endif
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
-	let pid = try config.runDetached() otherwise return 3
-	let ended = endedWithin(pid)
+	let child = try config.runDetached() otherwise return 3
+	let ended = endedWithin(child)
+	child.close()
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	print("armed={armed.count()} ended={ended} found={found.count()}\n")
 	return 0
@@ -284,8 +280,9 @@ armed=0 ended=true found=0
 
 <!-- test: process-descendants.an-orphaned-detached-grandchild-is-found -->
 <!-- process: own -->
-The program runs itself as a child. The child detaches a long sleeper, names its id on stdout and exits, so
-the sleeper outlives the only process that was its parent. Under Linux the sleeper is reparented to the
+The program runs itself as a child. The child detaches a long sleeper, prints the identity of the handle its detach
+gave and exits, so the sleeper outlives the only process that was its parent; the program asks about it and ends it
+through that identity. Under Linux the sleeper is reparented to the
 nearest subreaper, which is the process that asked to track its descendants; under Windows it stays in the
 job the tracking created. Either way it is found, named and ended. On macOS a detached process leads a session
 of its own and its parent has ended, so the call does not find it, and the program ends it by its own kill.
@@ -304,8 +301,9 @@ function detachSleeper() returns ExitCode
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("30")
 	#endif
-	let pid = try config.runDetached() otherwise return 3
-	print("{SleeperLabel}{pid}\n")
+	let sleeper = try config.runDetached() otherwise return 3
+	print("{SleeperLabel}{sleeper.identity()}\n")
+	sleeper.close()
 	return 0
 end 'detachSleeper'
 
@@ -318,40 +316,40 @@ function main() returns ExitCode
 	argv.push("child")
 	let me = try Process.executablePath() otherwise return 2
 	let child = try MxSubprocess.run(Executable.path(me), arguments: argv) otherwise return 3
-	let text = child.stdout.trim().replace(SleeperLabel, with: "")
-	let parsed = try int.fromString(text) otherwise return 4
-	let sleeper = try parsed as Pid otherwise panic("out of range")
-	let handle = try Process.open(sleeper) otherwise panic("the sleeper {sleeper} had ended before it was opened")
-	let alive = not (try handle.hasEnded() otherwise panic("the end of the sleeper could not be asked"))
+	let sleeper = try ProcessIdentity.fromString(child.stdout.trim().replace(SleeperLabel, with: "")) otherwise return 4
+	let alive = not (try sleeper.hasEnded() otherwise panic("the end of the sleeper could not be asked"))
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var listed = false
 	var named = false
 	for entry in found 'eachEntry'
-		if entry.pid == sleeper 'ours'
+		if entry.pid == sleeper.pid 'ours'
 			listed = true
 			named = entry.name.toLower().startsWith("ping") or entry.name.equals("sleep")
 		end 'ours'
 	end 'eachEntry'
-	if not listed then endLeft(handle)
-	let ended = endsWithin(handle)
-	handle.close()
+	if not listed then endLeft(sleeper)
+	let ended = endsWithin(sleeper)
 	print("armed={armed.count()} alive={alive} listed={listed} named={named} onlyOne={found.count() == 1} ended={ended}\n")
 	return 0
 end 'main'
 
-function endsWithin(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the process failed")
+function endsWithin(identity ProcessIdentity) returns bool
+	let found = try identity.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the process failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
 	end 'found'
 end 'endsWithin'
 
-// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, and waits for
-// it, so that nothing outlives the case.
-function endLeft(handle ProcessHandle)
+// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, so that nothing
+// outlives the case.
+function endLeft(identity ProcessIdentity)
+	let handle = try identity.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the sleeper that was left could not be opened: {e}")
+	end 'unopened'
 	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
-	_ = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the sleeper that was left was not waited for")
+	handle.close()
 end 'endLeft'
 ```
 ```exitcode
@@ -385,7 +383,7 @@ let ProbeMode = "probe"
 
 let OrphanerMode = "orphaner"
 
-function startSleeper() returns Pid
+function startSleeper() returns ProcessHandle
 	#if os(Windows)
 		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
@@ -399,60 +397,62 @@ function startSleeper() returns Pid
 end 'startSleeper'
 
 function runAsOrphaner() returns ExitCode
-	print("{SleeperLabel}{startSleeper()}\n")
+	let sleeper = startSleeper()
+	print("{SleeperLabel}{sleeper.identity()}\n")
+	sleeper.close()
 	return 0
 end 'runAsOrphaner'
 
 function runAsProbe() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let direct = startSleeper()
-	let directHandle = try Process.open(direct) otherwise panic("the sleeper {direct} had ended before it was opened")
+	let directPid = direct.identity().pid
 	var argv = StringArray.create(0)
 	argv.push(OrphanerMode)
 	let orphaner = try MxSubprocess.run(Executable.path(me), arguments: argv) otherwise (e) 'unrun'
-		directHandle.close()
+		direct.close()
 		return 3
 	end 'unrun'
-	let parsed = try int.fromString(orphaner.stdout.trim().replace(SleeperLabel, with: "")) otherwise (e) 'unparsed'
-		directHandle.close()
+	let orphan = try ProcessIdentity.fromString(orphaner.stdout.trim().replace(SleeperLabel, with: "")) otherwise (e) 'unparsed'
+		direct.close()
 		return 4
 	end 'unparsed'
-	let orphan = try parsed as Pid otherwise panic("out of range")
-	let orphanHandle = try Process.open(orphan) otherwise panic("the orphaned sleeper {orphan} had ended before it was opened")
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var listedDirect = false
 	var listedOrphan = false
 	for entry in found 'eachEntry'
-		if entry.pid == direct 'theDirectOne'
+		if entry.pid == directPid 'theDirectOne'
 			listedDirect = true
 		end 'theDirectOne'
-		if entry.pid == orphan 'theOrphan'
+		if entry.pid == orphan.pid 'theOrphan'
 			listedOrphan = true
 		end 'theOrphan'
 	end 'eachEntry'
-	if not listedDirect then endLeft(directHandle)
-	if not listedOrphan then endLeft(orphanHandle)
-	let directEnded = endsWithin(directHandle)
-	let orphanEnded = endsWithin(orphanHandle)
-	directHandle.close()
-	orphanHandle.close()
+	if not listedDirect then try direct.kill() otherwise panic("the direct sleeper that was left refused its kill")
+	if not listedOrphan then endLeft(orphan)
+	let directEnded = waitEnded(try direct.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the direct sleeper failed"))
+	direct.close()
+	let orphanEnded = waitEnded(try orphan.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the orphan failed"))
 	print("found={found.count()} direct={listedDirect} orphan={listedOrphan} ended={directEnded and orphanEnded}\n")
 	return 0
 end 'runAsProbe'
 
-function endsWithin(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the process failed")
+function waitEnded(found ProcessWait) returns bool
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
 	end 'found'
-end 'endsWithin'
+end 'waitEnded'
 
-// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, and waits for
-// it, so that nothing outlives the case.
-function endLeft(handle ProcessHandle)
+// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, so that nothing
+// outlives the case.
+function endLeft(identity ProcessIdentity)
+	let handle = try identity.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the sleeper that was left could not be opened: {e}")
+	end 'unopened'
 	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
-	_ = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the sleeper that was left was not waited for")
+	handle.close()
 end 'endLeft'
 
 function main() returns ExitCode
@@ -485,7 +485,8 @@ exit=0 found=1 direct=true orphan=false ended=true
 <!-- test: process-descendants.an-armed-case-that-leaves-a-sleeper-reports-it-in-a-framed-line -->
 <!-- process: own -->
 The program runs itself as a child with `MAXON_TRACK_DESCENDANTS=A<token>`, as the harness arms a case on macOS
-and any program may arm one on every host. The child detaches a long sleeper and returns 0. Its exit gate finds the sleeper, ends it, and writes one framed line to its stderr naming it and
+and any program may arm one on every host. The child detaches a long sleeper, prints the identity of the handle its
+detach gave, by which the program asks whether the sleeper has ended, and returns 0. Its exit gate finds the sleeper, ends it, and writes one framed line to its stderr naming it and
 ending with a tab and the token the child was armed with; the exit code stays 0.
 ```maxon
 let EndsWithinMs = 30000
@@ -504,13 +505,8 @@ let TokenSeparator = "\t"
 
 typealias PidArray = Array with Pid
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the sleeper {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the sleeper failed")
-	handle.close()
+function endedWithin(identity ProcessIdentity) returns bool
+	let found = try identity.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the sleeper failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -527,8 +523,9 @@ function detachSleeper() returns ExitCode
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("30")
 	#endif
-	let pid = try config.runDetached() otherwise return 3
-	print("{SleeperLabel}{pid}\n")
+	let sleeper = try config.runDetached() otherwise return 3
+	print("{SleeperLabel}{sleeper.identity()}\n")
+	sleeper.close()
 	return 0
 end 'detachSleeper'
 
@@ -570,7 +567,7 @@ function main() returns ExitCode
 	config.arguments.push("child")
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
-	let sleeper = try int.fromString(child.stdout.trim().replace(SleeperLabel, with: "")) otherwise return 4
+	let sleeper = try ProcessIdentity.fromString(child.stdout.trim().replace(SleeperLabel, with: "")) otherwise return 4
 	let framed = framedPids(child.stderr)
 	let tokens = framedTokens(child.stderr)
 	var listed = false
@@ -580,11 +577,11 @@ function main() returns ExitCode
 		tokened = only == ArmedToken
 	end 'oneToken'
 	for pid in framed 'eachFrame'
-		if pid == (try sleeper as Pid otherwise panic("out of range")) 'ours'
+		if pid == sleeper.pid 'ours'
 			listed = true
 		end 'ours'
 	end 'eachFrame'
-	let ended = endedWithin(try sleeper as Pid otherwise panic("out of range"))
+	let ended = endedWithin(sleeper)
 	print("exit={child.status.code()} framed={framed.count()} listed={listed} tokened={tokened} ended={ended}\n")
 	return 0
 end 'main'
@@ -634,12 +631,14 @@ function argumentsFor(mode String) returns StringArray
 	return argv
 end 'argumentsFor'
 
-// startSleeper is the child: it starts a sleeper, prints its id, lets go of it, and ends by a panic or by Process.exit.
+// startSleeper is the child: it starts a sleeper, prints its identity, lets go of it, and ends by a panic or by Process.exit.
 function startSleeper(me Executable, panics bool) returns ExitCode
 	var sleeper = try StreamingSubprocess.spawn(me.clone(), arguments: argumentsFor(SleeperMode)) otherwise return 2
-	let pid = try sleeper.processId() otherwise return 3
+	let held = try sleeper.openProcess() otherwise return 3
+	let identity = held.identity()
+	held.close()
 	sleeper.release()
-	print("{pid}\n")
+	print("{identity}\n")
 	if panics then panic("the armed child panics with its sleeper running")
 	Process.exit(ExitedCode)
 end 'startSleeper'
@@ -659,13 +658,8 @@ function framedText(text String, pid Pid) returns String
 	return "framed={count} named={named}"
 end 'framedText'
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the sleeper {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the sleeper failed")
-	handle.close()
+function endedWithin(identity ProcessIdentity) returns bool
+	let found = try identity.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the sleeper failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -679,8 +673,8 @@ function armedRun(me Executable, mode String) returns String
 	config.arguments = argumentsFor(mode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise panic("the armed {mode} child's run threw")
-	let pid = try Pid.fromString(child.stdout.trim()) otherwise panic("the {mode} child printed no sleeper's id: {child.stdout}")
-	return "{mode}: exit={child.status.code()} {framedText(child.stderr, pid: pid)} ended={endedWithin(pid)}"
+	let sleeper = try ProcessIdentity.fromString(child.stdout.trim()) otherwise panic("the {mode} child printed no sleeper's identity: {child.stdout}")
+	return "{mode}: exit={child.status.code()} {framedText(child.stderr, pid: sleeper.pid)} ended={endedWithin(sleeper)}"
 end 'armedRun'
 
 function main() returns ExitCode
@@ -707,7 +701,7 @@ exiting: exit=3 framed=1 named=true ended=true
 
 <!-- test: process-descendants.an-armed-case-that-waits-for-its-child-reports-nothing -->
 <!-- process: own -->
-The armed child starts a short detached process and polls it until it has ended, so nothing is left to find at
+The armed child starts a short detached process and waits on the handle its detach gave until it has ended, so nothing is left to find at
 its exit gate. It also reports the token it sees in its own environment: arming turned the first byte from `A`
 into `D`.
 ```maxon
@@ -719,13 +713,8 @@ let ArmedValue = "A4242"
 
 let FramePrefix = "@@maxon-spec@@!"
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the short child {pid} could not be opened")
-		return true
-	end 'unopened'
+function endedWithin(handle ProcessHandle) returns bool
 	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the short child failed")
-	handle.close()
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -742,8 +731,9 @@ function waitForShortChild() returns ExitCode
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("1")
 	#endif
-	let pid = try config.runDetached() otherwise return 3
-	let ended = endedWithin(pid)
+	let child = try config.runDetached() otherwise return 3
+	let ended = endedWithin(child)
+	child.close()
 	let token = try Process.environmentVariable(TrackVariable) otherwise "unset"
 	print("sawD={token.startsWith("D")} ended={ended}\n")
 	return 0
@@ -806,10 +796,11 @@ function detachSleeper() returns ExitCode
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("30")
 	#endif
-	let pid = try config.runDetached() otherwise return 3
+	let sleeper = try config.runDetached() otherwise return 3
 	let token = try Process.environmentVariable(TrackVariable) otherwise "unset"
 	print("sawD={token.startsWith("D")}\n")
-	print("{SleeperLabel}{pid}\n")
+	print("{SleeperLabel}{sleeper.identity()}\n")
+	sleeper.close()
 	return 0
 end 'detachSleeper'
 
@@ -849,21 +840,18 @@ function main() returns ExitCode
 	config.arguments.push(ChildMode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
-	var sleeper = 0 as Pid
+	var printed = ""
 	for line in child.stdout.split("\n") 'eachLine'
-		if line.startsWith(SleeperLabel) 'theSleeper'
-			let parsed = try int.fromString(line.trim().replace(SleeperLabel, with: "")) otherwise return 4
-			sleeper = try parsed as Pid otherwise panic("out of range")
-		end 'theSleeper'
+		if line.startsWith(SleeperLabel) then printed = line.trim().replace(SleeperLabel, with: "")
 	end 'eachLine'
+	let sleeper = try ProcessIdentity.fromString(printed) otherwise panic("the child named no sleeper: {child.stdout}")
 	let framed = framedPids(child.stderr)
 	var listed = false
 	for pid in framed 'eachFrame'
-		if pid == sleeper 'ours'
+		if pid == sleeper.pid 'ours'
 			listed = true
 		end 'ours'
 	end 'eachFrame'
-	if sleeper == 0 then panic("the child named no sleeper")
 	if not listed then endLeft(sleeper)
 	let ended = endedWithin(sleeper)
 	let grandchildInert = child.stdout.contains("sawD=true") and child.stdout.contains("grandchildFrames=0")
@@ -871,25 +859,22 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the sleeper {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the sleeper failed")
-	handle.close()
+function endedWithin(identity ProcessIdentity) returns bool
+	let found = try identity.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the sleeper failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
 	end 'found'
 end 'endedWithin'
 
-// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, and waits for
-// it, so that nothing outlives the case.
-function endLeft(pid Pid)
-	let handle = try Process.open(pid) otherwise return
+// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, so that nothing
+// outlives the case.
+function endLeft(identity ProcessIdentity)
+	let handle = try identity.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the sleeper that was left could not be opened: {e}")
+	end 'unopened'
 	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
-	_ = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the sleeper that was left was not waited for")
 	handle.close()
 end 'endLeft'
 ```
@@ -921,9 +906,10 @@ function main() returns ExitCode
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
 		config.arguments.push("-c")
 		config.arguments.push("sleep 60; true")
-		_ = try config.runDetached() otherwise return 3
+		let shell = try config.runDetached() otherwise return 3
 		foundShells = try foundShells + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
 		missed = try missed + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
+		shell.close()
 		lap = lap + 1
 	end 'laps'
 	print("armed={armed.count()} laps={lap} foundEveryShell={foundShells >= Laps} missed={missed}\n")

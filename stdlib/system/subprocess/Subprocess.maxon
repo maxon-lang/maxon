@@ -771,7 +771,10 @@ public type Configuration
 	end 'run'
 
 	/// Spawn the configured subprocess detached from the parent and return
-	/// its pid. stdin/stdout/stderr are forced to discard since the parent
+	/// its handle, the program's to close: opened while the child was this
+	/// program's own, so it names that child and no later process of its
+	/// id (`ProcessHandle.identity()` is its exact name for another
+	/// process; its id is for display). stdin/stdout/stderr are forced to discard since the parent
 	/// won't be around to drain pipe ends. The child belongs to no run of this
 	/// program: it is outside the process tree of every child this program
 	/// starts, and outlives this program. A detach made by a process inside
@@ -779,8 +782,8 @@ public type Configuration
 	/// `StreamingSubprocess.endTree` states, so the run's deadline or
 	/// `endTree()` ends it. Throws `detachRefused` on Windows when the job this
 	/// program runs in does not allow breakaway, and `spawnFailed` on Linux when
-	/// the child cannot start its own session.
-	public function runDetached() returns Pid throws MxSubprocessError
+	/// the child cannot start its own session or cannot be opened (it is ended then).
+	public function runDetached() returns process.ProcessHandle throws MxSubprocessError
 		return try MxSubprocess.runDetachedConfiguration(self)
 	end 'runDetached'
 end 'Configuration'
@@ -844,21 +847,22 @@ public type MxSubprocess
 	end 'runConfiguration'
 
 	/// Spawn detached. Uses the same 15-arg layout as `subprocessSpawn` with
-	/// the detach flag bit set; the runtime returns the OS pid instead of an
-	/// attached handle, -1 for a failed spawn, or -2 for a detach the job this
-	/// program runs in refuses. stdin/stdout/stderr are forced to discard so the
-	/// child doesn't inherit pipe ends the caller would have to drain.
-	public static function runDetachedConfiguration(config Configuration) returns Pid throws MxSubprocessError
+	/// the detach flag bit set; the runtime returns the word of the child's
+	/// open process instead of an attached handle, -1 for a failed spawn, or -2
+	/// for a detach the job this program runs in refuses. stdin/stdout/stderr are
+	/// forced to discard so the child doesn't inherit pipe ends the caller would
+	/// have to drain.
+	public static function runDetachedConfiguration(config Configuration) returns process.ProcessHandle throws MxSubprocessError
 		let operands = try SpawnOperands.prepare(config.executable, arguments: config.arguments, workingDirectory: config.workingDirectory, environment: config.environment)
 		let emptyCStr = subprocessEmptyCString()
 		let flags = attachedFlagsFor(config.platformOptions) or SpawnFlag.detach.rawValue
-		let pid = __Builtins.subprocessDetach(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, StdinKind.none.rawValue, emptyCStr, OutputKind.discard.rawValue, emptyCStr, UncollectedStreamLimit, OutputKind.discard.rawValue, emptyCStr, UncollectedStreamLimit, flags, 0)
-		if pid == SpawnFailedAnswer then throw spawnFailure(operands.executablePath)
-		if pid == DetachRefusedAnswer then throw MxSubprocessError.detachRefused(process.lastOsErrorCode())
-		if pid < 0 'unknownAnswer'
-			panic("MxSubprocess.runDetachedConfiguration: the runtime answered {pid}, which is none of a process id, {SpawnFailedAnswer} and {DetachRefusedAnswer}")
+		let word = __Builtins.subprocessDetach(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, StdinKind.none.rawValue, emptyCStr, OutputKind.discard.rawValue, emptyCStr, UncollectedStreamLimit, OutputKind.discard.rawValue, emptyCStr, UncollectedStreamLimit, flags, 0)
+		if word == SpawnFailedAnswer then throw spawnFailure(operands.executablePath)
+		if word == DetachRefusedAnswer then throw MxSubprocessError.detachRefused(process.lastOsErrorCode())
+		if word <= 0 'unknownAnswer'
+			panic("MxSubprocess.runDetachedConfiguration: the runtime answered {word}, which is none of an open process, {SpawnFailedAnswer} and {DetachRefusedAnswer}")
 		end 'unknownAnswer'
-		return pid as Pid
+		return process.ProcessHandle.adopted(word)
 	end 'runDetachedConfiguration'
 end 'MxSubprocess'
 
@@ -1578,7 +1582,9 @@ public type StreamingSubprocess is noncopyable
 		try opened.signal(signal)
 	end 'signal'
 
-	/// The child's operating-system process id. Throws once the handle is released.
+	/// The child's operating-system process id, for display and the host's tools: a question about the child goes to the child
+	/// itself, or to its handle (`openProcess`), and another process is told of it by `openProcess().identity()`. Throws once the
+	/// handle is released.
 	public function processId() returns Pid throws MxSubprocessError
 		try requireLive()
 		let pid = __Builtins.subprocessGetPid(try handle as FullRangeInt otherwise panic("out of range"))
@@ -1706,6 +1712,16 @@ public type StreamingSubprocess is noncopyable
 		let own = try Process.open(id)
 		self.opened = own.surrender()
 	end 'openOwnProcess'
+
+	/// The child as a `ProcessHandle` of its own, the program's to close, which outlives `release()`: opened by the identity that
+	/// the child's own open kept as it started (`ProcessHandle.identity`), so it names this child and no later process of its id. An
+	/// addition beyond maxon. Throws `notFound` once the child is released, and where the child's status was taken and the host let
+	/// go of it before the call (macOS reaps the child at its `wait`): the child has ended then. Throws what `ProcessIdentity.open`
+	/// throws otherwise.
+	public function openProcess() returns process.ProcessHandle throws process.ProcessError
+		try requireOpenProcess()
+		return try opened.identity().open()
+	end 'openProcess'
 
 	function requireOpenProcess() throws process.ProcessError
 		if released then throw process.ProcessError.notFound

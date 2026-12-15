@@ -35,11 +35,10 @@ function heldPipeLinesMissingFrom(forwarded String) returns StringArray
 	return missing
 end 'heldPipeLinesMissingFrom'
 
-function heldPipeHolderIn(forwarded String) returns Pid throws ParseError
+function heldPipeHolderIn(forwarded String) returns ProcessIdentity throws ParseError
 	for line in harness.withoutCarriageReturns(forwarded).split(harness.LineFeed) 'eachLine'
 		if line.startsWith(HeldPipeHolderLinePrefix) 'found'
-			let spelled = try int.fromString(line.replaceFirst(HeldPipeHolderLinePrefix, with: "").trim())
-			return try spelled as Pid otherwise throw ParseError.invalidFormat
+			return try ProcessIdentity.fromString(line.replaceFirst(HeldPipeHolderLinePrefix, with: "").trim())
 		end 'found'
 	end 'eachLine'
 	throw ParseError.invalidFormat
@@ -51,14 +50,15 @@ function endHeldPipeHolder(staged FilePath, forwarded String, forwardedBy String
 	if let holder = try heldPipeHolderIn(forwarded) 'holderKnown'
 		stopHeldPipeHolder(staged, holder: holder)
 	end 'holderKnown' else 'holderUnknown'
-		try Expect.fail("{forwardedBy} did not forward the `{HeldPipeHolderLinePrefix}<pid>` line the process the held-pipe program started writes, so that process cannot be told to stop. It forwarded: {forwarded}")
+		try Expect.fail("{forwardedBy} did not forward the `{HeldPipeHolderLinePrefix}<identity>` line the process the held-pipe program started writes, so that process cannot be told to stop. It forwarded: {forwarded}")
 	end 'holderUnknown'
 end 'endHeldPipeHolder'
 
-// stopHeldPipeHolder opens the holder before it is told to stop, so the wait is for that process and not one that took its id after
-// it ended; a holder that opens no process has ended already. Its end is the handle's, after which it holds nothing of the directory.
-function stopHeldPipeHolder(staged FilePath, holder Pid)
-	var handle = try Process.open(holder) otherwise (e) 'unopened'
+// stopHeldPipeHolder opens the holder by the identity it printed while it held itself, before it is told to stop, so the wait is for
+// that process and not one that took its id after it ended; a holder that opens no process has ended already. Its end is the
+// handle's, after which it holds nothing of the directory.
+function stopHeldPipeHolder(staged FilePath, holder ProcessIdentity)
+	var handle = try holder.open() otherwise (e) 'unopened'
 		if e == ProcessError.notFound then return
 		panic("the gate could not clean up — the process the held-pipe program started ({holder}) could not be opened ({e}), so its end cannot be waited for, and a later run cannot clear the staging directory it runs in.")
 	end 'unopened'

@@ -1779,24 +1779,43 @@ function writeChecked(dir String, key table.Digest, payload ByteArray)
 	writeWhole(checkedPath(dir, key: key), bytes: w.bytes)
 end 'writeChecked'
 
-// checkedState is what the stages of the module of work after its constants made, as its lower left them: its home's parts,
-// what its check ended with, and its leaves and the bodies another module may copy with their code; any other function of
-// its code is kept as the place it holds, since what reads the code of a module it names reads those alone.
-function checkedState(work ModuleWork) returns ByteArray
+// CheckedParts are what the stages of a module after its constants made, as its lower left them, taken where its inline ends:
+// its home's parts, what its check ended with, its leaves, facts and code, and where the module is, which names it in a fault.
+// Its keep makes its checked state of them (checkedState) after its emit gave its home to the link. TakenParts are those its
+// inline took, or none.
+typealias TakenParts = Option with CheckedParts
+
+type CheckedParts
+	var later as ast.ModuleLater
+	var checked as check.ModuleChecked
+	var leaves as frozen with opt.Leaves
+	var effects as frozen with opt.ModuleEffects
+	var references as frozen with check.ModuleReferences
+	var code as frozen with ir.IrFunctionList
+	var path as String
+
+	static function of(work ModuleWork) returns CheckedParts
+		return CheckedParts{later: ast.ModuleLater.of(work.home, basis: work.basis), checked: work.checked.clone(), leaves: share(work.leaves), effects: share(work.effects), references: share(work.references), code: share(work.code), path: work.home.path()}
+	end 'of'
+end 'CheckedParts'
+
+// checkedState is the checked state of parts: its leaves and the bodies another module may copy with their code; any other
+// function of its code is kept as the place it holds, since what reads the code of a module it names reads those alone.
+function checkedState(parts CheckedParts) returns ByteArray
 	var w = table.CacheWriter.new()
-	work.home.storeChecked(w, basis: work.basis)
-	check.storeModuleChecked(w, v: work.checked)
-	opt.storeLeaves(w, v: work.leaves)
-	opt.storeModuleEffects(w, v: work.effects)
-	check.storeModuleReferences(w, v: work.references)
-	w.word64(work.code.count() as Word64)
-	for i in 0 upto work.code.count() 'functions'
-		if work.leaves.holds(work.code.get(i).decl) or work.leaves.holdsSharedBody(work.code.get(i).decl) 'leaf'
+	ast.storeModuleLater(w, v: parts.later)
+	check.storeModuleChecked(w, v: parts.checked)
+	opt.storeLeaves(w, v: parts.leaves)
+	opt.storeModuleEffects(w, v: parts.effects)
+	check.storeModuleReferences(w, v: parts.references)
+	w.word64(parts.code.count() as Word64)
+	for i in 0 upto parts.code.count() 'functions'
+		if parts.leaves.holds(parts.code.get(i).decl) or parts.leaves.holdsSharedBody(parts.code.get(i).decl) 'leaf'
 			w.flag(true)
-			ir.storeIrFunction(w, v: work.code.get(i))
+			ir.storeIrFunction(w, v: parts.code.get(i))
 		end 'leaf' else 'other'
 			w.flag(false)
-			w.word64(work.code.get(i).decl as Word64)
+			w.word64(parts.code.get(i).decl as Word64)
 		end 'other'
 	end 'functions'
 	return w.finish()
@@ -1874,21 +1893,18 @@ function restoreChecked(mutates work ModuleWork) returns bool
 	return true
 end 'restoreChecked'
 
-// keepChecked keeps the checked state that the lower of a settled module made (keepsChecked), under the checked key the order
-// gave it, once the module's emit linked its unit, or made one without an error where the compile verifies the cache, which
-// then holds the state to the entry found under that key: a difference is a fault of the key, which leaves out something the
-// state is made from.
-function keepChecked(c Compile, mutates work ModuleWork)
-	if work.checkedState.count() == 0 then return
+// keepChecked keeps the checked state of parts under key; where the compile verifies the cache, a state found under that key is
+// held to: a difference is a fault of the key, which leaves out something the state is made from.
+function keepChecked(c Compile, key table.Digest, parts CheckedParts)
+	let state = checkedState(parts)
 	if c.cache.verifies 'verify'
-		match readChecked(c.cache, key: work.checkedKey) 'found'
-			some(entry) then holdToChecked(entry, state: work.checkedState, path: work.home.path())
-			none then writeChecked(c.cache.dir, key: work.checkedKey, payload: work.checkedState)
+		match readChecked(c.cache, key: key) 'found'
+			some(entry) then holdToChecked(entry, state: state, path: parts.path)
+			none then writeChecked(c.cache.dir, key: key, payload: state)
 		end 'found'
 	end 'verify' else 'write'
-		writeChecked(c.cache.dir, key: work.checkedKey, payload: work.checkedState)
+		writeChecked(c.cache.dir, key: key, payload: state)
 	end 'write'
-	work.checkedState = ByteArray.create(0)
 end 'keepChecked'
 
 function holdToChecked(entry CheckedEntry, state ByteArray, path String)

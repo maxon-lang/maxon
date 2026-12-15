@@ -1,0 +1,91 @@
+// What joins the id and the start in an identity's text.
+let IdentitySeparator = "@"
+
+/// A process named exactly: its id and the host's own key of its start, which no other process of that id has had or will have.
+/// It is read only from something that holds the process, so that the id is certainly that process's own when it is read:
+/// `ProcessHandle.identity()` (the start that the open kept) and `ProcessEntry.identity()` (the start that the listing gave). Its
+/// text, `<pid>@<start>` in decimal, crosses a process boundary: a child prints the identity of a process it holds, and a parent
+/// that reads it opens that process (`open`), or learns that it has ended, long after the id may have passed to another. A bare id
+/// is for display and the host's tools; every question about a process the program does not hold goes through its identity.
+///
+/// The start is the host's raw key, never a `Timestamp`, and is opaque: Linux's clock ticks since the boot (`starttime` of
+/// `/proc/<pid>/stat`), Windows' creation time (a FILETIME), macOS's microseconds since 1970 (`p_starttime`). Two processes of one
+/// id on Windows and macOS never share a start; on Linux they would need the whole space of ids to be used within one tick (10 ms).
+/// Two identities are equal when the id and the start are. It is an addition beyond maxon.
+/// @category System
+public type ProcessIdentity implements core.Equatable, core.Stringable
+	/// The process's id, for display and the host's tools: it names this process only with the start.
+	public let pid as Pid
+	// The host's raw key of the start, as its listing counts it, compared and never converted to a moment: on Linux a moment of it
+	// moves with the clock.
+	let start as Count
+
+	static function of(pid Pid, start Count) returns ProcessIdentity
+		return ProcessIdentity{pid: pid, start: start}
+	end 'of'
+
+	/// The identity that the text is, as `toString` writes it: `<pid>@<start>`, both decimal with no sign and no leading zero.
+	/// Throws `invalidFormat` for any other text, and `outOfRange` for a number that an id or a start cannot hold.
+	public static function fromString(text String) returns ProcessIdentity throws parsable.ParseError
+		let length = text.byteLength()
+		var at = 0 as Count
+		while at < length and text.byteAt(at) != IdentitySeparator.byteAt(0) 'scan'
+			at = at + 1
+		end 'scan'
+		if at == length then throw parsable.ParseError.invalidFormat
+		let pid = try Pid.fromString(text.sliceBytes(0, endPos: at))
+		let start = try Count.fromString(text.sliceBytes(at + 1, endPos: length))
+		let read = ProcessIdentity.of(pid, start: start)
+		if read.toString() != text then throw parsable.ParseError.invalidFormat
+		return read
+	end 'fromString'
+
+	/// The text of the identity, `<pid>@<start>`, which `fromString` reads back.
+	public function toString() returns String
+		return "{pid}{IdentitySeparator}{start}"
+	end 'toString'
+
+	/// Whether the two identities name the same process: the same id and the same start.
+	public function equals(other ProcessIdentity) returns bool
+		return pid == other.pid and start == other.start
+	end 'equals'
+
+	/// Opens the process of this identity, as `ProcessEntry.open` opens the process of a listing: only if the process that has the
+	/// id now started at this identity's start. Throws `notFound` where it has none, which means that this process has ended (and
+	/// been reaped; an ended process that is not reaped yet opens, and its handle answers that it has ended), `notPermitted` and
+	/// `failed` as `Process.open` does.
+	public function open() returns ProcessHandle throws ProcessError
+		return try ProcessHandle.opened(pid, start: start, check: OpenChecksStart)
+	end 'open'
+
+	/// Whether the process of this identity has ended: true where it opens and its handle says so, and where it no longer opens
+	/// (`open`'s `notFound`). Throws what `open` and `ProcessHandle.hasEnded` throw otherwise.
+	public function hasEnded() returns bool throws ProcessError
+		let handle = try self.open() otherwise (e) 'unopened'
+			if e == ProcessError.notFound then return true
+			throw e
+		end 'unopened'
+		let ended = try handle.hasEnded() otherwise (e) 'unread'
+			handle.close()
+			throw e
+		end 'unread'
+		handle.close()
+		return ended
+	end 'hasEnded'
+
+	/// Waits until the process of this identity has ended or `deadline` has passed, as `ProcessHandle.waitExit` does, through a handle
+	/// that it opens and closes: `ended` with an `unsupported` code where the process no longer opens (`open`'s `notFound`). Throws
+	/// what `open` and `ProcessHandle.waitExit` throw otherwise.
+	public function waitExit(deadline WaitDeadline = WaitDeadline.none) returns ProcessWait throws ProcessError
+		let handle = try self.open() otherwise (e) 'unopened'
+			if e == ProcessError.notFound then return ProcessWait.ended(core.Reading.unsupported)
+			throw e
+		end 'unopened'
+		let waited = try handle.waitExit(deadline) otherwise (e) 'unwaited'
+			handle.close()
+			throw e
+		end 'unwaited'
+		handle.close()
+		return waited
+	end 'waitExit'
+end 'ProcessIdentity'

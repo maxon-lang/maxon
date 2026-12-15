@@ -182,7 +182,7 @@ A program reaches the same facilities through the library:
 |-------------------|-----|
 | The allocator's counters and scavenger | [HeapStats](#heapstats) |
 | The machine's uptime, a thread's CPU time | `Clock.osTickMs()`, `Clock.threadCpuTicks()` |
-| This process's id, namespace and priority; whether another process has ended | `Process.id()`, `Process.namespace()`, `Process.setPriority(level)`, `Process.priority()`, `Process.open(pid)` then `hasEnded()` or `waitExit(deadline)` |
+| This process's id, namespace and priority; whether another process has ended | `Process.id()`, `Process.namespace()`, `Process.setPriority(level)`, `Process.priority()`, and for a process the program started its handle (`runDetached()`, `StreamingSubprocess.openProcess()`) or for one named by text a `ProcessIdentity`: `hasEnded()` or `waitExit(deadline)` |
 | Logical CPUs, scheduler counters, pinning | `Scheduler.machineCpuCount()`, `Scheduler.counters()`, `Scheduler.pinToMachine()`, [`MachinePin`](#machinepin) |
 | A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)` |
 | Terminal colour, raw standard input | `Console.stdoutWantsColor()`, `Console.stdin().readBytes(n)` |
@@ -2717,6 +2717,7 @@ Every program that lists, opens, waits or signals is `// native-only`: the inter
 | `cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |
 | `resident()` | `Reading with ByteCount` | — | The memory the process holds resident, in bytes. |
 | `open()` | `ProcessHandle` | `ProcessError` | Opens the process of the entry, held to the start the listing gave: an id that another process has taken since is `notFound`. An entry whose host gave no start is opened by its id alone. |
+| `identity()` | `Reading with ProcessIdentity` | — | The process's id with the start the listing gave, as a `ProcessIdentity`; `unsupported` where the host gave no start. |
 
 An entry is a value that is never refreshed and stays good after the call that gave it. The identity of a process is its id with its start
 time, since an id is used again once its process has ended.
@@ -2807,7 +2808,8 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Process.open(pid)` | `ProcessHandle` | `ProcessError.notFound`, `.notPermitted`, `.failed` | Opens the process that has the id. |
+| `Process.open(pid)` | `ProcessHandle` | `ProcessError.notFound`, `.notPermitted`, `.failed` | Opens the process that has the id now. An id names a process only while the program knows it is that process's own: its own id, a child it holds (`runDetached()` and `StreamingSubprocess.openProcess()` give the child's handle), a process blocked on something the program holds. A process known only as an id in text is opened by its `ProcessIdentity`; this open's `notFound` never means that a process has ended, since the id may have passed to another. |
+| `identity()` | `ProcessIdentity` | — | The process's id and the start that the open kept, never read again, so it names this process whatever has become of its id. Its text is what a program prints for another to open the process by. |
 | `details()` | `ProcessDetails` | `ProcessError` | A fresh read each call, never refreshed afterwards: `startTime`, `cpu`, `resident`, `peakResident`, `virtualSize`, `peakCommit`, `owner` (`uid(id)` on Linux and macOS, `sid(text)` on Windows) and `path`, each a `Reading`. |
 | `hasEnded()` | `bool` | `ProcessError` | True once the process has ended, whether or not its parent has waited for it, and for an id that another process has taken since the open. Once ended, the process has let go of every handle, file descriptor and lock it held and of its working directory, but those another process shares; its executable file may still be held (on Windows by its image section, or by an antivirus scan). |
 | `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the process has ended (`ended(code)`) or the deadline has passed (`stillRunning`). The deadline is a `WaitDeadline` (`none` or `within(ms)`) and ends nothing. |
@@ -2893,6 +2895,38 @@ function interrupt(handle ProcessHandle) returns bool
 	try handle.signal(Signal.interrupt) otherwise return false
 	return true
 end 'interrupt'
+```
+
+### ProcessIdentity
+
+A process named exactly: its id and the host's own key of its start, which no other process of that id has had or will have. It is read only
+from something that holds the process, so the id is certainly that process's own when it is read: `ProcessHandle.identity()`,
+`ProcessEntry.identity()`, and what a child prints of a handle it holds. Its text, `<pid>@<start>` in decimal, crosses a process boundary: a child
+prints the identity of a process it holds, and a parent that reads it opens that process, or learns that it has ended, long after the id may
+have passed to another. A bare id is for display and the host's tools. An addition beyond maxon.
+
+The start is the host's raw key and opaque, never a `Timestamp`: Linux's clock ticks since the boot, Windows' creation time (a FILETIME), macOS's
+microseconds since 1970. Two identities are equal when the id and the start are.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `pid` | `Pid` | — | The process's id, for display and the host's tools: it names this process only with the start. |
+| `ProcessIdentity.fromString(text)` | `ProcessIdentity` | `ParseError` | The identity of the text `toString` writes: `invalidFormat` for any other text, `outOfRange` for a number that an id or a start cannot hold. |
+| `toString()` | `String` | — | `<pid>@<start>`, both decimal. A `ProcessIdentity` interpolates to it. |
+| `equals(other)` | `bool` | — | Whether the two identities name the same process: the same id and the same start. |
+| `open()` | `ProcessHandle` | `ProcessError` | Opens the process only if the process that has the id now started at this identity's start. `notFound` means that this process has ended (and been reaped; an ended process that is not reaped yet opens, and its handle answers that it has ended). |
+| `hasEnded()` | `bool` | `ProcessError` | Whether the process has ended: true where it opens and its handle says so, and where it no longer opens. |
+| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Waits as `ProcessHandle.waitExit` does, through a handle it opens and closes; `ended` with an `unsupported` code where the process no longer opens. |
+
+```maxon fragment
+// A child prints the identity of a process it holds; its parent asks about that process without holding it.
+let held = try Process.open(Process.id()) otherwise return 1
+print("{held.identity()}\n")
+held.close()
+
+// the parent, having read the line:
+let named = try ProcessIdentity.fromString(line) otherwise return 2
+let ended = try named.hasEnded() otherwise return 3
 ```
 
 ### ProcessDetails
@@ -3226,7 +3260,7 @@ once it has exited, so the dump of a Linux program that runs under WSL, where th
 |--------|---------|-------------|
 | `MxSubprocess.run(executable Executable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none)` | `MxCollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([MxWaitDeadline](#mxwaitdeadline)). |
 | `MxSubprocess.runConfiguration(config Configuration)` | `MxCollectedOutput` | Run a configuration; `config.run()` calls this. |
-| `MxSubprocess.runDetachedConfiguration(config Configuration)` | `Pid` | Start detached; `config.runDetached()` calls this. |
+| `MxSubprocess.runDetachedConfiguration(config Configuration)` | `ProcessHandle` | Start detached; `config.runDetached()` calls this. |
 
 All of them throw `MxSubprocessError`. A run that fails on macOS after its child ran, where its end of the child's tree
 did not finish, throws `treeNotEnded` with the cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
@@ -3403,7 +3437,7 @@ assign the fields you need, then run it.
 |--------|---------|-------------|
 | `Configuration.create(executable MxExecutable, workingDirectory WorkingDirectory = WorkingDirectory.inherit)` | `Configuration` | A configuration with an empty argument list, the given working directory, the inherited environment, no stdin, both output streams collected up to 16 MiB and no deadline. |
 | `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
-| `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program. It belongs to none of this program's runs, so no deadline or `endTree()` of theirs ends it. Where this program is itself of the tree of another program's run, the detach belongs to that tree on Windows and Linux and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)): on Windows through the run's job, and on Linux through the run's reaper even when the detach's parent has exited. On macOS a run's tree is the process groups the run holds, and the detach, which leads a session of its own, is outside it: that run's end leaves it running. Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
+| `runDetached()` | `ProcessHandle` | Start without waiting and return the child's handle, opened before the program lets go of the child, so it names the child however soon the child ends; the program closes it (the child outlives it), and `identity()` of it is what another process opens the child by. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program. It belongs to none of this program's runs, so no deadline or `endTree()` of theirs ends it. Where this program is itself of the tree of another program's run, the detach belongs to that tree on Windows and Linux and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)): on Windows through the run's job, and on Linux through the run's reaper even when the detach's parent has exited. On macOS a run's tree is the process groups the run holds, and the detach, which leads a session of its own, is outside it: that run's end leaves it running. Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
 
 `endsTreeAtExit` ends the child's whole process tree the moment the run sees the child exit, before its output has ended, the
 tree a deadline ends (a Linux run's reaper's descendants, the Windows job, the process groups the run holds on macOS:
@@ -3547,7 +3581,7 @@ What a run that collected its output gives. It has public fields and a factory.
 | `MxCollectedOutput.create(status TerminationStatus, stdout String, stderr String, pid Pid, durationMs DurationMs, usage ProcessUse, exitTreeEnd ExitTreeEnd)` | `MxCollectedOutput` | A result of the given parts. |
 | `status` | `TerminationStatus` | How the child ended |
 | `stdout`, `stderr` | `String` | Collected output (empty unless collected) |
-| `pid` | `Pid` | The child's process id |
+| `pid` | `Pid` | The child's process id, for display: the run reaped the child by the time it returned, so the id may name another process and is never opened |
 | `durationMs` | `DurationMs` | Wall time the run took |
 | `usage` | `ProcessUse` | What the child used, as the reap that took it measured it: its processor time and its peak resident memory, each `unsupported` where the system gave none |
 | `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`) |
@@ -3759,7 +3793,8 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `StreamingSubprocess.spawnWithCwd(executable, arguments:, workingDirectory WorkingDirectory)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory. |
 | `StreamingSubprocess.spawnWithEnvironment(executable, arguments:, workingDirectory WorkingDirectory, environment Environment)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory and an environment. |
 | `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false)` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`, each standard stream a pipe unless the three stream parameters say otherwise (below). With `traced`, the child is created for a debugger, which this process becomes: on Windows it is the calling thread's debuggee, and on macOS its task is created suspended at its entry until a debugger takes it (`MachTask.attach`) and resumes it, and the child ends if this process ends before the resume, even when this process ignores SIGHUP; on Linux `traced` throws `spawnFailed`. The three stream choices work on every host. `endsTreeAtExit` ends the child's whole process tree the moment a `wait`, a `poll` or `release` sees the child exit, as `Configuration.endsTreeAtExit` does, and `exitTreeEnd()` answers what it ended. |
-| `processId()` | `Pid` | `MxSubprocessError` | The child's operating-system process id. Throws once the handle is released. |
+| `processId()` | `Pid` | `MxSubprocessError` | The child's operating-system process id, for display and the host's tools: once the child has been reaped it may name another process, so it is not opened. Throws once the handle is released. |
+| `openProcess()` | `ProcessHandle` | `ProcessError` | The child as a `ProcessHandle` of its own, the program's to close, which outlives `release()`: opened by the identity the child's own open kept as it started, so it names this child and no later process of its id; `identity()` of it is what another process opens the child by. Throws `notFound` once the child is released, and where the child has ended and the host let go of it before the call (macOS reaps the child at its `wait`). |
 | `writeStdinLine(line String)` | — | `MxSubprocessError` | Write `line` and a newline, NUL bytes included. Throws `ioFailed` when the write fails, including a write to a child that has exited or closed its stdin. |
 | `writeStdin(text String)` | — | `MxSubprocessError` | Write `text` exactly as given, NUL bytes included, for a framed protocol. Throws as `writeStdinLine`. |
 | `takeStdout()` | `ChildOutputReader` | `MxSubprocessError` | Take the child's stdout out as a [`StreamReader`](#stream), once: a second take throws `ioFailed`, and so does a take once the handle is released and a take of a stdout that is not a pipe (`the child's stdout is inherited`). The reader shares no data with the child, so a coroutine or a service can read it beside the child's owner. |

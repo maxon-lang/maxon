@@ -1506,9 +1506,16 @@ end 'osRunCommandLine'
 		__Raw.storeWord(run, offset: runGuardOffset, value: 0)
 	end 'guardJoined'
 
-	// noteDetached has nothing to keep: a detached child's handles are closed once it is created, and Windows has no zombie.
-	function noteDetached(pid Count)
-	end 'noteDetached'
+	// detachLetGo closes the handle of a detached child's creation once the spawn has opened the child: that handle pins its id until
+	// the open's own does. Windows has no zombie, and nothing waits for the child.
+	function detachLetGo(wait Count)
+		closeHandle(wordAt(wait, offset: waitChildOffset))
+	end 'detachLetGo'
+
+	// detachAbandon ends a detached child that the spawn could not open, by the handle of its creation.
+	function detachAbandon(wait Count)
+		killChild(wordAt(wait, offset: waitChildOffset))
+	end 'detachAbandon'
 
 	// killChild ends a child alone that is still running, which is what a child whose tree is not held yet is ended by.
 	function killChild(child Count)
@@ -1912,12 +1919,9 @@ end 'osRunCommandLine'
 			if detached then closeHandle(guard)
 		end 'resume'
 		closeHandle(thread)
-		if detached 'unwaited'
-			closeHandle(child)
-		end 'unwaited' else 'waited'
-			__Raw.storeWord(wait, offset: waitChildOffset, value: child)
-			storeEntryKey(wait, offset: waitProcessKeyOffset, entry: watch)
-		end 'waited'
+		// A detached child's handle is kept until its spawn has opened it (detachLetGo).
+		__Raw.storeWord(wait, offset: waitChildOffset, value: child)
+		if not detached then storeEntryKey(wait, offset: waitProcessKeyOffset, entry: watch)
 		__Raw.storeWord(wait, offset: waitPidOffset, value: pid)
 		return 0
 	end 'startChild'
@@ -2452,4 +2456,15 @@ end 'osRunCommandLine'
 		let watch = eventProcessNew(pid)
 		if watch != noEntry then eventProcessOrphan(watch, pid: pid)
 	end 'noteDetached'
+
+	// detachLetGo hands a detached child, once its spawn has opened it, to the event queue that reaps it (noteDetached): until then it
+	// is an unreaped child of this process, whose id no other process can take.
+	function detachLetGo(wait Count)
+		noteDetached(wordAt(wait, offset: waitPidOffset))
+	end 'detachLetGo'
+
+	// detachAbandon ends a detached child that the spawn could not open, by its id, which is its own while it is unreaped.
+	function detachAbandon(wait Count)
+		_ = signalProcess(wordAt(wait, offset: waitPidOffset), signal: killSignal)
+	end 'detachAbandon'
 #endif

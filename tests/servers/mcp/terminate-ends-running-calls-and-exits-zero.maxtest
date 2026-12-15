@@ -8,28 +8,28 @@
 	type TerminateOutcome
 		var scratchDir as FilePath
 		var scratchBefore as bool
-		var pid as Pid
+		var identity as ProcessIdentity
 		var code as ExitInt
 		var ended as bool
 
-		static function make(consumes scratchDir FilePath, scratchBefore bool, pid Pid, code ExitInt, ended bool) returns TerminateOutcome
-			return Self{scratchDir: scratchDir, scratchBefore: scratchBefore, pid: pid, code: code, ended: ended}
+		static function make(consumes scratchDir FilePath, scratchBefore bool, identity ProcessIdentity, code ExitInt, ended bool) returns TerminateOutcome
+			return Self{scratchDir: scratchDir, scratchBefore: scratchBefore, identity: identity.clone(), code: code, ended: ended}
 		end 'make'
 	end 'TerminateOutcome'
 
 	function runTerminateCase(mutates session McpSession, caseDir FilePath, temp FilePath) returns TerminateOutcome throws McpClientError
 		let scratchDir = temp.join("{ServerScratchPrefix}{harness.processTag(try session.managed.tryProcessId())}")
-		let pid = try startSleeperCall(session, caseDir: caseDir, callId: TerminateCallId)
+		let identity = try startSleeperCall(session, caseDir: caseDir, callId: TerminateCallId)
 		let scratchBefore = File.exists(scratchDir)
 		let code = try session.managed.tryTerminateAndWait()
-		let ended = treeEnded(pid)
-		return TerminateOutcome.make(scratchDir, scratchBefore: scratchBefore, pid: pid, code: code, ended: ended)
+		let ended = treeEnded(identity)
+		return TerminateOutcome.make(scratchDir, scratchBefore: scratchBefore, identity: identity.clone(), code: code, ended: ended)
 	end 'runTerminateCase'
 #endif
 
 test 'terminate ends running calls, removes scratch and exits 0 while stdin stays open'
 	#if not os(Windows)
-		_ = harness.stagedProgram(TerminateCaseDirName, source: SleeperSource)
+		_ = harness.stagedProgram(TerminateCaseDirName, source: sleeperSource())
 		let caseDir = harness.testScratchDir().join(TerminateCaseDirName)
 		let temp = harness.freshCaseDir(TerminateTempDirName)
 		var session = McpSession.start(environment: tempAreaAt(temp))
@@ -41,7 +41,7 @@ test 'terminate ends running calls, removes scratch and exits 0 while stdin stay
 		discardStagedDirs([caseDir, temp])
 		try Expect.isTrue(outcome.scratchBefore, message: "the server must have made its scratch directory {outcome.scratchDir.path}")
 		try Expect.equal(outcome.code, expected: 0, message: "the server must exit 0 on terminate, got {outcome.code}")
-		try Expect.isTrue(outcome.ended, message: "the program {outcome.pid} a running call started survived terminate")
+		try Expect.isTrue(outcome.ended, message: "the program {outcome.identity} a running call started survived terminate")
 		try Expect.isFalse(scratchAfter, message: "terminate left the server's scratch directory {outcome.scratchDir.path} behind")
 	#endif
 end 'terminate ends running calls, removes scratch and exits 0 while stdin stays open'

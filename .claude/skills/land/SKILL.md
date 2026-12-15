@@ -113,7 +113,7 @@ lowercased hostname, or `MAXON_SELFTIME_MACHINE` when set (the cloud container s
 coordinator's. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means a watched figure — C2's
 build time, C2's cached rebuild after a touch (the Cached column) or the peak of C2's memory (Peak MB) — per 1000 lines compiled
 rose over the median of this machine's last five rows that have it (at least three) by more than the wider of those rows' own spread
-(least to most, in percent of their median) and the spread of the landing's five runs of it. No figure is compared in absolute terms,
+(least to most, in percent of their median) and the widest spread of the runs of it of those rows and the landing's five (the row's spread columns). No figure is compared in absolute terms,
 so a larger `maxon-bin/` alone marks nothing; the words say which figure rose and both spreads;
 quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
 does. That explanation is the whole duty: no `selftime` rerun to confirm it, since the next landings' rows settle it. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):

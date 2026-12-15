@@ -35,8 +35,10 @@ test 'isCalledFromLoop walks each caller of a module once a level however long i
 	if large > bound * 2 then panic("isCalledFromLoop took {large} steps for a chain of {chainFunctions * 2} functions")
 end 'isCalledFromLoop walks each caller of a module once a level however long its chains'
 
-// loopingCaller is the function of handle decl, whose loop calls callee.
-function loopingCaller(decl ast.FuncID, callee ast.FuncID) returns ir.IrFunction
+// branchingCaller is the function of handle decl whose branch leads to a block that calls each of callees and then, where
+// loops says so, goes back to the branch, a loop, and otherwise ends in a trap, as the exit door calls its hooks before the
+// end of the process.
+function branchingCaller(decl ast.FuncID, callees ast.FuncIDList, loops bool) returns ir.IrFunction
 	var b = ir.Builder.new()
 	b.start(decl, name: "f{decl}", paramCount: 0)
 	let entry = b.newBlock()
@@ -47,12 +49,18 @@ function loopingCaller(decl ast.FuncID, callee ast.FuncID) returns ir.IrFunction
 	b.emit(entry, i: ir.newConst(c, value: 1))
 	b.terminate(entry, t: ir.newJump(header))
 	b.terminate(header, t: ir.newBranch(c, ifTrue: body, ifFalse: exit))
-	let call = b.call(ir.noReg, target: callee, args: ir.RegList.create(0), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
-	b.emit(body, i: call)
-	b.terminate(body, t: ir.newJump(header))
+	for callee in callees 'calls'
+		let call = b.call(ir.noReg, target: callee, args: [c] as ir.RegList, area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+		b.emit(body, i: call)
+	end 'calls'
+	if loops 'loops'
+		b.terminate(body, t: ir.newJump(header))
+	end 'loops' else 'traps'
+		b.terminate(body, t: ir.newTrap())
+	end 'traps'
 	b.terminate(exit, t: ir.newRet(c))
 	return b.finish()
-end 'loopingCaller'
+end 'branchingCaller'
 
 // straightBelowLoop is how many functions of a chain (chainOf) a loop calls through: the loop calls the last, so it is one
 // level of callers above the last, two above the one before it and three above the first.
@@ -64,7 +72,7 @@ let straightBelowLoop = 3 as ChainLength
 test 'isCalledFromLoop finds a loop up to maxLoopCallerDepth levels of callers above a function'
 	var fns = chainOf(straightBelowLoop)
 	let last = straightBelowLoop as ast.FuncID
-	fns.push(loopingCaller(last + 1, callee: last))
+	fns.push(branchingCaller(last + 1, callees: [last] as ast.FuncIDList, loops: true))
 	var o = Optimizer.new()
 	findCallers(o, ownFns: fns, slot: 0)
 	if isCalledFromLoop(o, f: fns.get(0), ownFns: fns) then panic("f0: hot from a loop three levels of callers above it")
@@ -105,3 +113,41 @@ test 'a leaf that reads its frame pointer or its calls stack depth is never copi
 	if leafMeasured(ir.Opcode.opCalleeStackDepth) then panic("a leaf of its calls' stack depth is measured as a copy")
 	if not leafMeasured(ir.Opcode.opThreadContext) then panic("a leaf of the thread context is refused a copy")
 end 'a leaf that reads its frame pointer or its calls stack depth is never copied, and one of the thread context is'
+
+// emptyLeaf is a leaf of handle decl that gives back its parameter and does nothing else, as an empty hook of the runtime does.
+function emptyLeaf(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "empty", paramCount: 1)
+	let value = b.reg()
+	b.emit(ir.newLoadParam(value, param: 0))
+	b.finish(ir.newRet(value))
+	return b.f
+end 'emptyLeaf'
+
+// A call of a leaf that does nothing is erased wherever it is, in a block that ends in a trap too, where a call of a leaf
+// that does something stays a call.
+test 'a leaf that does nothing is copied into a cold block and one that does something is not'
+	let busy = 1 as ast.FuncID
+	let empty = 2 as ast.FuncID
+	var fns = ir.IrFunctionList.create(0)
+	fns.push(frameLeaf(ir.Opcode.opThreadContext))
+	fns.push(emptyLeaf(empty))
+	fns.push(branchingCaller(3 as ast.FuncID, callees: [busy, empty] as ast.FuncIDList, loops: false))
+	var own = Leaves.of(0)
+	own.classify(fns.get(0), place: 0, kind: InlineKind.leaf)
+	own.classify(fns.get(1), place: 1, kind: InlineKind.leaf)
+	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
+	var o = Optimizer.new()
+	var copied = 0 as Count
+	let caller = fns.get(2).clone()
+	if not planInlining(o, f: caller, own: own, ownFns: fns, named: named, bodies: false, round: 0, copied: copied) then panic("nothing is copied into the cold block")
+	var calls = 0 as Count
+	for k in 0 upto caller.instrs.count() 'instrs'
+		if caller.instrAt(k).op != ir.Opcode.opCall then continue 'instrs'
+		calls = table.successor(calls)
+		let callee = ir.callCallee(caller, x: caller.instrAt(k))
+		let copies = table.itemAt(o.plan.copies, at: k)
+		if callee == empty and not copies then panic("the call of the leaf that does nothing stays a call in the cold block")
+		if callee == busy and copies then panic("the call of the leaf that reads the thread context is copied into the cold block")
+	end 'instrs'
+	if calls != 2 then panic("the cold block holds {calls} calls, not 2")
+end 'a leaf that does nothing is copied into a cold block and one that does something is not'

@@ -7,7 +7,10 @@
 // Each of them grows with what the build compiles, so each is compared per thousand lines compiled (compiledLines: maxon-bin/'s, the
 // library modules it reaches and the runtime's) and never across a changed tree in absolute terms, and only with rows that have the
 // Library lines column: a row before it is per line of maxon-bin/ alone, a base of its own. A figure is marked only when it rises past the noise that the measurement shows of itself: the spread of the rows it is compared
-// with, and the spread of its own runs, whichever is wider. A fixed line would sit inside one machine's noise and outside another's.
+// with, and the widest spread of the runs of any of them or of its own, whichever is wider. A fixed line would sit inside one machine's
+// noise and outside another's. Five runs can all fall on one side of a figure that varies from run to run (the peak of memory moves
+// with how the workers' frees and the link's page runs interleave), and so can five rows' medians: the runs of the history's rows hold
+// the noise that the record's own may not have shown.
 
 // watchRows is how many of the machine's last rows the median is of.
 let watchRows = 5
@@ -96,14 +99,14 @@ enum Watched
 		end 'watched'
 	end 'ofRecord'
 
-	// runsSpread is the spread of the record's own runs of the figure (spreadPercent).
-	function runsSpread(record Record) returns FullRangeFloat
+	// spreadOf is the spread of the runs of the figure (spreadPercent), of a record or of a row.
+	function spreadOf(spreads Spreads) returns FullRangeFloat
 		return match self 'watched'
-			c2 gives record.c2Spread
-			cached gives record.cachedSpread
-			peak gives record.peakSpread
+			c2 gives spreads.c2
+			cached gives spreads.cached
+			peak gives spreads.peak
 		end 'watched'
-	end 'runsSpread'
+	end 'spreadOf'
 end 'Watched'
 
 // percentOver is by how many percent the value is over the base.
@@ -139,7 +142,7 @@ end 'Findings'
 
 // watchRecord compares each watched figure of the record with the last watchRows rows of its machine that have it (machineHistory),
 // per thousand lines compiled, against their median, and marks it when its rise is over both the spread of those rows and the
-// spread of the record's own runs of it. The words say which figures rose.
+// widest spread of the runs of the record and of those rows (Spreads). The words say which figures rose.
 //
 // A record measured on a busy machine is not compared: its cell is busyCell, and the rows that have it are in no history. A record with a
 // build that the machine did not settle before is compared, but its cell begins with unsettledCell, its words read as possibly
@@ -158,7 +161,7 @@ export function watchRecord(rows Rows, record Record) returns Watch
 	if found.words.count() == 0 then return Watch.make(found.cells.joined(separator: ", "), words: "", note: note.clone())
 	if note != "" then found.words.push(note.clone())
 	let watchWord = "WATCH, possibly perturbed" if record.unsettled != "" else "WATCH"
-	let words = "{watchWord}: {found.words.joined(separator: "; ")} (per 1000 lines compiled against the last rows of {record.host}; a figure is marked past the wider of their spread and its own runs')"
+	let words = "{watchWord}: {found.words.joined(separator: "; ")} (per 1000 lines compiled against the last rows of {record.host}; a figure is marked past the wider of their spread and the widest of their runs' and its own)"
 	return Watch.make(found.cells.joined(separator: ", "), words: words, note: note.clone())
 end 'watchRecord'
 
@@ -184,15 +187,17 @@ function watchFigure(rows Rows, record Record, figure Watched, mutates found Fin
 	let history = machineHistory(rows, record: record, of: figure)
 	if history.count() == 0 then return
 	var perLine = sys.Figures.create(0)
+	var runsSpread = figure.spreadOf(record.spreads)
 	for row in history 'rows'
 		perLine.push(perThousandLines(figure.ofRow(row), lines: compiledLines(row.lines, library: row.library)))
+		let rowRuns = figure.spreadOf(row.spreads)
+		if rowRuns > runsSpread then runsSpread = rowRuns
 	end 'rows'
 	let perKiloline = perThousandLines(value, lines: compiledLines(record.lines, library: record.library))
 	let medianPer = sys.median(perLine)
 	let rise = percentOver(perKiloline, base: medianPer)
 	let rowsSpread = spreadPercent(perLine)
-	let runsSpread = figure.runsSpread(record)
 	if rise <= rowsSpread or rise <= runsSpread then return
 	found.cells.push("{figure.cellName()} +{rise:.1}%")
-	found.words.push("{figure.words()} {perKiloline:.2} {figure.unit()} per 1000 lines, {rise:.1}% over the median {medianPer:.2} of {history.count()} rows, whose spread is {rowsSpread:.1}% (its runs' {runsSpread:.1}%)")
+	found.words.push("{figure.words()} {perKiloline:.2} {figure.unit()} per 1000 lines, {rise:.1}% over the median {medianPer:.2} of {history.count()} rows, whose spread is {rowsSpread:.1}% (the runs' {runsSpread:.1}%)")
 end 'watchFigure'

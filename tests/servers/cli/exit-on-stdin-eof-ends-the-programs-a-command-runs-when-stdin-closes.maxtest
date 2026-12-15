@@ -2,7 +2,7 @@ let OrderCaseDirName = "cli-exit-on-stdin-eof"
 
 let SleepingTestFileName = "sleeps.maxtest"
 
-// pidWaitMs bounds the wait for the program to write its id: the build of the program and its start.
+// pidWaitMs bounds the wait for the program to write its identity: the build of the program and its start.
 let PidWaitMs = 60000
 
 // orderBoundMs bounds the wait for the command's exit after its input closes. Only a command that ignores the order reaches it:
@@ -13,7 +13,7 @@ let PollPauseMs = 20
 
 let OrderEndedExitCode = 130
 
-// OrderedCase is a case's own directory: the program or tests it runs, the file its sleeping program writes its id to, and the
+// OrderedCase is a case's own directory: the program or tests it runs, the file its sleeping program writes its identity to, and the
 // temporary area the command runs in, which it must leave as empty as it found it.
 type OrderedCase
 	var dir as FilePath
@@ -28,14 +28,17 @@ type OrderedCase
 		return OrderedCase{dir: dir, pidFile: pidFile, temporaryArea: temporaryArea}
 	end 'stage'
 
-	// sleepingStatements write the program's id to the case's file and sleep far past every bound of the case, so only the
+	// sleepingStatements write the program's identity to the case's file and sleep far past every bound of the case, so only the
 	// order's end stops it.
 	function sleepingStatements() returns StringArray
 		let path = "{self.pidFile.path}".replace(harness.WindowsPathSeparator, with: harness.PortablePathSeparator)
-		return ["try File.writeText(try FilePath.from(\"{path}\") otherwise panic(\"no path\"), content: \"\{Process.id()\}\") otherwise panic(\"could not write the id\")", "sleep(600000)"]
+		var statements = harness.OwnIdentityStatements.clone()
+		statements.push("try File.writeText(try FilePath.from(\"{path}\") otherwise panic(\"no path\"), content: ownIdentity) otherwise panic(\"could not write the identity\")")
+		statements.push("sleep(600000)")
+		return statements
 	end 'sleepingStatements'
 
-	// ordered runs the compiler on arguments, given the order's flag ahead of them, waits for its sleeping program to write its id,
+	// ordered runs the compiler on arguments, given the order's flag ahead of them, waits for its sleeping program to write its identity,
 	// closes the compiler's input and holds the compiler to exiting with the order's code, its program and its temporary files
 	// gone with it.
 	function ordered(arguments StringArray, what String) throws TestFailure
@@ -44,49 +47,51 @@ type OrderedCase
 		var environment = EnvMap.create()
 		harness.nameTemporaryArea(environment, dir: self.temporaryArea)
 		var compiler = harness.spawnServer(harness.testedCompilerPath(), arguments: words, environment: Environment.inheritUpdating(environment), what: what)
-		let pid = self.recordedPid(compiler, what: what)
-		let program = try Process.open(pid) otherwise (e) 'unopened'
+		let identity = self.recordedIdentity(compiler, what: what)
+		let program = try identity.open() otherwise (e) 'unopened'
 			compiler.closeStdin()
 			compiler.release()
-			panic("{what}: its program {pid} had ended or could not be opened as soon as its id was known ({e})")
+			panic("{what}: its program {identity} had ended or could not be opened as soon as its identity was known ({e})")
 		end 'unopened'
 		compiler.closeStdin()
 		let code = try compiler.wait(MxWaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
 			// On macOS the program leads a group of its own, which no end of this test's tree reaches.
-			_ = endedIfAlive(program, pid: pid, what: what)
+			_ = endedIfAlive(program, identity: identity, what: what)
 			program.close()
 			panic("{what} did not exit within {OrderBoundMs} ms of the close of its input: {e.displayReason()}")
 		end 'unended'
 		compiler.release()
-		let left = endedIfAlive(program, pid: pid, what: what)
+		let left = endedIfAlive(program, identity: identity, what: what)
 		program.close()
 		try Expect.equal(code, expected: OrderEndedExitCode, message: "{what} exits with the order's code")
-		try Expect.isFalse(left, message: "{what} ended its program {pid} before it exited")
+		try Expect.isFalse(left, message: "{what} ended its program {identity} before it exited")
 		try Expect.equal(harness.filesUnder(self.temporaryArea).count(), expected: 0, message: "{what} leaves no file in its temporary area {self.temporaryArea.path}")
 		harness.discardStagedDir(self.dir)
 	end 'ordered'
 
-	// recordedPid is the id the sleeping program wrote, waited for while the compiler that runs it has not exited.
-	function recordedPid(mutates compiler StreamingSubprocess, what String) returns Pid
+	// recordedIdentity is the identity the sleeping program wrote, waited for while the compiler that runs it has not exited.
+	function recordedIdentity(mutates compiler StreamingSubprocess, what String) returns ProcessIdentity
 		let started = Clock.nowMs()
 		while Clock.elapsedMs(started) < PidWaitMs 'wait'
 			let text = try File.readText(self.pidFile) otherwise ""
-			let number = try int.fromString(text.trim()) otherwise 0
-			if number > 0 then return number as Pid
-			let ended = try compiler.hasEnded() otherwise false
-			if ended then panic("{what} exited before its program wrote its id: {harness.serverErrors(compiler)}")
-			sleep(PollPauseMs)
+			let identity = try ProcessIdentity.fromString(text.trim()) otherwise (e) 'unwritten'
+				let ended = try compiler.hasEnded() otherwise false
+				if ended then panic("{what} exited before its program wrote its identity: {harness.serverErrors(compiler)}")
+				sleep(PollPauseMs)
+				continue 'wait'
+			end 'unwritten'
+			return identity
 		end 'wait'
 		compiler.release()
-		panic("{what}'s program wrote no id to {self.pidFile.path} within {PidWaitMs} ms")
-	end 'recordedPid'
+		panic("{what}'s program wrote no identity to {self.pidFile.path} within {PidWaitMs} ms")
+	end 'recordedIdentity'
 end 'OrderedCase'
 
 // endedIfAlive ends the program of an open handle where it still runs, and says whether it did.
-function endedIfAlive(program ProcessHandle, pid Pid, what String) returns bool
-	let ended = try program.hasEnded() otherwise panic("{what}: the program {pid} cannot be asked whether it has ended")
+function endedIfAlive(program ProcessHandle, identity ProcessIdentity, what String) returns bool
+	let ended = try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended")
 	if ended then return false
-	try program.kill() otherwise panic("{what}: the program {pid} outlived it and cannot be ended")
+	try program.kill() otherwise panic("{what}: the program {identity} outlived it and cannot be ended")
 	return true
 end 'endedIfAlive'
 
@@ -95,7 +100,7 @@ test 'execute with the order flag ends its program and exits 130 when its input 
 	let program = staged.dir.join(harness.StagedProgramFileName)
 	var statements = staged.sleepingStatements()
 	statements.push("return 0")
-	harness.writeStagedFile(program, content: "{harness.mainSource(statements)}\n")
+	harness.writeStagedFile(program, content: "{harness.functionSource("main", statements: statements)}\n")
 	try staged.ordered(["execute", "{program.path}"], what: "maxon execute")
 end 'execute with the order flag ends its program and exits 130 when its input closes'
 

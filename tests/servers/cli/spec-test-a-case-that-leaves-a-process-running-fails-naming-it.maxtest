@@ -14,15 +14,16 @@ let LeakArmedMark = "A"
 
 let LeakTrackedMark = "D"
 
-function leakedEntry(pid Pid) returns String
-	return "{pid} {harness.SleeperImageName}"
+function leakedEntry(identity ProcessIdentity) returns String
+	return "{identity.pid} {harness.SleeperImageName}"
 end 'leakedEntry'
 
 // endSurvivor holds the detached grandchild that macOS's tree leaves (it leads a session of its own) to be running after the run, and
-// ends it through a handle: the sleeper lives for a minute, which the run does not, so the process the handle opens is the sleeper.
-function endSurvivor(pid Pid, ran MxCollectedOutput)
-	let left = "the detached grandchild {pid}, which macOS's tree leaves,"
-	let handle = try Process.open(pid) otherwise panic("{left} had ended by the end of the run. The run said: {ran.stdout}{ran.stderr}")
+// ends it through the handle its identity opens: the identity was read while the case held the sleeper, so the process the handle
+// opens is the sleeper.
+function endSurvivor(identity ProcessIdentity, ran MxCollectedOutput)
+	let left = "the detached grandchild {identity.pid}, which macOS's tree leaves,"
+	let handle = try identity.open() otherwise panic("{left} had ended by the end of the run. The run said: {ran.stdout}{ran.stderr}")
 	let ended = try handle.hasEnded() otherwise panic("{left} could not be asked whether it had ended")
 	if ended then panic("{left} had ended by the end of the run. The run said: {ran.stdout}{ran.stderr}")
 	try handle.kill() otherwise panic("{left} refused its kill")
@@ -38,7 +39,7 @@ test 'a case that leaves a process running fails, naming it, and the process is 
 	let cases = [passingCase("leaks.before"), harness.detachingCase("leaks.leaves-one", directives: StringArray.create(0), pidFile: LeakerPidFile), passingCase("leaks.after")]
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: cases)])
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
-	let leaker = harness.recordedPid(staged, fileName: LeakerPidFile, ran: ran)
+	let leaker = harness.recordedIdentity(staged, fileName: LeakerPidFile, ran: ran)
 	let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.leaves-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(2, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
 	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
 	harness.requireEnded(leaker, what: "the run that left a process running", ran: ran)
@@ -49,7 +50,7 @@ test 'a case marked process own that leaves a process running fails the same way
 	let cases = [harness.detachingCase("leaks.leaves-one", directives: ["process: own"], pidFile: LeakerPidFile)]
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: cases)])
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
-	let leaker = harness.recordedPid(staged, fileName: LeakerPidFile, ran: ran)
+	let leaker = harness.recordedIdentity(staged, fileName: LeakerPidFile, ran: ran)
 	let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.leaves-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
 	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
 	harness.requireEnded(leaker, what: "the run that left a process running", ran: ran)
@@ -58,18 +59,19 @@ end 'a case marked process own that leaves a process running fails the same way'
 
 test 'a case whose detached grandchild outlives the only process that was its parent fails, naming the grandchild, except on macOS, whose tree leaves a process that left its group'
 	var detaching = harness.startedSleeperStatements(harness.SleeperLife.lasting)
-	detaching.push("print(\"sleeper=\{pid\}\\n\")")
+	detaching.push("print(\"sleeper=\{sleeper.identity()\}\\n\")")
+	detaching.push("sleeper.close()")
 	detaching.push("return 0")
 	let grandchild = harness.functionSource("detachSleeper", statements: detaching)
-	var parent = ["if CommandLine.args().count() > 1 then return detachSleeper()", "let me = try Process.executablePath() otherwise return 2", "let child = try MxSubprocess.run(Executable.path(me), arguments: [\"child\"]) otherwise return 3", "let pid = child.stdout.trim().replace(\"sleeper=\", with: \"\")"]
-	parent.push(harness.pidRecordedStatement(LeakerPidFile))
+	var parent = ["if CommandLine.args().count() > 1 then return detachSleeper()", "let me = try Process.executablePath() otherwise return 2", "let child = try MxSubprocess.run(Executable.path(me), arguments: [\"child\"]) otherwise return 3", "let announced = child.stdout.trim().replace(\"sleeper=\", with: \"\")"]
+	parent.push(harness.identityRecordedStatement(LeakerPidFile, identity: "announced"))
 	parent.push("print(\"child ended\\n\")")
 	parent.push("return 0")
-	let source = harness.sourceText([grandchild, "", harness.mainSource(parent)])
+	let source = harness.sourceText([grandchild, "", harness.functionSource("main", statements: parent)])
 	let orphaning = harness.specCase("leaks.orphans-one", directives: StringArray.create(0), source: source, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("child ended")])
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [orphaning])])
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
-	let leaker = harness.recordedPid(staged, fileName: LeakerPidFile, ran: ran)
+	let leaker = harness.recordedIdentity(staged, fileName: LeakerPidFile, ran: ran)
 	#if os(macOS)
 		harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "")
 		endSurvivor(leaker, ran: ran)
@@ -83,7 +85,6 @@ end 'a case whose detached grandchild outlives the only process that was its par
 
 test 'a case that polls the process it detached until it has ended passes and reports nothing'
 	var statements = harness.startedSleeperStatements(harness.SleeperLife.brief)
-	statements.push("let sleeper = try Process.open(pid) otherwise return 2")
 	statements.push("let waited = try sleeper.waitExit(WaitDeadline.within({LeakEndsWithinMs})) otherwise 'unwaited'")
 	statements.push("\tsleeper.close()")
 	statements.push("\treturn 3")
@@ -95,7 +96,7 @@ test 'a case that polls the process it detached until it has ended passes and re
 	statements.push("end 'waited'")
 	statements.push("print(\"ended=\{finished\}\\n\")")
 	statements.push("return 0")
-	let polling = harness.specCase("leaks.polls-until-ended", directives: StringArray.create(0), source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("ended=true")])
+	let polling = harness.specCase("leaks.polls-until-ended", directives: StringArray.create(0), source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("ended=true")])
 	harness.specRunEnds(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [polling])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
 end 'a case that polls the process it detached until it has ended passes and reports nothing'
 
@@ -113,7 +114,7 @@ test 'a case that waits for a command that leaves a process running in the backg
 	statements.push("command.standardError = OutputDestination.discard")
 	statements.push("let ran = try command.run() otherwise return 3")
 	statements.push("return ran.exitCode() as ExitCode")
-	let commanding = harness.specCase("leaks.runs-a-command", directives: StringArray.create(0), source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0)])
+	let commanding = harness.specCase("leaks.runs-a-command", directives: StringArray.create(0), source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0)])
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [commanding])])
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
 	staged.discard()
@@ -124,7 +125,7 @@ test 'a case that waits for a command that leaves a process running in the backg
 end 'a case that waits for a command that leaves a process running in the background fails, counting the process'
 
 test 'a line a case prints in the shape of a frame that carries no token of this run is output the case is compared on'
-	let source = harness.mainSource(["printError(\"{LeakForgedFrame}\\n\")", "return 0"])
+	let source = harness.functionSource("main", statements: ["printError(\"{LeakForgedFrame}\\n\")", "return 0"])
 	let forging = harness.specCase("leaks.forges-a-frame", directives: StringArray.create(0), source: source, blocks: [harness.exitCodeBlock(0), harness.stderrBlock(LeakForgedFrame.replace("\\t", with: harness.Tab))])
 	harness.specRunEnds(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [forging])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
 end 'a line a case prints in the shape of a frame that carries no token of this run is output the case is compared on'

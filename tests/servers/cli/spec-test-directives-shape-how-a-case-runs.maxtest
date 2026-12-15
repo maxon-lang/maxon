@@ -40,32 +40,32 @@ end 'nothingSkipped'
 
 function envPrintingCase(name String, directives StringArray, variable String, expected String) returns String
 	let statements = ["let value = try Process.environmentVariable(\"{variable}\") otherwise \"unset\"", "print(\"[\{value\}]\\n\")", "return 0"]
-	return harness.specCase(name, directives: directives, source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("[{expected}]")])
+	return harness.specCase(name, directives: directives, source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("[{expected}]")])
 end 'envPrintingCase'
 
 test 'a case marked process own is accepted and runs like every other'
 	let marked = ["process: own"]
-	let cases = [harness.specCase("own.first", directives: marked, source: harness.mainSource(["return 0"]), blocks: [harness.exitCodeBlock(0)]), harness.printingCase("own.second", text: "second", code: 0), harness.specCase("own.third", directives: marked, source: harness.mainSource(["return 0"]), blocks: [harness.exitCodeBlock(0)])]
+	let cases = [harness.specCase("own.first", directives: marked, source: harness.functionSource("main", statements: ["return 0"]), blocks: [harness.exitCodeBlock(0)]), harness.printingCase("own.second", text: "second", code: 0), harness.specCase("own.third", directives: marked, source: harness.functionSource("main", statements: ["return 0"]), blocks: [harness.exitCodeBlock(0)])]
 	harness.specRunEnds(DirectiveCaseDirName, files: [harness.specFile("own", cases: cases)], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(3))
 end 'a case marked process own is accepted and runs like every other'
 
 test 'a case marked network live is counted skipped by its reason in a default run and runs under --network'
-	let live = harness.specCase("network.live", directives: ["network: live"], source: harness.mainSource(["print(\"selected\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("selected")])
+	let live = harness.specCase("network.live", directives: ["network: live"], source: harness.functionSource("main", statements: ["print(\"selected\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("selected")])
 	let files = [harness.specFile("network", cases: [harness.printingCase("network.plain", text: "plain", code: 0), live])]
 	harness.specRunEnds(DirectiveCaseDirName, files: files, arguments: StringArray.create(0), exitCode: 0, stdout: harness.summaryText(1, failed: 0, skipped: 1, reasons: [harness.skippedByReason(1, reason: NetworkSkipReason)]))
 	harness.specRunEnds(DirectiveCaseDirName, files: files, arguments: [NetworkFlag], exitCode: 0, stdout: harness.passedSummary(2))
 end 'a case marked network live is counted skipped by its reason in a default run and runs under --network'
 
 test 'a case with an Args line, one that pins standard error and one that expects a compile error are each judged beside plain ones'
-	let args = harness.specCase("judged.takes-args", directives: ["Args: alpha \"\" beta"], source: harness.mainSource(["print(\"\{CommandLine.args().count()\}\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("4")])
-	let pinsStderr = harness.specCase("judged.pins-stderr", directives: StringArray.create(0), source: harness.mainSource(["printError(\"to stderr\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stderrBlock("to stderr")])
+	let args = harness.specCase("judged.takes-args", directives: ["Args: alpha \"\" beta"], source: harness.functionSource("main", statements: ["print(\"\{CommandLine.args().count()\}\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("4")])
+	let pinsStderr = harness.specCase("judged.pins-stderr", directives: StringArray.create(0), source: harness.functionSource("main", statements: ["printError(\"to stderr\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stderrBlock("to stderr")])
 	let refused = harness.programCase("judged.refused", statements: ["return missing()"], blocks: [harness.compileErrorBlock(DirectiveMissingFunctionPin)])
 	let cases = [harness.printingCase("judged.plain-first", text: "first", code: 0), args, pinsStderr, refused, harness.printingCase("judged.plain-second", text: "second", code: 0)]
 	harness.specRunEnds(DirectiveCaseDirName, files: [harness.specFile("judged", cases: cases)], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(5))
 end 'a case with an Args line, one that pins standard error and one that expects a compile error are each judged beside plain ones'
 
 test 'a procs line with a leading plus runs the program on the processors it spells, with no tool of the run to set it'
-	let procs = harness.specCase("procs.leading-plus", directives: ["procs: +4"], source: harness.mainSource(["print(\"procs=\{Scheduler.processorCount()\}\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("procs=4")])
+	let procs = harness.specCase("procs.leading-plus", directives: ["procs: +4"], source: harness.functionSource("main", statements: ["print(\"procs=\{Scheduler.processorCount()\}\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("procs=4")])
 	harness.specRunEnds(DirectiveCaseDirName, files: [harness.specFile("procs", cases: [procs])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
 end 'a procs line with a leading plus runs the program on the processors it spells, with no tool of the run to set it'
 
@@ -79,7 +79,7 @@ end 'a preempt line gives the program MAXON_PREEMPT=off and a case without one d
 function traceCase(name String, directives StringArray) returns String
 	var marked = directives.clone()
 	marked.append(["procs: 1", "preempt: off"])
-	let source = harness.sourceText(["typealias Integer = int(i64.min to i64.max)", "", "function seven() returns Integer", "\treturn 7", "end 'seven'", "", harness.mainSource(["let p = async seven()", "let r = await p", "return try r as ExitCode otherwise panic(\"out of range\")"])])
+	let source = harness.sourceText(["typealias Integer = int(i64.min to i64.max)", "", "function seven() returns Integer", "\treturn 7", "end 'seven'", "", harness.functionSource("main", statements: ["let p = async seven()", "let r = await p", "return try r as ExitCode otherwise panic(\"out of range\")"])])
 	return harness.specCase(name, directives: marked, source: source, blocks: [harness.exitCodeBlock(7), harness.stderrBlock(TraceNotWritten)])
 end 'traceCase'
 
@@ -97,8 +97,8 @@ test 'an env line sets the variable for its case alone, an empty value included'
 end 'an env line sets the variable for its case alone, an empty value included'
 
 test 'an env line that sets the hash seed replaces the run seed for its case, and its failure ends with that seed'
-	let seeded = harness.specCase("seed.replaces-the-run-seed", directives: ["env: {harness.HashSeedVariable}={DirectiveDrawnSeed}"], source: harness.mainSource(["print(\"seed=\{try Process.environmentVariable(\"{harness.HashSeedVariable}\") otherwise \"unset\"\}\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("seed={DirectiveDrawnSeed}")])
-	let failing = harness.specCase("seed.fails-under-it", directives: ["env: {harness.HashSeedVariable}={DirectiveDrawnSeed}"], source: harness.mainSource(["print(\"x\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("y")])
+	let seeded = harness.specCase("seed.replaces-the-run-seed", directives: ["env: {harness.HashSeedVariable}={DirectiveDrawnSeed}"], source: harness.functionSource("main", statements: ["print(\"seed=\{try Process.environmentVariable(\"{harness.HashSeedVariable}\") otherwise \"unset\"\}\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("seed={DirectiveDrawnSeed}")])
+	let failing = harness.specCase("seed.fails-under-it", directives: ["env: {harness.HashSeedVariable}={DirectiveDrawnSeed}"], source: harness.functionSource("main", statements: ["print(\"x\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("y")])
 	let files = [harness.specFile("seed", cases: [seeded, failing])]
 	let ended = "FAIL seed.md: seed.fails-under-it: wrong stdout: line 1: expected `y`, got `x`; {harness.HashSeedVariable}={DirectiveDrawnSeed} {harness.HashTierVariable}={harness.PinnedHashTier}\n{harness.summaryText(1, failed: 1, skipped: 0, reasons: nothingSkipped())}"
 	harness.specRunEnds(DirectiveCaseDirName, files: files, arguments: StringArray.create(0), exitCode: 1, stdout: ended)
@@ -106,12 +106,12 @@ end 'an env line that sets the hash seed replaces the run seed for its case, and
 
 function aloneSharedSource() returns String
 	let statements = ["let busy = try FilePath.from(\"{AloneMarkerBusy}\") otherwise return 3", "let done = try FilePath.from(\"{AloneMarkerDone}\") otherwise return 3", "try File.writeText(busy, content: \"\") otherwise return 1", "sleep({AloneSharedHoldMs})", "try File.delete(busy) otherwise return 2", "try File.writeText(done, content: \"\") otherwise return 1", "print(\"shared\\n\")", "return 0"]
-	return harness.mainSource(statements)
+	return harness.functionSource("main", statements: statements)
 end 'aloneSharedSource'
 
 function aloneSource() returns String
 	let statements = ["let busy = try FilePath.from(\"{AloneMarkerBusy}\") otherwise return 3", "let done = try FilePath.from(\"{AloneMarkerDone}\") otherwise return 3", "let ordered = File.exists(done) and not File.exists(busy)", "if File.exists(done) 'consume'", "\ttry File.delete(done) otherwise return 2", "end 'consume'", "print(\"{AloneOrderedAfter}\\n\" if ordered else \"ran-beside-another-job\\n\")", "return 0"]
-	return harness.mainSource(statements)
+	return harness.functionSource("main", statements: statements)
 end 'aloneSource'
 
 test 'a case marked runs alone runs only once every other case has ended, though its spec comes first'
@@ -122,12 +122,12 @@ test 'a case marked runs alone runs only once every other case has ended, though
 end 'a case marked runs alone runs only once every other case has ended, though its spec comes first'
 
 function stdinAfterSource() returns String
-	let lines = ["typealias Integer = int(i64.min to i64.max)", "", "service Reader", "\tvar id as Integer", "", "\tstatic function create() returns Self", "\t\treturn Self\{id: 0\}", "\tend 'create'", "", "\tpublic function read() returns Integer", "\t\tvar input = Console.stdin()", "\t\tlet heard = try input.readLine() otherwise LineOrEnd.ended", "\t\tprint(\"fed\\n\")", "\t\treturn match heard 'measured'", "\t\t\tline(text) gives text.count()", "\t\t\tended gives 0", "\t\tend 'measured'", "\tend 'read'", "end 'Reader'", "", harness.mainSource(["let reader = spawn Reader.create()", "let pending = try reader.read() otherwise panic(\"an open mailbox with room takes the send\")", "print(\"going\\n\")", "sleep({StdinNapMs})", "print(\"{StdinAnchor}\\n\")", "let n = await pending", "print(\"read=\{n\}\\n\")", "reader.handle.shutdown()", "reader.wait()", "return 0"])]
+	let lines = ["typealias Integer = int(i64.min to i64.max)", "", "service Reader", "\tvar id as Integer", "", "\tstatic function create() returns Self", "\t\treturn Self\{id: 0\}", "\tend 'create'", "", "\tpublic function read() returns Integer", "\t\tvar input = Console.stdin()", "\t\tlet heard = try input.readLine() otherwise LineOrEnd.ended", "\t\tprint(\"fed\\n\")", "\t\treturn match heard 'measured'", "\t\t\tline(text) gives text.count()", "\t\t\tended gives 0", "\t\tend 'measured'", "\tend 'read'", "end 'Reader'", "", harness.functionSource("main", statements: ["let reader = spawn Reader.create()", "let pending = try reader.read() otherwise panic(\"an open mailbox with room takes the send\")", "print(\"going\\n\")", "sleep({StdinNapMs})", "print(\"{StdinAnchor}\\n\")", "let n = await pending", "print(\"read=\{n\}\\n\")", "reader.handle.shutdown()", "reader.wait()", "return 0"])]
 	return harness.sourceText(lines)
 end 'stdinAfterSource'
 
 test 'a case with no stdin line reads the end of its input at once, whatever standard input the run itself has'
-	let reads = harness.specCase("stdin.none-reads-the-end", directives: StringArray.create(0), source: harness.mainSource(["var input = Console.stdin()", "let heard = try input.readLine() otherwise LineOrEnd.ended", "match heard 'heard'", "\tline(text) then print(\"line\\n\")", "\tended then print(\"ended\\n\")", "end 'heard'", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("ended")])
+	let reads = harness.specCase("stdin.none-reads-the-end", directives: StringArray.create(0), source: harness.functionSource("main", statements: ["var input = Console.stdin()", "let heard = try input.readLine() otherwise LineOrEnd.ended", "match heard 'heard'", "\tline(text) then print(\"line\\n\")", "\tended then print(\"ended\\n\")", "end 'heard'", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("ended")])
 	let staged = harness.StagedSpecs.stage(DirectiveCaseDirName, files: [harness.specFile("stdin-none", cases: [reads])])
 	harness.expectSpecRun(staged, ran: harness.ranSpecTest(staged, arguments: StringArray.create(0), standardInput: InputSource.hold), exitCode: 0, stdout: harness.passedSummary(1), stderr: "")
 	staged.discard()
@@ -135,6 +135,6 @@ end 'a case with no stdin line reads the end of its input at once, whatever stan
 
 test 'a stdin line feeds the program only once its standard output shows the whole named line, and a line never shown feeds nothing'
 	let fed = harness.specCase("stdin.fed-only-after-the-line", directives: ["procs: 2", "stdin: after \"{StdinAnchor}\""], source: stdinAfterSource(), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("going\n{StdinAnchor}\nfed\nread=5")])
-	let never = harness.specCase("stdin.line-never-printed", directives: ["stdin: after \"never printed\""], source: harness.mainSource(["print(\"done\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("done")])
+	let never = harness.specCase("stdin.line-never-printed", directives: ["stdin: after \"never printed\""], source: harness.functionSource("main", statements: ["print(\"done\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("done")])
 	harness.specRunEnds(DirectiveCaseDirName, files: [harness.specFile("stdin", cases: [fed, never])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(2))
 end 'a stdin line feeds the program only once its standard output shows the whole named line, and a line never shown feeds nothing'

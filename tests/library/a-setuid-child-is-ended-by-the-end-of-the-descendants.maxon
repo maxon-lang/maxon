@@ -102,12 +102,12 @@ function endChild(mutates child StreamingSubprocess, handle ProcessHandle)
 	child.release()
 end 'endChild'
 
-// endedByTheGate says whether the gate ended the process of an id, which no process has any more once it is reaped; one that an end
-// missed is killed through a handle, so that nothing outlives the test.
-function endedByTheGate(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
+// endedByTheGate says whether the gate ended the process of an identity, which no process has any more once it is reaped; one that an
+// end missed is killed through a handle, so that nothing outlives the test.
+function endedByTheGate(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise (e) 'unopened'
 		if e == ProcessError.notFound then return true
-		panic("the process {pid} could not be opened")
+		panic("the process {identity} could not be opened")
 	end 'unopened'
 	let ended = hasEnded(handle)
 	if not ended 'missed'
@@ -121,12 +121,13 @@ function endedByTheGate(pid Pid) returns bool
 	return ended
 end 'endedByTheGate'
 
-// gateChild is the armed child of the gate's path: it spawns the child, says its id and returns with the child running, which the
+// gateChild is the armed child of the gate's path: it spawns the child, says its identity and returns with the child running, which the
 // gate at its exit ends.
 function gateChild() returns ExitCode
 	var child = try spawnChild() otherwise return 3
-	let pid = try child.processId() as Pid otherwise 0 as Pid
-	print("{pid}\n")
+	let opened = try child.openProcess() otherwise return 4
+	print("{opened.identity()}\n")
+	opened.close()
 	child.release()
 	return 0
 end 'gateChild'
@@ -157,15 +158,19 @@ function theGate()
 		print("the gate's child did not run: {e.displayReason()}\n")
 		return
 	end 'unran'
-	let parsed = try int.fromString(ran.stdout.trim()) otherwise 0
-	let pid = try parsed as Pid otherwise 0 as Pid
-	print("the gate's child ran: {ran.status.code() == 0 and pid != 0}\n")
+	let identity = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise 'unread'
+		print("the gate's child ran: false\n")
+		print("the gate names the child: false\n")
+		print("the gate's child has ended: false\n")
+		return
+	end 'unread'
+	print("the gate's child ran: {ran.status.code() == 0}\n")
 	var listed = false
 	for framed in framedPids(ran.stderr) 'frames'
-		if framed == pid then listed = true
+		if framed == identity.pid then listed = true
 	end 'frames'
 	print("the gate names the child: {listed}\n")
-	print("the gate's child has ended: {pid != 0 and endedByTheGate(pid)}\n")
+	print("the gate's child has ended: {endedByTheGate(identity)}\n")
 end 'theGate'
 
 function main() returns ExitCode

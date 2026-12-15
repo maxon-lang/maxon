@@ -5,7 +5,7 @@
 // detach leads a session of its own, so it is outside the tree whether its parent lives or not: the end leaves it and reports
 // nothing of it, and this program ends it by its own kill. The detached process is this program run again, which runs until it is
 // ended. In the first
-// trial the child starts it, says its id and reads its input to the end; in the second a middle process of the child starts it, says
+// trial the child starts it, says its identity and reads its input to the end; in the second a middle process of the child starts it, says
 // its id and ends, and the child, which has waited for the middle process, says the id and reads its input to the end.
 // native-only
 //> parent running: the detached process runs: true
@@ -45,13 +45,14 @@ function idle() returns ExitCode
 	return 0
 end 'idle'
 
-// startDetached starts the detached process and says its id.
+// startDetached starts the detached process and says its identity.
 function startDetached() returns ExitCode
 	let own = try Process.executablePath() otherwise return 2
 	var config = Configuration.create(Executable.path(own))
 	config.arguments = selfArguments("idle")
-	let id = try config.runDetached() otherwise return 3
-	print("{id}\n")
+	let detached = try config.runDetached() otherwise return 3
+	print("{detached.identity()}\n")
+	detached.close()
 	return 0
 end 'startDetached'
 
@@ -90,16 +91,15 @@ function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessE
 	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: selfArguments(mode))
 end 'spawnMode'
 
-// idOfFirstLine is the id that a child said, the first line of its output.
-function idOfFirstLine(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+// idOfFirstLine is the identity that a child said, the first line of its output.
+function idOfFirstLine(mutates streaming StreamingSubprocess) returns ProcessIdentity throws MxSubprocessError
 	var out = try streaming.takeStdout()
 	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
 	let text = match said 'said'
 		line(text) gives text.clone()
 		ended gives ""
 	end 'said'
-	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an id")
-	return try number as Pid otherwise throw MxSubprocessError.ioFailed("a child said an id that is none")
+	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an identity")
 end 'idOfFirstLine'
 
 // kindOf is the kind that a wait's deadline gave: 2 for timedOut, 3 for treeNotEnded, and 0 for a wait that did not end by its
@@ -131,9 +131,9 @@ function treeText(found TreeEnd) returns String
 	end 'found'
 end 'treeText'
 
-// openProcess opens the process of an id that a child said, which runs when its id is known.
-function openProcess(id Pid) returns ProcessHandle
-	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+// openProcess opens the process of an identity that a child said while it held it.
+function openProcess(identity ProcessIdentity) returns ProcessHandle
+	return try identity.open() otherwise panic("the process {identity} had ended or could not be opened as soon as its identity was known")
 end 'openProcess'
 
 function hasEnded(handle ProcessHandle) returns bool

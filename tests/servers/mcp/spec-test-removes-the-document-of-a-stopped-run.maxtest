@@ -11,7 +11,7 @@ let FakeOrderEndedExitCode = 130
 test 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'
 	// The server runs a spec_test call's compiler with the `spec-test` command: the fake finds its arguments after it, since the
 	// order's flag comes before it.
-	let afterWrite = "\tvar specsAt = 0 as Count\n\tfor at in 0 upto given.count() 'words'\n\t\tif given.get(at) == \"{harness.SpecTestCommandWord}\" then specsAt = at + 1\n\tend 'words'\n\tlet specsDir = try FilePath.from(try given.get(specsAt) otherwise panic(\"no specs path\")) otherwise panic(\"not a path\")\n\ttry File.writeText(specsDir.join(\"{harness.PidFileName}\"), content: \"\{Process.id()\}\") otherwise panic(\"could not write pid\")\n{AwaitTheOrderStatements}\treturn {FakeOrderEndedExitCode}\n"
+	let afterWrite = "\tvar specsAt = 0 as Count\n\tfor at in 0 upto given.count() 'words'\n\t\tif given.get(at) == \"{harness.SpecTestCommandWord}\" then specsAt = at + 1\n\tend 'words'\n\tlet specsDir = try FilePath.from(try given.get(specsAt) otherwise panic(\"no specs path\")) otherwise panic(\"not a path\")\n{harness.ownIdentityText()}\ttry File.writeText(specsDir.join(\"{harness.PidFileName}\"), content: \"\{ownIdentity\}\") otherwise panic(\"could not write pid\")\n{AwaitTheOrderStatements}\treturn {FakeOrderEndedExitCode}\n"
 	let source = saveResultsFakeCompilerSource("minimaxon-spec-results 1\n", afterWrite: afterWrite)
 	let (caseDir, specs) = stagedFakeCompilerCheckout(StoppedRunCaseDirName, source: source)
 	let pidFile = specs.join(harness.PidFileName)
@@ -20,11 +20,11 @@ test 'spec_test past its deadline answers an error, removes its results file, en
 	session.handshake()
 	session.send(toolCallRequest(2, tool: SpecTestTool, argumentsJson: specTestArguments(specs, extra: [secondsMember(StoppedRunBoundSeconds)])))
 	let late = session.response()
-	let pid = recordedPid(pidFile, launchedBy: late)
+	let identity = recordedIdentity(pidFile, launchedBy: late)
 	let leftWhileServing = harness.filesUnder(temp).count()
 	let next = session.call(3, tool: VersionTool)
 	let code = session.close()
-	let ended = treeEnded(pid)
+	let ended = treeEnded(identity)
 	harness.discardStagedDir(temp)
 	harness.discardStagedDir(caseDir)
 	try expectTextCopyMatchesStructured(late)
@@ -33,7 +33,7 @@ test 'spec_test past its deadline answers an error, removes its results file, en
 	try Expect.contains(structuredText(late, key: ErrorKey), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline: {toolCallText(late)}")
 	try Expect.isFalse(structuredHas(late, key: "total"), message: "a timed-out run must not answer counts: {toolCallText(late)}")
 	try Expect.equal(leftWhileServing, expected: 0, message: "the stopped run's results file outlived the call's answer in the server's scratch directory")
-	try Expect.isTrue(ended, message: "the child {pid} is still alive after its deadline ended the call's tree")
+	try Expect.isTrue(ended, message: "the child {identity} is still alive after its deadline ended the call's tree")
 	try Expect.isFalse(toolCallIsError(next), message: "the call after a timed-out `spec_test` was not answered as a success: {toolCallText(next)}")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
 end 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'

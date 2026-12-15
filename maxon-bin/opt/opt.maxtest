@@ -583,6 +583,109 @@ test 'a block numbered before the block that jumps to it is absorbed in that blo
 	if ir.retValue(f.blockAt(2).term) != x then panic("order: b2 does not return %{x}")
 end 'a block numbered before the block that jumps to it is absorbed in that block s place'
 
+// sidesMeeting ends block in a branch on cond to two sides that jump to join, passing it 1 and 0 where passes.
+function sidesMeeting(mutates b ir.BpFn, block ir.BlockID, cond ir.Reg, join ir.BlockID, passes bool)
+	let left = b.block()
+	let right = b.block()
+	b.b.terminate(block, t: ir.newBranch(cond, ifTrue: left, ifFalse: right))
+	var leftArgs = ir.RegList.create(0)
+	var rightArgs = ir.RegList.create(0)
+	if passes 'constants'
+		leftArgs.push(b.konst(left, value: 1))
+		rightArgs.push(b.konst(right, value: 0))
+	end 'constants'
+	b.jumpTo(left, target: join, args: leftArgs)
+	b.jumpTo(right, target: join, args: rightArgs)
+end 'sidesMeeting'
+
+// JoinEnd is how the join of emptySides ends: in a return of x or of what it is given, or in a branch on what it is given to
+// two sides that meet at a block that returns x.
+enum JoinEnd
+	returnsX
+	returnsGiven
+	testsGiven
+end 'JoinEnd'
+
+// emptySides is a function whose entry branches on whether x, its parameter, is other than 0 to two sides that jump to one
+// join, which ends as ends says; where passes, the sides pass the join the constants 1 and 0.
+function emptySides(mutates p ast.Project, passes bool, ends JoinEnd) returns ir.IrFunction
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let join = b.block()
+	let x = b.loadedParam(entry, param: 0)
+	var given = x
+	if passes then given = b.param(join)
+	let nonzero = nonzeroIn(b, block: entry, x: x)
+	sidesMeeting(b, block: entry, cond: nonzero, join: join, passes: passes)
+	if ends == JoinEnd.testsGiven 'tests'
+		let exit = b.block()
+		sidesMeeting(b, block: join, cond: given, join: exit, passes: false)
+		b.b.terminate(exit, t: ir.newRet(x))
+	end 'tests' else 'returns'
+		b.b.terminate(join, t: ir.newRet(given if ends == JoinEnd.returnsGiven else x))
+	end 'returns'
+	return b.b.finish()
+end 'emptySides'
+
+// decidesNothing is emptySides folded, which must be one block with no comparison.
+function decidesNothing(mutates p ast.Project, passes bool, ends JoinEnd, label String) returns ir.IrFunction
+	let sides = emptySides(p, passes: passes, ends: ends)
+	let f = foldedBlocks(p, f: sides, count: 1, label: label)
+	expectOps(f, op: ir.Opcode.opCmp, count: 0, label: label)
+	return f
+end 'decidesNothing'
+
+// Both sides run nothing on the way to the join, or only make what the join is passed and never reads, so the test decides
+// nothing and the function is one block.
+test 'a branch whose two sides run nothing on the way to one block is a jump'
+	var p = ir.irProject()
+	_ = decidesNothing(p, passes: false, ends: JoinEnd.returnsX, label: "bare")
+	let unread = decidesNothing(p, passes: true, ends: JoinEnd.returnsX, label: "unread")
+	if unread.blockParams.count() != 0 then panic("unread: {unread.blockParams.count()} block parameters are left")
+end 'a branch whose two sides run nothing on the way to one block is a jump'
+
+test 'a branch whose sides pass one block different values that it reads stays a branch'
+	var p = ir.irProject()
+	let readSides = emptySides(p, passes: true, ends: JoinEnd.returnsGiven)
+	let read = foldedBlocks(p, f: readSides, count: 4, label: "read")
+	if read.blockAt(0).term.kind != ir.TermKind.termBranch then panic("read: the entry does not end in its branch")
+end 'a branch whose sides pass one block different values that it reads stays a branch'
+
+// The entry's sides pass the join the constants its branch tests, and the join's sides run nothing on the way to the exit:
+// once the join's branch is a jump, nothing reads what the entry's sides pass, and the entry's branch is a jump too.
+test 'a test of a join of constants whose sides run nothing goes with the test that made the constants'
+	var p = ir.irProject()
+	_ = decidesNothing(p, passes: true, ends: JoinEnd.testsGiven, label: "cascade")
+end 'a test of a join of constants whose sides run nothing goes with the test that made the constants'
+
+// Every case and the fallback pass the join a constant it never reads, so the switch decides nothing.
+test 'a switch whose edges all run nothing on the way to one block is a jump'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let first = b.block()
+	let second = b.block()
+	let fallback = b.block()
+	let join = b.block()
+	let x = b.loadedParam(entry, param: 0)
+	let cases = try b.b.f.cases.count() as ir.Index otherwise panic("too many cases")
+	b.b.f.cases.push(ir.SwitchCase.make(1, target: first, args: 0, argCount: 0))
+	b.b.f.cases.push(ir.SwitchCase.make(2, target: second, args: 0, argCount: 0))
+	b.b.terminate(entry, t: ir.newSwitch(false, value: x, casesFirst: cases, casesCount: 2, fallback: fallback))
+	_ = b.param(join)
+	var sides = ir.BlockIDList.create(0)
+	sides.push(first)
+	sides.push(second)
+	sides.push(fallback)
+	for k in 0 upto sides.count() 'sides'
+		let side = sides.get(k)
+		let passed = b.konst(side, value: k as ir.Word)
+		b.jumpTo(side, target: join, args: ir.regs1(passed))
+	end 'sides'
+	b.b.terminate(join, t: ir.newRet(x))
+	_ = foldedBlocks(p, f: b.b.finish(), count: 1, label: "switch")
+end 'a switch whose edges all run nothing on the way to one block is a jump'
+
 // jumpWith ends block with a jump to target that passes op of x and x, worked out in block.
 function jumpWith(mutates b ir.BpFn, block ir.BlockID, op ir.BinOp, x ir.Reg, target ir.BlockID)
 	let passed = b.bin(block, op: op, left: x, right: x, fail: ir.noBlock)

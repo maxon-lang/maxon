@@ -5,11 +5,11 @@
 
 	let HttpTerminateCallId = 2
 
-	function waitAndTerminate(mutates server HttpMcpServer, pidFile FilePath, scratchDir FilePath) returns (Pid, bool, ExitInt) throws McpClientError
-		let childPid = try tryRecordedPid(pidFile)
+	function waitAndTerminate(mutates server HttpMcpServer, pidFile FilePath, scratchDir FilePath) returns (ProcessIdentity, bool, ExitInt) throws McpClientError
+		let childIdentity = try tryRecordedIdentity(pidFile)
 		let scratchBefore = File.exists(scratchDir)
 		let code = try server.managed.tryTerminateAndWait()
-		return (childPid, scratchBefore, code)
+		return (childIdentity, scratchBefore, code)
 	end 'waitAndTerminate'
 
 	function runTerminateCheck(mutates server HttpMcpServer, program FilePath, pidFile FilePath, temp FilePath) returns (bool, ExitInt, HttpRawOutcome, bool, bool) throws McpClientError
@@ -18,12 +18,12 @@
 		let sessionId = try server.initializeOk()
 		let body = toolCallRequest(HttpTerminateCallId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
 		let runningPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-		let (childPid, scratchBefore, code) = try waitAndTerminate(server, pidFile: pidFile, scratchDir: scratchDir) otherwise (e) 'err'
+		let (childIdentity, scratchBefore, code) = try waitAndTerminate(server, pidFile: pidFile, scratchDir: scratchDir) otherwise (e) 'err'
 			runningPost.cancel()
 			throw e
 		end 'err'
 		let postOutcome = try (await runningPost).unwrap()
-		let childEnded = treeEnded(childPid)
+		let childEnded = treeEnded(childIdentity)
 		let scratchAfter = File.exists(scratchDir)
 		return (scratchBefore, code, postOutcome, childEnded, scratchAfter)
 	end 'runTerminateCheck'
@@ -31,7 +31,7 @@
 
 test 'terminate ends the http server with exit 0, closes held POSTs and leaves no child'
 	#if not os(Windows)
-		let program = harness.stagedProgram(HttpTerminateCaseDirName, source: SleeperSource)
+		let program = harness.stagedProgram(HttpTerminateCaseDirName, source: sleeperSource())
 		let caseDir = harness.testScratchDir().join(HttpTerminateCaseDirName)
 		let pidFile = caseDir.join(harness.PidFileName)
 		let temp = harness.freshCaseDir(HttpTerminateTempDirName)

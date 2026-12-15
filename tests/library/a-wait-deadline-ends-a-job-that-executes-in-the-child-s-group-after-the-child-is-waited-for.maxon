@@ -9,7 +9,7 @@
 //> the shell said the job: true
 //> the job has ended: true
 
-let script = "p=$$; (while kill -0 $p 2>/dev/null; do :; done; exec sleep 61) & echo $!"
+let identifyMode = "identify"
 
 let deadlineMilliseconds = 1000
 
@@ -23,10 +23,25 @@ function kindOf(e MxSubprocessError) returns Count
 	return 0
 end 'kindOf'
 
-// endedOrLeft says whether the process of an id has ended; one that has not is ended by this program's own kill, so that nothing
-// outlives the test.
-function endedOrLeft(id Pid) returns bool
-	let handle = try Process.open(id) otherwise return true
+// The shell starts the job and runs this program again, which says the identity of the job while the shell, the job's parent, is
+// alive and holds it.
+function script() returns String
+	return "p=$$; (while kill -0 $p 2>/dev/null; do :; done; exec sleep 61) & \"$0\" {identifyMode} $!"
+end 'script'
+
+// identify says the identity of the process of the id it is given.
+function identify(id String) returns ExitCode
+	let pid = try Pid.fromString(id) otherwise return 2
+	let job = try Process.open(pid) otherwise return 3
+	print("{job.identity()}\n")
+	job.close()
+	return 0
+end 'identify'
+
+// endedOrLeft says whether the process of an identity has ended; one that has not is ended by this program's own kill, so that
+// nothing outlives the test.
+function endedOrLeft(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise return true
 	let ended = try handle.hasEnded() otherwise (e) 'unasked'
 		handle.close()
 		return false
@@ -40,9 +55,13 @@ function endedOrLeft(id Pid) returns bool
 end 'endedOrLeft'
 
 function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 and args.get(1) == identifyMode then return identify(args.get(2))
+	let own = try Process.executablePath() otherwise return 1
 	var arguments = StringArray.create(0)
 	arguments.push("-c")
-	arguments.push(script.clone())
+	arguments.push(script())
+	arguments.push(own.path.clone())
 	let shell = try FilePath.from("/bin/sh") otherwise return 1
 	try 'run'
 		_ = MxSubprocess.run(Executable.path(shell), arguments: arguments, deadline: MxWaitDeadline.within(deadlineMilliseconds))
@@ -61,10 +80,12 @@ function main() returns ExitCode
 			statusLost gives ""
 		end 'kind'
 		print("the deadline ended the tree: kind={kindOf(e)}\n")
-		let said = try int.fromString(output.trim()) otherwise 0
-		let job = try said as Pid otherwise return 1
-		print("the shell said the job: {said != 0}\n")
-		if said != 0 then print("the job has ended: {endedOrLeft(job)}\n")
+		let job = try ProcessIdentity.fromString(output.trim()) otherwise 'unsaid'
+			print("the shell said the job: false\n")
+			return 0
+		end 'unsaid'
+		print("the shell said the job: true\n")
+		print("the job has ended: {endedOrLeft(job)}\n")
 	end 'ended'
 	return 0
 end 'main'

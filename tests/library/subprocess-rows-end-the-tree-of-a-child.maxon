@@ -1,15 +1,15 @@
 // A deadline of a wait, and subprocessEndTree, end the child and every process it started, not the child alone. The child of this
-// program starts a grandchild that runs until it is ended and says its id on its standard output, so that a grandchild that was
+// program starts a grandchild that runs until it is ended and says its identity on its standard output, so that a grandchild that was
 // ended is a process that no longer runs; both are this program run again, which every system runs. A child that a spawn starts leads
 // a group of its own on Linux and macOS, so that a grandchild started by a spawn would not be in the child's tree there: on those the
 // child is a shell that starts the grandchild in the background, which stays in its group. At the deadline of a collected wait the
-// child and its tree end (the result is timedOut, never treeNotEnded), the output the child had written is kept (it holds the id of
+// child and its tree end (the result is timedOut, never treeNotEnded), the output the child had written is kept (it holds the identity of
 // the grandchild, which is no longer running) and the grandchild has ended. A child that is read from its pipe (StreamingSubprocess)
-// says its grandchild's id before its tree is ended, so that the grandchild is seen to run and then to have ended, by the same row.
+// says its grandchild's identity before its tree is ended, so that the grandchild is seen to run and then to have ended, by the same row.
 // A tree ended before any wait ends the same way and the wait then finds the child ended by the kill; a tree that is ended again
 // answers 0 as well; and the end of a tree is -1 for a child that has been waited for and for a word that names no child.
 // Which arm observes the grandchild: the streaming one, through endTree, which is the same endTreeOf path that the raw
-// subprocessEndTree takes, and the deadline arm after the fact (its id is in the output the deadline kept). The raw arms of the end
+// subprocessEndTree takes, and the deadline arm after the fact (its identity is in the output the deadline kept). The raw arms of the end
 // before the wait, of the end twice and of the end after the wait observe no grandchild, and prove no more than what their rows
 // answer (0, ended by the kill, -1, -1, 0): a raw collected child gives the test no pipe to read before the wait, so the test cannot
 // know that the grandchild exists when the end hits, and a grandchild asked about without that would be vacuously ended.
@@ -76,8 +76,8 @@ function spawnBlob(argv Blob, tokens Count, stdoutKind Count) returns FullRangeI
 end 'spawnBlob'
 
 // The child's script on Linux and macOS: it starts the grandchild (this program, $1, in the mode beat) in the background, which keeps
-// the group of the shell, says its id and goes on.
-let treeScript = "\"$1\" child beat >/dev/null 2>&1 & printf '%s\\n' \"$!\"; sleep 60"
+// the group of the shell, runs this program again to say the grandchild's identity (which the shell, its parent, holds) and goes on.
+let treeScript = "\"$1\" child beat >/dev/null 2>&1 & \"$1\" child identify \"$!\"; sleep 60"
 
 // treeExecutable is the program of the child of the tree: this program on Windows, the shell elsewhere.
 function treeExecutable() returns Executable throws MxSubprocessError
@@ -131,36 +131,53 @@ function beat() returns ExitCode
 	return 0
 end 'beat'
 
-// tree is the child on Windows: it starts the grandchild, says its id and goes on.
+// sayIdentity says the identity of the process of an id, opened while its parent holds it, so that the id is its own.
+function sayIdentity(pid Pid) returns bool
+	let held = try Process.open(pid) otherwise return false
+	print("{held.identity()}\n")
+	held.close()
+	return true
+end 'sayIdentity'
+
+// identify says the identity of the process of the id it is given, which its parent holds.
+function identify(id String) returns ExitCode
+	let pid = try Pid.fromString(id) otherwise return 4
+	if not sayIdentity(pid) then return 5
+	return 0
+end 'identify'
+
+// tree is the child on Windows: it starts the grandchild, says its identity while the spawn's handle holds it, and goes on.
 function tree() returns ExitCode
 	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3, stdoutKind: outputDiscard)
 	if grandchild == -1 then return 3
-	print("{__Builtins.subprocessGetPid(grandchild)}\n")
+	let id = __Builtins.subprocessGetPid(grandchild)
+	if id < 0 then return 4
+	if not sayIdentity(id as Pid) then return 5
 	sleep(idleMs)
 	return 0
 end 'tree'
 
-function child(mode String) returns ExitCode
+function child(mode String, argument String) returns ExitCode
 	if mode == "beat" then return beat()
 	if mode == "tree" then return tree()
+	if mode == "identify" then return identify(argument)
 	return 9
 end 'child'
 
-// idIn is the id that a text of the child's output says on its first line.
-function idIn(text String) returns Pid throws MxSubprocessError
-	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
-	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
-end 'idIn'
+// identityIn is the identity that a text of the child's output says on its first line.
+function identityIn(text String) returns ProcessIdentity throws MxSubprocessError
+	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an identity")
+end 'identityIn'
 
-// grandchildOf is the id that the child said, the first line of its output.
-function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+// grandchildOf is the identity that the child said, the first line of its output.
+function grandchildOf(mutates streaming StreamingSubprocess) returns ProcessIdentity throws MxSubprocessError
 	var out = try streaming.takeStdout()
 	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
 	let text = match said 'said'
 		line(text) gives text.clone()
 		ended gives ""
 	end 'said'
-	return try idIn(text)
+	return try identityIn(text)
 end 'grandchildOf'
 
 // hasEnded says whether the process of the handle has ended.
@@ -174,10 +191,10 @@ function endGrandchild(handle ProcessHandle)
 	try handle.kill() otherwise panic("the grandchild that outlived the run refused its kill")
 end 'endGrandchild'
 
-// endedOrKilledById says whether the grandchild of an id, said only in the output that a deadline kept, has ended, and ends it if
-// it has not: an id that no process has is an ended one.
-function endedOrKilledById(id Pid) returns bool
-	let handle = try Process.open(id) otherwise (e) 'opened'
+// endedOrKilledByIdentity says whether the grandchild of an identity, said only in the output that a deadline kept, has ended, and ends it if
+// it has not: an identity that no process has is an ended one.
+function endedOrKilledByIdentity(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise (e) 'opened'
 		return match e 'error'
 			notFound gives true
 			notPermitted or
@@ -189,7 +206,7 @@ function endedOrKilledById(id Pid) returns bool
 	endGrandchild(handle)
 	handle.close()
 	return ended
-end 'endedOrKilledById'
+end 'endedOrKilledByIdentity'
 
 function treeText(found TreeEnd) returns String
 	return match found 'found'
@@ -210,7 +227,7 @@ end 'killedByKill'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	if args.count() > 1 then return child(try args.get(2) otherwise "", argument: try args.get(3) otherwise "")
 	let handle = spawnTree(outputCollect)
 	if handle == -1 'unstarted'
 		print("the tree did not start: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
@@ -219,14 +236,14 @@ function main() returns ExitCode
 	let result = __Builtins.subprocessWaitCollect(handle, 2500)
 	let ran = __Builtins.subprocessResultDurationMs(result)
 	let said = String.init(__Builtins.subprocessResultStdout(result))
-	let kept = try idIn(said) otherwise (e) 'unsaid'
+	let kept = try identityIn(said) otherwise (e) 'unsaid'
 		print("the child did not say its grandchild's id: {e.displayReason()}\n")
 		return 1
 	end 'unsaid'
 	print("deadline: kind={__Builtins.subprocessResultStatusKind(result)} stdout kept={said.byteLength() != 0} timed={ran >= 2000 and ran < 30000}\n")
 	__Builtins.subprocessResultRelease(result)
 	__Builtins.subprocessReleaseHandle(handle)
-	print("after the deadline the grandchild has ended: {endedOrKilledById(kept)}\n")
+	print("after the deadline the grandchild has ended: {endedOrKilledByIdentity(kept)}\n")
 	var streaming = try spawnStreamingTree() otherwise (e) 'unspawned'
 		print("the tree did not start: {e.displayReason()}\n")
 		return 1
@@ -235,7 +252,7 @@ function main() returns ExitCode
 		print("the tree did not start: {e.displayReason()}\n")
 		return 1
 	end 'unsaid'
-	let grandchildHandle = try Process.open(grandchild) otherwise panic("the grandchild {grandchild} cannot be opened: it has ended already or is refused")
+	let grandchildHandle = try grandchild.open() otherwise panic("the grandchild {grandchild} cannot be opened: it has ended already or is refused")
 	print("the grandchild of a streaming child runs: {not hasEnded(grandchildHandle)}\n")
 	print("the end of the tree of a streaming child: {treeText(streaming.endTree())}\n")
 	print("after the end the grandchild has ended: {hasEnded(grandchildHandle)}\n")

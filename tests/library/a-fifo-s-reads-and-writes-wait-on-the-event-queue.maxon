@@ -7,9 +7,8 @@
 // is the shell's, started detached,
 // so the opens, which wait for the other end, wait on another process and not on this program. Each step is watched by a timer
 // re-armed before it with a message that names it: a step that waits past 6 s, within the runner's deadline, says which it was,
-// with the pid of the shell at the FIFO's other end and the FIFO's path, and ends the program (a detached child's handle is its
-// pid alone, so how it ended cannot be asked, and a handler may not run a child to look, E3221: the gate's sampler records the
-// pid's `ps` line and who holds the FIFO open once a FIFO is 4 s old);
+// with the identity of the shell at the FIFO's other end and the FIFO's path, and ends the program (a handler may not run a
+// child to look, E3221: the gate's sampler records the pid's `ps` line and who holds the FIFO open once a FIFO is 4 s old);
 // the copy is waited for 4 s at most. Paths left by an earlier run whose pid this one has are removed first, mkfifo's exit is
 // checked, and each path is checked to be a FIFO before a shell opens it. Each child is started beside a guard that ends it
 // and removes the FIFOs once the program has ended, so a run the watchdog ended leaves nothing behind; a run that returns ends the
@@ -27,6 +26,17 @@ let tries = 80 as Count
 
 let stepBudgetMs = 6000
 
+let GuardWord = "guard"
+
+// Where the guard's arguments are: the word, the identities of the program and of the child, then the paths to remove.
+let GuardProgramAt = 2 as Count
+
+let GuardChildAt = 3 as Count
+
+let GuardPathsAt = 4 as Count
+
+let NoChild = "no child started"
+
 // Watchdog is told by the step timer when a step has waited past its budget, and ends the program, naming it on standard
 // error.
 service Watchdog
@@ -34,8 +44,7 @@ service Watchdog
 		return Self{}
 	end 'create'
 
-	export function stuck(mutates self, step String, child Pid, path String)
-		let who = "no child started" if child == 0 else "its other end the detached child {child}"
+	export function stuck(mutates self, step String, who String, path String)
 		panic("stuck for {stepBudgetMs} ms at {step}; {who}, at {path}")
 	end 'stuck'
 end 'Watchdog'
@@ -54,21 +63,65 @@ function shell(script String) returns bool
 	return out.succeeded()
 end 'shell'
 
-// detached starts a script that this program does not wait for, and gives its pid, or 0 where it did not start.
-function detached(script String) returns Pid
-	let sh = try FilePath.from("/bin/sh") otherwise return 0
+// detached starts a script that this program does not wait for, and gives its identity.
+function detached(script String) returns ProcessIdentity throws MxSubprocessError
+	let sh = try FilePath.from("/bin/sh") otherwise throw MxSubprocessError.spawnFailed("the path of the shell is none")
 	var configuration = Configuration.create(Executable.path(sh))
 	configuration.arguments = shellArguments(script)
-	return try configuration.runDetached() otherwise 0
+	let started = try configuration.runDetached()
+	let identity = started.identity()
+	started.close()
+	return identity
 end 'detached'
 
-// guard starts a shell that, once this program has ended, by its return or a panic, ends a child it started (a detached
-// child leads a session of its own: the shell kills its process group, the child's own children too) and removes the
-// paths, so that a run the watchdog ended leaves no child waiting on a FIFO, nor the FIFOs. The watchdog's handler may not
-// start it (E3221), so it is started beside each child.
-function guard(child Pid, paths String) returns Pid
-	return detached("while kill -0 {Process.id()} 2>/dev/null; do sleep 0.2; done; kill -9 -- -{child} 2>/dev/null; rm -f {paths}")
+// ownIdentity is the identity of this process, opened by its own id, which no other process has.
+function ownIdentity() returns ProcessIdentity
+	let own = try Process.open(Process.id()) otherwise panic("this process could not be opened")
+	let identity = own.identity()
+	own.close()
+	return identity
+end 'ownIdentity'
+
+// guard starts this program as a guard that, once this program has ended, by its return or a panic, ends the tree of a child it
+// started (a detached child leads a session of its own, its own children in it) and removes the paths, so that a run the
+// watchdog ended leaves no child waiting on a FIFO, nor the FIFOs. The guard names both processes by their identities, so that it
+// ends no process that has taken an id. The watchdog's handler may not start it (E3221), so it is started beside each child.
+function guard(child ProcessIdentity, paths StringArray) throws MxSubprocessError
+	let me = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var configuration = Configuration.create(Executable.path(me))
+	configuration.arguments.push(GuardWord)
+	configuration.arguments.push("{ownIdentity()}")
+	configuration.arguments.push("{child}")
+	for path in paths 'each'
+		configuration.arguments.push(path.clone())
+	end 'each'
+	let started = try configuration.runDetached()
+	started.close()
 end 'guard'
+
+// guardMain is the guard: it waits for the program that started it to end, ends the tree of the child, which has ended already
+// where it does not open, and removes the paths.
+function guardMain(given StringArray) returns ExitCode
+	let program = try ProcessIdentity.fromString(try given.get(GuardProgramAt) otherwise "") otherwise return 2
+	let child = try ProcessIdentity.fromString(try given.get(GuardChildAt) otherwise "") otherwise return 3
+	_ = try program.waitExit() otherwise return 4
+	let handle = try child.open() otherwise 'ended'
+		removeAll(given)
+		return 0
+	end 'ended'
+	_ = try handle.killTree() otherwise TreeEnd.ended
+	handle.close()
+	removeAll(given)
+	return 0
+end 'guardMain'
+
+// removeAll removes the files that the guard's arguments name after the two identities.
+function removeAll(given StringArray)
+	for at in GuardPathsAt upto given.count() 'paths'
+		let path = try FilePath.from(given.get(at)) otherwise continue
+		try File.delete(path) otherwise ignore
+	end 'paths'
+end 'removeAll'
 
 function failureName(e __ManagedFileError) returns String
 	return match e 'kind'
@@ -147,32 +200,36 @@ function steps(dog Watchdog.handle, mutates step Timer, inbound String, outbound
 		print("the FIFOs were not made\n")
 		return 1
 	end 'unmade'
-	let writer = detached("exec 3>'{inbound}'; sleep 1; printf ping >&3; exec 3>&-")
-	if writer == 0 'writer'
+	let writer = try detached("exec 3>'{inbound}'; sleep 1; printf ping >&3; exec 3>&-") otherwise 'writer'
 		print("the writer did not start\n")
 		return 2
 	end 'writer'
-	_ = guard(writer, paths: "'{inbound}' '{outbound}' '{copy}'")
-	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the open and read of the inbound FIFO, the writer's ping", child: writer, path: inbound.clone())))
+	try guard(writer, paths: [inbound.clone(), outbound.clone(), copy.clone()]) otherwise 'guarded'
+		print("the guard did not start\n")
+		return 8
+	end 'guarded'
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the open and read of the inbound FIFO, the writer's ping", who: "its other end the detached child {writer}", path: inbound.clone())))
 	var buffer = try Bytes.create(16, elementSize: 1) otherwise return 3
 	let reads = try readFifo(inbound, buffer: buffer) otherwise (e) 'unread'
 		panic("the read of the inbound FIFO failed: {failureName(e)}")
 	end 'unread'
 	print("read: {reads}: {String.from(ByteArray.init(buffer))}\n")
-	let reader = detached("cat '{outbound}' > '{copy}'")
-	if reader == 0 'reader'
+	let reader = try detached("cat '{outbound}' > '{copy}'") otherwise 'reader'
 		print("the reader did not start\n")
 		return 5
 	end 'reader'
-	_ = guard(reader, paths: "'{copy}'")
-	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the open and write of the outbound FIFO, its reader", child: reader, path: outbound.clone())))
+	try guard(reader, paths: [copy.clone()]) otherwise 'guarded'
+		print("the guard did not start\n")
+		return 9
+	end 'guarded'
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the open and write of the outbound FIFO, its reader", who: "its other end the detached child {reader}", path: outbound.clone())))
 	let wrote = try writeFifo(outbound) otherwise (e) 'unwritten'
 		panic("the write of the outbound FIFO failed: {failureName(e)}")
 	end 'unwritten'
-	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the copy of the outbound FIFO", child: reader, path: copy.clone())))
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the copy of the outbound FIFO", who: "its other end the detached child {reader}", path: copy.clone())))
 	let out = try FilePath.from(copy) otherwise return 7
 	print("wrote: {wrote}, the reader got {copied(out)}\n")
-	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("/dev/null", child: 0, path: "/dev/null")))
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("/dev/null", who: NoChild, path: "/dev/null")))
 	let null = try devNull() otherwise (e) 'nulled'
 		panic("/dev/null failed: {failureName(e)}")
 	end 'nulled'
@@ -181,13 +238,15 @@ function steps(dog Watchdog.handle, mutates step Timer, inbound String, outbound
 end 'steps'
 
 function main() returns ExitCode
+	let given = CommandLine.args()
+	if given.count() > 1 and given.get(1) == GuardWord then return guardMain(given)
 	let base = "/tmp/minimaxon_fifo_{Process.id()}"
 	let inbound = "{base}_in"
 	let outbound = "{base}_out"
 	let copy = "{base}_copy"
 	let dog = spawn Watchdog.create()
 	let dogEnded = dog.stopped()
-	var step = Timer.notifyAfter(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("making the FIFOs", child: 0, path: inbound.clone())))
+	var step = Timer.notifyAfter(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("making the FIFOs", who: NoChild, path: inbound.clone())))
 	let code = steps(dog, step: step, inbound: inbound, outbound: outbound, copy: copy)
 	step.cancel()
 	dog.handle.shutdown()

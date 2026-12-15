@@ -38,6 +38,11 @@ enum Stage
 	emit
 	// link (project) links the units into the executable, or, for the runtime's own compile, keeps them for the programs.
 	link
+	// keep writes the checked state that the module's inline took (keepTask), where the compile uses the build cache; the link
+	// does not wait on it. kept (project) waits on the link and on every keep, so the compile ends (finishCompile), and its
+	// process exits, with no write of the cache in flight.
+	keep
+	kept
 end 'Stage'
 
 // Goal is how far a compile goes, and what it ends with.
@@ -292,6 +297,8 @@ function readsNamedModules(stage Stage) returns bool
 		program gives false
 		emit gives false
 		link gives false
+		keep gives false
+		kept gives false
 	end 's'
 end 'readsNamedModules'
 
@@ -417,6 +424,8 @@ function isModuleStage(stage Stage) returns bool
 		program gives false
 		emit gives true
 		link gives false
+		keep gives true
+		kept gives false
 	end 's'
 end 'isModuleStage'
 
@@ -442,6 +451,8 @@ function phaseOfStage(stage Stage) returns ast.Phase
 		program then panic("driver: program is a stage of the project")
 		emit then return ast.Phase.emit
 		link then panic("driver: link is a stage of the project")
+		keep then panic("driver: the keep makes no segment of its module")
+		kept then panic("driver: kept is a stage of the project")
 	end 's'
 end 'phaseOfStage'
 
@@ -736,6 +747,7 @@ function runTask(mutates run Run, mutates p ast.Project, task Count, mutates out
 		endCheck then run.generates = not outcome.refusedEarlier(stage)
 		program then programTask(run, p: p, known: outcome.known, ready: ready, failedBefore: outcome.refusedEarlier(stage), errs: errs)
 		link then linkTask(run, p: p, known: outcome.known, ready: ready)
+		kept then return
 	end 's'
 end 'runTask'
 
@@ -747,6 +759,7 @@ enum ProjectStage
 	endCheck
 	program
 	link
+	kept
 end 'ProjectStage'
 
 function projectStageOf(stage Stage) returns ProjectStage
@@ -762,13 +775,15 @@ function projectStageOf(stage Stage) returns ProjectStage
 		verify or
 		lower or
 		inline or
-		emit panic("driver: a stage of a module has no task of the project")
+		emit or
+		keep panic("driver: a stage of a module has no task of the project")
 		parsed gives ProjectStage.parsed
 		order gives ProjectStage.order
 		entry gives ProjectStage.entry
 		endCheck gives ProjectStage.endCheck
 		program gives ProjectStage.program
 		link gives ProjectStage.link
+		kept gives ProjectStage.kept
 	end 's'
 end 'projectStageOf'
 

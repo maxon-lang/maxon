@@ -93,12 +93,23 @@ release's version as its heading when the release is cut.
   entry is added or removed, and a file still being written has the size written, where both lagged until the directory was
   next listed or the file closed.
   Fix: a program that wanted the link itself reads its kind with `File.linkMode` and its text with `File.readLink`.
+- `Configuration.runDetached()` returns the child's `ProcessHandle`, where it returned its `Pid` (and `MxSubprocess.runDetachedConfiguration`
+  with it). The runtime opens the child before it lets go of it, so the handle names the child however soon it ends, and every
+  later question and kill goes to it: `hasEnded()`, `waitExit`, `kill()`, `killTree()`. The handle is the program's to `close()`;
+  the child outlives it. `handle.identity()` is the child's `ProcessIdentity`, its id and the start that the open kept, which
+  prints as `<pid>@<start>` and which another process opens by (`ProcessIdentity.fromString`, then `open()`; `notFound` there
+  means that the process has ended). The id of a started process is `handle.identity().pid`, for display.
+  Fix: `let child = try config.runDetached() otherwise ...` and ask `child` where the program asked `Process.open(pid)`;
+  `child.close()` where it only started the process.
 - `Process.isAlive` is removed: another process can take an id once its process has ended, so no answer about a bare id is
   exact. Whether a process has ended is asked of its handle, whose `hasEnded` and `waitExit` answer an end after which the process
   holds none of its handles, file descriptors, locks or its working directory that no other process shares. On Linux
   `Process.endDescendants` ends and answers a process whose main thread has left while another of its threads runs, where it left
   it running.
-  Fix: `Process.open(pid)`, then `hasEnded()` or `waitExit`.
+  Fix: ask the handle of the spawn (`Configuration.runDetached()` and `StreamingSubprocess.openProcess()` give one, opened while
+  the child is certainly its own): `hasEnded()` or `waitExit`. A process that arrives only as an id in text is named by its
+  `ProcessIdentity`, which the process that holds it prints (`handle.identity()`); its `hasEnded()` and `waitExit` answer an end,
+  and `Process.open(pid)` on a bare id cannot.
 - `Process.namespace()` on Linux names the machine as well as the pid space, so that equal answers mean two processes may
   probe each other's ids. It answers the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the
   kernel's boot id), `/` and the `/proc/self/ns/pid` link target, such as `73a649d35a3e0963c06ad1c963dca5c5/pid:[4026531836]`,
@@ -226,8 +237,9 @@ release's version as its heading when the release is cut.
   walk of a tree by parent leaves. A deadline and `StreamingSubprocess.endTree()` of a child still end such a process, as
   0.6.0's did: it stays in the job object that holds the child's tree, which nothing of the tree leaves. A detach leaves every
   run of the program that starts it, and outlives that program.
-  Fix: end it by its id (`Process.open(pid)`, then `kill()` or `killTree()`); start a process that is to outlive a run's
-  deadline from a program outside that run.
+  Fix: end it through the handle that `runDetached()` returned (`kill()` or `killTree()`), or through the `ProcessIdentity` of a
+  process that another process holds and names (`identity.open()`, then `kill()` or `killTree()`); start a process that is to
+  outlive a run's deadline from a program outside that run.
 - `parseRequestHead` takes the `HeadFields` it reads the field lines into, `mutates fields HeadFields`, after `maxFields`, so a
   caller that parses one request after another reuses their room, as the server's connection does.
   Fix: make one with `var fields = HeadFields.create()` and pass it to each call, `parseRequestHead(bytes, from: 0,

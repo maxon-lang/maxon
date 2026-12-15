@@ -1,7 +1,7 @@
 // The library's runChildFedAfterLine, run until the child's output ends (RunEndsWhen.outputEnds), ends at the child's exit when
 // nothing else holds the child's pipes, and at the end its caller asks for (RunEnd), with the tree of the child ended, when a
 // process the child started does: a survivor that sleeps and one that writes without pause. The end is asked for once the
-// survivor has printed its id and written a marker file, so the run is held there, and it reports the end as it would a deadline
+// survivor has printed its identity and written a marker file, so the run is held there, and it reports the end as it would a deadline
 // (ChildEnd.deadline); the run's deadline only bounds a survivor that never writes the marker. The child and the survivors are
 // this program run again. On macOS a process the child started leads a group of its own, which no end of the run holds, so it is
 // outside the child's tree there and lives on (a-run-s-end-on-macos-leaves-a-process-its-child-started pins that): there the run
@@ -50,12 +50,20 @@ let PromptBoundMs = 5000
 
 let MarkerPollMs = 5
 
-function survivorIdIn(stdout String) returns Pid
+function survivorIdentityIn(stdout String) returns ProcessIdentity
 	for line in stdout.split("\n") 'eachLine'
-		if line.startsWith(SurvivorLine) then return try Pid.fromString(line.sliceBytes(SurvivorLine.byteLength(), endPos: line.byteLength()).trim()) otherwise panic("the survivor named no process id: {line}")
+		if line.startsWith(SurvivorLine) then return try ProcessIdentity.fromString(line.sliceBytes(SurvivorLine.byteLength(), endPos: line.byteLength()).trim()) otherwise panic("the survivor named no process identity: {line}")
 	end 'eachLine'
-	panic("the survivor named no process id: {stdout}")
-end 'survivorIdIn'
+	panic("the survivor named no process identity: {stdout}")
+end 'survivorIdentityIn'
+
+// ownIdentity is the identity of this process, opened by its own id, which no other process has.
+function ownIdentity() returns ProcessIdentity
+	let own = try Process.open(Process.id()) otherwise panic("this process could not be opened")
+	let identity = own.identity()
+	own.close()
+	return identity
+end 'ownIdentity'
 
 // endedWithinGrace says whether the survivor of a handle has ended within the grace.
 function endedWithinGrace(handle ProcessHandle) returns bool
@@ -66,10 +74,10 @@ function endedWithinGrace(handle ProcessHandle) returns bool
 	end 'found'
 end 'endedWithinGrace'
 
-// endsWithinGrace says whether the survivor of an id, said only in the output that the run kept, has ended within the grace, and
-// ends one that no end of the run reached: an id that no process has is an ended one.
-function endsWithinGrace(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'opened'
+// endsWithinGrace says whether the survivor of an identity, said only in the output that the run kept, has ended within the grace,
+// and ends one that no end of the run reached: an identity that no process has is an ended one.
+function endsWithinGrace(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise (e) 'opened'
 		return match e 'error'
 			notFound gives true
 			notPermitted or
@@ -90,10 +98,10 @@ function pathOf(spelling String) returns FilePath
 	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
 end 'pathOf'
 
-// survivor prints its id, which reaches the run before the marker it writes next says it has, and then sleeps or writes without
+// survivor prints its identity, which reaches the run before the marker it writes next says it has, and then sleeps or writes without
 // pause.
 function survivor(noisy bool, marker String) returns ExitCode
-	print("{SurvivorLine}{Process.id()}\n")
+	print("{SurvivorLine}{ownIdentity()}\n")
 	try File.writeText(pathOf(marker), content: "") otherwise panic("the survivor cannot write its marker")
 	if noisy 'writes'
 		let begun = Clock.nowMs()
@@ -189,7 +197,7 @@ function held(me FilePath, role String) returns String
 	runEnd.wait()
 	let atTheEnd = endedAsAtADeadline(report.ending) and File.exists(pathOf(marker)) and report.elapsedMs < HeldDeadlineMs
 	removeMarker(marker)
-	let survivorId = survivorIdIn(report.stdout)
+	let survivorId = survivorIdentityIn(report.stdout)
 	let gone = endsWithinGrace(survivorId)
 	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone where the tree holds it {gone or not TreeHoldsSurvivor}"
 end 'held'

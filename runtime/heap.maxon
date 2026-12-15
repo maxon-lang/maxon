@@ -15,10 +15,19 @@
 // stack is apart from the slots, not a list linked through them, so an alloc reads nothing of a slot that may have left
 // the cache since it was freed: it only writes it.
 //
+// A class's stack holds at most stackRoomBytes, two batches of the class (batchSlots, about batchBytes of slots): a free past
+// that moves the oldest batch to the central record (pagesCentralOffset), a heap's record that no thread owns, under its own
+// lock, and a class that runs out takes a batch from there before it carves. Without the bound a slot freed into a heap is
+// reused only by that heap's thread, so the memory a compile holds would depend on which worker ran which task: a thread
+// that freed a module's state while the others grew would keep it to the end. Go's mcache holds one span of each class and
+// gives it back to mcentral (mcache.go refill, mcentral.go uncacheSpan); this heap has no spans, so batches of freed slots
+// move as tcmalloc's transfer cache moves them, and the heap's bound on what it holds back is Go's one span.
+//
 // Every box is preceded by a header word: the address of its heap's record plus its class's key (heapLargeKey for a large
 // box). The record is aligned to heapAlignBytes, above every key, so free finds the class and the heap from the box
 // alone; a mask over the box's address would save the word, but only with chunks aligned to their size, which the page
-// heap's runs are not. A slot keeps its class and heap for good, so a reused slot's header is never written again.
+// heap's runs are not. A slot keeps its class for good and its heap until it moves through the central record: the heap that
+// takes a batch writes the headers of its slots (takeCentral), and no other reuse writes a header.
 //
 // A green thread can free what another thread allocated, since it runs on whichever thread holds a processor when it runs.
 // A box that the freeing thread's heap does not own goes on its own heap's list of remote frees (heapRemoteOffset), linked
@@ -96,8 +105,23 @@ let largeBoxPadBytes = 16 as Count
 
 let largeBoxLengthOffset = 0 as Count
 
-// firstStackBytes is the size of a class's first stack of its own, 512 addresses; a full stack doubles.
+// firstStackBytes is the size of a class's first stack of its own, 512 addresses; a full stack doubles, up to its room.
 let firstStackBytes = 4096 as Count
+
+// batchBytes is about how many bytes of slots a batch of a class holds, fewestBatchSlots to mostBatchSlots of them. A heap
+// holds back at most two batches of each class's freed slots: a smaller batch takes the central lock more often, a larger
+// one lets each thread keep more that another could reuse.
+let batchBytes = 16384 as Count
+
+let fewestBatchSlots = 2 as Count
+
+let mostBatchSlots = 256 as Count
+
+// BatchSlots is how many slots a batch of a class moves.
+typealias BatchSlots = int(2 to 256)
+
+// unboundedStack is the room of a stack of the central record, which holds every slot the heaps give up.
+let unboundedStack = 18446744073709551615 as Count
 
 // largeKeptBytes bounds the large runs a heap keeps for reuse, so that a thread that freed much gives the memory back to
 // the page heap, where every thread can reuse it: 512 KB, the 64 pages of Go's per-processor page cache. A larger bound
@@ -346,7 +370,13 @@ function freeFull(heap Count, key Count, box Count)
 		freeLarge(heap, box: box)
 		return
 	end 'large'
-	pushFreed(heap, key: key, top: growStack(heap, key: key), box: box)
+	let room = stackRoomBytes(heap, key: key)
+	if stackCapacity(heap, key: key) >= room 'bound'
+		spillBatch(heap, key: key)
+		pushFreed(heap, key: key, top: __Raw.wrappingAdd(__Raw.loadWord(heap, offset: key), right: wordBytes), box: box)
+		return
+	end 'bound'
+	pushFreed(heap, key: key, top: growStack(heap, key: key, most: room), box: box)
 end 'freeFull'
 
 // pushFreed puts a freed box on the stack of key in heap, at top, the word above the stack's top.
@@ -463,7 +493,7 @@ function heapLive(heap Count) returns Count
 	var live = __Raw.loadWord(heap, offset: heapOutOffset)
 	var key = 0 as Count
 	while key <= lastKey 'classes'
-		let stacked = __Raw.wrappingSub(__Raw.loadWord(heap, offset: key), right: __Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapBasesOffset)))
+		let stacked = stackHeld(heap, key: key)
 		live = __Raw.wrappingSub(live, right: stacked shr classStepShift)
 		key = __Raw.wrappingAdd(key, right: classStepBytes)
 	end 'classes'
@@ -620,11 +650,17 @@ function heapScavenge() returns Count
 	return scavengeNow(heapPages(heap))
 end 'heapScavenge'
 
-// newHeapRecord makes the running thread's heap: a record of the page heap's pages, which are aligned to heapAlignBytes,
-// kept for the life of the process, with every stack the empty one, no chunk yet, and the size of each class's boxes; it
-// holds the ladder's constants to the keys and the record they lay out.
+// newHeapRecord makes the running thread's heap.
 function newHeapRecord() returns Count
-	let pages = processPages(__Raw.threadContext())
+	let heap = newClassRecord(processPages(__Raw.threadContext()))
+	__Raw.storeWord(__Raw.threadContext(), offset: contextHeapOffset, value: heap)
+	return heap
+end 'newHeapRecord'
+
+// newClassRecord makes a heap's record of the page heap's pages, which are aligned to heapAlignBytes, kept for the life of the
+// process, with every stack the empty one, no chunk yet, and the size of each class's boxes; it holds the ladder's
+// constants to the keys and the record they lay out.
+function newClassRecord(pages Count) returns Count
 	let heap = pageAlloc(pages, count: pagesFor(heapRecordBytes), zeroFrom: 0, zeroTo: heapRecordBytes)
 	__Raw.storeWord(heap, offset: heapPagesOffset, value: pages)
 	let empty = __Raw.wrappingAdd(heap, right: heapEmptyStackOffset)
@@ -654,18 +690,24 @@ function newHeapRecord() returns Count
 	if lastKey >= heapOutOffset or heapLargeKey >= heapLimitsOffset or __Raw.wrappingAdd(heapKeyMask, right: 1) != heapSampledBit or __Raw.wrappingAdd(heapSampledBit, right: heapSampledBit) != heapAlignBytes or __Raw.wrappingAdd(heapRecordMask, right: heapAlignBytes) != 0 or heapLargeKey > heapKeyMask or heapLargeSlotsOffset >= heapRecordBytes or (heap and heapKeyMask) != 0 'layout'
 		panic("heap: the classes' keys do not fit the heap's record")
 	end 'layout'
-	__Raw.storeWord(__Raw.threadContext(), offset: contextHeapOffset, value: heap)
 	return heap
-end 'newHeapRecord'
+end 'newClassRecord'
 
 // processPages is the process's page heap: the one the main thread's heap names, or a new one when the main thread has no
 // heap yet, which is only before its first allocation, while it is the one thread there is (a scheduler is made by
 // allocations of the main thread's).
 function processPages(context Count) returns Count
 	let main = __Raw.loadWord(mainContext(context), offset: contextHeapOffset)
-	if main == noHeap then return newArena(noArena, count: 0)
+	if main == noHeap then return newPageHeap()
 	return heapPages(main)
 end 'processPages'
+
+// newPageHeap makes the process's page heap and its central record, before any heap can give up a batch.
+function newPageHeap() returns Count
+	let pages = newArena(noArena, count: 0)
+	__Raw.storeWord(pages, offset: pagesCentralOffset, value: newClassRecord(pages))
+	return pages
+end 'newPageHeap'
 
 // runningPages is the page heap, by the running thread's heap, or the main thread's where the running thread has none yet,
 // making a heap only before the main thread's first allocation.
@@ -695,12 +737,14 @@ function doublingKey(bytes Count) returns Count
 end 'doublingKey'
 
 // allocFresh is a new box of a class whose stack is empty: one that another thread freed, once the heap has taken its
-// list, or else the next slot of the chunk, which starts zeroed. A chunk too short for the slot is left, its tail with it,
-// for a new one. Its caller counted the alloc, if it counts it, so the box taken after the list is taken uncounted.
+// list, one of a batch that the central record holds, or else the next slot of the chunk, which starts zeroed. A chunk too
+// short for the slot is left, its tail with it, for a new one. Its caller counted the alloc, if it counts it, so the box
+// taken after the list or the batch is taken uncounted.
 function allocFresh(heap Count, key Count, bytes Count) returns Count
 	if takeRemote(heap) and __Raw.loadWord(__Raw.loadWord(heap, offset: key), offset: 0) != noBox 'freed'
 		return allocUncounted(bytes)
 	end 'freed'
+	if takeCentral(heap, key: key) then return allocUncounted(bytes)
 	let slotBytes = __Raw.wrappingAdd(boxHeaderBytes, right: __Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset)))
 	var slot = __Raw.loadWord(heap, offset: heapNextOffset)
 	if __Raw.wrappingSub(__Raw.loadWord(heap, offset: heapEndOffset), right: slot) < slotBytes 'chunk'
@@ -730,25 +774,128 @@ function nextBlockBytes(record Count, offset Count, first Count, most Count) ret
 	return bytes
 end 'nextBlockBytes'
 
-// growStack gives a class whose stack is full one twice the size, or firstStackBytes in place of the empty one, holding
-// what the old one held, and gives the word above its top.
-function growStack(heap Count, key Count) returns Count
+// growStack gives the stack of key in heap one twice its size, or firstStackBytes in place of the empty one, at most most
+// bytes, holding what the old one held up to its top, and gives the word above its top.
+function growStack(heap Count, key Count, most Count) returns Count
 	let baseAt = __Raw.wrappingAdd(key, right: heapBasesOffset)
 	let limitAt = __Raw.wrappingAdd(key, right: heapLimitsOffset)
 	let base = __Raw.loadWord(heap, offset: baseAt)
-	let used = __Raw.wrappingSub(__Raw.loadWord(heap, offset: limitAt), right: base)
+	let capacity = __Raw.wrappingSub(__Raw.loadWord(heap, offset: limitAt), right: base)
+	let used = __Raw.wrappingAdd(__Raw.wrappingSub(__Raw.loadWord(heap, offset: key), right: base), right: wordBytes)
 	let empty = __Raw.wrappingAdd(heap, right: heapEmptyStackOffset)
-	var grown = __Raw.wrappingAdd(used, right: used)
+	var grown = __Raw.wrappingAdd(capacity, right: capacity)
 	if base == empty then grown = firstStackBytes
+	if grown > most then grown = most
 	let pages = heapPages(heap)
 	let bigger = pageAlloc(pages, count: pagesFor(grown), zeroFrom: 0, zeroTo: 0)
-	if used != 0 then copyBytes(base, target: bigger, count: used)
+	copyBytes(base, target: bigger, count: used)
 	__Raw.storeWord(heap, offset: baseAt, value: bigger)
 	__Raw.storeWord(heap, offset: limitAt, value: __Raw.wrappingAdd(bigger, right: grown))
 	__Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(__Raw.wrappingAdd(bigger, right: used), right: wordBytes))
-	if base != empty then pageFree(pages, run: base, count: pagesFor(used))
+	if base != empty then pageFree(pages, run: base, count: pagesFor(capacity))
 	return __Raw.wrappingAdd(bigger, right: used)
 end 'growStack'
+
+// stackCapacity is the bytes of the stack of key in heap, its zero word at the base among them.
+function stackCapacity(heap Count, key Count) returns Count
+	return __Raw.wrappingSub(__Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapLimitsOffset)), right: stackBase(heap, key: key))
+end 'stackCapacity'
+
+// batchSlots is how many freed slots of the class of key move between a heap and the central record at once: batchBytes of
+// them, within fewestBatchSlots and mostBatchSlots.
+function batchSlots(heap Count, key Count) returns BatchSlots
+	let slotBytes = __Raw.wrappingAdd(boxHeaderBytes, right: __Raw.loadWord(heap, offset: __Raw.wrappingAdd(key, right: heapBoxBytesOffset)))
+	var slots = try batchBytes / slotBytes otherwise panic("heap: a class of no size")
+	if slots > mostBatchSlots then slots = mostBatchSlots
+	if slots < fewestBatchSlots then slots = fewestBatchSlots
+	return slots as BatchSlots
+end 'batchSlots'
+
+// stackRoomBytes is the most bytes a heap's stack of key holds: two batches and the zero word at its base.
+function stackRoomBytes(heap Count, key Count) returns Count
+	return ((batchSlots(heap, key: key) as Count) * 2 + 1) * wordBytes
+end 'stackRoomBytes'
+
+// centralOf is the central record of the page heap that heap names.
+function centralOf(heap Count) returns Count
+	return __Raw.loadWord(heapPages(heap), offset: pagesCentralOffset)
+end 'centralOf'
+
+// spillBatch moves the batch of key that heap, the running thread's, freed first from the bottom of its stack, which is full,
+// to the central record, and lowers the rest of the stack onto its base. The slots leave the heap's count of what it carved.
+function spillBatch(heap Count, key Count)
+	let slots = batchSlots(heap, key: key) as Count
+	let bytes = slots * wordBytes
+	let base = stackBase(heap, key: key)
+	let top = __Raw.loadWord(heap, offset: key)
+	let central = centralOf(heap)
+	let pages = heapPages(heap)
+	lock(pages, offset: pagesCentralLockOffset)
+	growCentral(central, key: key, bytes: bytes)
+	let centralTop = __Raw.loadWord(central, offset: key)
+	copyBytes(__Raw.wrappingAdd(base, right: wordBytes), target: __Raw.wrappingAdd(centralTop, right: wordBytes), count: bytes)
+	__Raw.storeWord(central, offset: key, value: __Raw.wrappingAdd(centralTop, right: bytes))
+	unlock(pages, offset: pagesCentralLockOffset)
+	let kept = __Raw.wrappingSub(__Raw.wrappingSub(top, right: base), right: bytes)
+	if kept != 0 then copyForward(__Raw.wrappingAdd(__Raw.wrappingAdd(base, right: wordBytes), right: bytes), target: __Raw.wrappingAdd(base, right: wordBytes), count: kept)
+	__Raw.storeWord(heap, offset: key, value: __Raw.wrappingSub(top, right: bytes))
+	_ = addWord(heap, offset: heapOutOffset, change: __Raw.wrappingSub(0, right: slots))
+end 'spillBatch'
+
+// growCentral grows the central record's stack of key, under the central lock, until it has room above its top for bytes.
+function growCentral(central Count, key Count, bytes Count)
+	while stackSpare(central, key: key) <= bytes 'grow'
+		_ = growStack(central, key: key, most: unboundedStack)
+	end 'grow'
+end 'growCentral'
+
+function stackBase(record Count, key Count) returns Count
+	return __Raw.loadWord(record, offset: __Raw.wrappingAdd(key, right: heapBasesOffset))
+end 'stackBase'
+
+// stackHeld is the bytes of the slots that the stack of key in record holds, above its zero word.
+function stackHeld(record Count, key Count) returns Count
+	return __Raw.wrappingSub(__Raw.loadWord(record, offset: key), right: stackBase(record, key: key))
+end 'stackHeld'
+
+// stackSpare is the bytes of the stack of key in record above its top.
+function stackSpare(record Count, key Count) returns Count
+	return __Raw.wrappingSub(stackCapacity(record, key: key), right: stackHeld(record, key: key))
+end 'stackSpare'
+
+// takeCentral moves a batch of key, or what the central record holds of it where that is less, onto heap's stack of key,
+// which is empty, and says whether it moved any. The heap writes each slot's header, so a free of it is the heap's own, and
+// counts the slots as carved.
+function takeCentral(heap Count, key Count) returns bool
+	let central = centralOf(heap)
+	if stackHeld(central, key: key) == 0 then return false
+	let pages = heapPages(heap)
+	lock(pages, offset: pagesCentralLockOffset)
+	let centralTop = __Raw.loadWord(central, offset: key)
+	let held = stackHeld(central, key: key)
+	if held == 0 'none'
+		unlock(pages, offset: pagesCentralLockOffset)
+		return false
+	end 'none'
+	var bytes = (batchSlots(heap, key: key) as Count) * wordBytes
+	if bytes > held then bytes = held
+	if stackCapacity(heap, key: key) <= bytes then _ = growStack(heap, key: key, most: stackRoomBytes(heap, key: key))
+	let base = stackBase(heap, key: key)
+	let taken = __Raw.wrappingSub(centralTop, right: bytes)
+	copyBytes(__Raw.wrappingAdd(taken, right: wordBytes), target: __Raw.wrappingAdd(base, right: wordBytes), count: bytes)
+	__Raw.storeWord(central, offset: key, value: taken)
+	unlock(pages, offset: pagesCentralLockOffset)
+	let top = __Raw.wrappingAdd(base, right: bytes)
+	__Raw.storeWord(heap, offset: key, value: top)
+	let header = __Raw.wrappingAdd(heap, right: key)
+	var at = top
+	while at != base 'headers'
+		__Raw.storeWord(__Raw.wrappingSub(__Raw.loadWord(at, offset: 0), right: boxHeaderBytes), offset: 0, value: header)
+		at = __Raw.wrappingSub(at, right: wordBytes)
+	end 'headers'
+	_ = addWord(heap, offset: heapOutOffset, change: bytes shr wordBytesShift)
+	return true
+end 'takeCentral'
 
 // freeLarge takes a large box out of the count of heap, the freeing thread's, and keeps its run in heap for a large box to
 // come.

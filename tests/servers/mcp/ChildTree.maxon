@@ -4,14 +4,36 @@ let TreeEndWaitMs = 10000
 
 let PollPauseMs = 50
 
-// SleeperSource writes its own id to the file its first argument names, then sleeps far past any bound a case sets, so only
+// How long a sleeper sleeps: far past any bound a case sets.
+let SleeperLifeMs = 600000
+
+// identityWriterStatements are the statements of a program that writes its own identity to the file its first argument names.
+function identityWriterStatements() returns StringArray
+	var statements = ["let given = CommandLine.args()", "let named = try given.get(1) otherwise panic(\"name the file for the process id\")", "let path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")"]
+	for statement in harness.OwnIdentityStatements 'eachIdentityStatement'
+		statements.push(statement.clone())
+	end 'eachIdentityStatement'
+	statements.push("try File.writeText(path, content: ownIdentity) otherwise panic(\"could not write \{named\}\")")
+	return statements
+end 'identityWriterStatements'
+
+// sleeperSource writes its own identity to the file its first argument names, then sleeps far past any bound a case sets, so only
 // the end of its tree stops it.
-public let SleeperSource = "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet named = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")\n\ttry File.writeText(path, content: \"\{Process.id()\}\") otherwise panic(\"could not write \{named\}\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
+public function sleeperSource() returns String
+	var statements = identityWriterStatements()
+	statements.push("sleep({SleeperLifeMs})")
+	statements.push("return 0")
+	return harness.functionSource("main", statements: statements)
+end 'sleeperSource'
 
-// PidWriterSource writes its own id to the file its first argument names, and ends.
-public let PidWriterSource = "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet named = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")\n\ttry File.writeText(path, content: \"\{Process.id()\}\") otherwise panic(\"could not write \{named\}\")\n\treturn 0\nend 'main'\n"
+// pidWriterSource writes its own identity to the file its first argument names, and ends.
+public function pidWriterSource() returns String
+	var statements = identityWriterStatements()
+	statements.push("return 0")
+	return harness.functionSource("main", statements: statements)
+end 'pidWriterSource'
 
-// sleeperArguments is `execute`'s arguments for the sleeper at `program`, writing its id to `pidFile`.
+// sleeperArguments is `execute`'s arguments for the sleeper at `program`, writing its identity to `pidFile`.
 public function sleeperArguments(program FilePath, pidFile FilePath, extra StringArray) returns String
 	var members = [pathMember(program), "\"arguments\":[{Json.quote("{pidFile.path}")}]"]
 	for member in extra 'extra'
@@ -20,18 +42,17 @@ public function sleeperArguments(program FilePath, pidFile FilePath, extra Strin
 	return argumentsOf(members)
 end 'sleeperArguments'
 
-// tryRecordedPid is the id a program wrote to pidFile, waited for as tryWrittenText waits.
-public function tryRecordedPid(pidFile FilePath, launchedBy Option with JsonDoc = Option.none) returns Pid throws McpClientError
+// tryRecordedIdentity is the identity a program wrote to pidFile, waited for as tryWrittenText waits.
+public function tryRecordedIdentity(pidFile FilePath, launchedBy Option with JsonDoc = Option.none) returns ProcessIdentity throws McpClientError
 	let text = try tryWrittenText(pidFile, launchedBy: launchedBy, writer: Option.none)
-	let number = try int.fromString(text) otherwise throw McpClientError.failed("the program wrote no process id to {pidFile.path}: {text}")
-	return try number as Pid otherwise throw McpClientError.failed("the program wrote no process id to {pidFile.path}: {text}")
-end 'tryRecordedPid'
+	return try ProcessIdentity.fromString(text) otherwise throw McpClientError.failed("the program wrote no process identity to {pidFile.path}: {text}")
+end 'tryRecordedIdentity'
 
 // tryWrittenText is the text a program writes to file, waited for while it can still come. launchedBy is the answer of the call
 // that runs the program once it has come, and writer the program's process once its id is known: where the answer is an error or
 // says the program ended, or the process has ended, the wait ends at once, naming why with the program's exit status and its
 // output, unless the file is written by then.
-public function tryWrittenText(file FilePath, launchedBy Option with JsonDoc, writer Option with Pid) returns String throws McpClientError
+public function tryWrittenText(file FilePath, launchedBy Option with JsonDoc, writer Option with ProcessIdentity) returns String throws McpClientError
 	var watch = watchOf(writer)
 	let text = try writtenText(file, launchedBy: launchedBy, watch: watch) otherwise (e) 'unwritten'
 		watch.close()
@@ -70,16 +91,16 @@ end 'launchRefusal'
 // process that had ended before it could be opened.
 union WriterWatch
 	unwatched
-	opened(pid Pid, handle ProcessHandle)
-	gone(pid Pid)
+	opened(identity ProcessIdentity, handle ProcessHandle)
+	gone(identity ProcessIdentity)
 
 	// pause waits one poll's pause, and is why the file cannot come where the process has ended, with its exit status and the
 	// answer of the call that runs it.
 	function pause(launchedBy Option with JsonDoc) returns Option with String
 		let status = match self 'watch'
 			unwatched gives pausedUnwatched()
-			opened(pid, handle) gives exitOf(handle, pid: pid)
-			gone(pid) gives Option.some("its process {pid} had ended before the wait opened it")
+			opened(identity, handle) gives exitOf(handle, identity: identity)
+			gone(identity) gives Option.some("its process {identity} had ended before the wait opened it")
 		end 'watch'
 		if not status.isSome() then return Option.none
 		return Option.some("{status.unwrap()}; the answer of the call that runs it: {answerText(launchedBy)}")
@@ -87,7 +108,7 @@ union WriterWatch
 
 	function close(consumes self)
 		match consumes self 'watch'
-			opened(pid, handle) then handle.close()
+			opened(identity, handle) then handle.close()
 			unwatched or
 			gone then return
 		end 'watch'
@@ -100,25 +121,25 @@ function pausedUnwatched() returns Option with String
 	return Option.none
 end 'pausedUnwatched'
 
-function watchOf(writer Option with Pid) returns WriterWatch
+function watchOf(writer Option with ProcessIdentity) returns WriterWatch
 	return match writer 'writer'
-		some(pid) gives openedWatch(pid)
+		some(identity) gives openedWatch(identity)
 		none gives WriterWatch.unwatched
 	end 'writer'
 end 'watchOf'
 
-function openedWatch(pid Pid) returns WriterWatch
-	let handle = try Process.open(pid) otherwise return WriterWatch.gone(pid)
-	return WriterWatch.opened(pid, handle: handle)
+function openedWatch(identity ProcessIdentity) returns WriterWatch
+	let handle = try identity.open() otherwise return WriterWatch.gone(identity.clone())
+	return WriterWatch.opened(identity.clone(), handle: handle)
 end 'openedWatch'
 
 // exitOf waits one poll's pause for the end of a process, and is its exit status where it ended.
-function exitOf(handle ProcessHandle, pid Pid) returns Option with String
+function exitOf(handle ProcessHandle, identity ProcessIdentity) returns Option with String
 	let found = try handle.waitExit(WaitDeadline.within(PollPauseMs)) otherwise (e) 'unwaited'
-		return Option.some("its process {pid} could not be waited for: {e}")
+		return Option.some("its process {identity} could not be waited for: {e}")
 	end 'unwaited'
 	return match found 'found'
-		ended(code) gives Option.some("its process {pid} ended with {exitStatusText(code)}")
+		ended(code) gives Option.some("its process {identity} ended with {exitStatusText(code)}")
 		stillRunning gives Option.none
 	end 'found'
 end 'exitOf'
@@ -137,54 +158,51 @@ function answerText(launchedBy Option with JsonDoc) returns String
 	return toolCallText(launchedBy.clone().unwrap())
 end 'answerText'
 
-// recordedPid is the id the sleeper wrote, waiting for it to be written while the call answered launchedBy may still start it.
-public function recordedPid(pidFile FilePath, launchedBy JsonDoc) returns Pid
-	return try tryRecordedPid(pidFile, launchedBy: Option.some(launchedBy.clone())) otherwise (e) 'noPid'
+// recordedIdentity is the identity the sleeper wrote, waiting for it to be written while the call answered launchedBy may still start it.
+public function recordedIdentity(pidFile FilePath, launchedBy JsonDoc) returns ProcessIdentity
+	return try tryRecordedIdentity(pidFile, launchedBy: Option.some(launchedBy.clone())) otherwise (e) 'noPid'
 		panic("{e.message()}")
 	end 'noPid'
-end 'recordedPid'
+end 'recordedIdentity'
 
-// startSleeperCall runs handshake, starts a SleeperSource execute call in caseDir, and waits for its pid.
-public function startSleeperCall(mutates session McpSession, caseDir FilePath, callId RequestId) returns Pid throws McpClientError
+// startSleeperCall runs handshake, starts a sleeperSource() execute call in caseDir, and waits for its identity.
+public function startSleeperCall(mutates session McpSession, caseDir FilePath, callId RequestId) returns ProcessIdentity throws McpClientError
 	let program = caseDir.join(harness.StagedProgramFileName)
 	let pidFile = caseDir.join(harness.PidFileName)
 	try session.tryHandshake()
 	try session.trySend(toolCallRequest(callId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0))))
-	return try tryRecordedPid(pidFile)
+	return try tryRecordedIdentity(pidFile)
 end 'startSleeperCall'
 
-// tryOpenedSleeper opens the process `pid`, which its program has just written and which runs until its tree is ended, so that every
-// later question is about that process and never about one that took its id.
-public function tryOpenedSleeper(pid Pid) returns ProcessHandle throws McpClientError
-	return try Process.open(pid) otherwise (e) 'unopened'
-		throw McpClientError.failed("the process {pid} had ended or could not be opened as soon as its id was known ({e})")
+// tryOpenedSleeper opens the process of `identity`, which its program wrote while it held itself and which runs until its tree is
+// ended, so that every later question is about that process and never about one that took its id.
+public function tryOpenedSleeper(identity ProcessIdentity) returns ProcessHandle throws McpClientError
+	return try identity.open() otherwise (e) 'unopened'
+		throw McpClientError.failed("the process {identity} had ended or could not be opened as soon as its identity was known ({e})")
 	end 'unopened'
 end 'tryOpenedSleeper'
 
 // isRunning is whether the open process has not ended.
-public function isRunning(sleeper ProcessHandle, pid Pid) returns bool
-	return not (try sleeper.hasEnded() otherwise panic("the process {pid} could not be asked whether it has ended"))
+public function isRunning(sleeper ProcessHandle, identity ProcessIdentity) returns bool
+	return not (try sleeper.hasEnded() otherwise panic("the process {identity} could not be asked whether it has ended"))
 end 'isRunning'
 
 // handleEnded is whether the open process has ended, waiting a little for an end that is on its way.
-public function handleEnded(sleeper ProcessHandle, pid Pid) returns bool
-	let found = try sleeper.waitExit(WaitDeadline.within(TreeEndWaitMs)) otherwise panic("the process {pid} could not be waited for")
+public function handleEnded(sleeper ProcessHandle, identity ProcessIdentity) returns bool
+	let found = try sleeper.waitExit(WaitDeadline.within(TreeEndWaitMs)) otherwise panic("the process {identity} could not be waited for")
 	return match found 'found'
 		ended(_) gives true
 		stillRunning gives false
 	end 'found'
 end 'handleEnded'
 
-// treeEnded is whether the process `pid` has ended, waiting a little for an end that is on its way: a process that no handle
-// opens has ended.
-public function treeEnded(pid Pid) returns bool
-	let sleeper = try Process.open(pid) otherwise (e) 'unopened'
-		if e == ProcessError.notFound then return true
-		panic("the process {pid} could not be opened to wait for its end ({e})")
-	end 'unopened'
-	let ended = handleEnded(sleeper, pid: pid)
-	sleeper.close()
-	return ended
+// treeEnded is whether the process of `identity` has ended, waiting a little for an end that is on its way.
+public function treeEnded(identity ProcessIdentity) returns bool
+	let found = try identity.waitExit(WaitDeadline.within(TreeEndWaitMs)) otherwise panic("the process {identity} could not be waited for")
+	return match found 'found'
+		ended(_) gives true
+		stillRunning gives false
+	end 'found'
 end 'treeEnded'
 
 // stagedCheckout is a checkout whose slot holds a copy of the tested compiler: the directory a checkout is recognised by, and

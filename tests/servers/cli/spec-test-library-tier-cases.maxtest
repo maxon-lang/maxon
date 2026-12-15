@@ -36,7 +36,7 @@ function lineNumberOf(text String, line String) returns Count
 end 'lineNumberOf'
 
 function tierProbeSource(overlayPath String) returns String
-	return harness.sourceText(["// --- stdlib-overlay: {overlayPath}", "function tierProbe() returns ExitCode", "\treturn 7", "end 'tierProbe'", "// --- file: main.maxon", harness.mainSource(["return tierProbe()"])])
+	return harness.sourceText(["// --- stdlib-overlay: {overlayPath}", "function tierProbe() returns ExitCode", "\treturn 7", "end 'tierProbe'", "// --- file: main.maxon", harness.functionSource("main", statements: ["return tierProbe()"])])
 end 'tierProbeSource'
 
 function tierCase(name String, directive String, source String, blocks StringArray) returns String
@@ -51,7 +51,7 @@ end 'oneFile'
 // outside the library tiers cannot do by naming a raw intrinsic.
 function overlayProgram() returns String
 	let overlay = ["// --- stdlib-overlay: {ClockOverlay}", "public typealias OverlayTick = int(0 to 9)", "", "public function overlayProbe() returns OverlayTick", "\treturn 7", "end 'overlayProbe'", "// --- file: main.maxon"]
-	let main = harness.mainSource(["if __Builtins.currentProcessId() == 0 then return 99", "return overlayProbe() as ExitCode"])
+	let main = harness.functionSource("main", statements: ["if __Builtins.currentProcessId() == 0 then return 99", "return overlayProbe() as ExitCode"])
 	return harness.sourceText([harness.sourceText(overlay), main])
 end 'overlayProgram'
 
@@ -62,7 +62,7 @@ test 'a library-tier case staged in a module of the library sees that module, an
 end 'a library-tier case staged in a module of the library sees that module, and the same case at the library root is refused'
 
 test 'a library-tier case that names a directory that is no module of the library is refused, naming the file, its line and the directory'
-	let missing = tierCase("tier.missing-directory", directive: MissingTierDirective, source: harness.mainSource(["return 0"]), blocks: [harness.exitCodeBlock(0)])
+	let missing = tierCase("tier.missing-directory", directive: MissingTierDirective, source: harness.functionSource("main", statements: ["return 0"]), blocks: [harness.exitCodeBlock(0)])
 	let file = harness.specFile(TierSpecName, cases: [missing])
 	let staged = harness.StagedSpecs.stage(TierCaseDirName, files: [file.clone()])
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
@@ -82,19 +82,19 @@ test 'a library-tier case with an overlay sees the overlaid module and may name 
 end 'a library-tier case with an overlay sees the overlaid module and may name an intrinsic, and the same case with no tier is refused'
 
 function twinSource(code Count) returns String
-	return harness.sourceText(["typealias Integer = int(i64.min to i64.max)", "", "function twin() returns Integer", "\treturn {code}", "end 'twin'", "", harness.mainSource(["return try twin() as ExitCode otherwise panic(\"the code does not fit\")"])])
+	return harness.sourceText(["typealias Integer = int(i64.min to i64.max)", "", "function twin() returns Integer", "\treturn {code}", "end 'twin'", "", harness.functionSource("main", statements: ["return try twin() as ExitCode otherwise panic(\"the code does not fit\")"])])
 end 'twinSource'
 
 test 'two library-tier cases that declare one function each compile, and a third sees neither'
 	let first = tierCase("tier.first", directive: TierRootDirective, source: twinSource(3), blocks: [harness.exitCodeBlock(3)])
 	let second = tierCase("tier.second", directive: TierRootDirective, source: twinSource(5), blocks: [harness.exitCodeBlock(5)])
-	let neither = tierCase("tier.neither-is-still-there", directive: TierRootDirective, source: harness.mainSource(["return twin()"]), blocks: [harness.compileErrorBlock(UndefinedTwinPin)])
+	let neither = tierCase("tier.neither-is-still-there", directive: TierRootDirective, source: harness.functionSource("main", statements: ["return twin()"]), blocks: [harness.compileErrorBlock(UndefinedTwinPin)])
 	harness.specRunEnds(TierCaseDirName, files: oneFile([first, second, neither]), arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(3))
 end 'two library-tier cases that declare one function each compile, and a third sees neither'
 
 function overlayErrorProgram() returns String
 	let overlay = ["// --- stdlib-overlay: {ClockOverlay}", "public typealias OverlayTick = int(0 to 9)", "", "public function overlayProbe() returns OverlayTick", "\treturn nope", "end 'overlayProbe'", "// --- file: main.maxon"]
-	return harness.sourceText([harness.sourceText(overlay), harness.mainSource(["return overlayProbe() as ExitCode"])])
+	return harness.sourceText([harness.sourceText(overlay), harness.functionSource("main", statements: ["return overlayProbe() as ExitCode"])])
 end 'overlayErrorProgram'
 
 test 'a library-tier case with an overlay stages its private copy of the library below a temporary area with a long path and compiles'

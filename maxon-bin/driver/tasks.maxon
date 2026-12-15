@@ -121,11 +121,11 @@ type ModuleWork
 	// and mispredicted whether its lower then made another.
 	var speculated as bool
 	var mispredicted as bool
-	// checkedState is what the module's stages after its constants made, as its lower left them, which its emit keeps under
+	// checkedParts are what the module's stages after its constants made, as its lower left them, which its keep keeps under
 	// checkedKey; checkedFound is the state the order found there for a module it restores, and restored what that state gives
 	// the module's verify and lower once its bodies loaded it. basis is the digest of the basis that state is made on or held
 	// to (ast.ModuleHome.basisDigest).
-	var checkedState as ByteArray
+	var checkedParts as TakenParts
 	var checkedKey as table.Digest
 	var checkedFound as FoundChecked
 	var restored as Restored
@@ -160,7 +160,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), lines: 0}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedParts: TakenParts.none, checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), lines: 0}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -214,8 +214,8 @@ end 'Reach'
 function runs(reach Reach, stage Stage) returns bool
 	return match reach 'r'
 		whole gives true
-		loaded gives stage.ordinal <= Stage.constants.ordinal or stage == Stage.emit
-		restored gives stage.ordinal <= Stage.constants.ordinal or stage == Stage.emit
+		loaded or
+		restored gives stage.ordinal <= Stage.constants.ordinal or stage == Stage.emit or stage == Stage.keep
 		resolved gives stage.ordinal <= Stage.resolve.ordinal
 	end 'r'
 end 'runs'
@@ -651,6 +651,8 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 		program panic("driver: program is a stage of the project")
 		emit gives emitModule(c, work: work, known: known, reader: reader, timing: timing, errs: errs)
 		link panic("driver: link is a stage of the project")
+		keep gives keepTask(c, work: work, known: known)
+		kept panic("driver: kept is a stage of the project")
 	end 's'
 	try holdErrorsToEntry(work, errs: errs, mark: mark) otherwise (fault) 'erred'
 		panic("driver: {fault.text()}")
@@ -1065,6 +1067,8 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 		program then panic("driver: program is a stage of the project")
 		emit then panic("driver: the emit is no stage of the check")
 		link then panic("driver: the link is a stage of the project")
+		keep then panic("driver: the keep is no stage of the check")
+		kept then panic("driver: kept is a stage of the project")
 	end 's'
 	// The verify keeps the sites of its own errors itself, before the passes that follow values read them.
 	if stage != Stage.verify and errs.count() > 0 then check.noteErrorSites(work.checkState, errs: errs, mark: 0)
@@ -1180,16 +1184,16 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
 	work.code = freeze(fns)
 	let product = giveTask(work, ms: ms, stage: Stage.inline)
-	if keepsChecked(c, work: work) then work.checkedState = checkedState(work)
+	if keepsChecked(c, work: work) then work.checkedParts = TakenParts.some(CheckedParts.of(work))
 	return product
 end 'inlineTask'
 
-// keepsChecked is whether the inline of the module of work keeps its checked state: where the module is settled and ran its
-// check, lower and inline only because a module that names it is not (or the compile verifies the cache), which is where a later
-// compile loads that state instead. A module whose source changed is not settled, so no compile pays for the states of the
-// modules it compiles anew, a compile with an empty cache among them, and the first that needs one writes it.
+// keepsChecked is whether the inline of the module of work takes the parts of its checked state, which its keep writes beside
+// its entry: in a compile that makes code, wherever the module's stages after its constants run. A module compiled anew, as
+// every one of a compile with an empty cache is, is restored by the next compile in which a module that names it changes, which
+// would otherwise check and lower it again although its source did not change.
 function keepsChecked(c Compile, work ModuleWork) returns bool
-	return c.cache.enabled() and makesCode(c.goal) and work.found.isSome()
+	return c.cache.enabled() and makesCode(c.goal) and work.reach == Reach.whole
 end 'keepsChecked'
 
 // inlineModule finds the leaves of module m, whose functions fns the optimizer has run on, and replaces the calls of leaves in
@@ -1247,13 +1251,13 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	let m = ast.modIndex(work.home.module)
 	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
 		work.unit = unitOf(work.found, setup: c.cache, key: work.key)
-		keepChecked(c, work: work)
 		return Option.none
 	end 'kept'
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader, view: view)
 	if c.cache.enabled() and not work.found.isSome() 'probe'
 		work.key = keyOf(c, p: view, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order)
+		work.checkedKey = checkedKey(checkedKeyBase(c, p: view, known: known), p: view, m: m, key: work.key)
 		work.found = readEntry(c.cache, key: work.key)
 		if work.found.isSome() and not c.cache.verifies 'hit'
 			work.unit = unitOf(work.found, setup: c.cache, key: work.key)
@@ -1271,10 +1275,21 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
 			writeEntry(c.cache, key: work.key, summary: work.digests.summary, unit: work.unit, effects: work.effects, references: work.references)
 		end 'write'
-		keepChecked(c, work: work)
 	end 'keep'
 	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 end 'emitModule'
+
+// keepTask keeps the checked state whose parts the module's inline took (keepChecked), once its emit linked its unit or made one
+// without an error: an emit that found one fails, and its keep is skipped. A compile that mispredicted a summary keeps none,
+// since the key of a module whose entry the order found was made from the summaries it took; the compile done again keeps them.
+function keepTask(c Compile, mutates work ModuleWork, known Known) returns Option with frozen with Product
+	if mispredicted(known) then return Option.none
+	match consumes exchange(work.checkedParts, value: TakenParts.none) 'parts'
+		some(parts) then keepChecked(c, key: work.checkedKey, parts: parts)
+		none then break
+	end 'parts'
+	return Option.none
+end 'keepTask'
 
 // Relowering is the source of the source forms of a module's functions that the lower of this compile optimized: each
 // lowered again where its emit asks for it (opt.sourceOf).
@@ -1527,7 +1542,13 @@ function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
 	graph.addProjectTask(Stage.program, also: ended)
 	if endsAtProgram(c.goal) then return
 	graph.addModuleTasks(Stage.emit, order: independentOrder(c), deps: ordered.reads, tasked: c.tasked)
-	graph.addProjectTask(Stage.link, also: TaskIDs.create(0))
+	if not c.cache.enabled() 'uncached'
+		graph.addProjectTask(Stage.link, also: TaskIDs.create(0))
+		return
+	end 'uncached'
+	let linked = TaskIDs from [graph.addSideTask(Stage.link, also: TaskIDs.create(0))]
+	graph.addModuleTasks(Stage.keep, order: independentOrder(c), deps: ordered.reads, tasked: c.tasked)
+	graph.addProjectTask(Stage.kept, also: linked)
 end 'addCheckTasks'
 
 // independentOrder is the order of the modules the compile has tasks of for a stage that reads nothing of the modules they

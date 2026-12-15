@@ -17,13 +17,13 @@ let FeedSleepMs = 90000
 
 let FeedDeadlineText = "timed out: the program ran past its deadline of 10000 ms and its process tree was ended"
 
-// treeMemberStatements are the statements of a case that name `pid` a process of the tree of the case's run, which the deadline is to
+// treeMemberStatements are the statements of a case that name `sleeper` the handle of a process of the tree of the case's run, which the deadline is to
 // end: on Linux and Windows a sleeper the case starts, which the run's reaper or job holds, and on macOS the case's program itself.
 // On macOS a run's tree is the group its child leads: each start leads its own group, and a group that the child's own starts lead
 // is the child's to end, not the run's.
 function treeMemberStatements() returns StringArray
 	#if os(macOS)
-		return ["let pid = Process.id()"]
+		return ["let sleeper = try Process.open(Process.id()) otherwise return 2"]
 	#else
 		return harness.pipeHoldingSleeperStatements()
 	#endif
@@ -41,10 +41,10 @@ end 'feedReadingStatements'
 // feedSurvivorReported holds a run that left a survivor to its report: the case failed naming the survivor, the survivor had ended
 // when the run returned, and the failure is not the run's deadline.
 function feedSurvivorReported(staged harness.StagedSpecs, ran MxCollectedOutput, testName String) throws TestFailure
-	let survivor = harness.recordedPid(staged, fileName: FeedSurvivorPidFile, ran: ran)
+	let survivor = harness.recordedIdentity(staged, fileName: FeedSurvivorPidFile, ran: ran)
 	staged.discard()
 	try Expect.equal(ran.exitCode(), expected: 1, message: "the run exits 1 for the case that left a process running: {ran.stdout}{ran.stderr}")
-	try Expect.contains(ran.stdout, needle: "FAIL {FeedSpecName}.md: {testName}: the case left 1 process running: {survivor} ", message: "the failure names the process the case left: {ran.stdout}")
+	try Expect.contains(ran.stdout, needle: "FAIL {FeedSpecName}.md: {testName}: the case left 1 process running: {survivor.pid} ", message: "the failure names the process the case left: {ran.stdout}")
 	try Expect.contains(ran.stdout, needle: "; {harness.LeftRunningAdvice}", message: "the failure says how to fix it: {ran.stdout}")
 	try Expect.isFalse(ran.stdout.contains(FeedDeadlineText), message: "the case that left a process holding its pipes is not left to its deadline: {ran.stdout}")
 	harness.requireEnded(survivor, what: "the run that left a process holding its pipes", ran: ran)
@@ -54,21 +54,21 @@ test 'a fed case that exits after it is fed ends the run promptly, and its last 
 	var statements = feedReadingStatements()
 	statements.push("print(\"tail\")")
 	statements.push("return 0")
-	let clean = harness.specCase("fed.clean", directives: [FeedAnchorDirective], source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone\ntail")])
+	let clean = harness.specCase("fed.clean", directives: [FeedAnchorDirective], source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone\ntail")])
 	harness.specRunEnds(FeedCaseDirName, files: feedCases([clean]), arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
 end 'a fed case that exits after it is fed ends the run promptly, and its last line without a line end is kept'
 
 test 'a fed case that never reads its feed is judged by its own outcome'
-	let directed = harness.specCase("fed.unread", directives: [FeedAnchorDirective], source: harness.mainSource(["print(\"{FeedAnchor}\\n\")", "print(\"done\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone")])
+	let directed = harness.specCase("fed.unread", directives: [FeedAnchorDirective], source: harness.functionSource("main", statements: ["print(\"{FeedAnchor}\\n\")", "print(\"done\\n\")", "return 0"]), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone")])
 	harness.specRunEnds(FeedCaseDirName, files: feedCases([directed]), arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
 end 'a fed case that never reads its feed is judged by its own outcome'
 
 test 'a fed case that leaves a process holding its pipes fails, naming the process, and does not wait for the deadline'
 	var statements = harness.pipeHoldingSleeperStatements()
-	statements.push(harness.pidRecordedStatement(FeedSurvivorPidFile))
+	statements.append(harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper"))
 	statements.append(feedReadingStatements())
 	statements.push("return 0")
-	let holder = harness.specCase("fed.holds-the-pipes", directives: [FeedAnchorDirective], source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone")])
+	let holder = harness.specCase("fed.holds-the-pipes", directives: [FeedAnchorDirective], source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone")])
 	let staged = harness.StagedSpecs.stage(FeedCaseDirName, files: feedCases([holder]))
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
 	try feedSurvivorReported(staged, ran: ran, testName: "fed.holds-the-pipes")
@@ -76,13 +76,13 @@ end 'a fed case that leaves a process holding its pipes fails, naming the proces
 
 test 'a fed case that leaves a process that writes without pause fails, naming the process, and does not wait for the deadline'
 	let noise = harness.functionSource("writeNoise", statements: ["let begun = Clock.nowMs()", "while Clock.elapsedMs(begun) < {FeedNoiseMs} 'noise'", "\tprint(\"noise\\n\")", "end 'noise'", "return 0"])
-	let own = ["if CommandLine.args().count() > 1 then return writeNoise()", "let me = try Process.executablePath() otherwise return 2", "var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: [\"{FeedNoiseArgument}\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1", "let pid = try child.processId() otherwise return 2"]
+	let own = ["if CommandLine.args().count() > 1 then return writeNoise()", "let me = try Process.executablePath() otherwise return 2", "var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: [\"{FeedNoiseArgument}\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1", "let sleeper = try child.openProcess() otherwise return 2"]
 	var statements = own.clone()
-	statements.push(harness.pidRecordedStatement(FeedSurvivorPidFile))
+	statements.append(harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper"))
 	statements.push("child.release()")
 	statements.append(feedReadingStatements())
 	statements.push("return 0")
-	let source = harness.sourceText([noise, "", harness.mainSource(statements)])
+	let source = harness.sourceText([noise, "", harness.functionSource("main", statements: statements)])
 	let chatty = harness.specCase("fed.survivor-writes-without-pause", directives: [FeedAnchorDirective], source: source, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone")])
 	let staged = harness.StagedSpecs.stage(FeedCaseDirName, files: feedCases([chatty]))
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
@@ -91,14 +91,14 @@ end 'a fed case that leaves a process that writes without pause fails, naming th
 
 test 'a fed case that sleeps past its deadline without reading its feed is ended with its process tree, and the run says so'
 	var statements = treeMemberStatements()
-	statements.push(harness.pidRecordedStatement(FeedSurvivorPidFile))
+	statements.append(harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper"))
 	statements.push("print(\"{FeedAnchor}\\n\")")
 	statements.push("sleep({FeedSleepMs})")
 	statements.push("return 0")
-	let sleeping = harness.specCase("fed.sleeps", directives: [FeedAnchorDirective], source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock(FeedAnchor)])
+	let sleeping = harness.specCase("fed.sleeps", directives: [FeedAnchorDirective], source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock(FeedAnchor)])
 	let staged = harness.StagedSpecs.stage(FeedCaseDirName, files: feedCases([sleeping]))
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
-	let survivor = harness.recordedPid(staged, fileName: FeedSurvivorPidFile, ran: ran)
+	let survivor = harness.recordedIdentity(staged, fileName: FeedSurvivorPidFile, ran: ran)
 	staged.discard()
 	try Expect.equal(ran.exitCode(), expected: 1, message: "the run exits 1 for the case that ran past its deadline: {ran.stdout}{ran.stderr}")
 	try Expect.contains(ran.stdout, needle: "FAIL {FeedSpecName}.md: fed.sleeps: {FeedDeadlineText}; ", message: "the failure says the program ran past its deadline and its whole tree was ended: {ran.stdout}")

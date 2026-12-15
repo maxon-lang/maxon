@@ -50,7 +50,8 @@ stdoutKind, stdoutData_cstr, stdoutLimit, stderrKind, stderrData_cstr, stderrLim
 - **flags** is `SpawnFlag`'s bitfield: bit 0 hide window, bit 1 new process group, bit 2 detach.
 
 `subprocessDetach` takes the identical fifteen and differs only in the detach bit its caller has
-already set; the runtime answers the child's PID instead of a handle and releases the slot.
+already set; the runtime answers the child opened, the word of a `ProcessHandle` that the caller closes, instead
+of a table handle, and releases the slot.
 
 ### Collecting BOTH streams is the whole difficulty
 
@@ -1068,13 +1069,16 @@ ended it, and this one says it exited with `3`.
 The deadline still ends the `sleep`. The shell was reaped before the deadline fired, and the `sleep` left its
 tree by parent when the shell exited, so the kill reaches it through the shell's process group: a group
 outlives its leader, and the kernel hands out no group's id while a member of the group lives, so signalling
-the group of a reaped leader cannot reach another process. The shell prints the `sleep`'s id before it exits,
-and after the deadline the program gives the `sleep` two seconds to be gone. The `sleep` outlasts that by far,
-so only a kill can end it in time.
+the group of a reaped leader cannot reach another process. Before it exits, the shell runs this program again
+to print the `sleep`'s identity, read from a handle it opens while the shell holds the `sleep`, and after the
+deadline the program gives the `sleep` of that identity two seconds to be gone. The `sleep` outlasts that by
+far, so only a kill can end it in time.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
 typealias ByteArray = Array with Byte
+
+let identifyMode = "identify"
 
 function appendToken(out ByteArray, token String)
 	let bytes = token.toByteArray()
@@ -1085,19 +1089,23 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-function memberPid(out String) returns Pid
-	let parsed = try int.fromString(out.trim()) otherwise panic("the shell prints its background member's id before it exits")
-	return parsed as Pid
-end 'memberPid'
+// identify prints the identity of the process of the id it is given: the shell's background member, which that shell holds
+// running for far longer than this takes.
+function identify(id String) returns ExitCode
+	let pid = try Pid.fromString(id) otherwise return 5
+	let member = try Process.open(pid) otherwise return 6
+	print("{member.identity()}\n")
+	member.close()
+	return 0
+end 'identify'
 
-function memberEndsWithinGrace(pid Pid) returns bool
+function memberFrom(out String) returns ProcessIdentity
+	return try ProcessIdentity.fromString(out.trim()) otherwise panic("the shell prints its background member's identity before it exits: {out}")
+end 'memberFrom'
+
+function memberEndsWithinGrace(member ProcessIdentity) returns bool
 	let graceMs = 2000
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the member {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the member {pid} failed")
-	handle.close()
+	let found = try member.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the member {member} failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -1105,18 +1113,21 @@ function memberEndsWithinGrace(pid Pid) returns bool
 end 'memberEndsWithinGrace'
 
 function main() returns ExitCode
+	if (try CommandLine.args().get(1) otherwise "") == identifyMode then return identify(try CommandLine.args().get(2) otherwise "")
+	let me = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "/bin/sh")
 	appendToken(argv, token: "-c")
-	appendToken(argv, token: "sleep 30 & echo $!; exit 3")
+	appendToken(argv, token: "sleep 30 & \"$0\" {identifyMode} $!; exit 3")
+	appendToken(argv, token: me.path)
 	let empty = ""
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-	let h = __Builtins.subprocessSpawn(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(argv, 4, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	_ = __Builtins.subprocessWaitExit(h, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	let code = __Builtins.subprocessResultStatusCode(r)
-	let member = memberPid(String.init(__Builtins.subprocessResultStdout(r)))
+	let member = memberFrom(String.init(__Builtins.subprocessResultStdout(r)))
 	__Builtins.subprocessResultRelease(r)
 	__Builtins.subprocessReleaseHandle(h)
 	print("kind={kind} code={code} memberEnded={memberEndsWithinGrace(member)}")
@@ -1144,12 +1155,15 @@ shows as a zombie within ten seconds stops the program with a panic naming it. T
 
 The deadline also ends the `sleep`, through the shell's process group, whether the shell is still a zombie
 when it fires or already reaped: a group outlives its leader, and the kernel hands out no group's id while a
-member of the group lives. The shell prints the `sleep`'s id before it exits, and after the deadline the
-program gives the `sleep` two seconds to be gone, which only a kill can do.
+member of the group lives. Before it exits, the shell runs this program again to print the `sleep`'s
+identity, read from a handle it opens while the shell holds the `sleep`, and after the deadline the program
+gives the `sleep` of that identity two seconds to be gone, which only a kill can do.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
 typealias ByteArray = Array with Byte
+
+let identifyMode = "identify"
 
 function appendToken(out ByteArray, token String)
 	let bytes = token.toByteArray()
@@ -1181,19 +1195,23 @@ function awaitZombie(pid Pid)
 	end 'untilExited'
 end 'awaitZombie'
 
-function memberPid(out String) returns Pid
-	let parsed = try int.fromString(out.trim()) otherwise panic("the shell prints its background member's id before it exits")
-	return parsed as Pid
-end 'memberPid'
+// identify prints the identity of the process of the id it is given: the shell's background member, which that shell holds
+// running for far longer than this takes.
+function identify(id String) returns ExitCode
+	let pid = try Pid.fromString(id) otherwise return 5
+	let member = try Process.open(pid) otherwise return 6
+	print("{member.identity()}\n")
+	member.close()
+	return 0
+end 'identify'
 
-function memberEndsWithinGrace(pid Pid) returns bool
+function memberFrom(out String) returns ProcessIdentity
+	return try ProcessIdentity.fromString(out.trim()) otherwise panic("the shell prints its background member's identity before it exits: {out}")
+end 'memberFrom'
+
+function memberEndsWithinGrace(member ProcessIdentity) returns bool
 	let graceMs = 2000
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the member {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the member {pid} failed")
-	handle.close()
+	let found = try member.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the member {member} failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -1201,18 +1219,21 @@ function memberEndsWithinGrace(pid Pid) returns bool
 end 'memberEndsWithinGrace'
 
 function main() returns ExitCode
+	if (try CommandLine.args().get(1) otherwise "") == identifyMode then return identify(try CommandLine.args().get(2) otherwise "")
+	let me = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "/bin/sh")
 	appendToken(argv, token: "-c")
-	appendToken(argv, token: "sleep 30 & echo $!; exit 3")
+	appendToken(argv, token: "sleep 30 & \"$0\" {identifyMode} $!; exit 3")
+	appendToken(argv, token: me.path)
 	let empty = ""
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-	let h = __Builtins.subprocessSpawn(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(argv, 4, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	awaitZombie(__Builtins.subprocessGetPid(h) as Pid)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	let code = __Builtins.subprocessResultStatusCode(r)
-	let member = memberPid(String.init(__Builtins.subprocessResultStdout(r)))
+	let member = memberFrom(String.init(__Builtins.subprocessResultStdout(r)))
 	__Builtins.subprocessResultRelease(r)
 	__Builtins.subprocessReleaseHandle(h)
 	print("kind={kind} code={code} memberEnded={memberEndsWithinGrace(member)}")
@@ -1422,13 +1443,14 @@ end 'main'
 fatal error: runtime abort 117 (subpCollectSlotReleased)
 ```
 
-<!-- test: subprocess-builtins.detach-answers-a-pid -->
+<!-- test: subprocess-builtins.detach-answers-an-open-process -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-The detach bit (bit 2 of `flags`) makes the runtime answer the child's OS process id rather than a
-table handle, and release the slot — so the parent holds no handle to a child it will never wait
-for. The pid is machine-specific, so the property asserted is that it is a real one.
+The detach bit (bit 2 of `flags`) makes the runtime answer the child opened, the word a `ProcessHandle`
+holds, rather than a table handle, and release the slot — so the parent holds no slot of a child it will
+never collect, and asks the child, and lets go of it, through its open process. The word is
+machine-specific, so the property asserted is that it names an open process, whose wait sees the child end.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -1445,13 +1467,8 @@ end 'appendToken'
 
 let endsWithinMs = 30000
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
-	handle.close()
+function endedWithin(child ProcessHandle) returns bool
+	let found = try child.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {child.identity()} failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -1465,10 +1482,13 @@ function main() returns ExitCode
 	appendToken(argv, token: "exit")
 	let empty = ""
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-	let pid = __Builtins.subprocessDetach(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
-	print("positive={pid > 0}")
-	if pid > 0 'started'
-		if not endedWithin(pid as Pid) 'lingers'
+	let word = __Builtins.subprocessDetach(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+	print("positive={word > 0}")
+	if word > 0 'started'
+		let child = ProcessHandle.adopted(word)
+		let ended = endedWithin(child)
+		child.close()
+		if not ended 'lingers'
 			return 4
 		end 'lingers'
 	end 'started'
@@ -1483,16 +1503,16 @@ positive=true
 
 ```
 
-<!-- test: subprocess-builtins.posix-detach-answers-a-pid -->
+<!-- test: subprocess-builtins.posix-detach-answers-an-open-process -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
-`detach-answers-a-pid` on this lane: the detach bit (bit 2 of `flags`) makes the runtime answer the child's
-OS process id rather than a table handle, and release the slot — so the parent holds no handle to a child it
-will never wait for. The pid is machine-specific, so the property asserted is that it is a real one. ⚠ On
-this lane a detached child is a `posix_spawnp` pid the parent will never `waitpid`, which is why the slot
-must be released HERE rather than left live: a handle nobody can wait on is a leak the table would carry to
-program exit.
+`detach-answers-an-open-process` on this lane: the detach bit (bit 2 of `flags`) makes the runtime answer the
+child opened, the word a `ProcessHandle` holds, rather than a table handle, and release the slot — so the
+parent holds no slot of a child it will never collect. The word is machine-specific, so the property asserted
+is that it names an open process, whose wait sees the child end. ⚠ On this lane a detached child is a
+`posix_spawnp` pid the parent will never `waitpid`, which is why the slot must be released HERE rather than
+left live: a handle nobody can wait on is a leak the table would carry to program exit.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -1509,13 +1529,8 @@ end 'appendToken'
 
 let endsWithinMs = 30000
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
-	handle.close()
+function endedWithin(child ProcessHandle) returns bool
+	let found = try child.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {child.identity()} failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -1527,10 +1542,13 @@ function main() returns ExitCode
 	appendToken(argv, token: "/usr/bin/true")
 	let empty = ""
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-	let pid = __Builtins.subprocessDetach(argv, 1, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
-	print("positive={pid > 0}")
-	if pid > 0 'started'
-		if not endedWithin(pid as Pid) 'lingers'
+	let word = __Builtins.subprocessDetach(argv, 1, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+	print("positive={word > 0}")
+	if word > 0 'started'
+		let child = ProcessHandle.adopted(word)
+		let ended = endedWithin(child)
+		child.close()
+		if not ended 'lingers'
 			return 4
 		end 'lingers'
 	end 'started'
@@ -1549,9 +1567,9 @@ positive=true
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-`detach-answers-a-pid` asserts the pid; this asserts the OTHER half of its sentence, that the detach
+`detach-answers-an-open-process` asserts the open process; this asserts the OTHER half of its sentence, that the detach
 RELEASES the slot. The table holds 64 slots and a spawn with none free answers `-1`, so 65 detaches in
-a row each answering a real pid is the release working every time; a detach that kept its slot would
+a row each answering an open process is the release working every time; a detach that kept its slot would
 run the table out on the 65th. The spawn core releases through the guarded `__gt_subp_release`, so it
 must hand that entry the PACKED handle the way a caller would — a bare slot index decodes to generation
 0, which the guard refuses as dead, and the slot stays live forever.
@@ -1571,13 +1589,8 @@ end 'appendToken'
 
 let endsWithinMs = 30000
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
-	handle.close()
+function endedWithin(child ProcessHandle) returns bool
+	let found = try child.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {child.identity()} failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -1595,10 +1608,13 @@ function main() returns ExitCode
 	var firstFailure = -1 as FullRangeInt
 	var lingering = 0 as Count
 	for i in 0 upto 65 'detachLoop'
-		let pid = __Builtins.subprocessDetach(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
-		if pid > 0 'counted'
+		let word = __Builtins.subprocessDetach(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+		if word > 0 'counted'
 			spawned = spawned + 1
-			if not endedWithin(pid as Pid) 'lingers'
+			let child = ProcessHandle.adopted(word)
+			let ended = endedWithin(child)
+			child.close()
+			if not ended 'lingers'
 				lingering = lingering + 1
 			end 'lingers'
 		end 'counted' else 'failed'
@@ -1627,7 +1643,7 @@ spawned=65 firstFailure=-1
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `a-detach-gives-its-slot-back` on this lane: 65 detaches of `/usr/bin/true` into a 64-slot table each
-answer a real pid, which is only possible if every detach released its slot.
+answer an open process, which is only possible if every detach released its slot.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -1644,13 +1660,8 @@ end 'appendToken'
 
 let endsWithinMs = 30000
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
-	handle.close()
+function endedWithin(child ProcessHandle) returns bool
+	let found = try child.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {child.identity()} failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -1666,10 +1677,13 @@ function main() returns ExitCode
 	var firstFailure = -1 as FullRangeInt
 	var lingering = 0 as Count
 	for i in 0 upto 65 'detachLoop'
-		let pid = __Builtins.subprocessDetach(argv, 1, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
-		if pid > 0 'counted'
+		let word = __Builtins.subprocessDetach(argv, 1, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+		if word > 0 'counted'
 			spawned = spawned + 1
-			if not endedWithin(pid as Pid) 'lingers'
+			let child = ProcessHandle.adopted(word)
+			let ended = endedWithin(child)
+			child.close()
+			if not ended 'lingers'
 				lingering = lingering + 1
 			end 'lingers'
 		end 'counted' else 'failed'
@@ -1697,11 +1711,11 @@ spawned=65 firstFailure=-1
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
-⛔⛔ **THE TWO POSIX DETACH CASES ABOVE ASSERT THE PID AND THE SLOT, AND NEITHER ASSERTS WHAT DETACHING IS
+⛔⛔ **THE TWO POSIX DETACH CASES ABOVE ASSERT THE OPEN PROCESS AND THE SLOT, AND NEITHER ASSERTS WHAT DETACHING IS
 FOR.** A detached child must be in a SESSION OF ITS OWN, so the terminal hangup that ends the parent never
 reaches it — that is the whole of what leaving the caller's console (`CREATE_NO_WINDOW` on Windows) buys and what
 `setsid()`/`POSIX_SPAWN_SETSID` deliver.
-A child that merely led a process group of its own would answer a real pid and release its slot exactly as
+A child that merely led a process group of its own would answer an open process and release its slot exactly as
 those two cases demand, and would still die with the parent's terminal.
 
 ⚠ **THE SESSION IS READ FROM INSIDE THE CHILD, BECAUSE NO BUILTIN EXPOSES IT.** The detached shell asks
@@ -1731,13 +1745,8 @@ end 'appendToken'
 
 let endsWithinMs = 30000
 
-function endedWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
-	handle.close()
+function endedWithin(child ProcessHandle) returns bool
+	let found = try child.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {child.identity()} failed")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -1759,10 +1768,12 @@ function main() returns ExitCode
 	appendToken(probe, token: "/bin/sh")
 	appendToken(probe, token: "-c")
 	appendToken(probe, token: "mine=$(python3 -c 'import os;print(os.getsid(0))'); theirs=$(python3 -c 'import os,sys;print(os.getsid(int(sys.argv[1])))' $PPID); if [ x$mine != x ] && [ x$mine != x$theirs ]; then echo differs; else echo same; fi > posix-detach-session-probe.txt")
-	let pid = __Builtins.subprocessDetach(probe, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+	let word = __Builtins.subprocessDetach(probe, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 	var lingers = false
-	if pid > 0 'started'
-		lingers = not endedWithin(pid as Pid)
+	if word > 0 'started'
+		let child = ProcessHandle.adopted(word)
+		lingers = not endedWithin(child)
+		child.close()
 	end 'started'
 	let reader = ByteArray.create(0)
 	appendToken(reader, token: "/bin/sh")
@@ -1772,7 +1783,7 @@ function main() returns ExitCode
 	let readerResult = __Builtins.subprocessWaitCollect(readerHandle, 0)
 	let verdict = String.init(__Builtins.subprocessResultStdout(readerResult))
 	let newSession = verdict.startsWith("differs")
-	print("detached={pid > 0} newSession={newSession}\n")
+	print("detached={word > 0} newSession={newSession}\n")
 	__Builtins.subprocessResultRelease(readerResult)
 	__Builtins.subprocessReleaseHandle(readerHandle)
 	if lingers 'lingering'

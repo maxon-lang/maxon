@@ -58,8 +58,8 @@ not those of another, even of one target: Host is the machine's name and its tar
 x64-windows`, `cloud x64-linux`), the name being the lowercased hostname or the value of `MAXON_SELFTIME_MACHINE` when that is
 set, and the watch compares a row only with the last five rows of its own Host cell. Watch is empty, or says which of C2's time,
 Cached ms and Peak MB rose, per thousand lines compiled (`maxon-bin/` lines and Library lines), over the median of that machine's last five rows that have it and Library lines (with
-at least three) by more than the wider of those rows' spread (least to most, in percent of their median) and the spread of the row's
-own five runs (`gate land` says it in words on its `Landed:` line); rows before 2026-12-13 were marked over a fixed 3%. Before each of C2's timed builds and rebuilds `gate selftime` waits,
+at least three) by more than the wider of those rows' spread (least to most, in percent of their median) and the widest spread of the runs
+of those rows and of the row's own five runs (the C2, Cached and Peak spread % columns, `—` on the rows before them; `gate land` says it in words on its `Landed:` line); rows before 2026-12-13 were marked over a fixed 3%. Before each of C2's timed builds and rebuilds `gate selftime` waits,
 in windows of a second and for at most 30 s, until the other processes' use of the machine's processors is back to this machine's
 baseline (read once a run, before the seed's build, and printed with its lines) plus a margin, and says each wait; `busy machine` marks a row whose build stayed busy through both of its attempts, and is compared with nothing; a
 Watch cell that begins `unsettled` marks a row with a build the machine did not settle before in 30 s, whose rises read as possibly
@@ -70,8 +70,8 @@ taken on `eric-pc` and whose cell was corrected. Cached ms is C2 rebuilding `max
 line is added to a source file of `check`, a module in the middle of the graph (the median of five, each after a touch of its own, in a copy
 of the tree with a cache of its own): what a change of one module costs; rows before 2026-11-29 have none.
 
-| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|
+| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|
 | 2026-11-21 | 750979c | cutover: seed, Go compiler removed | 49378 | 7723 | 7850 | 7355 | — |
 | 2026-11-21 | 8cbb12d | fix command; specs at 2,251 | 50660 | 7972 | 7113 | 7132 | — |
 | 2026-11-21 | c840d38 | formatter selftests | 50743 | 7810 | 7145 | 7422 | — |

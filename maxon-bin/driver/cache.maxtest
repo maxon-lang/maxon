@@ -175,7 +175,7 @@ test 'the runtime is keyed apart by what cache.tsv scopes to the runtime and ali
 	if runtimeKeyOf(plain).equals(runtimeKeyOf(seeded)) then panic("the runtime of a build given --bootstrap, whose directives read it, is keyed as one of a build not given it")
 	var covered = plain.clone()
 	covered.coverage = true
-	if not runtimeKeyOf(plain).equals(runtimeKeyOf(covered)) then panic("the runtime of a build given --coverage, which counts only the program's modules, is keyed apart")
+	if runtimeKeyOf(plain).equals(runtimeKeyOf(covered)) then panic("the runtime of a build given --coverage, whose exit door keeps the hook its link replaces, is keyed as that of a plain build, which copies the hook as nothing")
 	var linted = plain.clone()
 	linted.checkedTier = diag.CodeTier.lint
 	if not runtimeKeyOf(plain).equals(runtimeKeyOf(linted)) then panic("the runtime of a build that checks the lint tier, which is the program's, is keyed apart")
@@ -341,3 +341,158 @@ test 'a build that judges a given library whole keeps its staged spec cases in t
 	if afterSecond != afterFirst then panic("a build with nothing changed left {afterSecond} files in the build cache, where the one before left {afterFirst}: it checked what the cache held")
 	if not joinErrors(third.errors).contains("missing") then panic("the build after the staged case was changed to call {erringCaseText} reports nothing: it reused the case's stale entry")
 end 'a build that judges a given library whole keeps its staged spec cases in the build cache as any module, and checks a changed one again'
+
+// LayeredProgram is a program of three modules, main naming top and top naming base, written below a test's directory, with
+// the file of --metrics= that each of its builds writes and the executable it builds.
+type LayeredProgram
+	let root as FilePath
+	let metrics as FilePath
+	let exe as String
+
+	static function make(made TestDirectory) returns LayeredProgram
+		let root = made.root.join("layered")
+		table.madeDirectory(root.join("top"))
+		table.madeDirectory(root.join("base"))
+		try File.writeText(root.join("{layeredMain}.maxon"), content: "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n") otherwise panic("main cannot be written")
+		try File.writeText(root.join("top").join("top.maxon"), content: layeredText("two", calls: "base.one()")) otherwise panic("top cannot be written")
+		try File.writeText(root.join("base").join("base.maxon"), content: layeredText("one", calls: "1")) otherwise panic("base cannot be written")
+		return LayeredProgram{root: root, metrics: made.root.join("metrics.tsv"), exe: FilePath.joinedSpelling(made.path, name: "layered{executableExtension(hostTarget())}")}
+	end 'make'
+
+	// touch adds a comment to the module called name, which changes its source and nothing it shows another module.
+	function touch(name String, mark Count)
+		let text = sourceOf(name)
+		write(name, text: "{text}// touched {mark}\n")
+	end 'touch'
+
+	// edit replaces before by after in the source of the module called name.
+	function edit(name String, before String, after String)
+		let text = sourceOf(name)
+		if not text.contains(before) then panic("{name} does not hold {before}")
+		write(name, text: text.replace(before, with: after))
+	end 'edit'
+
+	function sourceOf(name String) returns String
+		return try File.readText(fileOf(name)) otherwise panic("{name} cannot be read")
+	end 'sourceOf'
+
+	function write(name String, text String)
+		try File.writeText(fileOf(name), content: text) otherwise panic("{name} cannot be written")
+	end 'write'
+
+	// editedAfterCold builds the program cold with each of builds, then gives base after in place of before, touches each module
+	// of touched, and builds it again with each.
+	function editedAfterCold(builds Array with Options, before String, after String, touched ast.StringList)
+		for options in builds 'cold'
+			_ = lowered(options, what: "cold build")
+		end 'cold'
+		edit("base", before: before, after: after)
+		for name in touched 'touched'
+			touch(name, mark: 0)
+		end 'touched'
+		for options in builds 'edited'
+			_ = lowered(options, what: "build after an edit of base")
+		end 'edited'
+	end 'editedAfterCold'
+
+	// fileOf is the file of the module called name: the program's own, at the root, or one of the directory of that name.
+	function fileOf(name String) returns FilePath
+		if name == layeredMain then return root.join("{layeredMain}.maxon")
+		return root.join(name).join("{name}.maxon")
+	end 'fileOf'
+
+	// lowered builds the program with options and is the count of the modules its compiles lowered, as their rows of the
+	// metrics say.
+	function lowered(options Options, what String) returns Count
+		try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
+		var measured = options.clone()
+		measured.metrics = metrics.path.clone()
+		let built = buildPath(root.path, output: exe, options: measured, hold: Option.none).unstopped()
+		if built.errors.count() > 0 then panic("the {what} reports {joinErrors(built.errors)}")
+		let prefix = "{metricsCountRow}{metricsColumnSeparator}modulesLowered{metricsColumnSeparator}"
+		var count = 0 as Count
+		for row in (try File.readText(metrics) otherwise panic("the metrics cannot be read")).split("\n") 'rows'
+			if not row.startsWith(prefix) then continue 'rows'
+			let n = try Count.fromString(trimSpace(afterPrefix(row, prefix: prefix))) otherwise panic("the metrics row {row} counts no modules")
+			count = try count + n otherwise panic("more modules lowered than memory")
+		end 'rows'
+		return count
+	end 'lowered'
+end 'LayeredProgram'
+
+let layeredMain = "main"
+
+function layeredText(name String, calls String) returns String
+	return "export function {name}() returns Count\n\treturn {calls}\nend '{name}'\n"
+end 'layeredText'
+
+// cachedOptions are the options of a build of a test's program on the build cache called name below its directory.
+function cachedOptions(made TestDirectory, name String) returns Options
+	var options = made.process.options(stagedHome(made))
+	options.answersErrors = true
+	takeCache(options, dir: made.madeBelow(name), compiler: compilerIdentity())
+	return options
+end 'cachedOptions'
+
+// A module that a build compiled anew, the first build's among them, keeps its checked state for the next build in which a
+// module it is named by changes, which otherwise lowers it again though its source did not change.
+test 'a build after a touch of one module lowers that module alone, whatever the build before it compiled anew'
+	var made = TestDirectory.make("cache-touch", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	var program = LayeredProgram.make(made)
+	let cold = program.lowered(options, what: "cold build")
+	program.touch("top", mark: 1)
+	let afterCold = program.lowered(options, what: "build after the cold build and a touch of top")
+	program.touch("base", mark: 2)
+	let ofBase = program.lowered(options, what: "build after a touch of base")
+	program.touch("top", mark: 3)
+	let afterBase = program.lowered(options, what: "build after a touch of base and then of top")
+	made.ended()
+	if cold < 3 then panic("the cold build lowered {cold} modules, fewer than the program's three")
+	if afterCold != 1 then panic("the build after the cold build and a touch of top lowered {afterCold} modules, not top alone: the cold build kept no checked state of base")
+	if ofBase != 1 then panic("the build after a touch of base lowered {ofBase} modules, not base alone")
+	if afterBase != 1 then panic("the build after a touch of base and then of top lowered {afterBase} modules, not top alone: the build that compiled base anew kept no checked state of it")
+end 'a build after a touch of one module lowers that module alone, whatever the build before it compiled anew'
+
+// An export added to base changes what it shows top, so the build after it takes no summary of base from before and finds no
+// entry of base: base's checked state is the one that build keeps.
+let addedExport = "end 'one'\n\nexport function zero() returns Count\n\treturn 0\nend 'zero'\n"
+
+test 'a build after an edit of one module and then a touch of a module that names it lowers the touched module alone'
+	var made = TestDirectory.make("cache-edit", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	var program = LayeredProgram.make(made)
+	program.editedAfterCold(Array from [options.clone()], before: "end 'one'\n", after: addedExport, touched: ast.StringList.create(0))
+	program.touch("top", mark: 1)
+	let afterEdit = program.lowered(options, what: "build after an edit of base and a touch of top")
+	made.ended()
+	if afterEdit != 1 then panic("the build after an edit of base and a touch of top lowered {afterEdit} modules, not top alone: the build that compiled the edited base kept no checked state of it")
+end 'a build after an edit of one module and then a touch of a module that names it lowers the touched module alone'
+
+// base's edit changes the leaf top inlines and nothing base shows. After it and a touch of main, the order takes base's summary
+// from before the edit, finds top's entry under a key made of it, and checks and lowers top, as main changed; the compile then
+// finds base's summary changed and is done again.
+let editedBase = "return 2"
+
+test 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
+	var made = TestDirectory.make("cache-redo", of: "layered")
+	let speculating = cachedOptions(made, name: "speculating")
+	var plain = cachedOptions(made, name: "plain")
+	plain.speculates = false
+	var program = LayeredProgram.make(made)
+	program.editedAfterCold(Array from [speculating.clone(), plain.clone()], before: "return 1", after: editedBase, touched: ast.StringList from [layeredMain])
+	let kept = checkedNames(speculating.cacheDir)
+	let expected = checkedNames(plain.cacheDir)
+	made.ended()
+	table.assertEqStr(kept, expected: expected, label: "the checked states of the builds that speculate, against those of the builds that do not")
+end 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
+
+// checkedNames are the names of the checked states of the build cache at dir, sorted, a line each.
+function checkedNames(dir String) returns String
+	var names = ast.StringList.create(0)
+	for entry in (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")) 'entries'
+		if entry.path.endsWith(checkedExtension) then names.push(ast.lastComponent(entry.path).clone())
+	end 'entries'
+	names.sort()
+	return names.joined(separator: "\n")
+end 'checkedNames'

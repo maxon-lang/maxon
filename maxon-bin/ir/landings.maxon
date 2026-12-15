@@ -1,0 +1,77 @@
+// Landings finds where an edge into a block lands past the blocks its caller marks passable, each of which runs nothing an
+// edge needs and keeps no parameter: the first block of the chain of jumps that is not passable, or where the chain comes
+// back on itself, and where the arguments of the jump into that block start. A branch or switch whose edges all land in one
+// block with the same arguments decides nothing, which the fold makes a jump (opt.Fold) and LoneJumps.any asks of the IR
+// the passes after the last fold leave.
+export type Landings
+	// passable is, by block, what the caller marked; landing is the block plus 1 an edge into it lands in, 0 where not found
+	// yet, and start where the arguments of the jump into that block start; onPath whether the walk of land is on it, and
+	// path that walk.
+	export var passable as Array with bool
+	var landing as Array with Count
+	var start as Array with Count
+	var onPath as Array with bool
+	var path as Array with Count
+	// landedAt is where the arguments that the edge landingOf followed last passes its landing start.
+	export var landedAt as Count
+
+	export static function new() returns Landings
+		return Landings{passable: Array.create(0), landing: Array.create(0), start: Array.create(0), onPath: Array.create(0), path: Array.create(0), landedAt: 0}
+	end 'new'
+
+	// begin forgets what was found, for a function of n blocks, none of them passable until the caller marks it.
+	export function begin(mutates self, n Count)
+		resetFlags(passable, n: n)
+		table.resetCounts(landing, n: n)
+		table.resetCounts(start, n: n)
+		resetFlags(onPath, n: n)
+	end 'begin'
+
+	// landingOf is the block that an edge into target, which passes the arguments of f from argsStart, lands in; landedAt is
+	// where the arguments it passes that block start.
+	export function landingOf(mutates self, f IrFunction, target BlockID, argsStart Count) returns BlockID
+		landedAt = argsStart
+		let t = blockIndex(target)
+		self.land(f, from: t)
+		let at = table.predecessor(table.itemAt(landing, at: t))
+		if at == t then return target
+		landedAt = table.itemAt(start, at: t)
+		return blockOf(at)
+	end 'landingOf'
+
+	// land finds the landing of block from and of each block of the chain of passable blocks it starts.
+	function land(mutates self, f IrFunction, from Count)
+		var b = from
+		path.clear()
+		while table.itemAt(landing, at: b) == 0 'walk'
+			if table.itemAt(onPath, at: b) or not self.passes(f, b: b) 'stops'
+				table.setItemAt(landing, at: b, value: table.successor(b))
+				break 'walk'
+			end 'stops'
+			table.setItemAt(onPath, at: b, value: true)
+			path.push(b)
+			b = blockIndex(jumpTarget(f.blockAt(b).term))
+		end 'walk'
+		var top = path.count()
+		while top > 0 'back'
+			top = top - 1
+			let p = table.itemAt(path, at: top)
+			table.setItemAt(onPath, at: p, value: false)
+			if table.itemAt(landing, at: p) != 0 then continue 'back'
+			let next = blockIndex(jumpTarget(f.blockAt(p).term))
+			if table.itemAt(landing, at: next) == table.successor(next) 'stops'
+				table.setItemAt(landing, at: p, value: table.successor(next))
+				table.setItemAt(start, at: p, value: jumpArgsStart(f.blockAt(p).term))
+			end 'stops' else 'beyond'
+				table.setItemAt(landing, at: p, value: table.itemAt(landing, at: next))
+				table.setItemAt(start, at: p, value: table.itemAt(start, at: next))
+			end 'beyond'
+		end 'back'
+	end 'land'
+
+	// passes is whether block b is marked passable and jumps to another block.
+	function passes(f IrFunction, b Count) returns bool
+		if not table.itemAt(passable, at: b) or f.blockAt(b).term.kind != TermKind.termJump then return false
+		return blockIndex(jumpTarget(f.blockAt(b).term)) != b
+	end 'passes'
+end 'Landings'

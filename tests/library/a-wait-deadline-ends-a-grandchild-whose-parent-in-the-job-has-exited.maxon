@@ -5,7 +5,7 @@
 // sleeper is looked for). The child of this program starts a stub, a process of the jobs that ends at once, which starts a grandchild
 // that leaves the inner job (CREATE_BREAKAWAY_FROM_JOB, which the inner job lets a process of it use) through the runtime's door to
 // such a breakaway, the spawn flag of a detach that leads no tree of its own (a start by runDetached() leads one, and ends with the
-// child's tree too), that runs until it is ended and says its id, which the stub says to the child and the child to this
+// child's tree too), that runs until it is ended and says its identity, which the stub says to the child and the child to this
 // program; the three are this program run again. This program asks whether that grandchild runs, ends the child's tree at a
 // deadline, and asks whether the grandchild has ended: the result is timedOut (kind 2), never treeNotEnded (3), since the grandchild
 // ended with the tree; and the same end of the tree of another such child, by endTree, ends the grandchild too. A job that forbids
@@ -70,15 +70,26 @@ function beat() returns ExitCode
 	return 0
 end 'beat'
 
-// stub is the process that starts the grandchild detached in its tree, which leaves the job, says its id and ends at once.
+// sayIdentity says the identity of the process that a start answered by the word of its open process: its id is its own while the word
+// holds the process, so it is opened by that id, and the word is closed.
+function sayIdentity(word FullRangeInt) returns bool
+	let pid = try __Builtins.processIdentityPid(word) as Pid otherwise return false
+	let held = try Process.open(pid) otherwise return false
+	print("{held.identity()}\n")
+	held.close()
+	__Builtins.processClose(word)
+	return true
+end 'sayIdentity'
+
+// stub is the process that starts the grandchild detached in its tree, which leaves the job, says its identity and ends at once.
 function stub() returns ExitCode
 	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3, stdoutKind: outputDiscard, flags: detachInTreeFlag)
 	if grandchild < 0 then return 3
-	print("{grandchild}\n")
+	if not sayIdentity(grandchild) then return 4
 	return 0
 end 'stub'
 
-// away is the child: it starts the stub, which ends once it has started the grandchild, says the id that the stub said and reads its
+// away is the child: it starts the stub, which ends once it has started the grandchild, says the identity that the stub said and reads its
 // input to the end, which it does until it is ended.
 function away() returns ExitCode
 	let started = spawnBlob(selfBlob("stub"), tokens: 3, stdoutKind: outputCollect, flags: noFlags)
@@ -101,16 +112,15 @@ function child(mode String) returns ExitCode
 	return 9
 end 'child'
 
-// grandchildOf is the id that the child said, the first line of its output, which is none when the grandchild could not be started.
-function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+// grandchildOf is the identity that the child said, the first line of its output, which is none when the grandchild could not be started.
+function grandchildOf(mutates streaming StreamingSubprocess) returns ProcessIdentity throws MxSubprocessError
 	var out = try streaming.takeStdout()
 	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
 	let text = match said 'said'
 		line(text) gives text.clone()
 		ended gives ""
 	end 'said'
-	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
-	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
+	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an identity")
 end 'grandchildOf'
 
 // spawnAway starts the child whose grandchild left its job through a stub that has ended.
@@ -151,9 +161,9 @@ function treeText(found TreeEnd) returns String
 	end 'found'
 end 'treeText'
 
-// openProcess opens the process of an id that a child said, which runs when its id is known.
-function openProcess(id Pid) returns ProcessHandle
-	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+// openProcess opens the process of an identity that a child said, which runs when its identity is known.
+function openProcess(identity ProcessIdentity) returns ProcessHandle
+	return try identity.open() otherwise panic("the process {identity} had ended or could not be opened as soon as its identity was known")
 end 'openProcess'
 
 function hasEnded(handle ProcessHandle) returns bool

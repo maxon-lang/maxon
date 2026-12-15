@@ -32,6 +32,7 @@ Every program that lists, opens, waits or signals is `// native-only`: the inter
 | `cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |
 | `resident()` | `Reading with ByteCount` | — | The memory the process holds resident, in bytes. |
 | `open()` | `ProcessHandle` | `ProcessError` | Opens the process of the entry, held to the start the listing gave: an id that another process has taken since is `notFound`. An entry whose host gave no start is opened by its id alone. |
+| `identity()` | `Reading with ProcessIdentity` | — | The process's id with the start the listing gave, as a `ProcessIdentity`; `unsupported` where the host gave no start. |
 
 An entry is a value that is never refreshed and stays good after the call that gave it. The identity of a process is its id with its start
 time, since an id is used again once its process has ended.
@@ -122,7 +123,8 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Process.open(pid)` | `ProcessHandle` | `ProcessError.notFound`, `.notPermitted`, `.failed` | Opens the process that has the id. |
+| `Process.open(pid)` | `ProcessHandle` | `ProcessError.notFound`, `.notPermitted`, `.failed` | Opens the process that has the id now. An id names a process only while the program knows it is that process's own: its own id, a child it holds (`runDetached()` and `StreamingSubprocess.openProcess()` give the child's handle), a process blocked on something the program holds. A process known only as an id in text is opened by its `ProcessIdentity`; this open's `notFound` never means that a process has ended, since the id may have passed to another. |
+| `identity()` | `ProcessIdentity` | — | The process's id and the start that the open kept, never read again, so it names this process whatever has become of its id. Its text is what a program prints for another to open the process by. |
 | `details()` | `ProcessDetails` | `ProcessError` | A fresh read each call, never refreshed afterwards: `startTime`, `cpu`, `resident`, `peakResident`, `virtualSize`, `peakCommit`, `owner` (`uid(id)` on Linux and macOS, `sid(text)` on Windows) and `path`, each a `Reading`. |
 | `hasEnded()` | `bool` | `ProcessError` | True once the process has ended, whether or not its parent has waited for it, and for an id that another process has taken since the open. Once ended, the process has let go of every handle, file descriptor and lock it held and of its working directory, but those another process shares; its executable file may still be held (on Windows by its image section, or by an antivirus scan). |
 | `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the process has ended (`ended(code)`) or the deadline has passed (`stillRunning`). The deadline is a `WaitDeadline` (`none` or `within(ms)`) and ends nothing. |
@@ -208,6 +210,38 @@ function interrupt(handle ProcessHandle) returns bool
 	try handle.signal(Signal.interrupt) otherwise return false
 	return true
 end 'interrupt'
+```
+
+## ProcessIdentity
+
+A process named exactly: its id and the host's own key of its start, which no other process of that id has had or will have. It is read only
+from something that holds the process, so the id is certainly that process's own when it is read: `ProcessHandle.identity()`,
+`ProcessEntry.identity()`, and what a child prints of a handle it holds. Its text, `<pid>@<start>` in decimal, crosses a process boundary: a child
+prints the identity of a process it holds, and a parent that reads it opens that process, or learns that it has ended, long after the id may
+have passed to another. A bare id is for display and the host's tools. An addition beyond maxon.
+
+The start is the host's raw key and opaque, never a `Timestamp`: Linux's clock ticks since the boot, Windows' creation time (a FILETIME), macOS's
+microseconds since 1970. Two identities are equal when the id and the start are.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `pid` | `Pid` | — | The process's id, for display and the host's tools: it names this process only with the start. |
+| `ProcessIdentity.fromString(text)` | `ProcessIdentity` | `ParseError` | The identity of the text `toString` writes: `invalidFormat` for any other text, `outOfRange` for a number that an id or a start cannot hold. |
+| `toString()` | `String` | — | `<pid>@<start>`, both decimal. A `ProcessIdentity` interpolates to it. |
+| `equals(other)` | `bool` | — | Whether the two identities name the same process: the same id and the same start. |
+| `open()` | `ProcessHandle` | `ProcessError` | Opens the process only if the process that has the id now started at this identity's start. `notFound` means that this process has ended (and been reaped; an ended process that is not reaped yet opens, and its handle answers that it has ended). |
+| `hasEnded()` | `bool` | `ProcessError` | Whether the process has ended: true where it opens and its handle says so, and where it no longer opens. |
+| `waitExit(deadline)` | `ProcessWait` | `ProcessError` | Waits as `ProcessHandle.waitExit` does, through a handle it opens and closes; `ended` with an `unsupported` code where the process no longer opens. |
+
+```maxon fragment
+// A child prints the identity of a process it holds; its parent asks about that process without holding it.
+let held = try Process.open(Process.id()) otherwise return 1
+print("{held.identity()}\n")
+held.close()
+
+// the parent, having read the line:
+let named = try ProcessIdentity.fromString(line) otherwise return 2
+let ended = try named.hasEnded() otherwise return 3
 ```
 
 ## ProcessDetails

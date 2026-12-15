@@ -1,6 +1,6 @@
 typealias Records = Array with Record
 
-let tableHead = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|\n"
+let tableHead = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|\n"
 
 // growthHead is what the growth table of a file begins with, up to its first row.
 function growthHead() returns String
@@ -79,7 +79,7 @@ test 'a row has every cell, the host and the watch among them, and a dash for wh
 	var r = recordOf(pc, date: "2026-12-01", commit: "abcdef12", lines: 190000, c2: 2500, cached: 600)
 	r.peakCommit = 0
 	r.watch = "C2 +4.0%"
-	let want = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows | C2 +4.0% | 600 | 40000 |"
+	let want = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows | C2 +4.0% | 600 | 40000 | — | — | — |"
 	if r.row() != want then panic("the row is\n{r.row()}\nwant\n{want}")
 end 'a row has every cell, the host and the watch among them, and a dash for what was not measured'
 
@@ -87,11 +87,11 @@ test 'the Peak MB and Commit MB cells are what the system measured of the build,
 	let windows = ProcessUse.create(Reading.value(CpuTime.create(2000000000, system: 300000000)), peakResident: Reading.value(524288000), peakCommit: Reading.value(734003200))
 	var r = recordOf(pc, date: "2026-12-01", commit: "abcdef12", lines: 190000, c2: 2500, cached: 600)
 	noteMemory(r, build: try Build.measured(nanos(2500), usage: windows) otherwise panic("the build's processor time is given"))
-	let measured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | 700.0 | eric-pc x64-windows |  | 600 | 40000 |"
+	let measured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | 700.0 | eric-pc x64-windows |  | 600 | 40000 | — | — | — |"
 	if r.row() != measured then panic("the row is\n{r.row()}\nwant\n{measured}")
 	let elsewhere = ProcessUse.create(Reading.value(CpuTime.create(2000000000, system: 300000000)), peakResident: Reading.value(524288000), peakCommit: Reading.unsupported)
 	noteMemory(r, build: try Build.measured(nanos(2500), usage: elsewhere) otherwise panic("the build's processor time is given"))
-	let unmeasured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 | 40000 |"
+	let unmeasured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 | 40000 | — | — | — |"
 	if r.row() != unmeasured then panic("the row is\n{r.row()}\nwant\n{unmeasured}")
 end 'the Peak MB and Commit MB cells are what the system measured of the build, and a dash where it gives no figure'
 
@@ -186,18 +186,35 @@ end 'spread'
 test 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines compiled'
 	let over = watched(flat(2100), history: spread(2000))
 	if over.cell != "C2 +5.0%" then panic("the cell is \"{over.cell}\"")
-	if over.words != "WATCH: C2's build took 11.05 ms per 1000 lines, 5.0% over the median 10.53 of 5 rows, whose spread is 4.0% (its runs' 0.0%) (per 1000 lines compiled against the last rows of coordinator x64-windows; a figure is marked past the wider of their spread and its own runs')" then panic("the words are {over.words}")
+	if over.words != "WATCH: C2's build took 11.05 ms per 1000 lines, 5.0% over the median 10.53 of 5 rows, whose spread is 4.0% (the runs' 0.0%) (per 1000 lines compiled against the last rows of coordinator x64-windows; a figure is marked past the wider of their spread and the widest of their runs' and its own)" then panic("the words are {over.words}")
 	let within = watched(flat(2070), history: spread(2000))
 	if within.marked() or within.text() != "" then panic("3.5% over rows 4% apart is marked: {within.words}")
 end 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines compiled'
 
 test 'the spread of the record own runs is the line when it is the wider'
 	var noisy = flat(2100)
-	noisy.c2Spread = 6.0
+	noisy.spreads.c2 = 6.0
 	if watched(noisy, history: spread(2000)).marked() then panic("a rise inside the record's own runs is marked")
-	noisy.c2Spread = 4.5
+	noisy.spreads.c2 = 4.5
 	if watched(noisy, history: spread(2000)).cell != "C2 +5.0%" then panic("a rise past both spreads is not marked")
 end 'the spread of the record own runs is the line when it is the wider'
+
+test 'the widest spread of the runs of the rows compared with is the line when the record own runs fell together'
+	var higher = flat(2000)
+	higher.peakResident = mebibytes(525)
+	higher.spreads.peak = 0.5
+	var quiet = flat(2000)
+	quiet.spreads.peak = 0.5
+	let marked = watched(higher, history: repeated(quiet, times: 5))
+	if marked.cell != "Peak MB +5.0%" then panic("a rise past every spread is not marked: \"{marked.cell}\"")
+	var noisy = quiet.clone()
+	noisy.spreads.peak = 6.0
+	var history = repeated(quiet, times: 4)
+	history.push(noisy.clone())
+	let within = watched(higher, history: history)
+	if within.marked() then panic("a rise inside the runs of a row compared with is marked: {within.words}")
+	if not noisy.row().endsWith("| — | — | 6.0 |") then panic("the spreads are not the row's last cells: {noisy.row()}")
+end 'the widest spread of the runs of the rows compared with is the line when the record own runs fell together'
 
 test 'a tree that grew is compared per line, never in milliseconds'
 	var smaller = Records.create(0)
@@ -235,7 +252,7 @@ test 'the cached rebuild is held to the same rule on the rows that have one'
 	if w.cell != "Cached +5.0%" then panic("the cell is \"{w.cell}\"")
 	if not w.words.contains("the cached rebuild after a touch took 2.79 ms per 1000 lines, 5.0% over the median 2.66 of 3 rows, whose spread is 2.0%") then panic("the words are {w.words}")
 	var noisy = recordOf(coordinator, date: "2026-11-02", commit: "y", lines: 190000, c2: 2000, cached: 530)
-	noisy.cachedSpread = 5.5
+	noisy.spreads.cached = 5.5
 	if watched(noisy, history: history).marked() then panic("a rise inside the rebuild's own runs is marked")
 end 'the cached rebuild is held to the same rule on the rows that have one'
 

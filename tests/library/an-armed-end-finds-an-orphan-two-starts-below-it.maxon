@@ -33,23 +33,15 @@ function detachSleeper() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var config = Configuration.create(Executable.path(me))
 	config.arguments.push("sleeper")
-	let pid = try config.runDetached() otherwise return 3
-	print("{sleeperLabel}{pid}\n")
+	let sleeper = try config.runDetached() otherwise return 3
+	print("{sleeperLabel}{sleeper.identity()}\n")
+	sleeper.close()
 	return 0
 end 'detachSleeper'
 
-// endedWithin says whether the process of an id has ended within the wait that an ended process is given: an id that no process has
-// has ended.
-function endedWithin(id Pid) returns bool
-	let handle = try Process.open(id) otherwise (e) 'unopened'
-		if e == ProcessError.notFound then return true
-		panic("the process {id} could not be opened")
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise (e) 'unwaited'
-		handle.close()
-		panic("the process {id} could not be waited for")
-	end 'unwaited'
-	handle.close()
+// endedWithin says whether the process of an identity has ended within the wait that an ended process is given.
+function endedWithin(identity ProcessIdentity) returns bool
+	let found = try identity.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the process {identity} could not be waited for")
 	return match found 'found'
 		ended gives true
 		stillRunning gives false
@@ -86,12 +78,11 @@ function main() returns ExitCode
 	config.arguments.push("child")
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
-	let parsed = try int.fromString(child.stdout.trim().replace(sleeperLabel, with: "")) otherwise return 4
-	let sleeper = try parsed as Pid otherwise return 5
+	let sleeper = try ProcessIdentity.fromString(child.stdout.trim().replace(sleeperLabel, with: "")) otherwise return 4
 	var listed = false
 	let framed = framedPids(child.stderr)
 	for pid in framed 'eachFrame'
-		if pid == sleeper then listed = true
+		if pid == sleeper.pid then listed = true
 	end 'eachFrame'
 	print("exit={child.status.code()} framed={framed.count()} listed={listed} ended={endedWithin(sleeper)}\n")
 	return 0

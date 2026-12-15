@@ -116,25 +116,20 @@ end 'settledSwaps'
 // code: the stub defines it only in a build given --count-bounds-tests.
 export let reportBoundsAtExitSymbol = "rt.reportBoundsAtExit"
 
-// boundsTestsSwaps are the runtime's functions that a build given --count-bounds-tests replaces: Process.exit then writes the
-// count before it ends the process, as the end of main's green thread does.
-export function boundsTestsSwaps() returns LinkSwapList
-	var swaps = LinkSwapList.create(0)
-	swaps.push(LinkSwap.make(Rt.rtBoundsTestsAtExit, alone: reportBoundsAtExitSymbol))
-	return swaps
-end 'boundsTestsSwaps'
-
 // dumpCoverageAtExitSymbol passes the .mxcov image and its path to rt.dumpCoverage with the status it was given: the stub
 // defines it only in a build given --coverage.
 export let dumpCoverageAtExitSymbol = "rt.dumpCoverageAtExit"
 
-// coverageSwaps are the runtime's functions that a build given --coverage replaces: every end of the program through the exit
-// door then writes the counts.
-export function coverageSwaps() returns LinkSwapList
+// keyedSwaps are the runtime's functions that the link of a build replaces by an option that the runtime's compile is keyed by,
+// so that its lowering knows them: with --count-bounds-tests, Process.exit writes the count before it ends the process, as the
+// end of main's green thread does; with --coverage, every end of the program through the exit door writes the counts. A build
+// not given one has no swap of it, so the empty hook it would replace is copied into its callers as nothing.
+export function keyedSwaps(countsBoundsTests bool, covers bool) returns LinkSwapList
 	var swaps = LinkSwapList.create(0)
-	swaps.push(LinkSwap.make(Rt.rtCoverageAtExit, alone: dumpCoverageAtExitSymbol))
+	if countsBoundsTests then swaps.push(LinkSwap.make(Rt.rtBoundsTestsAtExit, alone: reportBoundsAtExitSymbol))
+	if covers then swaps.push(LinkSwap.make(Rt.rtCoverageAtExit, alone: dumpCoverageAtExitSymbol))
 	return swaps
-end 'coverageSwaps'
+end 'keyedSwaps'
 
 // hashStartOption is the making of the hash state before main in a build given --hash-env, which the link takes only where
 // the live code reaches the hash state otherwise (rt.processHashState): a program that never hashes reads neither variable,
@@ -199,13 +194,13 @@ export function linkOptions() returns LinkSwapOptionList
 	return options
 end 'linkOptions'
 
-// isLinkReplaced is whether the runtime function of a link symbol is one whose code the link must find as it is: one it may
-// replace, or the witness of an option, whose reach decides the option, and which a copy into its callers would hide.
-export function isLinkReplaced(symbol String) returns bool
+// isLinkReplaced is whether the runtime function of a link symbol is one whose code the link of a build given
+// countsBoundsTests and covers must find as it is: one it may replace, or the witness of an option, whose reach decides the
+// option, and which a copy into its callers would hide.
+export function isLinkReplaced(symbol String, countsBoundsTests bool, covers bool) returns bool
 	var swaps = schedulerSwaps()
 	swaps.append(hashEnvironmentSwaps())
-	swaps.append(boundsTestsSwaps())
-	swaps.append(coverageSwaps())
+	swaps.append(keyedSwaps(countsBoundsTests, covers: covers))
 	for swap in swaps 'swaps'
 		if rtSymbol(swap.replaced) == symbol then return true
 	end 'swaps'

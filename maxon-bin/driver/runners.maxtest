@@ -292,13 +292,13 @@ let sleeperStatements = "\t#if os(Windows)\n\t\tlet sleeper = Executable.name(\"
 
 // leaverSource starts a sleeper detached and ends by ending, a statement, without waiting for it.
 function leaverSource(ending String) returns String
-	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\t_ = try config.runDetached() otherwise return 1\n\t{ending}\nend 'main'\n"
+	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tprint(\"\{sleeperHandle.identity()\}\\n\")\n\tsleeperHandle.close()\n\t{ending}\nend 'main'\n"
 end 'leaverSource'
 
 // holderSource starts a sleeper that shares its standard output and error, lets go of it, and panics: the sleeper holds the run's
 // pipes open past the program's exit.
 function holderSource() returns String
-	return "function main() returns ExitCode\n{sleeperStatements}\tvar holder = try StreamingSubprocess.spawnTraceable(sleeper, arguments: sleeperArguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1\n\tholder.release()\n\tpanic(\"the holder's parent panics with its sleeper holding its output\")\nend 'main'\n"
+	return "function main() returns ExitCode\n{sleeperStatements}\tvar holder = try StreamingSubprocess.spawnTraceable(sleeper, arguments: sleeperArguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1\n\tlet held = try holder.openProcess() otherwise return 2\n\tprint(\"\{held.identity()\}\\n\")\n\theld.close()\n\tholder.release()\n\tpanic(\"the holder's parent panics with its sleeper holding its output\")\nend 'main'\n"
 end 'holderSource'
 
 let returnsEnding = "return 0"
@@ -311,10 +311,11 @@ let exitsEnding = "Process.exit(3)"
 // sleeper's minute, so a run that waits for a holder of its output ends at it.
 let leaverDeadlineMs = 10000 as Count
 
-// leftSleeper is the one entry of a run of what that left a sleeper running, which the run must have reported.
-function leftSleeper(consumes run ExecutableRun, what String) returns String
-	let running = match consumes run 'run'
-		leftRunning(_, running) gives running
+// leftSleeper is the one entry of a run of what that left a sleeper running, which the run must have reported, and what the program
+// printed.
+function leftSleeper(consumes run ExecutableRun, what String) returns (String, String)
+	let (running, printed) = match consumes run 'run'
+		leftRunning(out, running) gives (running, out.stdout.clone())
 		ran(out) gives panic("runners: {what} is not reported as leaving its sleeper; it exited {programExitCode(out)}, stderr: {out.stderr}")
 		cannotStart(reason) gives panic("runners: {what} did not start: {reason}")
 		timedOut(report) gives panic("runners: {what} ran to its deadline: {report}")
@@ -323,23 +324,19 @@ function leftSleeper(consumes run ExecutableRun, what String) returns String
 	let entry = running.get(0).clone()
 	let report = leftRunningReport(caseReportSubject, entries: running)
 	if not report.startsWith("the case left 1 process running: {entry}; ") then panic("runners: the report of {what} is {report}")
-	return entry
+	return (entry, printed)
 end 'leftSleeper'
 
 // requireEndedSleeper holds the run of what to having reported its one sleeper, which has ended.
 function requireEndedSleeper(consumes run ExecutableRun, what String)
-	let entry = leftSleeper(run, what: what)
-	let pidEnd = match consumes findText(entry, needle: " ") 'space'
-		some(at) gives at
-		none gives panic("runners: the entry {entry} names no process")
-	end 'space'
-	let pid = try Count.fromString(entry.sliceBytes(0, endPos: pidEnd)) otherwise panic("runners: the entry {entry} starts with no process id")
-	var handle = try Process.open(pid as Pid) otherwise (e) 'unopened'
-		if e == ProcessError.notFound then return
-		panic("runners: the sleeper {entry} of {what} could not be opened: {e}")
-	end 'unopened'
-	let ended = try handle.hasEnded() otherwise panic("runners: the sleeper {entry} of {what} could not be read")
-	handle.close()
+	let (entry, printed) = leftSleeper(run, what: what)
+	let lines = printed.split("\n")
+	let firstLine = try lines.get(0) otherwise panic("runners: {what} printed nothing")
+	let announced = try ProcessIdentity.fromString(firstLine.trim()) otherwise panic("runners: the first line {what} printed names no identity of its sleeper: {printed}")
+	if not entry.startsWith("{announced.pid} ") then panic("runners: the entry {entry} of {what} names a process other than the sleeper {announced} that the program held")
+	let ended = try announced.hasEnded() otherwise (e) 'unread'
+		panic("runners: the sleeper {entry} of {what} could not be read: {e}")
+	end 'unread'
 	if not ended then panic("runners: the sleeper {entry} of {what} is still running after the run that left it")
 end 'requireEndedSleeper'
 
@@ -371,20 +368,20 @@ test 'a Linux program that panics after it starts a process is reported through 
 	if not host.isSome() then return
 	let linux = host.unwrap()
 	let what = "the Linux program that panics leaving a sleeper"
-	let entry = leftSleeper(runOnce("wsl-panicker", source: leaverSource(panicsEnding), deadlineMs: leaverDeadlineMs, what: what, target: linux.target, runner: linux.runner), what: what)
+	let (entry, _) = leftSleeper(runOnce("wsl-panicker", source: leaverSource(panicsEnding), deadlineMs: leaverDeadlineMs, what: what, target: linux.target, runner: linux.runner), what: what)
 	if not entry.endsWith(" sleep") then panic("runners: {what} is reported leaving {entry}, not its sleeper")
 end 'a Linux program that panics after it starts a process is reported through WSL naming it'
 
 // groupSleeperSource starts a sleeper detached, which leads a group of its own, writes its id to the file at pidFile and then the
 // marker, and sleeps far past heldDeadlineMs.
 function groupSleeperSource(pidFile String, marker String) returns String
-	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperId = try config.runDetached() otherwise return 1\n\ttry File.writeText(try FilePath.from(\"{pidFile}\") otherwise panic(\"no pid path\"), content: \"\{sleeperId\}\") otherwise panic(\"no pid file\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\treturn 0\nend 'main'\n"
+	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tlet sleeperId = sleeperHandle.identity()\n\tsleeperHandle.close()\n\ttry File.writeText(try FilePath.from(\"{pidFile}\") otherwise panic(\"no pid path\"), content: \"\{sleeperId\}\") otherwise panic(\"no pid file\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\treturn 0\nend 'main'\n"
 end 'groupSleeperSource'
 
-// groupProbeScript is a shell of the distribution that says it is ready, waits for a line and then says whether the process whose id
-// the file named by $1 holds is running, and whether the process of the id $2 is (kill -0, a signal that is sent to no process): 0
+// groupProbeScript is a shell of the distribution that says it is ready, waits for a line and then says whether the process whose identity
+// the file named by $1 holds is running (its start in /proc/<pid>/stat is the identity's: another process of the id does not count), and whether the process of the id $2 is (kill -0, a signal that is sent to no process): 0
 // where it is. The second is a control, a process that is running, which shows that the probe sees the processes of the run.
-let groupProbeScript = "echo ready; read go; p=$(cat \"$1\"); [ -n \"$p\" ] || exit 3; kill -0 \"$p\" 2>/dev/null; echo $?; kill -0 \"$2\" 2>/dev/null; echo $?"
+let groupProbeScript = "echo ready; read go; id=$(cat \"$1\"); [ -n \"$id\" ] || exit 3; p=$(echo \"$id\" | cut -d@ -f1); s=$(echo \"$id\" | cut -d@ -f2); now=$(sed 's/.*) //' /proc/$p/stat 2>/dev/null | cut -d' ' -f20); [ \"$now\" = \"$s\" ]; echo $?; kill -0 \"$2\" 2>/dev/null; echo $?"
 
 // groupControlScript is a shell of the distribution that says its own id and becomes a process that runs for a long time.
 let groupControlScript = "echo $$; exec sleep 600"

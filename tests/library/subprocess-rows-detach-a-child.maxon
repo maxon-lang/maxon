@@ -1,16 +1,17 @@
-// A spawn with the flag detach (4), which subprocessDetach is the entry of too, starts a child that nothing waits for and answers its
-// process id, not a handle: the id names no child of the runtime's table, the streams are none and discarded, the child outlives the
-// call and does its work alone, and the spawn gives no slot to a table that a hundred of them would run out of. On Linux the child
+// A spawn with the flag detach (4), which subprocessDetach is the entry of too, starts a child that nothing waits for and answers the
+// word of its open process, not a handle of a table of children: the word names no child of the runtime's table, the streams are
+// none and discarded, the child outlives the call and does its work alone, and the spawn gives no slot to a table that a hundred of
+// them would run out of. On Linux the child
 // leads a session of its own, which a shell in the child says of itself where the system has /proc; the Mac's `ps` prints no session
 // that could be compared, so there the line is taken as true, and the Mac's gate checks POSIX_SPAWN_SETSID by this program. The
 // children are this program run again, and a shell on a system that has one.
 // runs: manual
 // native-only
-//> a detached child answers a process id: true
-//> the id names no child of the table: true
+//> a detached child answers an open process: true
+//> the word names no child of the table: true
 //> the child did its work alone: written=[detached child wrote this]
 //> the child leads a session of its own: true
-//> a hundred detached children each answered an id: 100, and each did its work: 100
+//> a hundred detached children each answered an open process: 100, and each did its work: 100
 
 typealias Blob = Array with Byte
 
@@ -88,33 +89,17 @@ function removedWithPartial(path String)
 	removed("{path}.partial")
 end 'removedWithPartial'
 
-// The answers of the rows that open a process and wait for its end.
-let openNotFound = -1 as FullRangeInt
-
+// The answers of the rows that wait for the end of an open process.
 let noOpenWord = 0 as FullRangeInt
-
-let opensAnyStart = 0 as Count
-
-let checksNothing = 0 as Count
 
 let noDeadline = 0 as Count
 
 let waitEnded = 0 as FullRangeInt
 
-// processOf opens the process that has the id, for a wait on its end. Opened while the child is unreaped, the word names that child and
-// no later holder of its id; a child that has been reaped already is not found, and has ended, which noOpenWord says.
-function processOf(pid FullRangeInt) returns FullRangeInt
-	let id = try pid as Count otherwise panic("{pid} is no process id")
-	let word = __Builtins.processOpen(id, opensAnyStart, checksNothing)
-	if word == openNotFound then return noOpenWord
-	if word <= noOpenWord then panic("the process {pid} could not be opened: {word}")
-	return word
-end 'processOf'
-
-// endWaited waits for the end of the process that a word of processOf names and closes the word: the runner fails a program that
-// ends while a process it started still runs.
+// endWaited waits for the end of the process that a detach answered, where it answered one, and closes its word: the runner fails a program that ends while
+// a process it started still runs.
 function endWaited(word FullRangeInt)
-	if word == noOpenWord then return
+	if word <= noOpenWord then return
 	let answer = __Builtins.processWait(word, noDeadline)
 	__Builtins.processClose(word)
 	if answer != waitEnded then panic("the wait for the end of a child answered {answer}")
@@ -136,10 +121,9 @@ function main() returns ExitCode
 	tokens.push(executable.path.clone())
 	tokens.push("write")
 	tokens.push(file.clone())
-	let pid = detach(tokens)
-	let writer = processOf(pid)
-	print("a detached child answers a process id: {pid > 0}\n")
-	print("the id names no child of the table: {__Builtins.subprocessGetPid(pid) == -1}\n")
+	let writer = detach(tokens)
+	print("a detached child answers an open process: {writer > noOpenWord}\n")
+	print("the word names no child of the table: {__Builtins.subprocessGetPid(writer) == -1}\n")
 	print("the child did its work alone: written=[{waitForFile(file, budget: budget)}]\n")
 	endWaited(writer)
 	removedWithPartial(file)
@@ -150,9 +134,8 @@ function main() returns ExitCode
 		shell.push("/bin/sh")
 		shell.push("-c")
 		shell.push("if [ \"$(ps -o sid= -p $$ | tr -d ' ')\" = \"$$\" ]; then echo own > {probe}.partial; else echo shared > {probe}.partial; fi; mv {probe}.partial {probe}")
-		let sessionPid = detach(shell)
-		let shellProcess = processOf(sessionPid)
-		own = sessionPid > 0 and waitForFile(probe, budget: budget).trim() == "own"
+		let shellProcess = detach(shell)
+		own = shellProcess > noOpenWord and waitForFile(probe, budget: budget).trim() == "own"
 		endWaited(shellProcess)
 		removedWithPartial(probe)
 	end 'probe'
@@ -167,9 +150,9 @@ function main() returns ExitCode
 		many.push("write")
 		many.push(each)
 		let detached = detach(many)
-		if detached > 0 'answered'
+		if detached > noOpenWord 'answered'
 			answered = try answered + 1 otherwise 0
-			writers.push(processOf(detached))
+			writers.push(detached)
 		end 'answered'
 	end 'many'
 	for i in 0 upto 100 'each'
@@ -180,6 +163,6 @@ function main() returns ExitCode
 	for word in writers 'ends'
 		endWaited(word)
 	end 'ends'
-	print("a hundred detached children each answered an id: {answered}, and each did its work: {finished}\n")
+	print("a hundred detached children each answered an open process: {answered}, and each did its work: {finished}\n")
 	return 0
 end 'main'

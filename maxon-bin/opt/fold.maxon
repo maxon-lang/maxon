@@ -116,9 +116,12 @@ export type Fold
 	var raising as bool
 	// condition is the condition of the branch visitTerm decides.
 	var condition as Condition
+	// landings is where the edges of a branch or a switch land (joinEdges), past no block but while joinMeetingEdges marks
+	// the blocks that run nothing.
+	var landings as ir.Landings
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new()}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new()}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -133,12 +136,18 @@ export type Fold
 		if f.blocks.count() == 0 then return
 		instrsBefore = try instrsBefore + f.instrs.count() otherwise panic("opt: a count past memory")
 		self.start(f)
-		var settled = false
-		while not settled 'converge'
-			self.drain(f)
-			settled = not self.killUnreached(f)
-		end 'converge'
-		self.markLive(f)
+		// A branch or switch whose edges meet only past what nothing reads is found once markLive knows what that is; the
+		// jump it becomes leaves its test unread, and what made the test may then run nothing on the way to a meeting of its own.
+		var joined = true
+		while joined 'rounds'
+			var settled = false
+			while not settled 'converge'
+				self.drain(f)
+				settled = not self.killUnreached(f)
+			end 'converge'
+			self.markLive(f)
+			joined = self.joinMeetingEdges(f)
+		end 'rounds'
 		self.compact(f)
 		if f.keepsSpans then self.renameBound(f)
 		instrsAfter = try instrsAfter + f.instrs.count() otherwise panic("opt: a count past memory")
@@ -158,6 +167,7 @@ export type Fold
 	// lowering laid them out, which mostly puts a value before what reads it.
 	function start(mutates self, f ir.IrFunction)
 		blocks = f.blocks.count()
+		landings.begin(blocks)
 		let nInstrs = f.instrs.count()
 		regCount = 0
 		self.growRegs(f)
@@ -852,7 +862,7 @@ export type Fold
 		return j
 	end 'insert'
 
-	// visitTerm folds a branch or a switch on a constant, and a branch whose two edges are the same, into a jump; then the
+	// visitTerm folds a branch or a switch on a constant, and one whose edges all meet (joinEdges), into a jump; then the
 	// parameters of where it goes are looked at again, since what it passes may have changed.
 	function visitTerm(mutates self, mutates f ir.IrFunction, b Count)
 		if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) then return
@@ -863,15 +873,15 @@ export type Fold
 			let said = self.decideBranch(ir.branchCond(t))
 			if said != Decided.unknown 'known'
 				self.replaceTerm(f, b: b, t: takenSide(t, holds: said == Decided.holds))
-			end 'known' else if ir.branchIfTrue(t) == ir.branchIfFalse(t) and sameEdgeArgs(f, a: ir.branchTrueArgsStart(t), b: ir.branchFalseArgsStart(t), count: ir.branchTrueArgsCount(t)) 'same'
-				self.replaceTerm(f, b: b, t: takenSide(t, holds: true))
-			end 'same' else 'negated'
+			end 'known' else if not self.joinEdges(f, b: b, marked: false) 'negated'
 				self.swapNegatedBranch(f, b: b, t: t)
 			end 'negated'
 		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
 			let t = f.blockAt(b).term.clone()
 			let v = ir.switchValue(t)
-			if self.isKnown(v) 'known'
+			if not self.isKnown(v) 'unknown'
+				_ = self.joinEdges(f, b: b, marked: false)
+			end 'unknown' else 'known'
 				var target = ir.switchFallback(t)
 				var start = ir.switchFallbackArgsStart(t)
 				var count = ir.switchFallbackArgsCount(t)
@@ -894,6 +904,76 @@ export type Fold
 			self.queueParams(f, b: ir.blockIndex(successors.outAt(e)))
 		end 'edges'
 	end 'visitTerm'
+
+	// joinEdges makes the branch or switch that ends block b a jump along its first edge where every edge meets it: each
+	// lands in one block with the same arguments, but for a parameter that is gone or, once marked, that nothing reads. Once
+	// marked, an edge lands past the blocks that run nothing (runsNothing, ir.Landings), and a block it passes is still
+	// entered by the first edge, so no path loses an instruction. It gives whether it made the jump.
+	function joinEdges(mutates self, mutates f ir.IrFunction, b Count, marked bool) returns bool
+		ir.visitBlock(successors, f: f, b: b)
+		let target = successors.outAt(0)
+		let start = successors.argsStartAt(0)
+		let count = successors.argsCountAt(0)
+		let lands = landings.landingOf(f, target: target, argsStart: start)
+		let landsAt = landings.landedAt
+		for e in 1 upto successors.out.count() 'edges'
+			let other = landings.landingOf(f, target: successors.outAt(e), argsStart: successors.argsStartAt(e))
+			if other != lands or not self.passesSame(f, b: ir.blockIndex(lands), a: landsAt, other: landings.landedAt, marked: marked) then return false
+		end 'edges'
+		self.replaceTerm(f, b: b, t: ir.withSpan(ir.newJumpWith(target, argsStart: ir.indexOf(start), argsCount: ir.indexOf(count)), span: f.blockAt(b).term.span))
+		return true
+	end 'joinEdges'
+
+	// runsNothing is whether block b, by what markLive found, lives, keeps no parameter and holds no instruction that stays:
+	// an edge into it may as well enter where it jumps with what the jump passes.
+	function runsNothing(mutates self, f ir.IrFunction, b Count) returns bool
+		if table.itemAt(blockDead, at: b) then return false
+		for i in 0 upto f.blockAt(b).paramCount 'params'
+			if self.keeps(f, e: sum(f.blockAt(b).params, b: i)) then return false
+		end 'params'
+		self.blockOrder(f, b: b)
+		for i in 0 upto orderCount 'instrs'
+			if table.itemAt(liveInstr, at: table.itemAt(order, at: i)) then return false
+		end 'instrs'
+		return true
+	end 'runsNothing'
+
+	// passesSame is whether the arguments from a and from other, of two edges into block b, are the same for each parameter
+	// that is not gone and, once marked, that something reads.
+	function passesSame(mutates self, f ir.IrFunction, b Count, a Count, other Count, marked bool) returns bool
+		for i in 0 upto f.blockAt(b).paramCount 'params'
+			let e = sum(f.blockAt(b).params, b: i)
+			if table.itemAt(paramGone, at: e) or (marked and not self.keeps(f, e: e)) then continue 'params'
+			if self.find(f.argAt(sum(a, b: i))) != self.find(f.argAt(sum(other, b: i))) then return false
+		end 'params'
+		return true
+	end 'passesSame'
+
+	// joinMeetingEdges makes a jump of each branch and switch whose edges meet once markLive has found what is read
+	// (joinEdges), and gives whether it made any. What a jump it makes leaves unread is found by the next marking.
+	function joinMeetingEdges(mutates self, mutates f ir.IrFunction) returns bool
+		landings.begin(blocks)
+		for b in 0 upto blocks 'passable'
+			let passable = self.runsNothing(f, b: b)
+			table.setItemAt(landings.passable, at: b, value: passable)
+		end 'passable'
+		var joined = false
+		var b = blocks
+		while b > 0 'blocks'
+			b = b - 1
+			if table.itemAt(blockDead, at: b) then continue 'blocks'
+			let kind = f.blockAt(b).term.kind
+			if kind != ir.TermKind.termBranch and kind != ir.TermKind.termSwitch then continue 'blocks'
+			if self.joinEdges(f, b: b, marked: true) 'joined'
+				branchesFolded = table.successor(branchesFolded)
+				joined = true
+			end 'joined'
+		end 'blocks'
+		self.drainDying(f)
+		// The drain that follows knows nothing of what is read, so it lands past no block.
+		landings.begin(blocks)
+		return joined
+	end 'joinMeetingEdges'
 
 	// swapNegatedBranch makes the branch t that ends block b, on the negation of a truth c, the branch on c with its sides
 	// swapped, where the branch is the negation's only reader: c then takes over the negation's live range, so no

@@ -452,6 +452,14 @@ export type OpenProcess
 		panic("ProcessHandle.killTree: the runtime answered {answer}, which is none of {TreeAnswerEnded}, {TreeAnswerNotFound}, {TreeAnswerRefused} and {TreeAnswerSurvived}")
 	end 'killTree'
 
+	export function identity() returns ProcessIdentity
+		let pid = __Builtins.processIdentityPid(word)
+		let start = __Builtins.processIdentityStart(word)
+		let id = try pid as Pid otherwise panic("ProcessHandle.identity: the runtime answered the id {pid} for a word that the handle holds open")
+		let key = try start as Count otherwise panic("ProcessHandle.identity: the runtime answered the start {start} for a word that the handle holds open")
+		return ProcessIdentity.of(id, start: key)
+	end 'identity'
+
 	export function close()
 		__Builtins.processClose(word)
 	end 'close'
@@ -473,8 +481,13 @@ public type ProcessHandle is noncopyable
 		if raw == OpenNotFound then throw ProcessError.notFound
 		if raw == OpenNotPermitted then throw ProcessError.notPermitted
 		if raw <= 0 then throw ProcessError.failed
-		return ProcessHandle{inner: OpenProcess.over(raw)}
+		return ProcessHandle.adopted(raw)
 	end 'opened'
+
+	// adopted is the handle of a word of the runtime's that names an open process, which the handle ends at its `close`.
+	export static function adopted(word FullRangeInt) returns ProcessHandle
+		return ProcessHandle{inner: OpenProcess.over(word)}
+	end 'adopted'
 
 	// surrender gives the open process to a holder that ends it with `OpenProcess.close`, and ends the handle.
 	export function surrender(destructs self) returns OpenProcess
@@ -589,6 +602,13 @@ public type ProcessHandle is noncopyable
 		return try inner.killTree()
 	end 'killTree'
 
+	/// The identity of the process (see `ProcessIdentity`): its id and the start that the open kept, never read again, so it names
+	/// this process exactly whatever has become of its id since. Its text is what a program prints for another to open the process
+	/// by. It is an addition beyond maxon.
+	public function identity() returns ProcessIdentity
+		return inner.identity()
+	end 'identity'
+
 	/// Ends the handle: the host's hold on the process is let go. The process itself is untouched.
 	public function close(destructs self)
 		inner.close()
@@ -598,7 +618,10 @@ end 'ProcessHandle'
 /// The process of an id, opened.
 extension Process
 	/// Opens the process that has the id `pid` now, as a `ProcessHandle` that is the program's to close. It is an addition beyond
-	/// maxon. On Windows the open keeps the id from being recycled; on Linux and macOS another process may take the id once the
+	/// maxon. An id names a process only while the program knows it is that process's own: its own id, a child it holds (a spawn
+	/// gives the child's handle: `runDetached()`, `StreamingSubprocess.openProcess()`), a process blocked on something it holds. A
+	/// process the program learns of otherwise, as text from another process or from a listing, is opened by its `ProcessIdentity`,
+	/// whose `notFound` means that it has ended; this open's `notFound` never does, since the id may have passed to another. On Windows the open keeps the id from being recycled; on Linux and macOS another process may take the id once the
 	/// process is reaped, and every read compares the process with the identity the open kept (see `ProcessHandle`);
 	/// `ProcessEntry.open` also holds the process to the start of its listing. On Linux and macOS any process whose identity the
 	/// host gives opens, another user's and a setuid one included: on macOS, which keeps the fuller reads of such a process from this
