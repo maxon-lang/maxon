@@ -925,6 +925,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | dc70e8bf | FilePath is the library's own type, with no toString: its text is the field path | 265567 | 4898 | 4848 | 4772 | 11946724 | 1092.0 | 1135.3 | eric-pc x64-windows |  | 2987 | 76232 |
 | 2026-12-14 | 2be681d5 | The Sampler holds a thread and reads it, a held thread is resumed when its owner is dropped, and tools/sampler is gone | 266529 | 4200 | 4152 | 4241 | 11964516 | 1117.0 | 1164.0 | desky x64-windows |  | 2629 | 76376 |
 | 2026-12-14 | 82859ba2 | The fuzz plants a path part the language accepts, and a landing compiles the library for every target | 266529 | 4756 | 4811 | 4794 | 11964516 | 1106.5 | 1150.4 | eric-pc x64-windows |  | 2990 | 76376 |
+| 2026-12-14 | 064aab77 | --async-trace traces the scheduler in Go's runtime/trace names, and no timed wait returns before its deadline | 266736 | 4997 | 4848 | 4813 | 11972452 | 1098.4 | 1141.4 | eric-pc x64-windows |  | 2997 | 76582 |
 
 ## Growth with the size of a program
 
@@ -1007,6 +1008,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-14 | dc70e8bf | eric-pc x64-windows | 6 | 61722227 | 10161.7 | 10328 | 1082.1 | 1.999 | 2.15 | 1.87 | — | 155078887 | 2.000 |
 | 2026-12-14 | 2be681d5 | desky x64-windows | 6 | 61719849 | 10160.8 | 8140 | 1083.7 | 1.999 | 1.64 | 1.73 | — | 155071144 | 2.000 |
 | 2026-12-14 | 82859ba2 | eric-pc x64-windows | 6 | 61725068 | 10162.0 | 10265 | 1082.5 | 1.999 | 2.17 | 1.87 | — | 155078579 | 2.000 |
+| 2026-12-14 | 064aab77 | eric-pc x64-windows | 6 | 61769943 | 10164.6 | 10265 | 1075.9 | 1.999 | 2.12 | 1.86 | — | 155078592 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
