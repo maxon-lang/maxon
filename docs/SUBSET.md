@@ -3680,7 +3680,7 @@ producer is dark. The log family is written, and the scheduler's by a build give
 entry of each event that the monitor prints as the trace's line, `<event> g=<id> p=<id>`); the memory manager's events are not, so
 the spec tests that read them (`MmTrace`) stay skipped (see "Where it differs from Maxon" in DIFFERENCES.md: there is no
 per-allocation trace).
-`maxon monitor [--filter=log|mm|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
+`maxon monitor [--filter=log|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
 the debugger's reader of the stream, which `maxon debug --trace` drains too): it
 publishes the segment (`mds.<pid>.<serial>`) and seeds its header, the magic last, before it starts the program with
 `MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own; while the program runs it drains the ring's committed
@@ -3692,7 +3692,7 @@ steps over an entry its producer left uncommitted, counting it abandoned, prints
 program's code. What the monitor cannot read is refused, never skipped, with why on standard error and exit code 2: an executable
 it cannot read or whose table of names is cut short, before the program starts; a producer of another schema or a ring its wire
 format does not allow (an entry shorter than its header or past the write cursor, a log entry shorter than its fields, a negative
-count in the header), which stops the draining, once the program has ended. Only the log family is decoded, so `mm` and `sched` print no event. The spec runner runs a test that reads the
+count in the header), which stops the draining, once the program has ended. The log family and the scheduler's are decoded; `--filter` names which of them print. The spec runner runs a test that reads the
 log family (`<!-- LogTrace -->`, a `log-trace` block) as maxon's capture mode does: built with `--debugstream`, run natively
 with a segment of its own that the runner's launch names to the program, and held to its block by maxon's normalization, the log lines alone without their stamp and their
 `gt=0x... P..` identity.

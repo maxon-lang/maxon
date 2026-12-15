@@ -406,6 +406,8 @@ release's version as its heading when the release is cut.
   `Stringable`, so a generic bound `where T implements Stringable` refuses it, and an `Array with FilePath` has no
   `joined(separator:)`.
   Fix: write `p.path`, `"{p.path}"`.
+- `HeapStats.allocationsTagged`, `HeapStats.bytesTagged` and `HeapBucketIndex` are removed: they answered 0 in every build.
+  Fix: delete the reads.
 
 ### Fixed
 

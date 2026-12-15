@@ -128,8 +128,7 @@ keeps in place, so allocation counts are not something a program may rely on acr
 are a function of the program's requests: a buffer that grows counts one allocation of its new size and one free of the
 box it leaves, whether the heap grows it in place or moves it.
 
-maxon's slab, census and per-tag figures (`slab()`, `census(mode)`) have no counterpart; `allocationsTagged` and
-`bytesTagged` answer 0. The build options `--census-by-tag` and `--allocations-by-tag` return in a later release.
+maxon's slab and census figures (`slab()`, `census(mode)`) have no counterpart.
 
 ### Leaks
 

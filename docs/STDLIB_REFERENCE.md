@@ -7696,8 +7696,6 @@ not counted.
 | `HeapStats.allocationsMade()` | `HeapCount` | Tracked (managed-box) allocations since the process started. |
 | `HeapStats.allocationsLive()` | `HeapCount` | Tracked allocations live now. |
 | `HeapStats.bytesAllocated()` | `HeapBytes` | Bytes those tracked allocations handed out, cumulative. |
-| `HeapStats.allocationsTagged(tag HeapBucketIndex)` | `HeapCount` | Tracked allocations whose allocation tag is `tag`, cumulative. Bucket 0 holds the untagged ones and 2047 every tag from 2047 up; the buckets sum to `allocationsMade()`. Tags exist in a `--debugstream` build; every other build answers 0. |
-| `HeapStats.bytesTagged(tag HeapBucketIndex)` | `HeapBytes` | Bytes those tagged allocations asked for, cumulative. |
 | `HeapStats.threadAllocations()`, `HeapStats.threadFrees()` | `HeapCount` | The calling green thread's allocations and frees, both layers together. |
 | `HeapStats.threadBytes()` | `HeapBytes` | The bytes the calling green thread's allocations asked for, both layers together. |
 | `HeapStats.processAllocations()`, `HeapStats.processFrees()` | `HeapCount` | Every thread's allocations and frees, both layers together. |
@@ -7742,7 +7740,6 @@ What `thread()` and `process()` answer. A program with no green threads answers 
 |------|------------|
 | `HeapCount` | `int(0 to u64.max)` |
 | `HeapBytes` | `int(0 to u64.max)` |
-| `HeapBucketIndex` | `int(0 to 2047)` |
 
 ## Reply
 
