@@ -933,6 +933,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 20a65a1e | A tree removal removes the entries of a directory a process runs in, and the profile case compares paths of a copy that is gone | 267295 | 4138 | 4102 | 4111 | 12086884 | 1108.2 | 1155.4 | desky x64-windows |  | 2530 | 77413 |
 | 2026-12-15 | c61618ee | The allocation-tag readers are removed: HeapStats.allocationsTagged, bytesTagged, HeapBucketIndex and monitor --filter=mm | 267268 | 4062 | 3989 | 4050 | 12086052 | 1120.4 | 1169.2 | desky x64-windows |  | 2487 | 77444 |
 | 2026-12-15 | 675cf70d | Windows console I/O goes through one slot funnel per direction, and a console is read and written as UTF-8 whatever its code page | 267350 | 4811 | 4831 | 4796 | 12088292 | 1101.6 | 1150.1 | eric-pc x64-windows |  | 2926 | 77716 |
+| 2026-12-15 | 02b04ae0 | fmt lays out driver files, the gate checks every driver file the repository ships, and maxon.maxtasks compiles | 267364 | 4751 | 4866 | 4790 | 12088292 | 1103.1 | 1153.4 | eric-pc x64-windows |  | 3001 | 77716 |
 
 ## Growth with the size of a program
 
@@ -1023,6 +1024,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 20a65a1e | desky x64-windows | 6 | 61702548 | 10162.7 | 8578 | 1077.7 | 1.999 | 2.30 | 1.93 | — | 155028485 | 2.000 |
 | 2026-12-15 | c61618ee | desky x64-windows | 6 | 61695438 | 10160.0 | 7937 | 1079.9 | 1.999 | 2.76 | 1.90 | — | 155019798 | 2.000 |
 | 2026-12-15 | 675cf70d | eric-pc x64-windows | 6 | 61764682 | 10173.9 | 10234 | 1081.9 | 1.999 | 2.20 | 1.88 | — | 155027264 | 2.000 |
+| 2026-12-15 | 02b04ae0 | eric-pc x64-windows | 6 | 61764682 | 10173.9 | 10234 | 1081.5 | 1.999 | 2.19 | 1.87 | — | 155027264 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
