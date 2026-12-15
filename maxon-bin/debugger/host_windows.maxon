@@ -1,45 +1,8 @@
-// The Windows host, maxon's WindowsBackend over the debug port (Debuggee): it starts the program as the debugger's child,
-// pumps its debug events, keeping the bookkeeping ones (threads made and ended, libraries loaded) to itself, and answers
-// the engine's stops, reads and writes of memory and registers, the trap flag of a thread, and holding the threads that are
-// not stepping. The thread that waits for the events must be the one that started the program, so the session pins its
-// green thread to its machine before the launch.
-
-// The DEBUG_EVENT of x64: the code, the process and thread ids, and the union after them.
-let eventCodeAt = 0 as Count
-
-let eventProcessIdAt = 4 as Count
-
-let eventThreadIdAt = 8 as Count
-
-let eventUnionAt = 16 as Count
-
-let eventCreateProcessHandleAt = 24 as Count
-
-let eventCreateProcessThreadAt = 32 as Count
-
-let eventCreateProcessImageBaseAt = 40 as Count
-
-let eventExceptionAddressAt = 32 as Count
-
-// Where a thread's TEB is, lpThreadLocalBase, in the CREATE_PROCESS_DEBUG_INFO and the CREATE_THREAD_DEBUG_INFO of the
-// events that report it.
-let eventCreateProcessThreadBlockAt = 56 as Count
-
-let eventCreateThreadBlockAt = 24 as Count
-
-let dwordBytes = 4 as Count
-
-let debugEventException = 1 as Count
-
-let debugEventCreateThread = 2 as Count
-
-let debugEventCreateProcess = 3 as Count
-
-let debugEventExitThread = 4 as Count
-
-let debugEventExitProcess = 5 as Count
-
-let debugEventLoadDll = 6 as Count
+// The Windows host, maxon's WindowsBackend over the library's DebugPort: it starts the program as the debugger's child, pumps
+// its debug events, keeping the bookkeeping ones (threads made and ended, libraries loaded) to itself, and answers the engine's
+// stops, reads and writes of memory and registers, the trap flag of a thread, and holding the threads that are not stepping.
+// The thread that waits for the events must be the one that started the program, so the session pins its green thread to its
+// machine before the launch.
 
 // The exception codes the host tells apart; the WOW64 breakpoint of a 32-bit loader is the first one's twin.
 let exceptionBreakpoint = 0x80000003 as Count
@@ -48,31 +11,23 @@ let exceptionSingleStep = 0x80000004 as Count
 
 let exceptionWow64Breakpoint = 0x4000001F as Count
 
+let dwordBytes = 4 as Count
+
 // peSizeOfImageAt is where a PE's optional header holds how many bytes its image takes once loaded.
 let peSizeOfImageAt = 56 as Count
 
-// The CONTEXT of x64: the general registers in their hardware order, the instruction pointer and the flags.
-let contextGprAt = 0x78 as Count
-
-let contextRipAt = 0xF8 as Count
-
-let contextFlagsAt = 0x44 as Count
-
-let trapFlag = 0x100 as Count
-
-let dwordMask = 0xFFFFFFFF as Count
-
-typealias Handles = Array with Count
+// trapFlag is the x86 trap flag in the flags a CONTEXT holds.
+let trapFlag = 0x100 as RegisterWord
 
 typealias WindowsLaunch = HostLaunch with WindowsHost
 
 // ThreadEntry is a thread of the program the host was told of: its id, its handle and its TEB.
 type ThreadEntry
 	var id as Count
-	var handle as Count
+	var handle as DebugHandle
 	var block as Count
 
-	static function make(id Count, handle Count, block Count) returns ThreadEntry
+	static function make(id Count, consumes handle DebugHandle, block Count) returns ThreadEntry
 		return ThreadEntry{id: id, handle: handle, block: block}
 	end 'make'
 end 'ThreadEntry'
@@ -81,16 +36,16 @@ typealias ThreadEntries = Array with ThreadEntry
 
 export type WindowsHost implements DebugHost
 	var processId as Count
-	var process as Count
+	// port holds every thread the host suspends, and its drop lets each go.
+	var port as DebugPort
+	// process is the handle of the program's creation, none before the creation is reported and once the program is let go.
+	var process as Option with DebugHandle
 	var loadedAt as Count
 	// threads are in the order the host was told of them.
 	var threads as ThreadEntries
-	var pendingProcess as Count
-	var pendingThread as Count
 	var pendingUnhandled as bool
 	var pending as bool
 	var sawLoader as bool
-	var suspended as Handles
 	// The debug port owns the stops, the end and the exit code, so nothing here waits on the child or signals it while the
 	// port reports the program.
 	var child as ProgramChild
@@ -110,16 +65,21 @@ export type WindowsHost implements DebugHost
 			started(c) then child = c
 			refused(reason) then return WindowsLaunch.refused(reason)
 		end 'start'
+		let port = DebugPort.create()
+		if not port.isReady() 'unready'
+			child.abandon()
+			return WindowsLaunch.refused("the debug port has no pages of its own")
+		end 'unready'
 		let id = child.processId()
-		var host = WindowsHost{processId: id, process: 0, loadedAt: 0, threads: ThreadEntries.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), child: child, endedBySession: false, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
-		while host.process == 0 'created'
+		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), pendingUnhandled: false, pending: false, sawLoader: false, child: child, endedBySession: false, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
+		while not host.process.isSome() 'created'
 			let event = host.waitEvent(sessionEventWaitMs)
-			if event.count() == 0 'none'
+			if not arrived(event) 'none'
 				host.abandon()
 				return WindowsLaunch.refused("the program was started and never reported its creation")
 			end 'none'
-			host.note(event)
-			if word(event, at: eventCodeAt, width: dwordBytes) == debugEventCreateProcess then host.created(event)
+			host.note()
+			_ = host.bookkept(event)
 			host.release()
 		end 'created'
 		let extent = host.imageExtent()
@@ -131,23 +91,20 @@ export type WindowsHost implements DebugHost
 		return WindowsLaunch.launched(host)
 	end 'launch'
 
-	// note records the event that waits for an answer.
-	function note(mutates self, event ByteArray)
-		pendingProcess = word(event, at: eventProcessIdAt, width: dwordBytes)
-		pendingThread = word(event, at: eventThreadIdAt, width: dwordBytes)
+	// note records that the event that came waits for an answer.
+	function note(mutates self)
 		pendingUnhandled = false
 		pending = true
 	end 'note'
 
-	function created(mutates self, event ByteArray)
-		Debuggee.closeHandle(word(event, at: eventUnionAt, width: wordBytes))
-		process = word(event, at: eventCreateProcessHandleAt, width: wordBytes)
-		loadedAt = word(event, at: eventCreateProcessImageBaseAt, width: wordBytes)
-		self.remember(word(event, at: eventThreadIdAt, width: dwordBytes), handle: word(event, at: eventCreateProcessThreadAt, width: wordBytes), block: word(event, at: eventCreateProcessThreadBlockAt, width: wordBytes))
+	function created(mutates self, thread Count, processHandle DebugHandle, threadHandle DebugHandle, imageBase Count, threadBase Count)
+		self.process = Option.some(processHandle.clone())
+		loadedAt = imageBase
+		self.remember(thread, handle: threadHandle, block: threadBase)
 	end 'created'
 
-	function remember(mutates self, id Count, handle Count, block Count)
-		threads.push(ThreadEntry.make(id, handle: handle, block: block))
+	function remember(mutates self, id Count, handle DebugHandle, block Count)
+		threads.push(ThreadEntry.make(id, handle: handle.clone(), block: block))
 	end 'remember'
 
 	// imageExtent is how many bytes the loaded image takes, as its PE headers in the program's memory say.
@@ -208,7 +165,7 @@ export type WindowsHost implements DebugHost
 		return Option.none
 	end 'entryOf'
 
-	function handleOf(id Count) returns Option with Count
+	function handleOf(id Count) returns Option with DebugHandle
 		return match consumes self.entryOf(id) 'entry'
 			some(entry) gives Option.some(entry.handle)
 			none gives Option.none
@@ -227,7 +184,7 @@ export type WindowsHost implements DebugHost
 		if not pending then return
 		pending = false
 		let disposition = DebugDisposition.unhandled if pendingUnhandled else DebugDisposition.handled
-		_ = Debuggee.continueEvent(pendingProcess, thread: pendingThread, disposition: disposition)
+		_ = port.continueEvent(disposition)
 	end 'release'
 
 	// handOn has the program take the exception of the event that waits when it is released.
@@ -241,8 +198,8 @@ export type WindowsHost implements DebugHost
 		while true 'pump'
 			self.release()
 			let event = self.waitEvent(budgetMs)
-			if event.count() == 0 then return HostEvent.timedOut
-			self.note(event)
+			if not arrived(event) then return HostEvent.timedOut
+			self.note()
 			if not self.bookkept(event) then return self.reported(event)
 		end 'pump'
 		panic("debugger: the event pump ended")
@@ -250,31 +207,41 @@ export type WindowsHost implements DebugHost
 
 	// bookkept does the host's own bookkeeping of an event and gives whether it was that: the program's exceptions and its end
 	// are the engine's, and any other event is only answered.
-	function bookkept(mutates self, event ByteArray) returns bool
-		let code = word(event, at: eventCodeAt, width: dwordBytes)
-		if code == debugEventException or code == debugEventExitProcess then return false
-		if code == debugEventCreateThread 'thread'
-			self.remember(word(event, at: eventThreadIdAt, width: dwordBytes), handle: word(event, at: eventUnionAt, width: wordBytes), block: word(event, at: eventCreateThreadBlockAt, width: wordBytes))
-		end 'thread' else if code == debugEventExitThread 'threadLeft'
-			self.forget(word(event, at: eventThreadIdAt, width: dwordBytes))
-		end 'threadLeft' else if code == debugEventLoadDll 'library'
-			Debuggee.closeHandle(word(event, at: eventUnionAt, width: wordBytes))
-		end 'library'
+	function bookkept(mutates self, event DebugPortEvent) returns bool
+		match event 'event'
+			processCreated(_, thread, processHandle, threadHandle, imageBase, threadBase) then self.created(thread as Count, processHandle: processHandle, threadHandle: threadHandle, imageBase: imageBase as Count, threadBase: threadBase as Count)
+			threadCreated(thread, threadHandle, _, threadBase) then self.remember(thread as Count, handle: threadHandle, block: threadBase as Count)
+			threadExited(thread) then self.forget(thread as Count)
+			libraryLoaded or
+			other then break
+			timedOut or
+			processExited or
+			exception then return false
+		end 'event'
 		return true
 	end 'bookkept'
 
 	// reported is what an event that is not bookkeeping is to the engine: the program's end, or one of its stops.
-	function reported(mutates self, event ByteArray) returns HostEvent
-		let code = word(event, at: eventCodeAt, width: dwordBytes)
-		if code == debugEventExitProcess 'exit'
-			self.release()
-			child.finish(endedBySession)
-			return HostEvent.exited(word(event, at: eventUnionAt, width: dwordBytes))
-		end 'exit'
-		if code != debugEventException then panic("debugger: debug event {code} is reported to the engine, and it is neither an exception nor the end")
-		let thread = word(event, at: eventThreadIdAt, width: dwordBytes)
-		let address = word(event, at: eventExceptionAddressAt, width: wordBytes)
-		let exception = word(event, at: eventUnionAt, width: dwordBytes)
+	function reported(mutates self, event DebugPortEvent) returns HostEvent
+		return match event 'event'
+			processExited(_, exitCode) gives self.exited(exitCode)
+			exception(thread, code, address) gives self.stopped(thread as Count, exception: code as Count, address: address as Count)
+			timedOut or
+			processCreated or
+			threadCreated or
+			threadExited or
+			libraryLoaded or
+			other gives panic("debugger: a debug event of the host's own bookkeeping is reported to the engine")
+		end 'event'
+	end 'reported'
+
+	function exited(mutates self, exitCode DebuggeeExitCode) returns HostEvent
+		self.release()
+		child.finish(endedBySession)
+		return HostEvent.exited(try exitCode as Count otherwise panic("debugger: the exit code {exitCode} is no DWORD"))
+	end 'exited'
+
+	function stopped(mutates self, thread Count, exception Count, address Count) returns HostEvent
 		if exception == exceptionBreakpoint or exception == exceptionWow64Breakpoint 'trap'
 			if not sawLoader 'loader'
 				sawLoader = true
@@ -289,7 +256,7 @@ export type WindowsHost implements DebugHost
 		end 'trap'
 		if exception == exceptionSingleStep then return HostEvent.singleStep(thread, address: address)
 		return HostEvent.fault(thread, kind: faultClassOf(exception), address: address)
-	end 'reported'
+	end 'stopped'
 
 	// isBreakInTrap is whether a trap is the one of the thread the system started for a break-in: a thread the program did not
 	// have when the break-in was asked for, trapping outside the program's image.
@@ -302,12 +269,15 @@ export type WindowsHost implements DebugHost
 
 	// readMemory is count bytes of the program's memory at an address, or none.
 	export function readMemory(address Count, count Count) returns Option with ByteArray
-		let bytes = try Debuggee.readMemory(process, address: address, count: count) otherwise return Option.none
+		if not process.isSome() then return Option.none
+		let length = try count as DebuggeeByteCount otherwise return Option.none
+		let bytes = try port.readMemory(process.clone().unwrap(), address: address as DebuggeeAddress, count: length) otherwise return Option.none
 		return Option.some(bytes)
 	end 'readMemory'
 
 	export function writeMemory(address Count, bytes ByteArray) returns bool
-		try Debuggee.writeCode(process, address: address, content: bytes) otherwise return false
+		if not process.isSome() then return false
+		try port.writeCode(process.clone().unwrap(), address: address as DebuggeeAddress, content: bytes) otherwise return false
 		return true
 	end 'writeMemory'
 
@@ -320,78 +290,79 @@ export type WindowsHost implements DebugHost
 	end 'registers'
 
 	// contextOf is the CONTEXT of a thread, or none.
-	function contextOf(thread Count) returns Option with ByteArray
+	function contextOf(thread Count) returns Option with RegisterBlock
 		let handle = self.handleOf(thread)
 		if not handle.isSome() then return Option.none
-		let bytes = try Debuggee.readContext(handle.unwrap()) otherwise return Option.none
-		return Option.some(bytes)
+		let context = try port.readContext(handle.unwrap()) otherwise return Option.none
+		return Option.some(context)
 	end 'contextOf'
 
-	function setContext(thread Count, context ByteArray) returns bool
+	function setContext(thread Count, context RegisterBlock) returns bool
 		let handle = self.handleOf(thread)
 		if not handle.isSome() then return false
-		try Debuggee.writeContext(handle.unwrap(), context: context) otherwise return false
+		try port.writeContext(handle.unwrap(), context: context) otherwise return false
 		return true
 	end 'setContext'
 
 	// setProgramCounter puts a thread's instruction pointer at an address, as a breakpoint's stop is put back on its byte.
 	export function setProgramCounter(thread Count, address Count) returns bool
-		return self.rewriteContext(thread, at: contextRipAt, width: wordBytes, keep: 0, set: address)
+		let read = self.contextOf(thread)
+		if not read.isSome() then return false
+		let moved = try read.unwrap().withProgramCounter(registerWordOf(address)) otherwise panic("{contextRefusal}")
+		return self.setContext(thread, context: moved)
 	end 'setProgramCounter'
 
 	// setTrapFlag arms or clears the x86 trap flag of a thread, which makes its next instruction stop it.
 	export function setTrapFlag(thread Count, armed bool) returns bool
-		return self.rewriteContext(thread, at: contextFlagsAt, width: dwordBytes, keep: trapFlag xor dwordMask, set: trapFlag if armed else 0)
-	end 'setTrapFlag'
-
-	// rewriteContext writes a field of a thread's registers: the bits of what it held that keep selects, and set over them.
-	function rewriteContext(thread Count, at Count, width Count, keep Count, set Count) returns bool
 		let read = self.contextOf(thread)
 		if not read.isSome() then return false
-		var context = read.unwrap()
-		putBytes(context, at: at, value: (word(context, at: at, width: width) and keep) or set, width: width)
-		return self.setContext(thread, context: context)
-	end 'rewriteContext'
+		let context = read.unwrap()
+		let raised = (try context.flags() otherwise panic("{contextRefusal}")) or trapFlag
+		let flags = raised if armed else raised xor trapFlag
+		let changed = try context.withFlags(flags) otherwise panic("{contextRefusal}")
+		return self.setContext(thread, context: changed)
+	end 'setTrapFlag'
 
 	// holdThreads suspends every thread but the one it spares, as a step of that one or a detach of the program needs;
-	// letHeldGo resumes them.
+	// letHeldGo resumes every thread the port holds.
 	export function holdThreads(mutates self, spared Option with Count)
 		for entry in threads 'threads'
 			let kept = match spared 'spared'
 				some(s) gives entry.id == s
 				none gives false
 			end 'spared'
-			if not kept and Debuggee.suspend(entry.handle) then suspended.push(entry.handle)
+			if not kept then _ = port.suspend(entry.handle)
 		end 'threads'
 	end 'holdThreads'
 
 	export function letHeldGo(mutates self)
-		for i in 0 upto suspended.count() 'threads'
-			_ = Debuggee.resume(suspended.get(i))
-		end 'threads'
-		suspended.clear()
+		#if bootstrap(true)
+			// The seed's library has no resumeAll, and a compiler the seed builds only builds the compiler again.
+			for entry in threads 'threads'
+				_ = port.resume(entry.handle)
+			end 'threads'
+		#else
+			port.resumeAll()
+		#endif
 	end 'letHeldGo'
 
 	// breakIn has the system start a thread in the program that stops it at a trap of its own, which the host reports as the
 	// pause, and gives whether it did.
 	export function breakIn(mutates self) returns bool
-		if not Debuggee.breakIn(process) then return false
+		if not process.isSome() or not port.breakIn(process.clone().unwrap()) then return false
 		breakInFrom = Option.some(self.threadList())
 		return true
 	end 'breakIn'
 
 	// detach lets the program go once no event waits, and then the threads the host held across it: the system no longer reports
-	// its events, and the child, its output and its tree stay the session's. The handles the program's events gave are the host's
-	// to close once the program is let go. It gives whether the system let it go.
+	// its events and closes the handles they gave, which the port's own references to the threads it holds outlive, and the
+	// child, its output and its tree stay the session's. It gives whether the system let it go.
 	export function detach(mutates self) returns bool
 		if pending then panic("debugger: a detach with an event that waits")
-		let freed = Debuggee.detach(processId)
+		let freed = port.detach(processId as DebuggeeProcessId)
 		self.letHeldGo()
 		if not freed then return false
-		for entry in threads 'threads'
-			Debuggee.closeHandle(entry.handle)
-		end 'threads'
-		Debuggee.closeHandle(process)
+		process = Option.none
 		threads.clear()
 		return true
 	end 'detach'
@@ -402,19 +373,19 @@ export type WindowsHost implements DebugHost
 
 	// terminate ends the program, whose end the next wait reports.
 	export function terminate(mutates self)
-		if child.ended then return
+		if child.ended or not process.isSome() then return
 		endedBySession = true
-		_ = Debuggee.terminate(process, exitCode: terminatedExitCode)
+		_ = port.terminate(process.clone().unwrap(), exitCode: terminatedExitCode)
 	end 'terminate'
 
-	// waitEvent is the next debug event, empty past the budget. A debug wait blocks the strand the pump's reads need to run on,
-	// so the wait is cut into slices with a turn of the pump after each one that brings no event.
-	function waitEvent(mutates self, budgetMs Count) returns ByteArray
+	// waitEvent is the next debug event, timedOut past the budget. A debug wait blocks the strand the pump's reads need to run
+	// on, so the wait is cut into slices with a turn of the pump after each one that brings no event.
+	function waitEvent(mutates self, budgetMs Count) returns DebugPortEvent
 		let started = Clock.nowMs()
 		while true 'slices'
-			let event = Debuggee.waitEvent(eventSliceMs)
-			if event.count() > 0 then return event
-			child.pumpOutput(true)
+			let event = port.waitEvent(eventSliceMs as DebuggeeWaitMs)
+			if arrived(event) then return event
+			child.pumpOutput(true, pace: PumpPace.waiting)
 			if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return event
 		end 'slices'
 		panic("debugger: the sliced wait ended")
@@ -430,23 +401,45 @@ export type WindowsHost implements DebugHost
 end 'WindowsHost'
 
 // terminatedExitCode is the code of a program the session ends.
-let terminatedExitCode = 1 as Count
+let terminatedExitCode = 1 as Win32ExitCode
+
+// contextRefusal is the panic of a CONTEXT the port read that its accessors refuse, which they do only for a block of another
+// size.
+let contextRefusal = "debugger: the port read a thread's CONTEXT of another size than a CONTEXT"
+
+// arrived is whether a wait brought an event.
+function arrived(event DebugPortEvent) returns bool
+	return match event 'event'
+		timedOut gives false
+		processCreated or
+		threadCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives true
+	end 'event'
+end 'arrived'
 
 // registersOfContext is the registers a CONTEXT holds: its general registers are in the order the register file numbers them,
 // and its xmm registers after them.
-function registersOfContext(context ByteArray) returns RegisterFile
+function registersOfContext(context RegisterBlock) returns RegisterFile
 	let arch = ast.TargetArch.x64
 	let first = target.firstVectorOf(arch)
-	let general = contextWords(context, at: contextGprAt, stride: wordBytes, count: first)
-	let vectorLows = contextWords(context, at: contextXmmAt, stride: xmmBytes, count: try target.registerFileSize(arch) - first otherwise panic("debugger: a register file with fewer registers than general ones"))
-	return RegisterFile.make(arch, pc: word(context, at: contextRipAt, width: wordBytes), general: general, vectorLows: vectorLows)
+	let vectors = try target.registerFileSize(arch) - first otherwise panic("debugger: a register file with fewer registers than general ones")
+	let pc = countOf(try context.programCounter() otherwise panic("{contextRefusal}"))
+	return RegisterFile.make(arch, pc: pc, general: contextWords(context, count: first, vector: false), vectorLows: contextWords(context, count: vectors, vector: true))
 end 'registersOfContext'
 
-// contextWords are count words of a CONTEXT, one at each stride from at.
-function contextWords(context ByteArray, at Count, stride Count, count Count) returns project.CountList
+// contextWords are the first count general registers of a CONTEXT by number, or the low words of its first count xmm registers.
+function contextWords(context RegisterBlock, count Count, vector bool) returns project.CountList
 	var words = project.CountList.create(0)
 	for number in 0 upto count 'words'
-		words.push(word(context, at: try at + number * stride otherwise panic("debugger: a register past the context"), width: wordBytes))
+		if vector 'xmm'
+			words.push(countOf(try context.xmmLane(try number as Win64XmmIndex otherwise panic("debugger: xmm register {number} past a CONTEXT")) otherwise panic("{contextRefusal}")))
+		end 'xmm' else 'general'
+			words.push(countOf(try context.gpr(try number as Win64GprIndex otherwise panic("debugger: general register {number} past a CONTEXT")) otherwise panic("{contextRefusal}")))
+		end 'general'
 	end 'words'
 	return words
 end 'contextWords'
@@ -459,7 +452,3 @@ function faultClassOf(code Count) returns FaultClass
 		none gives FaultClass.unnamed(code, host: HostKind.debugPort)
 	end 'named'
 end 'faultClassOf'
-
-let contextXmmAt = 0x1A0 as Count
-
-let xmmBytes = 16 as Count

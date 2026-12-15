@@ -1,0 +1,74 @@
+// `--folded` is the machine format: one line per path that ran, `root;child;leaf <samples>`, which flamegraph.pl, inferno and
+// speedscope all read.
+//
+// It carries no reporting floor, which is the point of this case: the printed tables summarize everything under
+// `--min-percent`, and the collapsed-stack format deliberately does not, because a flamegraph tool wants every path and does its
+// own thresholding. So the run asks for a floor of 90%, high enough that a filtered format would leave only the hottest path, and
+// requires the second path, worth about a sixth of the run, to be there. One run answers that; a comparison across two runs of a
+// sampled program could not.
+//
+// So the case does its own thresholding, which is the flakiest thing about this format: with no floor the tail is real lines (a
+// stray sample in an allocator or a system call adds a whole row, one run in three), and masking a count does not help when what
+// varies is a line that exists. The case keeps the paths worth at least 20 samples, an order of magnitude above the tail and more
+// than an order below the smaller asserted path.
+//
+// A path above the floor has several frames, and a path below it need not: a single stray sample in a foreign module is a whole
+// collapsed stack of one segment. What is asked of every line is that it be a path and a count.
+//
+// The root segment is not written down here: every stack bottoms out in runtime code whose symbol is the runtime's business. What
+// is asserted is the fixture's own call chain as the path's tail, and that something lies below it.
+
+// The fewest words a `<path> <samples>` line can be: a frame name may carry a space of its own, and the count is the last word.
+let FoldedMinimumFields = 2
+
+let FoldedSampleFloor = 20
+
+// Well above the second path's real share, so a `--folded` that honoured it would print one line.
+let FoldedIgnoredFloorShare = "90"
+
+// `work` calls exactly two leaves, and the order it calls them in is the order they are printed.
+let FoldedPathCount = 2
+
+let HottestPathPosition = 0 as ElementIndex
+
+let SecondPathPosition = 1 as ElementIndex
+
+// The frame between the program's own entry point, which is not the bottom of any stack, and the two leaves.
+let InteriorFrameName = "export::work"
+
+test 'collapsed stacks carry every path the fixture runs, whatever floor the tool was given'
+	let staged = builtFixture("profile-folded", fixture: HotWarmFixtureName)
+	let run = runProfile(staged, options: [FoldedFlag, "{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}"], programArguments: StringArray.create(0))
+	try expectCompleted(run, subject: "the hot/warm fixture under {FoldedFlag}")
+	let paths = try foldedPathsAboveFloor(run.stdout)
+	try Expect.equal(paths.count(), expected: FoldedPathCount, message: "`{FoldedFlag}` printed {paths.count()} path(s) worth at least {FoldedSampleFloor} samples, and the fixture runs exactly {FoldedPathCount}: `{InteriorFrameName}` calls two leaves and nothing else in the program does work. One path would mean the format honoured the `{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}` it was handed, which it must not. It printed:{harness.LineFeed}{run.stdout}")
+	try requirePathEndsWith(paths, position: HottestPathPosition, leaf: HotFunctionName)
+	try requirePathEndsWith(paths, position: SecondPathPosition, leaf: WarmFunctionName)
+	let hottest = (try paths.get(HottestPathPosition) otherwise panic("profile-folded.test: a list whose count was just asserted has a first element")).clone()
+	let root = (try hottest.split(FoldedFrameSeparator).get(0) otherwise panic("profile-folded.test: a split always has a first element")).clone()
+	try Expect.notEqual(root, expected: harness.MainFrameFunctionName, message: "the collapsed path `{hottest}` opens at `{harness.MainFrameFunctionName}`, the program's own entry point. Every stack bottoms out in runtime code below it, so a path that starts there has lost the frames the walk had to cross to reach it.")
+	harness.discardStagedDir(staged)
+end 'collapsed stacks carry every path the fixture runs, whatever floor the tool was given'
+
+// requirePathEndsWith holds one path to the tail the fixture decides: `…;export::main;export::work;<leaf>`.
+function requirePathEndsWith(paths StringArray, position ElementIndex, leaf String) throws TestFailure
+	let path = (try paths.get(position) otherwise panic("profile-folded.test: position {position} is inside a list whose count was just asserted")).clone()
+	let tail = "{FoldedFrameSeparator}{harness.MainFrameFunctionName}{FoldedFrameSeparator}{InteriorFrameName}{FoldedFrameSeparator}{leaf}"
+	try Expect.endsWith(path, needle: tail, message: "the collapsed path at position {position} is `{path}`, which does not end in `{tail}`. The chain is one the fixture declares, so a different tail is a walk that lost a frame or a symbolizer that named the wrong one, and the order of the two paths is the order `{InteriorFrameName}` calls them in.")
+end 'requirePathEndsWith'
+
+// foldedPathsAboveFloor are the collapsed paths worth asserting about, in the order they were printed, with their counts dropped.
+// A line that is not `<path> <count>` is the format being wrong, so it is asserted: a consumer that cannot split a line gets
+// nothing from the run.
+function foldedPathsAboveFloor(report String) returns StringArray throws TestFailure
+	var paths = StringArray.create(0)
+	for line in harness.outputLines(report) 'eachLine'
+		if line.isEmpty() then continue
+		let tokens = harness.whitespaceTokens(line)
+		try Expect.atLeast(tokens.count(), than: FoldedMinimumFields, message: "`{FoldedFlag}` printed '{line}', which is not the `path{FoldedCountSeparator}<count>` pair every consumer of this format splits on.")
+		let samples = (try tokens.get(tokens.count() - 1) otherwise panic("profile-folded.test: a list whose count was just asserted has a last element")).clone()
+		let path = foldedPathIn(tokens)
+		if wholeDecimalValue(samples, what: "the sample count on the collapsed path '{path}'") >= FoldedSampleFloor then paths.push(path)
+	end 'eachLine'
+	return paths
+end 'foldedPathsAboveFloor'

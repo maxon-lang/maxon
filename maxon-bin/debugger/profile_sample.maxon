@@ -41,3 +41,140 @@ type ChargeLedger
 		charged = try charged + paid otherwise panic("profile: a thread's charged CPU time past a word")
 	end 'charge'
 end 'ChargeLedger'
+
+// HeldStack is what the hold of a thread that owed samples came to: the thread had ended, the system gave no registers of it, or
+// its stack, outermost frame first.
+union HeldStack
+	gone
+	unreadable
+	walked(frames ProfileFrames, identity Count, truncated bool)
+end 'HeldStack'
+
+// ThreadSampler is what a tick asks of the process it samples.
+interface ThreadSampler
+	// listed is the threads of the process now; a thread listed before and not now is let go.
+	function listed(mutates self) returns project.CountList
+	function cpuOf(mutates self, thread Count) returns ThreadCpuNanos
+	// stackOf holds the thread, walks its stack and lets it run again before it names the frames, so the thread stands still only
+	// for the walk.
+	function stackOf(mutates self, thread Count) returns HeldStack
+end 'ThreadSampler'
+
+type ProfiledThread
+	var id as Count
+	var ledger as ChargeLedger
+
+	static function make(id Count, consumes ledger ChargeLedger) returns ProfiledThread
+		return ProfiledThread{id: id, ledger: ledger}
+	end 'make'
+end 'ProfiledThread'
+
+typealias ProfiledThreads = Array with ProfiledThread
+
+// ThreadCharges is every thread the profile samples, each charged at a tick for the whole periods of CPU time it ran since its
+// last charge. Only a thread that owes a sample is held, so the profile never wakes a thread that sleeps.
+type ThreadCharges
+	var period as ProfilePeriodNanos
+	var threads as ProfiledThreads
+	var accumulator as ProfileAccumulator
+
+	static function new(period ProfilePeriodNanos) returns ThreadCharges
+		return ThreadCharges{period: period, threads: ProfiledThreads.create(0), accumulator: ProfileAccumulator.new()}
+	end 'new'
+
+	// refresh keeps the ledger of every thread the sampler still lists, and opens one at its first reading for a thread it lists
+	// for the first time.
+	function refresh(mutates self, mutates sampler S) uses S where S implements ThreadSampler
+		var kept = ProfiledThreads.create(0)
+		for id in sampler.listed() 'listed'
+			match consumes self.ledgerOf(id) 'known'
+				some(ledger) then kept.push(ProfiledThread.make(id, ledger: ledger))
+				none then kept.push(ProfiledThread.make(id, ledger: openedLedger(sampler.cpuOf(id), period: period)))
+			end 'known'
+		end 'listed'
+		threads = kept
+	end 'refresh'
+
+	function ledgerOf(id Count) returns Option with ChargeLedger
+		for thread in threads 'threads'
+			if thread.id == id then return Option.some(thread.ledger.clone())
+		end 'threads'
+		return Option.none
+	end 'ledgerOf'
+
+	// tick charges every thread that owes samples the stack it stands in, the samples it owes in one capture. A thread that ended
+	// before its hold is dropped uncharged.
+	function tick(mutates self, mutates sampler S) uses S where S implements ThreadSampler
+		var at = 0 as Count
+		while at < threads.count() 'threads'
+			let id = table.itemAt(threads, at: at).id
+			let cpu = sampler.cpuOf(id)
+			let owed = table.itemAt(threads, at: at).ledger.owed(cpu, period: period)
+			if owed == 0 'idle'
+				at = table.successor(at)
+				continue 'threads'
+			end 'idle'
+			if not self.charged(sampler.stackOf(id), thread: id, owed: owed) 'gone'
+				_ = try threads.remove(at) otherwise panic("profile: a thread past the threads sampled")
+				continue 'threads'
+			end 'gone'
+			var thread = table.itemAt(threads, at: at).clone()
+			thread.ledger.charge(owed, period: period)
+			table.setItemAt(threads, at: at, value: thread)
+			at = table.successor(at)
+		end 'threads'
+	end 'tick'
+
+	// charged adds a held thread's stack to the profile, the samples it owes in one capture, and gives whether the thread was
+	// still there to be charged.
+	function charged(mutates self, consumes stack HeldStack, thread Count, owed OwedSamples) returns bool
+		match consumes stack 'stack'
+			gone then return false
+			unreadable then accumulator.add(ChargedStack.unreadableStack(chargeOf(owed), identity: thread))
+			walked(frames, identity, truncated) then accumulator.add(ChargedStack.make(frames, samples: chargeOf(owed), identity: identity, truncated: truncated))
+		end 'stack'
+		return true
+	end 'charged'
+end 'ThreadCharges'
+
+function openedLedger(baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ChargeLedger
+	return try ChargeLedger.opened(baseline, period: period) otherwise panic("profile: the system gave no random bytes for a thread's first phase")
+end 'openedLedger'
+
+function chargeOf(owed OwedSamples) returns ProfileCharge
+	return try owed as ProfileCharge otherwise panic("profile: a capture charged no sample")
+end 'chargeOf'
+
+// namedStack is the stack a walk of a held thread found, outermost frame first. A walk that found no frame of the program is
+// named by where the thread stood: in the image's code where no function is, or outside it. A whole walk ends at the frame that
+// started its stack, whose stack pointer is that stack's while it lives, so it tells a green thread's stack from the others of
+// its machine; a truncated walk's stack is known by its thread.
+function namedStack(reader mxdbg.MxdbgReader, textBase Count, textBytes Count, pc Count, physical PhysicalFrames, thread Count) returns HeldStack
+	var frames = ProfileFrames.create(0)
+	if physical.count() == 0 'unwalked'
+		let inText = pc >= textBase and minus(pc, by: textBase) < textBytes
+		frames.push(ProfileFrame.unnamedText() if inText else ProfileFrame.outsideText())
+		return HeldStack.walked(frames, identity: thread, truncated: false)
+	end 'unwalked'
+	let logical = logicalWalk(reader, textBase: textBase, physical: physical, hidden: 0)
+	var at = logical.count()
+	while at > 0 'outermostFirst'
+		at = table.predecessor(at)
+		let frame = table.itemAt(logical, at: at)
+		frames.push(ProfileFrame.of(frame.frame.functionName.clone(), runtime: isRuntimeFrame(reader, frame: frame, frameAt: lookupOffset(table.itemAt(physical, at: frame.physical), textBase: textBase))))
+	end 'outermostFirst'
+	let truncated = physical.count() >= mostFrames
+	let identity = thread if truncated else table.itemAt(physical, at: table.predecessor(physical.count())).sp
+	return HeldStack.walked(frames, identity: identity, truncated: truncated)
+end 'namedStack'
+
+// isRuntimeFrame is whether a frame runs the runtime's code: an inlined body by its site, a function by its own record.
+function isRuntimeFrame(reader mxdbg.MxdbgReader, frame LogicalFrame, frameAt Count) returns bool
+	return match frame.site 'site'
+		some(s) gives isRuntimeSite(reader, site: s)
+		none gives match consumes reader.functionAt(frameAt) 'f'
+			some(f) gives isRuntimeCode(reader, f: f)
+			none gives panic("profile: a walked frame in no function")
+		end 'f'
+	end 'site'
+end 'isRuntimeFrame'

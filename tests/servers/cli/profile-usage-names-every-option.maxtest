@@ -1,0 +1,42 @@
+// Every option `maxon help profile` lists is also on the usage line of the refusal of `maxon profile`, the one line a reader
+// copies a command from. Both rosters are read off the compiler under test, so an option added to the help is demanded of the
+// usage line without this file naming it. `--exit-on-stdin-eof` is every command's, and no command's usage line names it.
+
+let ProfileUsageCaseDirName = "cli-profile-usage-names-every-option"
+
+let ProfileCommandName = "profile"
+
+let HelpCommandWord = "help"
+
+let NoVerbRefusalLine = "error: no verb given"
+
+let UsageLinePrefix = "Usage: "
+
+test 'profile usage line names every option its help documents'
+	let staged = harness.CommandCase.stagedIn(ProfileUsageCaseDirName, files: harness.TreeFileArray.create(0))
+	let refused = staged.run([ProfileCommandName])
+	try Expect.equal(refused.exitCode(), expected: harness.AnsweringRefusedExitCode, message: "`maxon {ProfileCommandName}` with no verb was not refused with the exit code of a refused command line. It said: {refused.stdout}{refused.stderr}")
+	try Expect.isEmpty(refused.stdout, message: "the refusal of `maxon {ProfileCommandName}` wrote to standard output, which is the report's alone. It said: {refused.stdout}")
+	let stderrLines = harness.outputLines(refused.stderr)
+	try Expect.equal(stderrLines.get(0), expected: NoVerbRefusalLine, message: "the refusal of `maxon {ProfileCommandName}` does not open with `{NoVerbRefusalLine}`. It said: {refused.stderr}")
+	var usageLines = StringArray.create(0)
+	for line in stderrLines 'eachLine'
+		if line.startsWith(UsageLinePrefix) then usageLines.push(line.clone())
+	end 'eachLine'
+	try Expect.equal(usageLines.count(), expected: 1, message: "the refusal of `maxon {ProfileCommandName}` does not carry exactly one `{UsageLinePrefix}` line. It said: {refused.stderr}")
+	let usageLine = (try usageLines.get(0) otherwise panic("profile-usage: exactly one usage line was just asserted")).clone()
+	let help = staged.run([HelpCommandWord, ProfileCommandName])
+	try Expect.equal(help.exitCode(), expected: 0, message: "`maxon help {ProfileCommandName}` was refused. It said: {help.stdout}{help.stderr}")
+	let sections = harness.commandOptionsIn(help.stdout)
+	try Expect.isTrue(harness.listsCommand(sections, command: ProfileCommandName), message: "`maxon help {ProfileCommandName}` has no section for the command. It printed: {help.stdout}")
+	var missing = StringArray.create(0)
+	var compared = 0 as Count
+	for option in harness.optionNamesOf(sections, command: ProfileCommandName) 'eachOption'
+		if option == harness.ExitOnStdinEofFlag then continue
+		compared = try compared + 1 otherwise panic("profile-usage: more options than a count holds")
+		if not usageLine.contains(option) then missing.push(option.clone())
+	end 'eachOption'
+	try Expect.isTrue(compared > 0, message: "no option was read off `maxon help {ProfileCommandName}`, so the comparison would be vacuous. It printed: {help.stdout}")
+	try Expect.isEmpty(harness.joined(missing, separator: harness.Space), message: "`maxon help {ProfileCommandName}` documents these options and the usage line leaves them out: {harness.joined(missing, separator: harness.Space)}. The usage line is: {usageLine}")
+	staged.discard()
+end 'profile usage line names every option its help documents'

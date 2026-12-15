@@ -1,0 +1,659 @@
+// The shared half of the profile cases: staging a fixture, running `maxon profile run` at it, and reading the report back.
+//
+// A sampling profiler reports what a thread happened to be doing at a few hundred instants, and two runs of one program never
+// agree to the sample: every case asserts a relationship (an order, a presence, an absence, a structure), never a count or a
+// percentage.
+//
+// Every run passes `--min-percent=0`, so the tool summarizes nothing, and a case keeps the rows worth a twentieth of the
+// samples the run collected. The floor scales with the run, so a slower or faster host moves no case's answer.
+//
+// Every free function and constant of this directory shares one namespace, whatever its visibility: what a case alone uses is
+// declared in its file, and what two cases use is declared here.
+//
+// Everything that would stop a case from running at all panics instead of failing an assertion: a missing compiler, a build
+// that produced no program. None of those is the profiler answering wrongly.
+
+public let FixturesDirName = "tests/servers/profile/fixtures"
+
+let HotWarmFixtureName = "hotwarm"
+
+let GreenThreadsFixtureName = "greenthreads"
+
+let ServiceLoopFixtureName = "serviceloop"
+
+let PreemptionFixtureName = "preemption"
+
+let SelfCopyFixtureName = "selfcopy"
+
+let EndsAtOnceFixtureName = "endsatonce"
+
+let ProfileCommandWord = "profile"
+
+let ProfileRunVerb = "run"
+
+let FoldedFlag = "--folded"
+
+let MinPercentFlagPrefix = "--min-percent="
+
+let EnvFlagPrefix = "--env="
+
+let FastestSamplingFlag = "--rate=10000"
+
+let OneProcessorPin = "MAXON_MAX_PROCS=1"
+
+// Two and not more: a third worker adds park and wake traffic that says nothing about the profiler.
+let TwoProcessorPin = "MAXON_MAX_PROCS=2"
+
+let FoldedFrameSeparator = ";"
+
+let FoldedCountSeparator = " "
+
+let MacosTargetOption = "--target=arm64-macos"
+
+let GetTaskAllowEntitlement = "com.apple.security.get-task-allow"
+
+let MacosImageFileName = "macos-image"
+
+let PlistKeyClose = "</key>"
+
+let PlistTrue = "<true/>"
+
+let DerTagBoolean = 0x01
+
+let DerTagUtf8String = 0x0C
+
+let DerBooleanLength = 0x01
+
+typealias MagicWord = int(0 to u32.max)
+
+let SuperBlobMagic = 0xFADE0CC0
+
+let CodeDirectoryMagic = 0xFADE0C02
+
+let SpoiledMagicDistance = 1
+
+let BigEndianWordBytes = 4
+
+let ByteBits = 8
+
+let ByteMask = 0xFF
+
+let NoFloorShare = "0"
+
+let SectionHeaderMarker = "==="
+
+let HotFunctionsHeader = "=== hot functions (self time) ==="
+
+let CallTreeHeader = "=== call tree ==="
+
+let StacksHeader = "=== stacks ==="
+
+let SamplesLinePrefix = "samples: "
+
+let RuntimeLinePrefix = "runtime: "
+
+let TooFewSamplesPrefix = "TOO FEW SAMPLES:"
+
+let SyntheticFramePrefix = "["
+
+// Which word of `samples: S from C captures at …` carries the count.
+let SamplesLineCountField = 1
+
+// A row is `<share>% <samples> <name>`, and a name may carry spaces of its own (`[unnamed .text]`), so everything past the count
+// belongs to it.
+let PercentSuffix = "%"
+
+let ShareField = 0
+
+let SampleCountField = 1
+
+let NameFirstField = 2
+
+// The profile names a frame by its symbol, as a backtrace does: a function of the program's root module is `export::<name>`.
+let HotFunctionName = "export::hot"
+
+let WarmFunctionName = "export::warm"
+
+let AsciiSpace = 32
+
+let AsciiLineFeed = 10
+
+let AsciiTab = 9
+
+// A row may be asserted about when it holds a twentieth of the samples of its run: three times below the smallest row the
+// fixtures assert (~17% of the run) and five times above the tail (0-1%).
+let SignificanceDivisor = 20
+
+typealias PrintedNumber = int(0 to u64.max)
+
+typealias NameSet = Set with String
+
+let ProfileRunLabel = "maxon profile run"
+
+// A run answers 0 when the measurement completed and 1 when it did not: a refusal, a program that ended before the sampler
+// attached, a deadline.
+let RefusedExitCode = 1
+
+// builtFixture stages the fixture under a directory named for the case, builds it there, and is the staged directory.
+function builtFixture(caseLabel String, fixture String) returns FilePath
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: fixture)
+	_ = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: fixture)
+	return staged
+end 'builtFixture'
+
+// physicalPathOf is the path with every link resolved: the directory a program reports of itself and the one a case staged it in
+// are one place however a host spells its temporary area (macOS keeps it behind a link).
+function physicalPathOf(path FilePath) returns String
+	let resolved = try path.resolvedPhysically() otherwise panic("profile tests: the gate could not run — {path.path} cannot be resolved to its physical path.")
+	return resolved.path.clone()
+end 'physicalPathOf'
+
+function profileArguments(executable FilePath, options StringArray, programArguments StringArray) returns StringArray
+	var arguments = [ProfileCommandWord, ProfileRunVerb]
+	for option in options 'eachOption'
+		arguments.push(option.clone())
+	end 'eachOption'
+	arguments.push("{executable.path}")
+	for argument in programArguments 'eachArgument'
+		arguments.push(argument.clone())
+	end 'eachArgument'
+	return arguments
+end 'profileArguments'
+
+// runProfile is `profile run <options> <exe> <program arguments>` on the program built in staged: the options come first, since
+// every word after the executable is the program's.
+function runProfile(staged FilePath, options StringArray, programArguments StringArray) returns MxCollectedOutput
+	return harness.spawnCompiler(profileArguments(harness.builtExecutable(staged), options: options, programArguments: programArguments), staged: staged, what: "`{ProfileRunLabel}`")
+end 'runProfile'
+
+// runProfiler is runProfile told to summarize nothing: which rows are worth asserting about is the case's decision, taken against
+// the samples the run collected.
+function runProfiler(staged FilePath, options StringArray, programArguments StringArray = StringArray.create(0)) returns MxCollectedOutput
+	var floored = ["{MinPercentFlagPrefix}{NoFloorShare}"]
+	for option in options 'eachOption'
+		floored.push(option.clone())
+	end 'eachOption'
+	return runProfile(staged, options: floored, programArguments: programArguments)
+end 'runProfiler'
+
+// expectCompleted holds the run to the exit code of a measurement that completed, which answers one question: whether the
+// measurement ended, the profiled program's own status being data inside the report.
+function expectCompleted(run MxCollectedOutput, subject String) throws TestFailure
+	try Expect.equal(run.exitCode(), expected: 0, message: "`{ProfileRunLabel}` did not complete a measurement of {subject}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+end 'expectCompleted'
+
+// expectRefused holds the run to the exit code of a refusal, which prints no report.
+function expectRefused(run MxCollectedOutput, subject String) throws TestFailure
+	try Expect.equal(run.exitCode(), expected: RefusedExitCode, message: "`{ProfileRunLabel}` did not refuse {subject}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+end 'expectRefused'
+
+// completedRun is runProfiler held to a measurement that completed.
+function completedRun(staged FilePath, options StringArray, subject String) returns MxCollectedOutput throws TestFailure
+	let run = runProfiler(staged, options: options)
+	try expectCompleted(run, subject: subject)
+	return run
+end 'completedRun'
+
+// measuredRun is completedRun whose report carries the sections a case reads and enough captures for the orderings it asserts.
+function measuredRun(staged FilePath, options StringArray, subject String, headers StringArray, because String) returns MxCollectedOutput throws TestFailure
+	let run = try completedRun(staged, options: options, subject: subject)
+	try expectEnoughSamples(run.stdout, because: because)
+	try expectSections(run.stdout, headers: headers)
+	return run
+end 'measuredRun'
+
+// spoiledMacosImage is the arm64-macos image of the program of staged with the magic of one blob of its signature spoiled, which
+// the harness holds to be there before and gone after.
+function spoiledMacosImage(staged FilePath, magic MagicWord, what String) returns FilePath throws TestFailure
+	let image = macosImageOf(staged.join(harness.StagedProgramFileName), staged: staged)
+	try Expect.isTrue(carriesBlob(image, magic: magic), message: "the arm64-macos image {image.path} holds no {what}, so there is none to spoil.")
+	spoilBlobMagic(image, magic: magic, what: what)
+	try Expect.isFalse(carriesBlob(image, magic: magic), message: "the arm64-macos image {image.path} still holds its {what} after the harness spoiled it.")
+	return image
+end 'spoiledMacosImage'
+
+// expectSpoiledProgramRefused builds the program of staged for the host, spoils the magic of its signature, and holds the profile
+// to refuse it with a reason that carries the word.
+function expectSpoiledProgramRefused(staged FilePath, magic MagicWord, what String, word String) throws TestFailure
+	let executable = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: HotWarmFixtureName)
+	spoilBlobMagic(executable, magic: magic, what: what)
+	let run = runProfiler(staged, options: StringArray.create(0))
+	try expectRefused(run, subject: "a program whose {what} is spoiled")
+	try Expect.contains(run.stderr, needle: word, message: "the refusal does not say {word}. It wrote to stderr: {run.stderr}")
+end 'expectSpoiledProgramRefused'
+
+// expectSections holds a report to carry every one of the sections.
+function expectSections(report String, headers StringArray) throws TestFailure
+	let lines = harness.outputLines(report)
+	for header in headers 'eachHeader'
+		try Expect.isTrue(lines.contains(header), message: "the report carries no '{header}' section. It printed:{harness.LineFeed}{report}")
+	end 'eachHeader'
+end 'expectSections'
+
+// expectEnoughSamples holds a report to the evidence its orderings rest on: under a hundred captures its shares are arithmetic on a
+// handful of readings, and the report says so itself.
+function expectEnoughSamples(report String, because String) throws TestFailure
+	try Expect.isFalse(reportHasLineStartingWith(harness.outputLines(report), prefix: TooFewSamplesPrefix), message: "the profile reported too few samples, so {because} It printed:{harness.LineFeed}{report}")
+end 'expectEnoughSamples'
+
+// expectRuntimeLine holds a report to the line that states how many samples fell in the runtime's own machinery, which is always
+// printed, as zero when there were none.
+function expectRuntimeLine(report String) throws TestFailure
+	try Expect.isTrue(reportHasLineStartingWith(harness.outputLines(report), prefix: RuntimeLinePrefix), message: "the report carries no '{RuntimeLinePrefix}' line. It printed:{harness.LineFeed}{report}")
+end 'expectRuntimeLine'
+
+// expectEveryStackNamed holds a report's stacks to be named by a frame of the program. A stack is named by its outermost named
+// frame, so one whose every frame is synthetic is a sample walked from somewhere no program frame is reachable from.
+function expectEveryStackNamed(report String, because String) throws TestFailure
+	try expectSections(report, headers: [StacksHeader])
+	let synthetic = syntheticNames(rowNames(sectionRows(harness.outputLines(report), header: StacksHeader)))
+	try Expect.isTrue(synthetic.isEmpty(), message: "'{StacksHeader}' lists {synthetic.count()} stack(s) named by a frame the profile could not name. {because} They were:{harness.LineFeed}{harness.terminatedLines(synthetic)}{harness.LineFeed}The whole report was:{harness.LineFeed}{report}")
+end 'expectEveryStackNamed'
+
+function imageForTarget(source FilePath, staged FilePath, targetOption String, imageName String) returns FilePath
+	let image = staged.join(imageName)
+	let build = harness.spawnBuild(source, staged: staged, output: image, label: "{targetOption} image", extraArguments: [targetOption.clone()])
+	let suffixed = staged.join("{imageName}{harness.WindowsExecutableSuffix}")
+	let built = suffixed if File.exists(suffixed) else image
+	harness.requireBuiltOrPanic(build, output: built, what: "the {targetOption} image build")
+	return built
+end 'imageForTarget'
+
+function macosImageOf(source FilePath, staged FilePath) returns FilePath
+	return imageForTarget(source, staged: staged, targetOption: MacosTargetOption, imageName: MacosImageFileName)
+end 'macosImageOf'
+
+let AttachedCopyMark = ".attached-"
+
+let NeighbourFileName = "neighbour.txt"
+
+let CopiedImageFileName = "image-as-launched"
+
+let FactsFileName = "facts.txt"
+
+let FactSeparator = "="
+
+type SelfCopyRun
+	export let run as MxCollectedOutput
+	export let executable as FilePath
+	export let copiedImage as FilePath
+	export let facts as FilePath
+
+	static function of(run MxCollectedOutput, executable FilePath, copiedImage FilePath, facts FilePath) returns SelfCopyRun
+		return Self{run: run.clone(), executable: executable.clone(), copiedImage: copiedImage.clone(), facts: facts.clone()}
+	end 'of'
+end 'SelfCopyRun'
+
+function stagedSelfCopyTree(caseLabel String) returns FilePath
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: SelfCopyFixtureName)
+	harness.writeStagedFile(staged.join(NeighbourFileName), content: "present\n")
+	return staged
+end 'stagedSelfCopyTree'
+
+function buildSelfCopyProgram(caseLabel String) returns FilePath
+	let staged = stagedSelfCopyTree(caseLabel)
+	_ = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: SelfCopyFixtureName)
+	return staged
+end 'buildSelfCopyProgram'
+
+// profileSelfCopyProgram profiles the program that writes the image it runs from, and the facts it sees of itself, to the two
+// paths it is given.
+function profileSelfCopyProgram(staged FilePath) returns SelfCopyRun
+	let copiedImage = staged.join(CopiedImageFileName)
+	let facts = staged.join(FactsFileName)
+	let run = runProfiler(staged, options: StringArray.create(0), programArguments: ["{copiedImage.path}", "{facts.path}"])
+	return SelfCopyRun.of(run, executable: harness.builtExecutable(staged), copiedImage: copiedImage, facts: facts)
+end 'profileSelfCopyProgram'
+
+function factOf(facts FilePath, key String) returns String
+	for line in harness.outputLines(harness.fileText(facts)) 'eachLine'
+		if line.startsWith("{key}{FactSeparator}") then return line.replaceFirst("{key}{FactSeparator}", with: "").clone()
+	end 'eachLine'
+	panic("profile tests: the gate could not run — {facts.path} states no `{key}`.")
+end 'factOf'
+
+// attachedCopiesIn are the names in directory that are an attachable copy of the program named original.
+function attachedCopiesIn(directory FilePath, original String) returns StringArray
+	var names = StringArray.create(0)
+	for entry in harness.listing(directory) 'eachEntry'
+		if entry.filename().startsWith("{original}{AttachedCopyMark}") then names.push(entry.filename().clone())
+	end 'eachEntry'
+	return names
+end 'attachedCopiesIn'
+
+union NeedleSearch
+	at(start ElementIndex)
+	absent
+end 'NeedleSearch'
+
+function namesGetTaskAllow(image FilePath) returns bool
+	return match searchBytes(imageBytes(image), needle: GetTaskAllowEntitlement.toByteArray()) 'found'
+		at gives true
+		absent gives false
+	end 'found'
+end 'namesGetTaskAllow'
+
+function grantsGetTaskAllow(image FilePath) returns bool
+	let bytes = imageBytes(image)
+	return plistGrants(bytes) and derGrants(bytes)
+end 'grantsGetTaskAllow'
+
+function plistGrants(bytes ByteArray) returns bool
+	let key = "<key>{GetTaskAllowEntitlement}{PlistKeyClose}".toByteArray()
+	return match searchBytes(bytes, needle: key) 'found'
+		at(start) gives bytesMatchAt(bytes, needle: PlistTrue.toByteArray(), start: afterWhitespace(bytes, from: indexPast(start, by: key.count())))
+		absent gives false
+	end 'found'
+end 'plistGrants'
+
+// indexPast is the index count bytes after index: a position inside an image that was read from a file, which a word does not
+// overflow.
+function indexPast(index ElementIndex, by Count) returns ElementIndex
+	return try (index + by) as ElementIndex otherwise panic("profile tests: the gate could not run — {by} bytes past {index} overflow a position.")
+end 'indexPast'
+
+function afterWhitespace(bytes ByteArray, from ElementIndex) returns ElementIndex
+	var position = from
+	while isWhitespace(try bytes.get(position) otherwise 0) 'skip'
+		position = indexPast(position, by: 1)
+	end 'skip'
+	return position
+end 'afterWhitespace'
+
+function isWhitespace(byte Byte) returns bool
+	return byte == AsciiSpace or byte == AsciiLineFeed or byte == AsciiTab
+end 'isWhitespace'
+
+function derGrants(bytes ByteArray) returns bool
+	let needle = derGetTaskAllowKey()
+	return match searchBytes(bytes, needle: needle) 'found'
+		at(start) gives (try bytes.get(indexPast(start, by: needle.count())) otherwise 0) != 0
+		absent gives false
+	end 'found'
+end 'derGrants'
+
+function derGetTaskAllowKey() returns ByteArray
+	let entitlement = GetTaskAllowEntitlement.toByteArray()
+	var key = ByteArray.create(0)
+	key.push(DerTagUtf8String)
+	key.push(try entitlement.count() as Byte otherwise panic("profile tests: the entitlement's name is longer than a DER length byte."))
+	key.append(entitlement)
+	key.push(DerTagBoolean)
+	key.push(DerBooleanLength)
+	return key
+end 'derGetTaskAllowKey'
+
+function carriesBlob(image FilePath, magic MagicWord) returns bool
+	return match searchBytes(imageBytes(image), needle: bigEndianBytesOf(magic)) 'found'
+		at gives true
+		absent gives false
+	end 'found'
+end 'carriesBlob'
+
+function spoilBlobMagic(image FilePath, magic MagicWord, what String)
+	var bytes = imageBytes(image)
+	let spoiled = try (magic + SpoiledMagicDistance) as MagicWord otherwise panic("profile tests: the gate could not run — the magic {magic} of the {what} has no successor.")
+	match searchBytes(bytes, needle: bigEndianBytesOf(magic)) 'found'
+		absent then panic("profile tests: the gate could not run — {image.path} carries no {what} to spoil.")
+		at(start) then overwriteBytes(bytes, at: start, replacement: bigEndianBytesOf(spoiled))
+	end 'found'
+	writeImage(image, bytes: bytes)
+end 'spoilBlobMagic'
+
+function bigEndianBytesOf(word MagicWord) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for shift in 0 upto BigEndianWordBytes 'eachByte'
+		let lowerBytes = BigEndianWordBytes - 1 - shift
+		bytes.push(((word shr (lowerBytes * ByteBits)) and ByteMask) as Byte)
+	end 'eachByte'
+	return bytes
+end 'bigEndianBytesOf'
+
+function writeImage(image FilePath, bytes ByteArray)
+	try File.writeBinary(image, content: bytes, mode: FilePermission.executable) otherwise panic("profile tests: the gate could not run — could not write {image.path} back.")
+end 'writeImage'
+
+function imageBytes(image FilePath) returns ByteArray
+	return harness.fileBytes(image)
+end 'imageBytes'
+
+function searchBytes(bytes ByteArray, needle ByteArray) returns NeedleSearch
+	if needle.count() > bytes.count() then return NeedleSearch.absent
+	let lastStart = bytes.count() - needle.count()
+	for start in 0 to lastStart 'eachStart'
+		if bytesMatchAt(bytes, needle: needle, start: start as ElementIndex) then return NeedleSearch.at(start as ElementIndex)
+	end 'eachStart'
+	return NeedleSearch.absent
+end 'searchBytes'
+
+function overwriteBytes(mutates bytes ByteArray, at ElementIndex, replacement ByteArray)
+	for (position, replacementByte) in replacement.enumerated() 'eachByte'
+		try bytes.set(indexPast(at, by: position as Count), value: replacementByte) otherwise panic("profile tests: the gate could not run — the replacement runs past the image.")
+	end 'eachByte'
+end 'overwriteBytes'
+
+function bytesMatchAt(bytes ByteArray, needle ByteArray, start ElementIndex) returns bool
+	for (position, expected) in needle.enumerated() 'eachByte'
+		let actual = try bytes.get(indexPast(start, by: position as Count)) otherwise return false
+		if actual != expected then return false
+	end 'eachByte'
+	return true
+end 'bytesMatchAt'
+
+// reportHasLineStartingWith is whether the report carries a line with this prefix: asked where a line's presence matters and its
+// wording does not.
+function reportHasLineStartingWith(lines StringArray, prefix String) returns bool
+	for line in lines 'eachLine'
+		if line.startsWith(prefix) then return true
+	end 'eachLine'
+	return false
+end 'reportHasLineStartingWith'
+
+// sectionRows are the measured rows of one section: everything between its header and the next one that carries a share column.
+// The prose under `=== stacks ===` and the `(N below M% not shown)` summary fall to the same test, so the fold does not depend on
+// how many of either a section has. The caller has asserted the header is there.
+function sectionRows(lines StringArray, header String) returns StringArray
+	var rows = StringArray.create(0)
+	var inSection = false
+	for line in lines 'eachLine'
+		if line == header 'theHeader'
+			inSection = true
+			continue
+		end 'theHeader'
+		if not inSection then continue
+		if line.startsWith(SectionHeaderMarker) then break
+		if isMeasuredRow(line) then rows.push(line.clone())
+	end 'eachLine'
+	if not inSection then panic("profile tests: the gate could not run — the report carries no '{header}' line, which the case asserts before reading rows under it.")
+	return rows
+end 'sectionRows'
+
+function isMeasuredRow(line String) returns bool
+	let tokens = harness.whitespaceTokens(line)
+	let share = try tokens.get(ShareField) otherwise return false
+	return share.endsWith(PercentSuffix)
+end 'isMeasuredRow'
+
+function significantRows(rows StringArray, totalSamples PrintedNumber) returns StringArray
+	let floor = totalSamples / SignificanceDivisor
+	var kept = StringArray.create(0)
+	for row in rows 'eachRow'
+		if rowSampleCount(row) >= floor then kept.push(row.clone())
+	end 'eachRow'
+	return kept
+end 'significantRows'
+
+// significantRowsOf are the rows of a section of the report that hold at least the floor's share of its samples.
+function significantRowsOf(report String, header String) returns StringArray
+	return significantRows(sectionRows(harness.outputLines(report), header: header), totalSamples: totalSamples(report))
+end 'significantRowsOf'
+
+// stacksNamed are the names of the stacks above the floor, held to be that many: one row per stack that ran.
+function stacksNamed(report String, count Count, because String) returns StringArray throws TestFailure
+	let names = rowNames(significantRowsOf(report, header: StacksHeader))
+	try Expect.equal(names.count(), expected: count, message: "the report lists {names.count()} stack(s) above the corpus's floor, and {count} ran. {because} It listed:{harness.LineFeed}{harness.terminatedLines(names)}")
+	return names
+end 'stacksNamed'
+
+// expectSameColumn holds two rows of the call tree, found by the names they carry, to start their names in one column: the tree's
+// way of saying that neither called the other.
+function expectSameColumn(rows StringArray, first String, second String, because String) throws TestFailure
+	let names = rowNames(rows)
+	let firstColumn = nameColumn(rowAt(rows, position: positionOf(names, wanted: first)))
+	let secondColumn = nameColumn(rowAt(rows, position: positionOf(names, wanted: second)))
+	try Expect.equal(firstColumn, expected: secondColumn, message: "the call tree indents `{first}` and `{second}` differently. {because} It printed:{harness.LineFeed}{harness.terminatedLines(rows)}")
+end 'expectSameColumn'
+
+// rowName is what one row is named: everything past the sample count, runs of blanks folded to one space.
+function rowName(row String) returns String
+	var name = ""
+	for (position, token) in harness.whitespaceTokens(row).enumerated() 'eachToken'
+		if position < NameFirstField then continue
+		name = token.clone() if name.isEmpty() else "{name}{harness.Space}{token}"
+	end 'eachToken'
+	if name.isEmpty() then panic("profile tests: the gate could not run — the report row '{row}' carries a share and a count and no name.")
+	return name
+end 'rowName'
+
+// nameColumn is where a row's name begins, counted in characters from the start of the line: the call tree's nesting, which is
+// written nowhere else. The share and count columns are right-aligned, so leading blanks measure alignment and not depth; cases
+// compare two columns to each other and never to a number.
+function nameColumn(row String) returns ElementIndex
+	var fieldsPassed = 0 as Count
+	var insideField = false
+	for (column, c) in row.replace(harness.Tab, with: harness.Space).enumerated() 'eachCharacter'
+		let blank = c == harness.Space
+		if blank and insideField 'fieldEnded'
+			insideField = false
+			fieldsPassed = try fieldsPassed + 1 otherwise panic("profile tests: a row has more fields than a word counts.")
+		end 'fieldEnded'
+		if not blank and not insideField 'fieldStarted'
+			if fieldsPassed == NameFirstField then return column
+			insideField = true
+		end 'fieldStarted'
+	end 'eachCharacter'
+	panic("profile tests: the gate could not run — the report row '{row}' carries fewer than three columns, so it has no name to place.")
+end 'nameColumn'
+
+function rowSampleCount(row String) returns PrintedNumber
+	let count = (try harness.whitespaceTokens(row).get(SampleCountField) otherwise panic("profile tests: the gate could not run — the report row '{row}' opens with a share and carries no sample count beside it.")).clone()
+	return wholeDecimalValue(count, what: "the sample count in the report row '{row}'")
+end 'rowSampleCount'
+
+function wholeDecimalValue(token String, what String) returns PrintedNumber
+	let value = try int.fromString(token) otherwise panic("profile tests: the gate could not run — {what} is '{token}', which is no whole decimal number.")
+	return try value as PrintedNumber otherwise panic("profile tests: the gate could not run — {what} is '{token}', which is below zero.")
+end 'wholeDecimalValue'
+
+function rowNames(rows StringArray) returns StringArray
+	var names = StringArray.create(0)
+	for row in rows 'eachRow'
+		names.push(rowName(row))
+	end 'eachRow'
+	return names
+end 'rowNames'
+
+// positionOf is where a name sits among a section's rows. The caller has asserted it is there: a name the report never printed is
+// an answer in itself and must not reach a reader as a position.
+function positionOf(names StringArray, wanted String) returns ElementIndex
+	for (position, name) in names.enumerated() 'eachName'
+		if name == wanted then return position
+	end 'eachName'
+	panic("profile tests: the gate could not run — '{wanted}' is not among the rows its presence was asserted over.")
+end 'positionOf'
+
+function rowAt(rows StringArray, position ElementIndex) returns String
+	return (try rows.get(position) otherwise panic("profile tests: the gate could not run — position {position} came from this very list of {rows.count()} rows.")).clone()
+end 'rowAt'
+
+// syntheticNames are the names among names that no frame of the program gave: `[outside .text]`, `[unnamed .text]` and the like.
+function syntheticNames(names StringArray) returns StringArray
+	var found = StringArray.create(0)
+	for name in names 'eachName'
+		if name.startsWith(SyntheticFramePrefix) then found.push(name.clone())
+	end 'eachName'
+	return found
+end 'syntheticNames'
+
+// totalSamples is the number of samples the report rests on: the denominator of every share in it, and the basis of the
+// significance floor, never a quantity a case asserts about.
+function totalSamples(report String) returns PrintedNumber
+	return countOnLine(report, prefix: SamplesLinePrefix)
+end 'totalSamples'
+
+// runtimeSamples is how many of those samples the profile counted in the runtime's own machinery instead of in a row.
+function runtimeSamples(report String) returns PrintedNumber
+	return countOnLine(report, prefix: RuntimeLinePrefix)
+end 'runtimeSamples'
+
+function countOnLine(report String, prefix String) returns PrintedNumber
+	for line in harness.outputLines(report) 'eachLine'
+		if not line.startsWith(prefix) then continue
+		let count = (try harness.whitespaceTokens(line).get(SamplesLineCountField) otherwise panic("profile tests: the gate could not run — `{ProfileRunLabel}` printed '{line}', which opens with '{prefix}' and spells no count after it.")).clone()
+		return wholeDecimalValue(count, what: "the sample count `{ProfileRunLabel}` printed in '{line}'")
+	end 'eachLine'
+	panic("profile tests: the gate could not run — `{ProfileRunLabel}` printed no '{prefix}' line, so how many readings its report rests on is unknown. It printed:{harness.LineFeed}{report}")
+end 'countOnLine'
+
+// foldedPathIn is one `--folded` line's path: everything before the sample count, which is the last word.
+function foldedPathIn(tokens StringArray) returns String
+	var path = ""
+	let countPosition = try tokens.count() - 1 otherwise return path
+	for (position, token) in tokens.enumerated() 'eachToken'
+		if position == countPosition then break
+		path = token.clone() if path.isEmpty() else "{path}{FoldedCountSeparator}{token}"
+	end 'eachToken'
+	return path
+end 'foldedPathIn'
+
+let DebugCommandWord = "debug"
+
+let DumpInfoOption = "--dump-info"
+
+let DumpFunctionsSectionName = "functions"
+
+let DumpInlineSectionName = "inline"
+
+let RuntimeOrigin = "runtime"
+
+let SynthesizedOrigin = "synthesized"
+
+let OriginColumn = "origin="
+
+let InlineSiteRowPrefix = "["
+
+let InlineSiteNameColumn = 1
+
+let FunctionNameColumn = 0
+
+enum SidecarRowError implements Error
+	noOrigin
+	noName
+end 'SidecarRowError'
+
+function originOfRow(row String) returns String throws SidecarRowError
+	for token in harness.whitespaceTokens(row) 'eachToken'
+		if token.startsWith(OriginColumn) then return token.replace(OriginColumn, with: "").clone()
+	end 'eachToken'
+	throw SidecarRowError.noOrigin
+end 'originOfRow'
+
+function rowNameIn(row String) returns String throws SidecarRowError
+	let column = InlineSiteNameColumn if row.startsWith(InlineSiteRowPrefix) else FunctionNameColumn
+	return (try harness.whitespaceTokens(row).get(column) otherwise throw SidecarRowError.noName).clone()
+end 'rowNameIn'
+
+// runtimeOwnedNames are the functions and inline sites of the staged program's sidecar that the runtime or the compiler wrote.
+function runtimeOwnedNames(staged FilePath) returns NameSet
+	let dump = harness.spawnCompiler([DebugCommandWord, DumpInfoOption, "{harness.builtExecutable(staged).path}", DumpFunctionsSectionName, DumpInlineSectionName], staged: staged, what: "`maxon {DebugCommandWord} {DumpInfoOption}`")
+	if dump.exitCode() != 0 then panic("profile tests: the gate could not run — `{DebugCommandWord} {DumpInfoOption} <exe>` did not print the sidecar, so which code is the runtime's is unknown. It wrote to stderr: {dump.stderr}")
+	var names = NameSet.create()
+	for line in harness.outputLines(dump.stdout) 'eachLine'
+		let row = line.trim()
+		let origin = try originOfRow(row) otherwise continue
+		if origin != RuntimeOrigin and origin != SynthesizedOrigin then continue
+		names.insert((try rowNameIn(row) otherwise panic("profile tests: the gate could not run — the sidecar row '{row}' carries an origin and no name")).clone())
+	end 'eachLine'
+	if names.count() == 0 then panic("profile tests: the gate could not run — the sidecar names no function or inline site whose origin is `{RuntimeOrigin}` or `{SynthesizedOrigin}`. It printed:{harness.LineFeed}{dump.stdout}")
+	return names
+end 'runtimeOwnedNames'

@@ -2449,11 +2449,6 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
 | `Subprocess.runInDirectory(executable, arguments: args, directory: p, deadline: d)` | as `runWithDeadline`, the child starting in the directory `p`, relative to the caller's working directory: maxon's `run` with `workingDirectory: WorkingDirectory.at(p)` | `SubprocessError`, `spawnFailed` for a directory the child cannot start in |
 | `Scheduler.pinToMachine()`, `Scheduler.unpinFromMachine()` | `Bool`, and —: maxon's, Go's `LockOSThread` and `UnlockOSThread`. The calling green thread runs only on the thread running it now, and that thread runs no other green thread, until as many unpins as pins; a green thread that finishes pinned frees its thread, and an unpin with no pin is maxon's fatal error (`fatal error: a machine pin was released by a green thread that holds none`, exit code 2, `runtimeFatal`). A pin answers whether there is a machine to pin to, which in a program without the scheduler is its one thread, whose pins the link's single-thread forms count (see "Main with or without the scheduler" in COMPILER.md); the interpreter runs one machine, so a pin there holds trivially, and it counts each thread's pins for the depth and the fatal error | — |
 | `Debuggee.launch(executable, arguments: args, outputToError: b)` | `Count`, the process id of the program started as the caller's debuggee (`DEBUG_ONLY_THIS_PROCESS`), its standard input the caller's and its output the caller's own or, with `b`, the caller's error, as its error is | `SubprocessError` |
-| `Debuggee.waitEvent(budgetMs)` | `Array with Byte`: the `DEBUG_EVENT` that came within the milliseconds as the system wrote it, or none | — |
-| `Debuggee.continueEvent(processId, thread: id, disposition: d)` | `Bool`; `d` is maxon's `DebugDisposition`, `handled` or `unhandled` (an exception handed on to the program) | — |
-| `Debuggee.readMemory(process, address: a, count: n)`, `Debuggee.writeCode(process, address: a, content: bytes)` | `Array with Byte`, and —: `writeCode` lifts the protection of the code and puts it back, and flushes the instruction cache over it | `DebuggeeError` |
-| `Debuggee.readContext(thread)`, `Debuggee.writeContext(thread, context: bytes)` | `Array with Byte`, the thread's `CONTEXT` (control, integer and floating-point registers), and — (`outOfBounds` for bytes of another size) | `DebuggeeError` |
-| `Debuggee.suspend(thread)`, `resume(thread)`, `breakIn(process)`, `detach(processId)`, `terminate(process, exitCode: c)`, `closeHandle(handle)` | `Bool` (whether the system did it), and — for `closeHandle` | — |
 
 - **An open file is a linear value.** A `FileWriter`, a `FileSource` and a reader over one hold the library's
   `__ManagedFile`, which has no copy and no drop, so neither has any (see "Ownership": Destructors): every path that
@@ -2538,13 +2533,11 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   decides it, and a quote is escaped with a backslash after doubling the backslashes before it (`runtime/commandline.maxon`). The child's standard output and error are pipes,
   which the run drains in turn without waiting on either, so a child that fills one cannot block; its standard input is
   the program's. A name that is not found is `executableNotFound`.
-- **`Debuggee`** is the host's debug interface that the compiler's debugger drives a program through from outside it (maxon's
-  built-in `Debuggee`), on Windows only: on another system each call panics, as maxon's `windowsDebugCall`
-  does. Only the thread that launched the debuggee may wait for its events, so the caller pins its green thread first
-  (`Scheduler.pinToMachine()`). A process and a thread are named by the handles their debug events give (the event's image
-  file handle is the caller's to close), an id by its number. The runtime's entries are `runtime/debuggee.maxon`; the
-  interpreter drives no debuggee, so a program that does is `// native-only`. On Windows the entries call the Win32 debug API
-  (`WaitForDebugEvent`, `ContinueDebugEvent`, `ReadProcessMemory`, `GetThreadContext` and the rest);
+- **`Debuggee.launch`** starts a program as the caller's debuggee (maxon's built-in `Debuggee` record, which the library
+  extends), on Windows only: on another system it panics. The library's `DebugPort` (`stdlib/system/debuggee`) then drives
+  it through the Win32 debug API, as the compiler's debugger does. Only the thread that launched the debuggee may wait for
+  its events, so the caller pins its green thread first (`Scheduler.pinToMachine()`). The runtime's entry is
+  `runtime/debuggee.maxon`; the interpreter drives no debuggee, so a program that does is `// native-only`.
   `tests/run/debuggee-drives-a-child-through-the-debug-port.maxon` starts a child as its debuggee, reads its image and
   registers, plants and lifts a breakpoint at its entry and lets it run to its exit.
 - **`Subprocess.runWithDeadline`** is maxon's `Subprocess.run` with its `deadline:`, a function of its own because a built-in's only

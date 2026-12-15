@@ -7,93 +7,81 @@
 // moves the instruction pointer back onto it and lets the child run to its exit. The interpreter drives no debuggee.
 // expect-scheduler: used
 //> created MZ
-//> context 1232
+//> context true
 //> loader breakpoint
 //> entry breakpoint
 //> exited 7
 
-// The DEBUG_EVENT and CONTEXT fields read, on x64.
-let eventCodeAt = 0 as Count
+// Where a PE's header says where its NT headers are, and where those hold the entry's offset.
+let peHeaderAt = 60 as DebuggeeAddress
 
-let eventProcessIdAt = 4 as Count
+let peEntryAt = 40 as DebuggeeAddress
 
-let eventThreadIdAt = 8 as Count
+let dwordBytes = 4 as DebuggeeByteCount
 
-let eventFileAt = 16 as Count
+let byteValues = 256 as DebuggeeAddress
 
-let eventProcessAt = 24 as Count
-
-let eventThreadAt = 32 as Count
-
-let eventImageBaseAt = 40 as Count
-
-let eventCreatedThreadAt = 16 as Count
-
-let exceptionCodeAt = 16 as Count
-
-let exceptionAddressAt = 32 as Count
-
-let exitCodeAt = 16 as Count
-
-let contextRipAt = 248 as Count
-
-let exceptionEvent = 1 as Count
-
-let createThreadEvent = 2 as Count
-
-let createProcessEvent = 3 as Count
-
-let exitProcessEvent = 5 as Count
-
-let loadDllEvent = 6 as Count
-
-let breakpointException = 0x80000003 as Count
-
-let peHeaderAt = 60 as Count
-
-let peEntryAt = 40 as Count
+let breakpointException = 0x80000003 as DebuggeeFaultCode
 
 let int3 = 0xCC as Byte
 
 let childExitCode = 7 as ExitCode
 
-let waitMs = 10000 as Count
+let waitMs = 10000 as DebuggeeWaitMs
 
-typealias Handles = Array with Count
+typealias ThreadIds = Array with DebuggeeThreadId
 
-// word is the little-endian word of width bytes at an offset.
-function word(bytes Array with Byte, at Count, width Count) returns Count
-	var value = 0 as Count
-	var i = width
+typealias ThreadHandles = Array with DebugHandle
+
+// dword is the little-endian 32-bit word that the bytes hold.
+function dword(bytes ByteArray) returns DebuggeeAddress
+	var value = 0 as DebuggeeAddress
+	var i = dwordBytes as ElementIndex
 	while i > 0 'bytes'
 		i = i - 1
-		value = try (value shl 8) or ((try bytes.get(try at + i otherwise 0) otherwise panic("bytes: index out of range")) as Count) otherwise 0
+		value = try value * byteValues + ((try bytes.get(i) otherwise panic("bytes: index out of range")) as DebuggeeAddress) otherwise panic("a dword past a word")
 	end 'bytes'
 	return value
-end 'word'
+end 'dword'
 
 // Session is what the driver knows of its debuggee.
 type Session
-	export var processId as Count
-	export var process as Count
-	export var imageBase as Count
-	export var entry as Count
+	export var process as Option with DebugHandle
+	export var imageBase as DebuggeeAddress
+	export var entry as DebuggeeAddress
 	export var entryByte as Byte
-	export var threadIds as Handles
-	export var threads as Handles
+	export var threadIds as ThreadIds
+	export var threads as ThreadHandles
 	export var loaderSeen as bool
 	export var done as bool
 
 	static function make() returns Session
-		return Session{processId: 0, process: 0, imageBase: 0, entry: 0, entryByte: 0, threadIds: Handles.create(0), threads: Handles.create(0), loaderSeen: false, done: false}
+		return Session{process: Option.none, imageBase: 0, entry: 0, entryByte: 0, threadIds: ThreadIds.create(0), threads: ThreadHandles.create(0), loaderSeen: false, done: false}
 	end 'make'
 
-	function threadOf(id Count) returns Count
+	function remember(mutates self, id DebuggeeThreadId, handle DebugHandle)
+		threadIds.push(id)
+		threads.push(handle.clone())
+	end 'remember'
+
+	function threadOf(id DebuggeeThreadId) returns DebugHandle
 		for i in 0 upto threadIds.count() 'threads'
-			if threadIds.get(i) == id then return try threads.get(i) otherwise panic("threads: index out of range")
+			if threadIds.get(i) == id then return (try threads.get(i) otherwise panic("threads: index out of range")).clone()
 		end 'threads'
 		panic("an event of a thread the driver was not told of")
 	end 'threadOf'
+
+	function processHandle() returns DebugHandle
+		return match process 'process'
+			some(handle) gives handle.clone()
+			none gives panic("the child's process was asked of before its creation")
+		end 'process'
+	end 'processHandle'
+
+	function exited(mutates self, code DebuggeeExitCode)
+		print("exited {code}\n")
+		done = true
+	end 'exited'
 end 'Session'
 
 // Spinner is busy for a while in each message, on whichever thread runs it.
@@ -113,45 +101,41 @@ service Spinner
 	end 'spin'
 end 'Spinner'
 
-function created(mutates s Session, event Array with Byte)
-	Debuggee.closeHandle(word(event, at: eventFileAt, width: 8))
-	s.process = word(event, at: eventProcessAt, width: 8)
-	s.imageBase = word(event, at: eventImageBaseAt, width: 8)
-	s.threadIds.push(word(event, at: eventThreadIdAt, width: 4))
-	s.threads.push(word(event, at: eventThreadAt, width: 8))
-	let header = try Debuggee.readMemory(s.process, address: s.imageBase, count: 2) otherwise panic("the image's header is unreadable")
+function created(mutates s Session, port DebugPort, thread DebuggeeThreadId, process DebugHandle, threadHandle DebugHandle, imageBase DebuggeeAddress)
+	s.process = Option.some(process.clone())
+	s.imageBase = imageBase
+	s.remember(thread, handle: threadHandle)
+	let header = try port.readMemory(process, address: imageBase, count: 2) otherwise panic("the image's header is unreadable")
 	print("created {String.from(header)}\n")
-	let pe = word(try Debuggee.readMemory(s.process, address: try s.imageBase + peHeaderAt otherwise 0, count: 4) otherwise panic("the PE offset is unreadable"), at: 0, width: 4)
-	let entryRva = word(try Debuggee.readMemory(s.process, address: try s.imageBase + pe + peEntryAt otherwise 0, count: 4) otherwise panic("the entry is unreadable"), at: 0, width: 4)
-	s.entry = try s.imageBase + entryRva otherwise 0
-	let context = try Debuggee.readContext(s.threads.get(0)) otherwise panic("the main thread's context is unreadable")
-	print("context {context.count()}\n")
+	let pe = dword(try port.readMemory(process, address: try imageBase + peHeaderAt otherwise panic("past the address space"), count: dwordBytes) otherwise panic("the PE offset is unreadable"))
+	let entryRva = dword(try port.readMemory(process, address: try imageBase + pe + peEntryAt otherwise panic("past the address space"), count: dwordBytes) otherwise panic("the entry is unreadable"))
+	s.entry = try imageBase + entryRva otherwise panic("past the address space")
+	let context = try port.readContext(threadHandle) otherwise panic("the main thread's context is unreadable")
+	print("context {(try context.programCounter() otherwise panic("a CONTEXT of another size")) != 0}\n")
 end 'created'
 
-function excepted(mutates s Session, event Array with Byte) returns DebugDisposition
-	let code = word(event, at: exceptionCodeAt, width: 4)
+function excepted(mutates s Session, port DebugPort, thread DebuggeeThreadId, code DebuggeeFaultCode, address DebuggeeAddress) returns DebugDisposition
 	if code != breakpointException then return DebugDisposition.unhandled
+	let process = s.processHandle()
 	if not s.loaderSeen 'loader'
 		s.loaderSeen = true
 		print("loader breakpoint\n")
-		let original = try Debuggee.readMemory(s.process, address: s.entry, count: 1) otherwise panic("the entry is unreadable")
+		let original = try port.readMemory(process, address: s.entry, count: 1) otherwise panic("the entry is unreadable")
 		s.entryByte = try original.get(0) otherwise panic("original: index out of range")
 		var trap = ByteArray.create(0)
 		trap.push(int3)
-		try Debuggee.writeCode(s.process, address: s.entry, content: trap) otherwise panic("the breakpoint cannot be written")
+		try port.writeCode(process, address: s.entry, content: trap) otherwise panic("the breakpoint cannot be written")
 		return DebugDisposition.handled
 	end 'loader'
-	if word(event, at: exceptionAddressAt, width: 8) != s.entry then return DebugDisposition.unhandled
+	if address != s.entry then return DebugDisposition.unhandled
 	print("entry breakpoint\n")
 	var original = ByteArray.create(0)
 	original.push(s.entryByte)
-	try Debuggee.writeCode(s.process, address: s.entry, content: original) otherwise panic("the entry's byte cannot be restored")
-	let thread = s.threadOf(word(event, at: eventThreadIdAt, width: 4))
-	var context = try Debuggee.readContext(thread) otherwise panic("the stopped thread's context is unreadable")
-	for i in 0 upto 8 'rip'
-		try context.set(contextRipAt + i, value: ((s.entry shr (i * 8)) and 0xFF) as Byte) otherwise panic("context: index out of range")
-	end 'rip'
-	try Debuggee.writeContext(thread, context: context) otherwise panic("the stopped thread's context cannot be written")
+	try port.writeCode(process, address: s.entry, content: original) otherwise panic("the entry's byte cannot be restored")
+	let handle = s.threadOf(thread)
+	let context = try port.readContext(handle) otherwise panic("the stopped thread's context is unreadable")
+	let back = try context.withProgramCounter(try s.entry as RegisterWord otherwise panic("an entry past a word")) otherwise panic("a CONTEXT of another size")
+	try port.writeContext(handle, context: back) otherwise panic("the stopped thread's context cannot be written")
 	return DebugDisposition.handled
 end 'excepted'
 
@@ -161,32 +145,26 @@ function drive() returns ExitCode
 	var arguments = StringArray.create(0)
 	arguments.push("child")
 	var s = Session.make()
-	s.processId = try Debuggee.launch(Executable.path(me), arguments: arguments, outputToError: true) otherwise panic("the child cannot be started")
+	_ = try Debuggee.launch(Executable.path(me), arguments: arguments, outputToError: true) otherwise panic("the child cannot be started")
+	var port = DebugPort.create()
 	let spinner = spawn Spinner.create()
 	while not s.done 'events'
 		try spinner.spin() otherwise ignore
 		sleep(1)
-		let event = Debuggee.waitEvent(waitMs)
-		if event.count() == 0 then panic("no debug event came")
-		let code = word(event, at: eventCodeAt, width: 4)
 		var disposition = DebugDisposition.handled
-		if code == createProcessEvent 'process'
-			created(s, event: event)
-		end 'process' else if code == createThreadEvent 'thread'
-			s.threadIds.push(word(event, at: eventThreadIdAt, width: 4))
-			s.threads.push(word(event, at: eventCreatedThreadAt, width: 8))
-		end 'thread' else if code == loadDllEvent 'library'
-			Debuggee.closeHandle(word(event, at: eventFileAt, width: 8))
-		end 'library' else if code == exceptionEvent 'exception'
-			disposition = excepted(s, event: event)
-		end 'exception' else if code == exitProcessEvent 'exit'
-			print("exited {word(event, at: exitCodeAt, width: 4)}\n")
-			s.done = true
-		end 'exit'
-		if not Debuggee.continueEvent(word(event, at: eventProcessIdAt, width: 4), thread: word(event, at: eventThreadIdAt, width: 4), disposition: disposition) 'refused'
-			panic("the event cannot be continued")
-		end 'refused'
+		match port.waitEvent(waitMs) 'event'
+			timedOut then panic("no debug event came")
+			processCreated(_, thread, process, threadHandle, imageBase, _) then created(s, port: port, thread: thread, process: process, threadHandle: threadHandle, imageBase: imageBase)
+			threadCreated(thread, threadHandle, _, _) then s.remember(thread, handle: threadHandle)
+			exception(thread, code, address) then disposition = excepted(s, port: port, thread: thread, code: code, address: address)
+			processExited(_, exitCode) then s.exited(exitCode)
+			threadExited or
+			libraryLoaded or
+			other then break
+		end 'event'
+		if not port.continueEvent(disposition) then panic("the event cannot be continued")
 	end 'events'
+	port.close()
 	Scheduler.unpinFromMachine()
 	spinner.handle.shutdown()
 	spinner.wait()

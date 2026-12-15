@@ -1,0 +1,57 @@
+// Green threads are visible as themselves, and the scheduler that runs them is not.
+//
+// A profiler that could only see OS threads would be nearly useless for a Maxon program: the scheduler multiplexes green threads
+// onto a small pool of workers, so the fear is that every program is reported as spending its life inside the scheduler. The
+// answer is structural: a context switch saves and restores the stack pointer and the frame pointer, so an OS thread executing a
+// green thread has that green thread's own stack in its registers, and holding the worker is reading the task. Three consequences
+// are asserted:
+//   1. `spinA` and `spinB` appear as themselves, ranked by the work the fixture gives them;
+//   2. they appear as two separate stacks, each green thread's stack being its own allocation;
+//   3. `runtime::scheduleLoop` appears nowhere, at any floor, in any section, in any rendering, and the samples a worker spends in
+//      it are counted on the `runtime:` line, at most a quarter of the run.
+//
+// That absence is worth asserting because the symbol could be named: it is a real function of the emitted runtime and is listed in
+// the sidecar of this very fixture. The assertion is made over the whole report, because "nowhere at any floor" is the claim.
+//
+// MAXON_MAX_PROCS is pinned: the scheduler decides its worker count at startup from it, so an unpinned profile measures the host
+// as much as the program. `--env=` is the profile's way to set it.
+//
+// The 2:1 ratio of the two tasks' work is deliberate: with equal work the two rows sit inside each other's noise and their order
+// is a coin flip.
+
+let BusierTaskName = "export::spinA"
+
+let QuieterTaskName = "export::spinB"
+
+let SchedulerWorkerLoopName = "runtime::scheduleLoop"
+
+// One per green thread, under `TwoProcessorPin`.
+let GreenThreadStackCount = 2
+
+let MaxRuntimeShareDivisor = 4
+
+test 'two green threads are profiled as themselves and the scheduler is not'
+	let staged = builtFixture("profile-greenthreads", fixture: GreenThreadsFixtureName)
+	let run = try measuredRun(staged, options: ["{EnvFlagPrefix}{TwoProcessorPin}"], subject: "the green-thread fixture under {EnvFlagPrefix}{TwoProcessorPin}", headers: [HotFunctionsHeader, CallTreeHeader, StacksHeader], because: "the ordering of the two green threads below would be a coin flip.")
+	let samples = totalSamples(run.stdout)
+	try requireBothTasksRanked(rowNames(significantRowsOf(run.stdout, header: HotFunctionsHeader)), section: HotFunctionsHeader, report: run.stdout)
+	let treeRows = significantRowsOf(run.stdout, header: CallTreeHeader)
+	try requireBothTasksRanked(rowNames(treeRows), section: CallTreeHeader, report: run.stdout)
+	try expectSameColumn(treeRows, first: BusierTaskName, second: QuieterTaskName, because: "Two green threads are siblings under the frame that spawned them, neither called the other, and a difference here means one task's stack was walked into the other's.")
+	_ = try stacksNamed(run.stdout, count: GreenThreadStackCount, because: "The fixture runs {GreenThreadStackCount} green threads on {TwoProcessorPin}, and one would mean both tasks were folded onto the worker that happened to run them.")
+	try Expect.isTrue(runtimeOwnedNames(staged).contains(SchedulerWorkerLoopName), message: "this fixture's sidecar names no `{SchedulerWorkerLoopName}` of the runtime, so its absence from the profile below would hold of any profile. Name the loop a worker runs between green threads.")
+	try Expect.isFalse(harness.withoutCarriageReturns(run.stdout).contains(SchedulerWorkerLoopName), message: "`{SchedulerWorkerLoopName}` appears in the profile. It is the loop a worker runs between green threads, and a sampler that attributed a task's samples to it would report every Maxon program as spending its life in the scheduler. The symbol is in this fixture's own sidecar, so naming it is something the profile can do and must not. It printed:{harness.LineFeed}{run.stdout}")
+	try expectRuntimeLine(run.stdout)
+	let counted = runtimeSamples(run.stdout)
+	try Expect.isTrue(counted * MaxRuntimeShareDivisor <= samples, message: "the report counts {counted} of its {samples} samples in the runtime's own machinery, more than one in {MaxRuntimeShareDivisor}. The fixture's two tasks do arithmetic for the whole run and the scheduler only dispatches between them, so a larger share means the profile folded the tasks' own samples into the runtime. It printed:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'two green threads are profiled as themselves and the scheduler is not'
+
+// requireBothTasksRanked holds a section to both tasks present and the busier one first.
+function requireBothTasksRanked(names StringArray, section String, report String) throws TestFailure
+	try Expect.isTrue(names.contains(BusierTaskName), message: "'{section}' does not list `{BusierTaskName}`, a green thread that spends the run doing arithmetic. A profiler that saw only OS threads would name the worker that ran it instead. It listed:{harness.LineFeed}{harness.terminatedLines(names)}{harness.LineFeed}The whole report was:{harness.LineFeed}{report}")
+	try Expect.isTrue(names.contains(QuieterTaskName), message: "'{section}' does not list `{QuieterTaskName}`, the second green thread, with half the work of `{BusierTaskName}`: several times the corpus's floor. A report naming only one of two tasks is one that folded them together. It listed:{harness.LineFeed}{harness.terminatedLines(names)}{harness.LineFeed}The whole report was:{harness.LineFeed}{report}")
+	let busierPosition = positionOf(names, wanted: BusierTaskName)
+	let quieterPosition = positionOf(names, wanted: QuieterTaskName)
+	try Expect.lessThan(busierPosition, than: quieterPosition, message: "'{section}' ranks `{QuieterTaskName}` above `{BusierTaskName}`, though the fixture gives `{BusierTaskName}` twice the work. It listed:{harness.LineFeed}{harness.terminatedLines(names)}")
+end 'requireBothTasksRanked'

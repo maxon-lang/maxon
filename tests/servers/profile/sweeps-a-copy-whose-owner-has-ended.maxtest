@@ -1,0 +1,28 @@
+let PlantedBytes = "not really an image"
+
+let StrangerBaseName = "notes"
+
+// plantedCopyName is a name of the form the profile gives the attachable copy of the program named base, owned by the process
+// owner of this host's pid space.
+function plantedCopyName(base String, owner Pid) returns String
+	return "{base}{AttachedCopyMark}{harness.processTag(owner)}"
+end 'plantedCopyName'
+
+test 'a profile run removes the attachable copies whose owners have ended and keeps a live one and a stranger'
+	let staged = builtFixture("profile-sweeps-a-copy-whose-owner-has-ended", fixture: HotWarmFixtureName)
+	let executable = harness.builtExecutable(staged)
+	let ended = staged.join(plantedCopyName(executable.filename(), owner: harness.EndedProcessId))
+	let live = staged.join(plantedCopyName(executable.filename(), owner: Process.id()))
+	let stranger = staged.join(plantedCopyName(StrangerBaseName, owner: harness.EndedProcessId))
+	harness.writeStagedFile(ended, content: PlantedBytes)
+	harness.writeStagedFile(live, content: PlantedBytes)
+	harness.writeStagedFile(stranger, content: PlantedBytes)
+	let run = runProfiler(staged, options: StringArray.create(0))
+	try Expect.equal(run.exitCode(), expected: 0, message: "`{ProfileRunLabel}` did not complete a measurement. It wrote to stderr: {run.stderr}")
+	#if os(macOS)
+		try Expect.isFalse(File.exists(ended), message: "the profile kept {ended.path}, an attachable copy whose owner has ended.")
+		try Expect.isTrue(File.exists(live), message: "the profile removed {live.path}, an attachable copy whose owner is still running.")
+		try Expect.isTrue(File.exists(stranger), message: "the profile removed {stranger.path}, a file it did not make.")
+	#endif
+	harness.discardStagedDir(staged)
+end 'a profile run removes the attachable copies whose owners have ended and keeps a live one and a stranger'

@@ -1,0 +1,32 @@
+// A program built for another target than the host's is refused by every command that starts a program, before anything starts,
+// naming the target it is built for: the case builds one for a target the host is not and holds the profile to that, on every
+// host. The wording for a Mach-O that is not one this compiler signed is pinned by the target unit cases, and the CLI half of it is
+// run where the profile launches a Mach-O: on macOS.
+
+let CodeDirectoryWord = "CodeDirectory"
+
+let LinuxTargetName = "x64-linux"
+
+let WindowsTargetName = "x64-windows"
+
+// foreignTargetName is a target that every host's profile refuses: x64-linux, and x64-windows where the host is x64-linux.
+function foreignTargetName() returns String
+	return WindowsTargetName if harness.hostTarget() == LinuxTargetName else LinuxTargetName
+end 'foreignTargetName'
+
+test 'the profile refuses a program this compiler did not write, and says why'
+	let foreign = harness.stagedFixtureTree(FixturesDirName, caseLabel: "profile-refuses-an-image-this-compiler-did-not-write-foreign", fixture: HotWarmFixtureName)
+	let target = foreignTargetName()
+	let image = imageForTarget(foreign.join(harness.StagedProgramFileName), staged: foreign, targetOption: "--target={target}", imageName: harness.OutputFileStem)
+	try Expect.isFalse(carriesBlob(image, magic: SuperBlobMagic), message: "the {target} image {image.path} carries a Mach-O code signature, so it is not the foreign image this case needs.")
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: "profile-refuses-an-image-this-compiler-did-not-write-codedirectory", fixture: HotWarmFixtureName)
+	_ = try spoiledMacosImage(staged, magic: CodeDirectoryMagic, what: CodeDirectoryWord)
+	let foreignRun = runProfiler(foreign, options: StringArray.create(0))
+	try expectRefused(foreignRun, subject: "a {target} image on a host that is not {target}")
+	try Expect.contains(foreignRun.stderr, needle: "built for {target}", message: "the refusal of a {target} image does not say which target the program is built for. It wrote to stderr: {foreignRun.stderr}")
+	#if os(macOS)
+		try expectSpoiledProgramRefused(staged, magic: CodeDirectoryMagic, what: CodeDirectoryWord, word: CodeDirectoryWord)
+	#endif
+	harness.discardStagedDir(foreign)
+	harness.discardStagedDir(staged)
+end 'the profile refuses a program this compiler did not write, and says why'

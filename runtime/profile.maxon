@@ -667,9 +667,9 @@ end 'profileClose'
 // The held table of a sampler or a debugger (the library's __ManagedHeldThreads; on Linux maxon's seized table, its
 // HostContextLayout and Sampler.maxon): the process at its first word, the count of holds, the token of the MachinePin its
 // caller surrendered (0 for none), whether a kill ended the process (Linux), and from heldEntriesOffset an entry of
-// heldEntryBytes for each hold, in heldTableBytes of pages of their own. An entry is the thread, or on macOS the task, as the
-// caller names it, the table's own reference to it (a duplicated handle on Windows, a send right on macOS, the thread's id
-// on Linux), the signal the thread's stop holds for delivery (Linux), which its resume hands back, and its kind. The own
+// heldEntryBytes for each hold, in heldTableBytes of pages of their own. An entry is the key of the thread, or on macOS of
+// the task (heldKeyOf), the table's own reference to it (a duplicated handle on Windows, a send right on macOS, the thread's
+// id on Linux), the signal the thread's stop holds for delivery (Linux), which its resume hands back, and its kind. The own
 // reference is what lets the table's drop resume a thread whose handle the caller's drop closed first.
 let heldTableBytes = 32768 as Count
 
@@ -685,6 +685,8 @@ let heldEntriesOffset = 32 as Count
 
 let heldEntryBytes = 32 as Count
 
+let heldKeyOffset = 0 as Count
+
 let heldOwnOffset = 8 as Count
 
 let heldOwedOffset = 16 as Count
@@ -695,6 +697,9 @@ let heldKindOffset = 24 as Count
 let heldKindThread = 0 as Count
 
 let heldKindTask = 1 as Count
+
+// heldNoKey is GetThreadId's answer for a handle that names no thread; no thread has the id 0.
+let heldNoKey = 0 as Count
 
 #if os(Linux)
 	// What a resume asks of ptrace (the library's PtraceDetach and PtraceInterrupt) and how long it waits for a thread it
@@ -724,15 +729,17 @@ end 'profileHeldOpen'
 
 // profileHeldAdd is __Builtins.profileHeldAdd(table, thread, kind): the table takes over a hold of the kind the caller made,
 // of a thread or on macOS a task, and gives 1, or gives 0 where it cannot take a reference of its own to it (a Mach thread
-// or task that has ended) and holds nothing more.
+// or task that has ended, a Windows handle that names no thread) and holds nothing more.
 function profileHeldAdd(a0 Count, a1 Count, a2 Count) returns Count
-	if heldHolds(a0, thread: a1) then panic("a held table was given a thread it holds")
+	let key = heldKeyOf(a1)
+	if key == heldNoKey then return 0
+	if heldHolds(a0, key: key) then panic("a held table was given a thread it holds")
 	heldRequireKind(a2)
 	let count = heldCount(a0)
 	if heldEntryOffset(__Raw.wrappingAdd(count, right: 1)) > heldTableBytes then panic("a held table holds as many threads as its pages")
 	let entry = heldEntryAt(a0, index: count)
 	if not heldReferenced(entry, thread: a1) then return 0
-	__Raw.storeWord(entry, offset: 0, value: a1)
+	__Raw.storeWord(entry, offset: heldKeyOffset, value: key)
 	__Raw.storeWord(entry, offset: heldOwedOffset, value: 0)
 	__Raw.storeWord(entry, offset: heldKindOffset, value: a2)
 	__Raw.storeWord(a0, offset: heldCountOffset, value: __Raw.wrappingAdd(count, right: 1))
@@ -750,29 +757,36 @@ end 'heldRequireKind'
 
 // profileHeldHolds is __Builtins.profileHeldHolds(table, thread): 1 where the table holds the thread, else 0.
 function profileHeldHolds(a0 Count, a1 Count) returns Count
-	return 1 if heldHolds(a0, thread: a1) else 0
+	let key = heldKeyOf(a1)
+	return 1 if key != heldNoKey and heldHolds(a0, key: key) else 0
 end 'profileHeldHolds'
 
 // profileHeldOwe is __Builtins.profileHeldOwe(table, thread, signal): the resume of a thread the table holds hands the signal
 // back, the one its stop holds for delivery.
 function profileHeldOwe(a0 Count, a1 Count, a2 Count)
-	__Raw.storeWord(heldEntryAt(a0, index: heldIndexOf(a0, thread: a1)), offset: heldOwedOffset, value: a2)
+	__Raw.storeWord(heldEntryAt(a0, index: heldIndexOf(a0, key: heldKeyOf(a1))), offset: heldOwedOffset, value: a2)
 end 'profileHeldOwe'
 
 // profileHeldResume is __Builtins.profileHeldResume(table, thread): a thread the table holds is let go and forgotten (heldLetGo);
 // 1 where it was let go, 0 where its process was killed instead.
 function profileHeldResume(a0 Count, a1 Count) returns Count
-	return 1 if heldLetGo(a0, index: heldIndexOf(a0, thread: a1)) else 0
+	return 1 if heldLetGo(a0, index: heldIndexOf(a0, key: heldKeyOf(a1))) else 0
 end 'profileHeldResume'
 
-// profileHeldRelease is __Builtins.profileHeldRelease(table), the release of a held table: every thread it holds is let go, the
-// last first (heldLetGo), then the pin is lifted and the pages given back. The unpin comes after since ptrace answers only the
-// OS thread that attached: unpinned first, the green thread could move to a machine whose detach the kernel refuses, leaving
-// the tracees stopped.
-function profileHeldRelease(a0 Count)
+// profileHeldLetAllGo is __Builtins.profileHeldLetAllGo(table): every thread the table holds is let go, the last first
+// (heldLetGo), and the table stays open, holding none.
+function profileHeldLetAllGo(a0 Count)
 	while heldCount(a0) != 0 'eachHeld'
 		_ = heldLetGo(a0, index: __Raw.wrappingSub(heldCount(a0), right: 1))
 	end 'eachHeld'
+end 'profileHeldLetAllGo'
+
+// profileHeldRelease is __Builtins.profileHeldRelease(table), the release of a held table: every thread it holds is let go,
+// then the pin is lifted and the pages given back. The unpin comes after since ptrace answers only the OS thread that
+// attached: unpinned first, the green thread could move to a machine whose detach the kernel refuses, leaving the tracees
+// stopped.
+function profileHeldRelease(a0 Count)
+	profileHeldLetAllGo(a0)
 	heldUnpin(__Raw.loadWord(a0, offset: heldPinOffset))
 	pagesRelease(a0, bytes: heldTableBytes)
 end 'profileHeldRelease'
@@ -835,17 +849,31 @@ function heldLetGo(base Count, index Count) returns bool
 	return true
 end 'heldLetGo'
 
-function heldHolds(base Count, thread Count) returns bool
+// heldKeyOf is the key the table holds a thread or a task by, heldNoKey for a Windows handle that names no thread. On Windows
+// it is the thread's id, not the caller's handle: the system closes a debug event's handle when it is answered past its
+// thread's end or the debugging stops, and gives the value to the next handle it opens, perhaps a new thread's, while no
+// other thread takes the id as long as the table's own handle keeps the thread. Elsewhere it is the caller's own name, which
+// the table's reference keeps as well: a send right's name on macOS, and on Linux a seized thread's id, which a thread that
+// has ended keeps until its tracer collects it.
+function heldKeyOf(thread Count) returns Count
+	#if os(Windows)
+		return profileThreadId(thread)
+	#else
+		return thread
+	#endif
+end 'heldKeyOf'
+
+function heldHolds(base Count, key Count) returns bool
 	for i in 0 upto heldCount(base) 'entries'
-		if heldThreadAt(base, index: i) == thread then return true
+		if heldKeyAt(base, index: i) == key then return true
 	end 'entries'
 	return false
 end 'heldHolds'
 
-// heldIndexOf is the index of the entry of a thread the table holds, which every caller has asked of it.
-function heldIndexOf(base Count, thread Count) returns Count
+// heldIndexOf is the index of the entry of a key the table holds, which every caller has asked of it.
+function heldIndexOf(base Count, key Count) returns Count
 	for i in 0 upto heldCount(base) 'entries'
-		if heldThreadAt(base, index: i) == thread then return i
+		if heldKeyAt(base, index: i) == key then return i
 	end 'entries'
 	panic("a held table was asked of a thread it does not hold")
 end 'heldIndexOf'
@@ -880,9 +908,9 @@ function heldEntryAt(base Count, index Count) returns Count
 	return __Raw.wrappingAdd(base, right: heldEntryOffset(index))
 end 'heldEntryAt'
 
-function heldThreadAt(base Count, index Count) returns Count
-	return __Raw.loadWord(heldEntryAt(base, index: index), offset: 0)
-end 'heldThreadAt'
+function heldKeyAt(base Count, index Count) returns Count
+	return __Raw.loadWord(heldEntryAt(base, index: index), offset: heldKeyOffset)
+end 'heldKeyAt'
 
 // heldUnpin lifts the pin a table holds by its token; 0 is no pin, or a pin that had no machine to hold.
 function heldUnpin(token Count)
@@ -957,7 +985,7 @@ end 'heldUnpin'
 		while heldCount(base) != 0 'passes'
 			var kept = 0 as Count
 			for i in 0 upto heldCount(base) 'threads'
-				if heldCollected(base, thread: heldThreadAt(base, index: i)) then continue 'threads'
+				if heldCollected(base, thread: __Raw.loadWord(heldEntryAt(base, index: i), offset: heldOwnOffset)) then continue 'threads'
 				heldMoveEntry(base, from: i, to: kept)
 				kept = __Raw.wrappingAdd(kept, right: 1)
 			end 'threads'

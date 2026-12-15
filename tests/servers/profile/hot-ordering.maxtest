@@ -1,0 +1,50 @@
+// The profile's three sections, and the ranking the fixture makes a fact about the program rather than about the run.
+//
+// `hot` is given ten times `warm`'s work, so which of the two tops the self-time table is a property of the fixture, and anything
+// else at the top is a defect in the walk or the symbolizer. Equal work would make the ordering a coin flip.
+//
+// The call tree's nesting is asserted through the name column. `work` calls both leaves and does nothing itself, so the tree has a
+// real interior node: root, main, work, then hot and warm. A tree assembled from the leaf end, or one that lost a frame, is a
+// plausible table with the wrong shape, and the shape lives in how far right each name is pushed: the case compares those columns
+// to each other (a child further right than its parent, two siblings level) and never to a number.
+//
+// The stacks section is not a third copy of the other two. A stack is named by its outermost frame, so this single-threaded
+// program has exactly one above the floor and its name is neither leaf. A reader that keyed a stack on the frame it was sampled in
+// would produce a section that mirrored the hot-functions table.
+
+let SingleThreadedStackCount = 1
+
+// The frame between `main` and the two leaves: the level a tree built from the leaf end loses.
+let InteriorFunctionName = "export::work"
+
+test 'the profile ranks the busier function first in every section it reports'
+	let staged = builtFixture("profile-hot-ordering", fixture: HotWarmFixtureName)
+	let run = try measuredRun(staged, options: StringArray.create(0), subject: "the binary it built itself", headers: [HotFunctionsHeader, CallTreeHeader, StacksHeader], because: "every ordering this case asserts would be a coin flip.")
+	try requireRankedAboveWarm(rowNames(significantRowsOf(run.stdout, header: HotFunctionsHeader)), section: HotFunctionsHeader, report: run.stdout)
+	let treeRows = significantRowsOf(run.stdout, header: CallTreeHeader)
+	let treeNames = rowNames(treeRows)
+	try requireRankedAboveWarm(treeNames, section: CallTreeHeader, report: run.stdout)
+	try Expect.isTrue(treeNames.contains(InteriorFunctionName), message: "the call tree does not list `{InteriorFunctionName}`, which calls both leaves and does nothing itself. Its samples are cumulative, so it cannot fall below the floor while its children are above it: a tree missing it lost a level. The tree listed:{harness.LineFeed}{harness.terminatedLines(treeNames)}")
+	let interiorPosition = positionOf(treeNames, wanted: InteriorFunctionName)
+	let hotTreePosition = positionOf(treeNames, wanted: HotFunctionName)
+	try Expect.lessThan(interiorPosition, than: hotTreePosition, message: "the call tree lists `{InteriorFunctionName}` after `{HotFunctionName}`, though it is their caller. The tree is printed as a walk from the root down, so a caller below its callee means it was assembled from the leaf end. The tree listed:{harness.LineFeed}{harness.terminatedLines(treeNames)}")
+	let interiorColumn = nameColumn(rowAt(treeRows, position: interiorPosition))
+	let hotColumn = nameColumn(rowAt(treeRows, position: hotTreePosition))
+	let rootColumn = nameColumn(rowAt(treeRows, position: 0))
+	try Expect.lessThan(rootColumn, than: interiorColumn, message: "the call tree indents `{InteriorFunctionName}` no further than its own root, so the two read as siblings. It printed:{harness.LineFeed}{harness.terminatedLines(treeRows)}")
+	try Expect.lessThan(interiorColumn, than: hotColumn, message: "the call tree indents `{HotFunctionName}` no further than `{InteriorFunctionName}`, its caller, so the level between `{harness.MainFrameFunctionName}` and the leaves is not shown as a level at all. It printed:{harness.LineFeed}{harness.terminatedLines(treeRows)}")
+	try expectSameColumn(treeRows, first: HotFunctionName, second: WarmFunctionName, because: "`{InteriorFunctionName}` calls both and they are siblings.")
+	let stackNames = try stacksNamed(run.stdout, count: SingleThreadedStackCount, because: "The program spawns nothing, so a count above one is a thread the fixture does not have or a stack keyed on something other than the stack.")
+	try Expect.isFalse(stackNames.contains(HotFunctionName), message: "a stack is named `{HotFunctionName}`, a leaf the sampler landed in rather than the frame a stack bottoms out at. A section keyed on the sampled frame would mirror the self-time table exactly. It listed:{harness.LineFeed}{harness.terminatedLines(stackNames)}")
+	try Expect.isFalse(stackNames.contains(WarmFunctionName), message: "a stack is named `{WarmFunctionName}`, a leaf the sampler landed in rather than the frame a stack bottoms out at. It listed:{harness.LineFeed}{harness.terminatedLines(stackNames)}")
+	harness.discardStagedDir(staged)
+end 'the profile ranks the busier function first in every section it reports'
+
+// requireRankedAboveWarm holds a section to `hot` present, `warm` present, and `hot` first.
+function requireRankedAboveWarm(names StringArray, section String, report String) throws TestFailure
+	try Expect.isTrue(names.contains(HotFunctionName), message: "'{section}' does not list `{HotFunctionName}`, which the fixture gives ten times the work of anything else in the program. It listed:{harness.LineFeed}{harness.terminatedLines(names)}{harness.LineFeed}The whole report was:{harness.LineFeed}{report}")
+	try Expect.isTrue(names.contains(WarmFunctionName), message: "'{section}' does not list `{WarmFunctionName}`, which the fixture gives a tenth of `{HotFunctionName}`'s work: several times the corpus's floor. It listed:{harness.LineFeed}{harness.terminatedLines(names)}{harness.LineFeed}The whole report was:{harness.LineFeed}{report}")
+	let hotPosition = positionOf(names, wanted: HotFunctionName)
+	let warmPosition = positionOf(names, wanted: WarmFunctionName)
+	try Expect.lessThan(hotPosition, than: warmPosition, message: "'{section}' ranks `{WarmFunctionName}` above `{HotFunctionName}`, though the fixture gives `{HotFunctionName}` ten times the work. This ordering is a fact about the program, not about the run that was sampled. It listed:{harness.LineFeed}{harness.terminatedLines(names)}")
+end 'requireRankedAboveWarm'

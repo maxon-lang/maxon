@@ -4216,8 +4216,9 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 | `writeCode(process DebugHandle, address DebuggeeAddress, content ByteArray)` | — | `DebuggeeError.unwritable` | Write `content` into code: lift the page protection, write, restore it and flush the instruction cache. |
 | `readContext(thread DebugHandle)` | `RegisterBlock` | `DebuggeeError.unreadable` | The thread's `CONTEXT`: control, integer and floating-point registers. |
 | `writeContext(thread DebugHandle, context RegisterBlock)` | — | `DebuggeeError.unwritable` | Set the thread's `CONTEXT` from a block of `CONTEXT` size. |
-| `suspend(thread DebugHandle)` | `bool` | — | Suspend the thread and hold it until `resume`, `close()` or the drop; a thread held already stays held as it is. False where the system refuses. |
+| `suspend(thread DebugHandle)` | `bool` | — | Suspend the thread and hold it until `resume`, `resumeAll`, `close()` or the drop; a thread held already stays held as it is. The port holds the thread and not the handle's value, which the system may give to another thread once it closes the handle: a closed handle names no thread, and a suspend through it is refused. False where the system refuses. |
 | `resume(thread DebugHandle)` | `bool` | — | Resume a thread the port holds; false where it holds none. |
+| `resumeAll()` | — | — | Resume every thread the port holds, through its own reference to each, so a thread whose handle the system has closed (by `detach`) is resumed too; the port stays ready. |
 | `breakIn(process DebugHandle)` | `bool` | — | Make the debuggee raise a breakpoint. |
 | `detach(processId DebuggeeProcessId)` | `bool` | — | Stop debugging the process and let it run. |
 | `terminate(process DebugHandle, exitCode Win32ExitCode)` | `bool` | — | End the debuggee with `exitCode`, which `processExited` reports once the port answers the events before it; false where the system refuses. |

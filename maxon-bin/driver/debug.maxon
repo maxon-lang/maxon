@@ -93,14 +93,10 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool, sc
 				some(ms) then budgetMs = ms
 				none then return refuseOption(a)
 			end 'seconds'
-		end 'timeout' else if hasPrefix(a, prefix: commandline.envPrefix) 'env'
-			let refusal = program.assign(a.sliceBytes(commandline.envPrefix.byteLength(), endPos: a.byteLength()))
+		end 'timeout' else if isLaunchOption(a) 'launch'
+			let refusal = applyLaunchOption(program, option: a)
 			if refusal.isSome() then return refuseLaunchOption(a, reason: refusal.unwrap())
-		end 'env' else if hasPrefix(a, prefix: commandline.cwdPrefix) 'cwd'
-			let directory = a.sliceBytes(commandline.cwdPrefix.byteLength(), endPos: a.byteLength()).clone()
-			if not isDirectory(directory) then return refuseLaunchOption(a, reason: "it is not a directory")
-			program.workingDirectory = Option.some(directory)
-		end 'cwd' else if a == commandline.traceSessionFlag 'trace'
+		end 'launch' else if a == commandline.traceSessionFlag 'trace'
 			traced = true
 		end 'trace' else if exe == "" 'exe'
 			exe = a
@@ -173,6 +169,23 @@ function refuseLaunchOption(option String, reason String) returns ExitCode
 	printError("debug: {option}: {reason}\n")
 	return debugFailureExit
 end 'refuseLaunchOption'
+
+// isLaunchOption is whether the word is an option that describes how a program starts, which the debugger and the profile read
+// alike.
+function isLaunchOption(word String) returns bool
+	return hasPrefix(word, prefix: commandline.envPrefix) or hasPrefix(word, prefix: commandline.cwdPrefix)
+end 'isLaunchOption'
+
+// applyLaunchOption sets what a launch option says on the program, and gives why it cannot where it names a variable or a
+// directory the program cannot start with.
+function applyLaunchOption(mutates program debugger.ProgramLaunch, option String) returns Option with String
+	if hasPrefix(option, prefix: commandline.envPrefix) then return program.assign(afterPrefix(option, prefix: commandline.envPrefix))
+	if not hasPrefix(option, prefix: commandline.cwdPrefix) then panic("driver: {option} is no launch option")
+	let directory = afterPrefix(option, prefix: commandline.cwdPrefix).clone()
+	if not isDirectory(directory) then return Option.some("it is not a directory")
+	program.workingDirectory = Option.some(directory)
+	return Option.none
+end 'applyLaunchOption'
 
 function isDirectory(path String) returns bool
 	return Directory.isDirectory(try FilePath.from(path) otherwise return false)

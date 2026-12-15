@@ -1,0 +1,317 @@
+// A profile run: the program started as the profile's child, its threads charged on the Sampler's ticks while it runs, and the
+// report of what they ran.
+
+let profileCompleted = 0 as ExitCode
+
+let profileIncomplete = 1 as ExitCode
+
+// threadRefreshNanos is how often the thread list is read again: a listing opens every thread of the process anew, too costly a
+// call for every tick.
+let threadRefreshNanos = 100000000 as Count
+
+export typealias ProfileRateHz = int(1 to 10000)
+
+export enum ProfileFormat
+	text
+	json
+	folded
+end 'ProfileFormat'
+
+// ProfileRequest is a run a front end asks for: the program, how long it may run before the profile ends it, the ticks a second
+// of CPU time a thread is charged at, the share below which the text report folds a row, and the report's format.
+export type ProfileRequest
+	var program as ProgramLaunch
+	var timeoutMs as DurationMs
+	var rateHz as ProfileRateHz
+	var minPercent as ProfileShare
+	var format as ProfileFormat
+
+	export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, rateHz ProfileRateHz, minPercent ProfileShare, format ProfileFormat) returns ProfileRequest
+		return ProfileRequest{program: program, timeoutMs: timeoutMs, rateHz: rateHz, minPercent: minPercent, format: format}
+	end 'make'
+
+	function period() returns ProfilePeriodNanos
+		return (nanosPerSecond / (rateHz as Count)) as ProfilePeriodNanos
+	end 'period'
+end 'ProfileRequest'
+
+// ProfileOutcome is what a run measured, or why it measured nothing.
+union ProfileOutcome
+	measured(report ProfileReport)
+	refused(reason String)
+end 'ProfileOutcome'
+
+// runProfile runs the request's program under the profile, the sidecar's reader and the code it vouched for describing it, writes
+// the report on standard output in the request's format and the program's output on standard error, and gives the exit code: 0
+// for a program that ended by itself, 1 for one the profile ended at its timeout and for a refusal.
+export function runProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes code ByteArray, scratches scratch.Registry.handle) returns ExitCode
+	return match consumes profiled(request, reader: reader, text: code, scratches: scratches) 'outcome'
+		measured(report) gives writtenReport(report, format: request.format)
+		refused(reason) gives refusedProfile(reason)
+	end 'outcome'
+end 'runProfile'
+
+function writtenReport(report ProfileReport, format ProfileFormat) returns ExitCode
+	match format 'format'
+		text then print(report.text())
+		json then print("{report.json()}\n")
+		folded then print(report.folded())
+	end 'format'
+	return profileCompleted if report.run.completed else profileIncomplete
+end 'writtenReport'
+
+function refusedProfile(reason String) returns ExitCode
+	printError("profile: {reason}\n")
+	return profileIncomplete
+end 'refusedProfile'
+
+// profiled is the run of the request's program: Windows reads a thread's cycle counter at the rate of the machine it pinned, and
+// Linux holds every thread from one OS thread, so the run keeps to one machine from the launch to the end.
+function profiled(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes text ByteArray, scratches scratch.Registry.handle) returns ProfileOutcome
+	if not Scheduler.pinToMachine() then return ProfileOutcome.refused("no machine to sample the program from")
+	let outcome = launchedProfile(request, reader: reader, text: text, scratches: scratches)
+	Scheduler.unpinFromMachine()
+	return outcome
+end 'profiled'
+
+function launchedProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes text ByteArray, scratches scratch.Registry.handle) returns ProfileOutcome
+	var program as ProfiledProgram
+	match consumes ProfiledProgram.launch(request.program, builtFor: reader.target(), scratches: scratches) 'launch'
+		launched(started) then program = started
+		refused(reason) then return ProfileOutcome.refused(reason)
+	end 'launch'
+	let outcome = attachedProfile(request, program: program, reader: reader, text: text)
+	forwardOutput(program.child.takeOutput())
+	deleteHeldCopy(program.copy, scratches: program.scratches)
+	return outcome
+end 'launchedProfile'
+
+// attachedProfile samples the launched program until it ends or the request's timeout, counted from its launch, passes, and
+// leaves it ended either way.
+function attachedProfile(request ProfileRequest, mutates program ProfiledProgram, consumes reader mxdbg.MxdbgReader, consumes text ByteArray) returns ProfileOutcome
+	let launchedMs = Clock.nowMs()
+	let executable = request.program.executable.clone()
+	let pid = program.child.processId() as Pid
+	var process = try SampledProcess.open(pid) otherwise (e) 'open'
+		return unattached(program, executable: executable, error: e)
+	end 'open'
+	let placed = try imageBaseOf(process, reader: reader) otherwise (e) 'base'
+		return unattached(program, executable: executable, error: e)
+	end 'base'
+	if not placed.isSome() 'unplaced'
+		program.child.finish(true)
+		return ProfileOutcome.refused("{executable}: the system lists no module that is the program's executable")
+	end 'unplaced'
+	let walk = FrameWalk.of(reader, imageBase: placed.unwrap(), textRva: FrameWalk.textRvaOf(reader))
+	var sampler = ProcessSampler.over(process, code: ImageCode.of(reader, text: text), walk: walk)
+	var charges = ThreadCharges.new(request.period())
+	var timer = SampleTimer.create(request.period() as SampleIntervalNanos)
+	charges.refresh(sampler)
+	var refreshedAt = Clock.nowNanos() as Count
+	var firstTick = 0 as Count
+	var lastTick = 0 as Count
+	var ticks = 0 as Count
+	var exit = Option.none as Option with Count
+	while not exit.isSome() 'ticks'
+		timer.wait()
+		lastTick = Clock.nowNanos() as Count
+		if ticks == 0 then firstTick = lastTick
+		ticks = table.successor(ticks)
+		if minus(lastTick, by: refreshedAt) >= threadRefreshNanos 'refresh'
+			charges.refresh(sampler)
+			refreshedAt = lastTick
+		end 'refresh'
+		charges.tick(sampler)
+		forwardOutput(program.child.takeOutputBefore(plus(lastTick, by: request.period() as Count)))
+		exit = program.child.exitPolled()
+		if not exit.isSome() and Clock.remainingMs(launchedMs, deadlineMs: request.timeoutMs) == 0 then break
+	end 'ticks'
+	timer.close()
+	sampler.close()
+	let completed = exit.isSome()
+	if not completed then program.child.finish(true)
+	let run = ProfileRun.make(executable, exitCode: exit, completed: completed, requestedRateHz: request.rateHz as Count, ticks: ticks, durationNanos: minus(lastTick, by: firstTick), minPercent: request.minPercent)
+	return ProfileOutcome.measured(charges.accumulator.finish(run))
+end 'attachedProfile'
+
+// unattached ends a program the sampler could not attach to; one that ended first is refused as the program's doing.
+function unattached(mutates program ProfiledProgram, executable String, error SamplerError) returns ProfileOutcome
+	let ended = program.child.exitPolled().isSome()
+	if not ended then program.child.finish(true)
+	if ended or error == SamplerError.noSuchProcess then return ProfileOutcome.refused("{executable} ended before the sampler attached")
+	return ProfileOutcome.refused("{executable}: the system would not let the profile sample the program ({error.name})")
+end 'unattached'
+
+// forwardOutput writes a tick's lines in one write: a write a line would cost a flooding program's profile a system call for each.
+function forwardOutput(lines StringArray)
+	if lines.isEmpty() then return
+	printError("{lines.joined(separator: "\n")}\n")
+end 'forwardOutput'
+
+// imageBaseOf is where the program's image is loaded: Linux places its ELF as linked, Windows lists the executable first among
+// the process's modules, and macOS lists it as the one image whose file type is MH_EXECUTE. modules waits for the loader to list
+// them.
+function imageBaseOf(mutates process SampledProcess, reader mxdbg.MxdbgReader) returns Option with Count throws SamplerError
+	return match ast.Target.host().system 'system'
+		linux gives Option.some(reader.imageBase())
+		windows gives firstModuleBase(try process.modules())
+		macos gives executableModuleBase(try process.modules())
+	end 'system'
+end 'imageBaseOf'
+
+function firstModuleBase(modules SampledModuleArray) returns Option with Count
+	if modules.count() == 0 then return Option.none
+	return Option.some(countOf(table.itemAt(modules, at: 0).base))
+end 'firstModuleBase'
+
+function executableModuleBase(modules SampledModuleArray) returns Option with Count
+	for module in modules 'modules'
+		if countOf(module.fileType) == target.mhExecute then return Option.some(countOf(module.base))
+	end 'modules'
+	return Option.none
+end 'executableModuleBase'
+
+typealias ProcessCell = Cell with SampledProcess
+
+// ProcessSampler is the process the profile samples, the threads it listed, and the code and the walk of the program.
+type ProcessSampler implements ThreadSampler
+	// processCell is empty only while a walk owns the process (HeldMemory).
+	var processCell as ProcessCell
+	var threads as SampledThreadArray
+	var code as ImageCode
+	var walk as FrameWalk
+
+	static function over(consumes process SampledProcess, consumes code ImageCode, consumes walk FrameWalk) returns ProcessSampler
+		var cell = ProcessCell.create("the sampled process")
+		cell.fill(process)
+		return ProcessSampler{processCell: cell, threads: SampledThreadArray.create(0), code: code, walk: walk}
+	end 'over'
+
+	// listed lets go of every thread the process no longer lists and of the second handle of a thread it lists again, since each
+	// listing opens every thread anew.
+	function listed(mutates self) returns project.CountList
+		var process = self.processCell.take()
+		let found = process.threads()
+		var kept = SampledThreadArray.create(0)
+		for thread in threads 'known'
+			if listsThread(found, id: thread.id) 'stillListed'
+				kept.push(thread.clone())
+			end 'stillListed' else 'ended'
+				process.release(thread)
+			end 'ended'
+		end 'known'
+		for thread in found 'found'
+			if listsThread(threads, id: thread.id) 'again'
+				process.release(thread)
+			end 'again' else 'new'
+				kept.push(thread.clone())
+			end 'new'
+		end 'found'
+		self.processCell.fill(process)
+		threads = kept
+		var ids = project.CountList.create(0)
+		for thread in threads 'ids'
+			ids.push(thread.id as Count)
+		end 'ids'
+		return ids
+	end 'listed'
+
+	function cpuOf(mutates self, thread Count) returns ThreadCpuNanos
+		let sampled = self.threadOf(thread)
+		var process = self.processCell.take()
+		let cycles = try process.cycles(sampled) otherwise (e) 'cycles'
+			panic("profile: the CPU time of a thread the sampler listed cannot be read: {e.name}")
+		end 'cycles'
+		self.processCell.fill(process)
+		return try cycles as ThreadCpuNanos otherwise panic("profile: a thread's CPU time past a word")
+	end 'cpuOf'
+
+	function stackOf(mutates self, thread Count) returns HeldStack
+		let sampled = self.threadOf(thread)
+		var process = self.processCell.take()
+		let hold = try process.hold(sampled) otherwise (e) 'holding'
+			panic("profile: a thread the sampler listed cannot be held: {e.name}")
+		end 'holding'
+		return match consumes hold 'hold'
+			threadGone gives self.endedHold(process, thread: sampled)
+			unreadable gives self.unreadHold(process)
+			held(h) gives self.walkedHold(process, held: h)
+		end 'hold'
+	end 'stackOf'
+
+	function endedHold(mutates self, consumes process SampledProcess, thread SampledThread) returns HeldStack
+		var releasing = process
+		releasing.release(thread)
+		self.processCell.fill(releasing)
+		self.forget(thread.id as Count)
+		return HeldStack.gone
+	end 'endedHold'
+
+	function unreadHold(mutates self, consumes process SampledProcess) returns HeldStack
+		self.processCell.fill(process)
+		return HeldStack.unreadable
+	end 'unreadHold'
+
+	function walkedHold(mutates self, consumes process SampledProcess, consumes held HeldThread) returns HeldStack
+		let base = try process.base(held) otherwise (e) 'base'
+			panic("profile: the base of a held thread cannot be read: {e.name}")
+		end 'base'
+		let seed = contextSeed(registerFileOf(held.registers, arch: walk.arch))
+		let memory = HeldMemory.filled(process, held: held, sp: seed.sp)
+		let physical = walk.frames(memory, code: code, seed: seed, base: countOption(base))
+		var given = memory.process
+		try given.resume(memory.held) otherwise (e) 'resume'
+			panic("profile: a held thread cannot be resumed: {e.name}")
+		end 'resume'
+		self.processCell.fill(given)
+		return namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: seed.pc, physical: physical, thread: memory.held.thread.id as Count)
+	end 'walkedHold'
+
+	function threadOf(id Count) returns SampledThread
+		for thread in threads 'threads'
+			if (thread.id as Count) == id then return thread.clone()
+		end 'threads'
+		panic("profile: thread {id} is not among the threads the sampler listed")
+	end 'threadOf'
+
+	function forget(mutates self, id Count)
+		for at in 0 upto threads.count() 'threads'
+			if (table.itemAt(threads, at: at).id as Count) == id 'found'
+				_ = try threads.remove(at) otherwise panic("profile: a thread past the threads listed")
+				return
+			end 'found'
+		end 'threads'
+	end 'forget'
+
+	function close(mutates self)
+		var process = self.processCell.take()
+		process.close()
+		self.processCell.fill(process)
+	end 'close'
+end 'ProcessSampler'
+
+function listsThread(threads SampledThreadArray, id SampledThreadId) returns bool
+	for thread in threads 'threads'
+		if thread.id == id then return true
+	end 'threads'
+	return false
+end 'listsThread'
+
+function registerFileOf(registers HeldRegisters, arch ast.TargetArch) returns RegisterFile
+	return RegisterFile.make(arch, pc: countOf(registers.programCounter), general: countsOf(registers.general), vectorLows: countsOf(registers.vectorLows))
+end 'registerFileOf'
+
+function countsOf(words HeldRegisterWords) returns project.CountList
+	var counts = project.CountList.create(0)
+	for w in words 'words'
+		counts.push(countOf(w))
+	end 'words'
+	return counts
+end 'countsOf'
+
+function countOption(word Option with RegisterWord) returns Option with Count
+	return match word 'word'
+		some(w) gives Option.some(countOf(w))
+		none gives Option.none
+	end 'word'
+end 'countOption'

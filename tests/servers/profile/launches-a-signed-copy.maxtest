@@ -1,0 +1,16 @@
+test 'the image the profile launches on macOS grants get-task-allow in both signature blobs, and the image the compiler built does not'
+	let staged = buildSelfCopyProgram("profile-launches-a-signed-copy")
+	let launched = profileSelfCopyProgram(staged)
+	try expectCompleted(launched.run, subject: "the program that copies the image it runs from")
+	try Expect.isTrue(File.exists(launched.copiedImage), message: "the profiled program wrote no copy of its image to {launched.copiedImage.path}. It wrote to stderr: {launched.run.stderr}")
+	let granted = grantsGetTaskAllow(launched.copiedImage)
+	#if os(macOS)
+		try Expect.isTrue(carriesBlob(launched.copiedImage, magic: SuperBlobMagic), message: "the image the profile launched carries no embedded code signature. macOS kills an unsigned arm64 program.")
+		try Expect.isTrue(granted, message: "the image the profile launched does not grant {GetTaskAllowEntitlement} in both its plist and its DER entitlement blobs, so macOS would refuse the profile the program's task port.")
+		try Expect.isFalse(namesGetTaskAllow(launched.executable), message: "the image {launched.executable.path} the compiler built names {GetTaskAllowEntitlement}: only the copy the profile launches may carry it.")
+	#else
+		try Expect.isFalse(granted, message: "the image the profile launched grants {GetTaskAllowEntitlement} on a host that needs no entitlement.")
+		try Expect.isTrue(imageBytes(launched.copiedImage).equals(imageBytes(launched.executable)), message: "the image the profile launched differs from {launched.executable.path} on a host that needs no entitlement.")
+	#endif
+	harness.discardStagedDir(staged)
+end 'the image the profile launches on macOS grants get-task-allow in both signature blobs, and the image the compiler built does not'

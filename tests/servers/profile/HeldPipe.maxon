@@ -1,0 +1,71 @@
+// The lines, prefixes, tick count and exit status below are the fixture's own, which a stored fixture cannot share; keep them
+// equal.
+let HeldPipeFixtureName = "heldpipe"
+
+let HeldPipeOutputLine = "heldpipe: the program's own output"
+
+let HeldPipeExitStatus = 7
+
+let HeldPipeLingerArgument = "linger"
+
+// Under the fixture's `HolderLifeMs`, so a run that waited for the holder to end overruns it.
+let HeldPipePromptMs = 15000 as DurationMs
+
+let HeldPipeHolderLinePrefix = "heldpipe: holder "
+
+let HeldPipeTickPrefix = "heldpipe: tick "
+
+let HeldPipeTickCount = 8
+
+let HeldPipeStopFileName = "heldpipe.stop"
+
+let HeldPipeHolderEndMs = 10000 as DurationMs
+
+let HeldPipeHolderPollMs = 50
+
+function stagedHeldPipe(caseLabel String) returns FilePath
+	return harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: HeldPipeFixtureName)
+end 'stagedHeldPipe'
+
+function heldPipeLinesMissingFrom(forwarded String) returns StringArray
+	var missing = StringArray.create(0)
+	if not forwarded.contains(HeldPipeOutputLine) then missing.push(HeldPipeOutputLine)
+	for tick in 1 to HeldPipeTickCount 'eachTick'
+		let line = "{HeldPipeTickPrefix}{tick}"
+		if not forwarded.contains(line) then missing.push(line)
+	end 'eachTick'
+	return missing
+end 'heldPipeLinesMissingFrom'
+
+function heldPipeHolderIn(forwarded String) returns Pid throws ParseError
+	for line in harness.withoutCarriageReturns(forwarded).split(harness.LineFeed) 'eachLine'
+		if line.startsWith(HeldPipeHolderLinePrefix) 'found'
+			let spelled = try int.fromString(line.replaceFirst(HeldPipeHolderLinePrefix, with: "").trim())
+			return try spelled as Pid otherwise throw ParseError.invalidFormat
+		end 'found'
+	end 'eachLine'
+	throw ParseError.invalidFormat
+end 'heldPipeHolderIn'
+
+// endHeldPipeHolder tells the process the program started, which the report of the run names, to stop, and waits for it to end:
+// a later run cannot clear the staging directory it runs in until it has.
+function endHeldPipeHolder(staged FilePath, forwarded String, forwardedBy String) throws TestFailure
+	if let holder = try heldPipeHolderIn(forwarded) 'holderKnown'
+		stopHeldPipeHolder(staged, holder: holder)
+	end 'holderKnown' else 'holderUnknown'
+		try Expect.fail("{forwardedBy} did not forward the `{HeldPipeHolderLinePrefix}<pid>` line the process the held-pipe program started writes, so that process cannot be told to stop. It forwarded: {forwarded}")
+	end 'holderUnknown'
+end 'endHeldPipeHolder'
+
+function stopHeldPipeHolder(staged FilePath, holder Pid)
+	harness.writeStagedFile(staged.join(HeldPipeStopFileName), content: "stop")
+	if not endedWithin(holder, boundMs: HeldPipeHolderEndMs) then panic("the gate could not clean up — the process the held-pipe program started ({holder}) is still alive {HeldPipeHolderEndMs} ms after it was told to stop, and a later run cannot clear the staging directory it runs in.")
+end 'stopHeldPipeHolder'
+
+function endedWithin(process Pid, boundMs DurationMs) returns bool
+	let begun = Clock.nowMs()
+	while Process.isAlive(process) and Clock.elapsedMs(begun) < boundMs 'untilItEnds'
+		sleep(HeldPipeHolderPollMs)
+	end 'untilItEnds'
+	return not Process.isAlive(process)
+end 'endedWithin'

@@ -1552,6 +1552,130 @@ readable true; detached true; readable false
 0
 ```
 
+<!-- test: a-debug-port-holds-a-thread-by-the-thread-not-its-handle -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- process: own -->
+A `DebugPort` holds a thread by the thread, not by the value of the handle that named it: once the system closes that
+handle, its value names no thread until the system gives it to another handle, perhaps a new thread's, which `suspend`
+must then suspend. The program runs itself as a traced child, suspends the child's first thread at its creation, stops
+debugging the child, which closes the handles its events gave, and asks the port to suspend through the closed handle,
+which the system refuses; the port's close then lets the thread it holds go, and the child runs to its exit within the
+wait's bound. `DebugPort` drives the Win32 debug API, which only Windows provides.
+
+```maxon
+let EventBudgetMs = 10000
+
+let ResumeBoundMs = 5000
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 then return 0
+	let me = try Process.executablePath() otherwise return 1
+	let directory = try me.parent() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
+	let pid = try child.processId() otherwise return 3
+	let pin = MachinePin.acquire()
+	var port = DebugPort.create()
+	let report = match port.waitEvent(EventBudgetMs) 'event'
+		processCreated(_, _, _, threadHandle, _, _) gives acrossTheDetach(port, thread: threadHandle, pid: pid as DebuggeeProcessId)
+		timedOut or
+		threadCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives "the child's first event was not its creation"
+	end 'event'
+	print("{report}\n")
+	port.close()
+	let ran = endedOnItsOwn(child)
+	print("the child ran on {ran}\n")
+	if not ran then _ = child.endTree()
+	pin.release()
+	child.release()
+	return 0
+end 'main'
+
+function acrossTheDetach(port DebugPort, thread DebugHandle, pid DebuggeeProcessId) returns String
+	let held = port.suspend(thread)
+	let detached = port.detach(pid)
+	return "held {held}; detached {detached}; held through the closed handle {port.suspend(thread)}"
+end 'acrossTheDetach'
+
+function endedOnItsOwn(child StreamingSubprocess) returns bool
+	let code = try child.wait(MxWaitDeadline.within(ResumeBoundMs)) otherwise return false
+	return code == 0
+end 'endedOnItsOwn'
+```
+```stdout
+held true; detached true; held through the closed handle false
+the child ran on true
+```
+```exitcode
+0
+```
+
+<!-- test: a-debug-port-resumes-every-thread-it-holds -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- process: own -->
+`resumeAll` lets every thread the port holds go, through the port's own reference to each, so a thread whose handle the
+system has closed is let go too, and the port stays ready. The program runs itself as a traced child, suspends the child's
+first thread at its creation, stops debugging the child, which closes that thread's handle, and resumes every thread the
+port holds; the child then runs to its exit within the wait's bound while the port is still open. `DebugPort` drives the
+Win32 debug API, which only Windows provides.
+
+```maxon
+let EventBudgetMs = 10000
+
+let ResumeBoundMs = 5000
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 then return 0
+	let me = try Process.executablePath() otherwise return 1
+	let directory = try me.parent() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
+	let pid = try child.processId() otherwise return 3
+	let pin = MachinePin.acquire()
+	var port = DebugPort.create()
+	let held = match port.waitEvent(EventBudgetMs) 'event'
+		processCreated(_, _, _, threadHandle, _, _) gives port.suspend(threadHandle)
+		timedOut or
+		threadCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives false
+	end 'event'
+	print("held {held}; detached {port.detach(pid as DebuggeeProcessId)}\n")
+	port.resumeAll()
+	let ran = endedOnItsOwn(child)
+	print("the child ran on {ran}; ready {port.isReady()}\n")
+	if not ran then _ = child.endTree()
+	port.close()
+	pin.release()
+	child.release()
+	return 0
+end 'main'
+
+function endedOnItsOwn(child StreamingSubprocess) returns bool
+	let code = try child.wait(MxWaitDeadline.within(ResumeBoundMs)) otherwise return false
+	return code == 0
+end 'endedOnItsOwn'
+```
+```stdout
+held true; detached true
+the child ran on true; ready true
+```
+```exitcode
+0
+```
+
 <!-- test: a-process-trace-dropped-without-close-leaks-nothing -->
 A `ProcessTrace` that is never closed is dropped like any record: its reservation is released with it and the leak
 gate finds nothing.

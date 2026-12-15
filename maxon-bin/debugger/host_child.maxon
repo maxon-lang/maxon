@@ -17,6 +17,28 @@ typealias PumpCell = Cell with ChildPump
 
 typealias TraceCell = Cell with TraceRing
 
+// PumpPace is how a turn of the pump waits for the program's output. A debugger turns it between slices of its own wait, so
+// each read may wait. A profile turns it once a tick, before the tick's deadline: its first read waits for nothing, so a quiet
+// program costs a tick one look, and a read after a line follows it, as the next line of a burst is on its way.
+union PumpPace
+	waiting
+	before(deadlineNanos Count)
+
+	function waitMs(followed bool) returns DurationMs
+		return match self 'pace'
+			waiting gives pumpReadWaitMs
+			before gives pumpReadWaitMs if followed else 0 as DurationMs
+		end 'pace'
+	end 'waitMs'
+
+	function passed() returns bool
+		return match self 'pace'
+			waiting gives false
+			before(deadlineNanos) gives (Clock.nowNanos() as Count) >= deadlineNanos
+		end 'pace'
+	end 'passed'
+end 'PumpPace'
+
 // ChildStart is the program started as the debugger's traced child, or why it was not.
 union ChildStart
 	started(child ProgramChild)
@@ -86,10 +108,19 @@ type ProgramChild
 
 	// takeOutput is what the program wrote since the last take, after a turn of the pump.
 	function takeOutput(mutates self) returns StringArray
-		self.pumpOutput(true)
+		return self.takenAt(PumpPace.waiting)
+	end 'takeOutput'
+
+	// takeOutputBefore is what the program wrote since the last take, after a turn of the pump that ends at the deadline.
+	function takeOutputBefore(mutates self, deadlineNanos Count) returns StringArray
+		return self.takenAt(PumpPace.before(deadlineNanos))
+	end 'takeOutputBefore'
+
+	function takenAt(mutates self, pace PumpPace) returns StringArray
+		self.pumpOutput(true, pace: pace)
 		output.queuedBytes = 0
 		return exchange(output.lines, value: StringArray.create(0))
-	end 'takeOutput'
+	end 'takenAt'
 
 	function outputFailure() returns Option with String
 		return output.brokenBy.clone()
@@ -99,11 +130,11 @@ type ProgramChild
 	// output cannot hold the debugger out of its event wait, and none past the queue's cap where capped; and keeps what a traced
 	// one wrote to its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the
 	// newest events of a full one.
-	function pumpOutput(mutates self, capped bool)
+	function pumpOutput(mutates self, capped bool, pace PumpPace)
 		self.drainStream()
 		if pump.isEmpty() or (capped and output.isFull()) then return
 		let turning = pump.take()
-		let turned = self.turned(turning)
+		let turned = self.turned(turning, pace: pace)
 		pump.fill(turned)
 	end 'pumpOutput'
 
@@ -122,11 +153,20 @@ type ProgramChild
 		return Option.some(trace.held().answer(count))
 	end 'traceAnswer'
 
-	function turned(mutates self, consumes turning ChildPump) returns ChildPump
+	function turned(mutates self, consumes turning ChildPump, pace PumpPace) returns ChildPump
 		var pumping = turning
 		var taken = 0 as Count
+		var followed = false
 		while taken < pumpTurnBytes 'turn'
-			let event = pumping.next(pumpReadWaitMs)
+			if followed and pace.passed() then return pumping
+			let event = pumping.next(pace.waitMs(followed))
+			followed = match event 'line'
+				said gives true
+				broke or
+				closed or
+				silent or
+				exhausted gives false
+			end 'line'
 			match event 'event'
 				said(stream, text) then taken = taken + text.byteLength()
 				broke or
@@ -172,7 +212,7 @@ type ProgramChild
 	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
 		let started = Clock.nowMs()
 		while true 'waiting'
-			self.pumpOutput(false)
+			self.pumpOutput(false, pace: PumpPace.waiting)
 			let code = self.exitPolled()
 			if code.isSome() then return code
 			if Clock.remainingMs(started, deadlineMs: boundMs as DurationMs) == 0 'past'

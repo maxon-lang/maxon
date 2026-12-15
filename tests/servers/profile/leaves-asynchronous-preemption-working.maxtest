@@ -1,0 +1,20 @@
+let EchoedLinePrefix = "echoed"
+
+let BurnedLinePrefix = "burned"
+
+test 'a service that never yields is still preempted for the whole of a profile'
+	let staged = builtFixture("profile-leaves-asynchronous-preemption-working", fixture: PreemptionFixtureName)
+	let run = runProfiler(staged, options: ["{EnvFlagPrefix}{OneProcessorPin}", FastestSamplingFlag])
+	try expectCompleted(run, subject: "the preemption fixture")
+	let finished = firstFinisher(harness.outputLines(run.stderr))
+	try Expect.equal(finished, expected: EchoedLinePrefix, message: "the burner finished before the echo service had answered its messages, though the fixture lets the echo service run only when the burner is preempted off the one processor `{OneProcessorPin}` leaves. A profile that holds the burner's thread to sample it must still deliver the preemption signal the runtime sent it; one that discards the signal leaves that machine un-preemptable for the rest of the run. The program wrote to stderr:{harness.LineFeed}{run.stderr}")
+	harness.discardStagedDir(staged)
+end 'a service that never yields is still preempted for the whole of a profile'
+
+function firstFinisher(lines StringArray) returns String
+	for line in lines 'eachLine'
+		if line.startsWith(EchoedLinePrefix) then return EchoedLinePrefix
+		if line.startsWith(BurnedLinePrefix) then return BurnedLinePrefix
+	end 'eachLine'
+	panic("profile-leaves-asynchronous-preemption-working: the gate could not run — the program wrote neither '{EchoedLinePrefix}' nor '{BurnedLinePrefix}' to stderr, so the fixture did not finish. It wrote:{harness.LineFeed}{harness.terminatedLines(lines)}")
+end 'firstFinisher'

@@ -37,3 +37,132 @@ test 'a thread that runs less than a period owes a sample where its phase puts t
 	table.assertEqStr("{ledger.owed(39, period: ledgerPeriod)}", expected: "0", label: "a run that ends before the period does")
 	table.assertEqStr("{ledger.owed(40, period: ledgerPeriod)}", expected: "1", label: "a run that reaches the end of the period")
 end 'a thread that runs less than a period owes a sample where its phase puts the end of a period in its run'
+
+// The threads of the scripted process, by id: one that spins in its own code, one the system gives no registers of, one that
+// ends before its first hold, one listed only from the second listing, and one that never runs.
+let spinningThread = 1 as Count
+
+let unreadableThread = 2 as Count
+
+let endingThread = 3 as Count
+
+let lateThread = 4 as Count
+
+let sleepingThread = 5 as Count
+
+// ScriptedSampler is a process whose listings and CPU readings a test writes: each reading of a thread takes its next one, the
+// last one again once they run out. It counts the holds of every thread.
+type ScriptedSampler implements ThreadSampler
+	var listings as Array with project.CountList
+	var listingsTaken as Count
+	var readings as Array with project.CountList
+	var readingsTaken as project.CountList
+	var holds as project.CountList
+
+	static function of(consumes listings Array with project.CountList, consumes readings Array with project.CountList) returns ScriptedSampler
+		var zeros = project.CountList.create(0)
+		for i in 0 upto readings.count() 'threads'
+			zeros.push(0)
+		end 'threads'
+		return ScriptedSampler{listings: listings, listingsTaken: 0, readings: readings, readingsTaken: zeros.clone(), holds: zeros}
+	end 'of'
+
+	function listed(mutates self) returns project.CountList
+		let at = listingsTaken if listingsTaken < listings.count() else table.predecessor(listings.count())
+		listingsTaken = table.successor(listingsTaken)
+		return table.itemAt(listings, at: at).clone()
+	end 'listed'
+
+	function cpuOf(mutates self, thread Count) returns ThreadCpuNanos
+		let script = table.itemAt(readings, at: thread)
+		let taken = table.itemAt(readingsTaken, at: thread)
+		table.setItemAt(readingsTaken, at: thread, value: table.successor(taken))
+		let at = taken if taken < script.count() else table.predecessor(script.count())
+		return try table.itemAt(script, at: at) as ThreadCpuNanos otherwise panic("a scripted reading past a word")
+	end 'cpuOf'
+
+	function stackOf(mutates self, thread Count) returns HeldStack
+		table.setItemAt(holds, at: thread, value: table.successor(table.itemAt(holds, at: thread)))
+		if thread == unreadableThread then return HeldStack.unreadable
+		if thread == endingThread then return HeldStack.gone
+		if thread == spinningThread or thread == lateThread then return HeldStack.walked(framesOf("main spin", runtimeFrom: 2), identity: thread, truncated: false)
+		panic("thread {thread} was held, and it never owes a sample")
+	end 'stackOf'
+end 'ScriptedSampler'
+
+test 'a tick charges every thread the whole periods it ran since its last charge, and holds only a thread that owes one'
+	var listings = Array.create(0) as Array with project.CountList
+	listings.push([spinningThread, unreadableThread, endingThread, sleepingThread])
+	listings.push([spinningThread, unreadableThread, lateThread, sleepingThread])
+	var readings = Array.create(0) as Array with project.CountList
+	readings.push(project.CountList.create(0))
+	readings.push([1000 as Count, 1050, 1250, 1260, 1600])
+	readings.push([0 as Count, 300])
+	readings.push([0 as Count, 500])
+	readings.push([2000 as Count, 2000, 2200])
+	readings.push([700 as Count])
+	var sampler = ScriptedSampler.of(listings, readings: readings)
+	var charges = ThreadCharges.new(ledgerPeriod)
+	charges.refresh(sampler)
+	charges.tick(sampler)
+	charges.tick(sampler)
+	charges.refresh(sampler)
+	charges.tick(sampler)
+	charges.tick(sampler)
+	var left = StringArray.create(0)
+	for thread in charges.threads 'threads'
+		left.push("{thread.id}")
+	end 'threads'
+	table.assertEqStr(left.joined(separator: " "), expected: "1 2 4 5", label: "the threads sampled after the ending one ended")
+	table.assertEqStr("{table.itemAt(sampler.holds, at: endingThread)} {table.itemAt(sampler.holds, at: sleepingThread)} {table.itemAt(sampler.holds, at: unreadableThread)}", expected: "1 0 1", label: "the holds of the ending, the sleeping and the unreadable thread")
+	let report = charges.accumulator.finish(runOf(true, minPercent: 0.0))
+	table.assertEqStr("{report.samples} {report.stacksUnreadable}", expected: "11 1", label: "the samples, 6 + 2 spinning and 3 unreadable in one capture, and the unreadable captures")
+	let hottest = table.itemAt(report.functions, at: 0)
+	table.assertEqStr("{hottest.name} {hottest.selfSamples}", expected: "spin 8", label: "the hottest function")
+end 'a tick charges every thread the whole periods it ran since its last charge, and holds only a thread that owes one'
+
+// namedFrames are a held stack's frames, outermost first, a runtime frame marked with a star, then its identity and whether it
+// was truncated.
+function namedFrames(stack HeldStack) returns String
+	return match stack 'stack'
+		gone gives "gone"
+		unreadable gives "unreadable"
+		walked(frames, identity, truncated) gives "{frameNames(frames)} @{identity}{" truncated" if truncated else ""}"
+	end 'stack'
+end 'namedFrames'
+
+function frameNames(frames ProfileFrames) returns String
+	var names = StringArray.create(0)
+	for frame in frames 'frames'
+		names.push("{frame.name}{"*" if frame.runtime else ""}")
+	end 'frames'
+	return names.joined(separator: " ")
+end 'frameNames'
+
+let namedThread = 9 as Count
+
+// unnamedPc is in the gap of the walk's code between spin and rt.asyncPreempt.
+let unnamedPc = 0xC4 as Count
+
+test 'a walked stack is named outermost first, the frames of the runtime marked, and known by the stack pointer of its outermost frame'
+	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
+	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+	let seed = waitSeed(ast.TargetArch.x64)
+	let physical = walk.frames(WordMemory.of(walkMemoryBase, words: walkWords(0, slot: walkTsdSlot(), entryFp: 0)), code: code, seed: seed, base: Option.none as Option with Count)
+	let outermost = table.itemAt(physical, at: table.predecessor(physical.count())).sp
+	let named = namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: seed.pc, physical: physical, thread: namedThread)
+	table.assertEqStr(namedFrames(named), expected: "rt.entry* main runtime::wait* @{outermost}", label: "the stack of a thread in runtime::wait")
+end 'a walked stack is named outermost first, the frames of the runtime marked, and known by the stack pointer of its outermost frame'
+
+test 'a walk that found no frame of the program is named by where the thread stood, and a truncated one by its thread'
+	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
+	let none = PhysicalFrames.create(0)
+	table.assertEqStr(namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: unnamedPc, physical: none, thread: namedThread)), expected: "[unnamed .text]* @{namedThread}", label: "a pc in the code that no function covers")
+	table.assertEqStr(namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkOutsideImage, physical: none, thread: namedThread)), expected: "[outside .text] @{namedThread}", label: "a pc outside the image's code")
+	var deep = PhysicalFrames.create(0)
+	for i in 0 upto mostFrames 'frames'
+		deep.push(PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: plus(walkMemoryBase, by: i * wordBytes), fp: 0, link: Option.none, top: true))
+	end 'frames'
+	let truncated = namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkSpinStart, physical: deep, thread: namedThread))
+	if not truncated.endsWith(" @{namedThread} truncated") then panic("a walk that stopped at the frame limit is named '{truncated}'")
+end 'a walk that found no frame of the program is named by where the thread stood, and a truncated one by its thread'
