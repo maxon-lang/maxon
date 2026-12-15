@@ -49,7 +49,23 @@ function seedWithRecord(path String, record String) returns String throws sys.Fa
 	return path.clone()
 end 'seedWithRecord'
 
-// Staged is a tree and the repository's stand-in seed, with the tree's own place for a seed.
+// stagedLibraryBeside stages, beside the stand-in seed at seedPath, the staging of the library of the pinned release that fetch-seed.sh
+// writes: the copy of the seed with its record, and the release's runtime/ and stdlib/.
+function stagedLibraryBeside(seedPath String) throws sys.Failure
+	let table = targetsTable()
+	let library = try table.librarySeedPath(stagedTarget, release: pinnedRelease)
+	let staging = try sys.baseName(try sys.directoryOf(library))
+	let besideSlot = FilePath.joinedSpelling(staging, name: try sys.baseName(library))
+	let copy = try seedWithRecord(FilePath.joinedSpelling(try sys.directoryOf(seedPath), name: besideSlot), record: recordOf(pinnedRelease))
+	for dir in ["runtime", "stdlib"] 'library'
+		let at = FilePath.joinedSpelling(try sys.directoryOf(copy), name: dir)
+		try sys.makeDirectories(at)
+		try sys.writeText(FilePath.joinedSpelling(at, name: "release.maxon"), text: "")
+	end 'library'
+end 'stagedLibraryBeside'
+
+// Staged is a tree and the repository's stand-in seed, with the tree's own place for a seed. A stand-in of the pinned release has the
+// staging of its release's library beside it, as fetch-seed.sh leaves one.
 type Staged
 	var parent as String
 	var tree as String
@@ -65,10 +81,18 @@ type Staged
 		try sys.makeDirectories(try sys.directoryOf(pinPath)) otherwise panic("the tree was not staged")
 		try sys.writeText(pinPath, text: "{pinnedRelease}\n") otherwise panic("the pin was not written")
 		let rootSeed = try seedWithRecord(FilePath.joinedSpelling(parent, name: "root-seed"), record: rootRecord) otherwise panic("the seed was not staged")
+		if rootRecord == recordOf(pinnedRelease) then try stagedLibraryBeside(rootSeed) otherwise panic("the seed's library was not staged")
 		let own = FilePath.joinedSpelling(tree, name: try targetsTable().seedPath(stagedTarget) otherwise panic("{stagedTarget} has no seed"))
 		if ownRecord != "" then _ = try seedWithRecord(own, record: ownRecord) otherwise panic("the own seed was not staged")
+		if ownRecord == recordOf(pinnedRelease) then try stagedLibraryBeside(own) otherwise panic("the own seed's library was not staged")
 		return Staged{parent: parent, tree: tree, rootSeed: rootSeed, own: own}
 	end 'make'
+
+	// unstageOwnLibrary leaves the tree's own seed of the pinned release without the staging of its library, as a fetch from before
+	// releases carried one left it.
+	function unstageOwnLibrary()
+		sys.removeTree(try sys.directoryOf(stagedLibraryOf(self)) otherwise panic("no directory"))
+	end 'unstageOwnLibrary'
 
 	function remove()
 		sys.removeTree(parent)
@@ -133,13 +157,21 @@ function refusalFor(pinFile String, rootRecord String, target String) returns St
 	panic("a tree was given the seed that it must be refused")
 end 'refusalFor'
 
-// seedOf is the staged tree's seed, which must be its own after the fetches the fetcher counts; it leaves the tree for the test.
+// stagedLibraryOf is the tree's own copy of its seed beside the library of the release that it pins now, as an absolute path.
+function stagedLibraryOf(staged Staged) returns String
+	let pin = (try sys.readText(FilePath.joinedSpelling(staged.tree, name: seedPinFile)) otherwise "").trim().clone()
+	let library = try targetsTable().librarySeedPath(stagedTarget, release: pin) otherwise panic("{stagedTarget} has no staging")
+	return try sys.absolute(FilePath.joinedSpelling(staged.tree, name: library)) otherwise panic("no absolute path")
+end 'stagedLibraryOf'
+
+// seedOf is the staged tree's seed, which must be its own copy beside its release's library after the fetches the fetcher counts; it
+// leaves the tree for the test.
 function seedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
 	let given = try treeSeed(staged.tree, target: stagedTarget, table: targetsTable(), rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
 		staged.remove()
 		panic("the tree was refused: {error.text()}")
 	end 'refused'
-	let want = try sys.absolute(staged.own) otherwise panic("no absolute path")
+	let want = stagedLibraryOf(staged)
 	if given == want and fetcher.fetches == fetches then return
 	staged.remove()
 	panic("the seed is {given} after {fetcher.fetches} fetches, want {want} after {fetches}")
@@ -148,7 +180,7 @@ end 'seedOf'
 // seedsPinned has the tree of staged take its seed after the number of fetches, and fails unless its seed's record then
 // names the pinned release.
 function seedsPinned(staged Staged, fetches Count)
-	var fetcher = StagedFetch.make(LibraryStaging.none)
+	var fetcher = StagedFetch.make(LibraryStaging.carried)
 	seedOf(staged, fetcher: fetcher, fetches: fetches)
 	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise panic("the seed's record was not written")
 	if record == recordOf(pinnedRelease) then return
@@ -216,7 +248,7 @@ end 'a tree that pins another seed than the repository one is fetched its own'
 
 test 'a repository seed of the pinned release for another target is not the tree seed'
 	let staged = Staged.make(seedPinFile, rootRecord: "{pinnedRelease} no-such-target\n", ownRecord: "")
-	var fetcher = StagedFetch.make(LibraryStaging.none)
+	var fetcher = StagedFetch.make(LibraryStaging.carried)
 	seedOf(staged, fetcher: fetcher, fetches: 1)
 	staged.remove()
 end 'a repository seed of the pinned release for another target is not the tree seed'
@@ -232,26 +264,12 @@ test 'a tree with no pin at the path of tools is refused'
 	if not said.contains("--base-compiler") then panic("the refusal does not name the fix: {said}")
 end 'a tree with no pin at the path of tools is refused'
 
-// pinnedSeedOf is the staged tree's seed, which must be its own, after the fetches the fetcher counts; it leaves the tree for the test.
-function pinnedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
-	let given = try pinnedSeed(staged.tree, target: stagedTarget, table: targetsTable(), fetcher: fetcher, parts: SeedParts.binary) otherwise (error) 'refused'
-		staged.remove()
-		panic("the tree was refused: {error.text()}")
-	end 'refused'
-	let want = try sys.absolute(staged.own) otherwise panic("no absolute path")
-	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise ""
-	let pin = (try sys.readText(FilePath.joinedSpelling(staged.tree, name: seedPinFile)) otherwise "").trim().clone()
-	if given == want and fetcher.fetches == fetches and record == recordOf(pin) then return
-	staged.remove()
-	panic("the seed is {given} after {fetcher.fetches} fetches, recorded as {record}; want {want} after {fetches}, recorded as {recordOf(pin)}")
-end 'pinnedSeedOf'
-
-// pinnedSeedAfter stages a tree whose repository seed and own seed have the records, and requires its own seed of the pinned release
-// to be given after the fetches.
+// pinnedSeedAfter stages a tree whose repository seed and own seed have the records, and requires its own staged seed of the pinned
+// release to be given after the fetches.
 function pinnedSeedAfter(rootRecord String, ownRecord String, fetches Count)
 	let staged = Staged.make(seedPinFile, rootRecord: rootRecord, ownRecord: ownRecord)
-	var fetcher = StagedFetch.make(LibraryStaging.none)
-	pinnedSeedOf(staged, fetcher: fetcher, fetches: fetches)
+	var fetcher = StagedFetch.make(LibraryStaging.carried)
+	stagedSeedOf(staged, fetcher: fetcher, fetches: fetches)
 	staged.remove()
 end 'pinnedSeedAfter'
 
@@ -269,10 +287,10 @@ end 'a seed of the pinned release is given without a fetch'
 
 test 'a pin moved after the seed was given, as by a rebase, is read again and its release fetched'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
-	var fetcher = StagedFetch.make(LibraryStaging.none)
-	pinnedSeedOf(staged, fetcher: fetcher, fetches: 0)
+	var fetcher = StagedFetch.make(LibraryStaging.carried)
+	stagedSeedOf(staged, fetcher: fetcher, fetches: 0)
 	try sys.writeText(FilePath.joinedSpelling(staged.tree, name: seedPinFile), text: "seed-b\n") otherwise panic("the pin was not moved")
-	pinnedSeedOf(staged, fetcher: fetcher, fetches: 1)
+	stagedSeedOf(staged, fetcher: fetcher, fetches: 1)
 	staged.remove()
 end 'a pin moved after the seed was given, as by a rebase, is read again and its release fetched'
 
@@ -292,18 +310,40 @@ function seedForRefusal(tree String) returns String
 	panic("{tree} was given a seed")
 end 'seedForRefusal'
 
-test 'the repository is built by its own seed, however its path is spelled'
+// libraryRootOf is the directory whose runtime/ and stdlib/ the compiler at path compiles against: the nearest, from the compiler's
+// own directory upward, that holds both, as the compiler finds its home.
+function libraryRootOf(path String) returns String
+	var dir = try sys.directoryOf(try sys.absolute(path) otherwise panic("no absolute path")) otherwise panic("{path} has no directory")
+	while true 'up'
+		let runtime = File.exists(try sys.pathOf(FilePath.joinedSpelling(dir, name: "runtime")) otherwise panic("no path"))
+		let library = File.exists(try sys.pathOf(FilePath.joinedSpelling(dir, name: "stdlib")) otherwise panic("no path"))
+		if runtime and library then return dir
+		let parent = try sys.directoryOf(dir) otherwise panic("{path} finds no runtime/ and stdlib/")
+		if parent == dir then panic("{path} finds no runtime/ and stdlib/")
+		dir = parent
+	end 'up'
+	panic("{path} finds no runtime/ and stdlib/")
+end 'libraryRootOf'
+
+test 'the seed builds C1 against the library of its release, and C1 builds C2 against the tree, however its path is spelled'
 	let table = targetsTable()
 	if not table.hasSeed(hosts.target()) 'unseeded'
 		let said = seedForRefusal(".")
 		if said != noSeedRefusal(table, target: hosts.target()) then panic("the repository on a host with no seed is told {said}")
 		return
 	end 'unseeded'
-	let want = try sys.absolute(try table.seedPath(hosts.target())) otherwise panic("the repository has no seed")
+	let pin = (try sys.readText(seedPinFile) otherwise panic("no {seedPinFile}")).trim().clone()
+	let staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
+	let release = try sys.absolute(try sys.directoryOf(staged)) otherwise panic("no absolute path")
 	let byDot = try seedFor(".") otherwise panic("the repository was refused")
 	let byPath = try seedFor(try sys.absolute(".")) otherwise panic("the repository was refused by its path")
-	if byDot != want or byPath != want then panic("the seeds are {byDot} and {byPath}, want {want}")
-end 'the repository is built by its own seed, however its path is spelled'
+	if byDot != byPath then panic("the seeds of C1 are {byDot} and {byPath}")
+	let c1Library = libraryRootOf(byDot)
+	if c1Library != release then panic("C1 is built by {byDot}, which compiles against {c1Library}, not the library of {pin} in {release}")
+	let tree = try sys.absolute(".") otherwise panic("no absolute path")
+	let c2Library = libraryRootOf(named("c1"))
+	if c2Library != tree then panic("C2 is built by {named("c1")}, which compiles against {c2Library}, not the tree's {tree}")
+end 'the seed builds C1 against the library of its release, and C1 builds C2 against the tree, however its path is spelled'
 
 test 'a tree on a host with no seed is refused'
 	let table = targetsTable()
@@ -324,22 +364,24 @@ test 'a target with no seed is refused, and no tree is given one for it'
 	if told != said then panic("the tree was refused with {told}")
 end 'a target with no seed is refused, and no tree is given one for it'
 
-// stagedSeedOf has the staged tree's copy of its seed beside its release's library given after the fetches the fetcher counts; it
-// leaves the tree for the test.
+// stagedSeedOf has the staged tree's copy of its seed beside the library of the release it pins given after the fetches the fetcher
+// counts, with the slot's record of that release; it leaves the tree for the test.
 function stagedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
 	let given = try stagedSeed(staged.tree, target: stagedTarget, table: targetsTable(), fetcher: fetcher) otherwise (error) 'refused'
 		staged.remove()
 		panic("the tree was refused: {error.text()}")
 	end 'refused'
-	let library = try targetsTable().librarySeedPath(stagedTarget, release: pinnedRelease) otherwise panic("{stagedTarget} has no staging")
-	let want = try sys.absolute(FilePath.joinedSpelling(staged.tree, name: library)) otherwise panic("no absolute path")
-	if given == want and fetcher.fetches == fetches then return
+	let want = stagedLibraryOf(staged)
+	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise ""
+	let pin = (try sys.readText(FilePath.joinedSpelling(staged.tree, name: seedPinFile)) otherwise "").trim().clone()
+	if given == want and fetcher.fetches == fetches and record == recordOf(pin) then return
 	staged.remove()
-	panic("the staged seed is {given} after {fetcher.fetches} fetches, want {want} after {fetches}")
+	panic("the staged seed is {given} after {fetcher.fetches} fetches, the slot recorded as {record}; want {want} after {fetches}, recorded as {recordOf(pin)}")
 end 'stagedSeedOf'
 
 test 'a seed whose library staging is not recorded is fetched, then its staged copy is given without a fetch'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
+	staged.unstageOwnLibrary()
 	var fetcher = StagedFetch.make(LibraryStaging.carried)
 	stagedSeedOf(staged, fetcher: fetcher, fetches: 1)
 	stagedSeedOf(staged, fetcher: fetcher, fetches: 1)
@@ -348,6 +390,7 @@ end 'a seed whose library staging is not recorded is fetched, then its staged co
 
 test 'a seed whose release staged no library is refused, naming the renewal'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
+	staged.unstageOwnLibrary()
 	var fetcher = StagedFetch.make(LibraryStaging.recordOnly)
 	_ = try stagedSeed(staged.tree, target: stagedTarget, table: targetsTable(), fetcher: fetcher) otherwise (error) 'refused'
 		staged.remove()

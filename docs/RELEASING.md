@@ -23,8 +23,12 @@ seed naming the pinned tag and target, the recorded one or `none`, and `tools/sc
 start there. No compiler binary is committed.
 
 The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\tools\gate.ps1 build` (`./tools/gate.sh build`) has
-the seed build `tools/gate/` and the intermediate compiler `C1`, and `C1` build `maxon-bin/`, so the result carries today's code
-generator even where the seed's is older. `tools/scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
+the seed build `tools/gate/` and the intermediate compiler `C1` against the `runtime/` and `stdlib/` of its own release (the copy
+staged in `.bootstrap/lib-<tag>-<target>/`), and `C1` build `maxon-bin/` against the tree's, so the result carries today's code
+generator and runtime even where the seed's are older. The tree's `runtime/` and `stdlib/` are compiled only by `C1` and the
+compilers after it, so they may use a new row, intrinsic or language form in the commit that adds it; `maxon-bin/` may use a
+library API only once a seed's library has it, and a library rename that `maxon-bin/` uses keeps the old name as an alias until
+the renewal after it. `tools/scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
 included, where the gate has no seed. Scripts and workflows that name `maxon-bin/.maxon/maxon` find it there.
 
 ⭐ **The seed is frozen, not rolling.** A release does not change it: the seed changes when a commit moves
@@ -38,13 +42,13 @@ match the release's `SHA256SUMS`.
 
 ### Renewing the seed — `tools/seed.ps1` and `tools/seed.sh`
 
-The seed is renewed only when `maxon-bin/` or `runtime/` is to use a language feature the seed does not compile
-(`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written without using it, then renew, and commit
-the new pin on its own. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and `./tools/seed.sh` on Linux and macOS are the freeze and the
+The seed is renewed only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature the seed does not compile
+or a library API its release's library does not have (`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written
+without using it, then renew, and commit the new pin on its own. `runtime/` and `stdlib/` never wait for a renewal. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and `./tools/seed.sh` on Linux and macOS are the freeze and the
 publish in one command, the same four steps with the same arguments, each needing an authenticated `gh`:
 
-1. `gate chain` proves that the seed that builds the tree reproduces itself (the seed builds C1, C1 builds C2, C2 builds a C3
-   identical to it);
+1. `gate chain` proves that the seed that builds the tree reproduces itself (the seed builds C1 against its release's library,
+   C1 builds C2 against the tree's, C2 builds a C3 identical to it);
 2. `gate build` builds the compiler at `maxon-bin/.maxon/`;
 3. `tools/scripts/freeze-seed.sh` has that compiler build `maxon-bin/` for each native target (Linux's and macOS's are cross-built
    on Windows) under its final name, and packages each as a release archive with `SHA256SUMS`. It refuses a compiler older

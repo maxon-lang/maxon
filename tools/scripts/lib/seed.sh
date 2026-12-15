@@ -124,7 +124,7 @@ seed_under_lock() {
 }
 
 # Installs under the slot's lock, so that callers fetching into one slot at once (a launcher and the
-# gate's `hostSeed` on a fresh tree) never interleave. A slot already holding the release is kept:
+# gate's `librarySeed` on a fresh tree) never interleave. A slot already holding the release is kept:
 # its bytes are that release's, and replacing them would open a window with no record, in which a
 # concurrent reader sees the slot as stale (and on Windows the rename fails while the seed runs).
 # Otherwise the record is deleted before the rename and written after, so a crash leaves no record

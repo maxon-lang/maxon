@@ -9,12 +9,14 @@ A language change reaches the grammar, the checker's messages, every program tha
 `maxon-bin/`, `runtime/`, the program generator), the converter, and the docs. Work through the list; skip a step only when
 it clearly does not apply.
 
-The compiler is `maxon-bin/`, built from the seed (`maxon-bin/AGENTS.md`, "Building and testing"). The seed has the old language, so a change that
-`maxon-bin/` or `runtime/` must follow takes two commits: first the compiler accepts the new form while `maxon-bin/` and
-`runtime/` still use the old one, and `.\tools\seed.ps1` (`./tools/seed.sh`) publishes a new seed and its pin is committed; then `maxon-bin/` and `runtime/` move to the new form,
-and the old one goes. A change that `maxon-bin/` and `runtime/` do not use needs no new seed. A change of a layout that the seed
-bakes into the code it makes and that the runtime shares with it (a String's two words) needs a seed built from the
-uncommitted change, which `tools/seed.ps1` (`tools/seed.sh`) does not make: bring it to the owner before starting.
+The compiler is `maxon-bin/`, built from the seed (`maxon-bin/AGENTS.md`, "Building and testing"): the seed builds C1 against its own
+release's `runtime/` and `stdlib/`, and C1 builds every compiler after it against the tree's. The seed has the old language, so a change
+that `maxon-bin/` must follow takes two commits: first the compiler accepts the new form while `maxon-bin/` still uses the old one, and
+`.\tools\seed.ps1` (`./tools/seed.sh`) publishes a new seed and its pin is committed; then `maxon-bin/` moves to the new form, and the
+old one goes. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, so they may use a new row, intrinsic or
+language form in the commit that adds it. A change that `maxon-bin/` does not use needs no new seed, a change of a layout that the code
+a compiler makes shares with the runtime (a String's two words) included. `maxon-bin/` may use a library API only once a seed's library
+has it, and a library rename that `maxon-bin/` uses keeps the old name as an alias until the renewal after it.
 
 ## 0. Look at current maxon first
 

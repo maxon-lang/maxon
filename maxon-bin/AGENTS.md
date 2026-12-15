@@ -72,8 +72,8 @@ the seed, `.bootstrap\maxon.exe` (`.bootstrap/maxon` on Linux and macOS): a comp
 as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, which `tools/gate.ps1` and `tools/gate.sh` fetch (`tools/scripts/fetch-seed.sh`,
 with an authenticated `gh`) whenever it is absent or its `<seed>.tag` record does not match the pin and host target, staging the
 `runtime/` and `stdlib/` its archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the seed, and the gate
-again before each run of it (`compilers.hostSeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
-(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that second copy of the seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`: docs/COMPILER.md, "Use"), and runs: every command
+again before each run of it (`compilers.librarySeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
+(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that second copy of the seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
 of the repository is `.\tools\gate.ps1 <command>`. Nothing in the gate needs Go; Go 1.27 (at `C:\Program Files\Go\bin`, which may
 not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' comparisons.
 
@@ -81,8 +81,8 @@ not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' co
 .\tools\gate.ps1 build
 ```
 
-builds the day-to-day compiler, `maxon-bin\.maxon\maxon.exe`, where maxon's scripts run it from: the seed builds C1 into `bin\`, and C1 builds `maxon-bin/`, so it
-carries today's code generator. It is the one compiler of the gate and its regenerations, which build it first when it is
+builds the day-to-day compiler, `maxon-bin\.maxon\maxon.exe`, where maxon's scripts run it from: the seed builds C1 into `bin\` against its release's library, and C1
+builds `maxon-bin/` against the tree's, so it carries today's code generator and runtime. It is the one compiler of the gate and its regenerations, which build it first when it is
 not built from the sources as they are.
 
 ```powershell
@@ -119,9 +119,12 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   change's own cases (the tests and spec files it adds or changes, by path); a change to the compiler, its runtime or its library is
   held by the build and the chain, and one to the compiler by its tests (`selftest`) as well, and the full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing.
-- **A new seed is published only when `maxon-bin/`, `runtime/`, `tools/gate/` or `tools/gen/` is to use a language feature, a built-in, a library API (for `tools/gate/` and `tools/gen/`) or a
-  macOS libSystem import the pinned seed does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on
-  the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) on its own; then use the feature.
+- **A new seed is published only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature, a built-in, a library API or a
+  macOS libSystem import that the pinned seed or its release's library does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on
+  the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) on its own; then use the feature. A library rename that `maxon-bin/` uses keeps
+  the old name as an alias (a `typealias`, or a function that forwards to the new one) until the renewal after it, and the commit after the renewal
+  drops it. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, never by the seed, so they may use a new row, intrinsic
+  or language form in the landing that adds it.
 - **Add a test only when** a bug would otherwise come back, or nothing in the corpus covers a feature. A test of a part
   of the compiler is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by
   `maxon test maxon-bin/<module>` (all of them by `selftest`); a test of a generator or of the gate is a `.maxtest` file of its module in `tools/gen/` or `tools/gate/`.

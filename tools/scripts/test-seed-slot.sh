@@ -197,7 +197,7 @@ assert_eq "$(bash tools/scripts/fetch-seed.sh --print-record --output="$slot")" 
 printf '%s %s\nsecond-line\n' "$tag_a" "$host_target" > "$record"
 assert_eq "$(bash tools/scripts/fetch-seed.sh --print-record --output="$slot")" "none" "print-record malformed multiline"
 
-# Two fetches into one empty slot, as a launcher and the gate's hostSeed make on a fresh tree: the first is held inside the
+# Two fetches into one empty slot, as a launcher and the gate's librarySeed make on a fresh tree: the first is held inside the
 # install's lock while the second stages its own copy and waits for it. Neither renames, chmods or removes the other's staged
 # file, and the second finds the slot holding the release and keeps it.
 race_slot="$work/race/maxon$exe_ext"

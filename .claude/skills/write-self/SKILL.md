@@ -80,8 +80,11 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
   `maxon-bin/backend/abi.tsv`; the built-in types from `maxon-bin/ast/builtins_types.tsv`, the runtime's entries from `maxon-bin/ir/runtime_entries.tsv` and the built-in functions from `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv`. Run
   `.\tools\gate.ps1 generate` after an edit. A generator that is missing is written first, as a module of `tools/gen/`
   (`tools/gen/README.md`), which the gate's step `generators` runs and diffs.
-- **The seed must compile `maxon-bin/` and `runtime/`.** A language feature reaches them only after `.\tools\seed.ps1` (`./tools/seed.sh`) has
-  published a seed that has it and its pin is committed (`maxon-bin/AGENTS.md`, "Building and testing"), so the feature is written first without using it.
+- **The seed must compile `maxon-bin/` against its own release's `runtime/` and `stdlib/`.** A language feature, a built-in or a library API
+  reaches `maxon-bin/` only after `.\tools\seed.ps1` (`./tools/seed.sh`) has published a seed that has it and its pin is committed
+  (`maxon-bin/AGENTS.md`, "Building and testing"), so the feature is written first without using it, and a library rename that `maxon-bin/`
+  uses keeps the old name as an alias until the renewal after it. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after
+  it, so they may use a new row, intrinsic or language form in the commit that adds it.
 
 ## 5. Testing
 

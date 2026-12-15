@@ -190,7 +190,9 @@ found="$(find "$work/unpacked" -mindepth 2 -maxdepth 2 -type f -name "$binary_na
 # The library is staged first, so that an archive whose library is refused leaves the slot as it was.
 seed_install_library "$(dirname "$found")" "$seed" "$tag" "$target"
 
-if [ -x "$(seed_library_seed "$seed" "$tag" "$target")" ]; then
+# -f, not -x: Git Bash answers -x from a file's extension or its first bytes (#! or MZ), which the ELF or Mach-O seed
+# of another target fetched there lacks.
+if [ -f "$(seed_library_seed "$seed" "$tag" "$target")" ]; then
 	echo "fetch-seed.sh: $(seed_library_directory "$seed" "$tag" "$target") holds the seed with the runtime/ and stdlib/ of $tag"
 else
 	echo "fetch-seed.sh: $tag carries no runtime/ and stdlib/, so $(seed_library_directory "$seed" "$tag" "$target") records only that"

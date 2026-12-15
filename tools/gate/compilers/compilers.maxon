@@ -38,17 +38,11 @@ let fetchSeedScript = "tools/scripts/fetch-seed.sh"
 // baseCompilerFix ends the refusal of a tree that selfab or selftime is given no seed for.
 let baseCompilerFix = ": pass a compiler of your own (gate selfab: --base-compiler)"
 
-// hostSeed is the repository's seed for the host, as an absolute path, once .bootstrap/ holds the release that tools/scripts/seed-tag
-// names. Every run of the seed asks for it here: a landing's rebase moves the pin under a running gate, after the launcher fetched the
-// seed of the pin before it, and that seed cannot build a runtime that has moved on.
-export function hostSeed() returns String throws sys.Failure
-	var fetcher = ScriptFetcher.make()
-	return try pinnedSeed(".", target: hosts.target(), table: try hosts.Targets.read(), fetcher: fetcher, parts: SeedParts.withLibrary)
-end 'hostSeed'
-
-// librarySeed is the copy of the host's seed that fetch-seed.sh stages beside the runtime/ and stdlib/ of the seed's release, as an
-// absolute path: what builds tools/gate/ and tools/gen/, so that the generators write the tree's generated files from its tables
-// whatever the tree's runtime already reads.
+// librarySeed is the repository's seed for the host as every build by a seed runs it, as an absolute path: the copy that fetch-seed.sh
+// stages beside the runtime/ and stdlib/ of the seed's release, which it finds by walking up from itself. It builds C1, tools/gate/ and
+// tools/gen/, and so the tree's runtime/ and stdlib/ are compiled by the tree's compiler alone and may use what it has the day they land.
+// Every run of the seed asks for it here: a landing's rebase moves the pin under a running gate, after the launcher fetched the seed of
+// the pin before it.
 export function librarySeed() returns String throws sys.Failure
 	var fetcher = ScriptFetcher.make()
 	return try stagedSeed(".", target: hosts.target(), table: try hosts.Targets.read(), fetcher: fetcher)
@@ -57,27 +51,18 @@ end 'librarySeed'
 // stagedSeed is the tree's copy of its seed beside the library of the seed's release, fetched first unless the tree holds the release
 // it pins; a release that carries no library is refused, naming the renewal.
 function stagedSeed(tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
-	let slot = try currentSlot(tree, target: target, table: table, fetcher: fetcher, parts: SeedParts.withLibrary)
-	if not File.exists(try sys.pathOf(slot.library)) then throw sys.fail("gate: the seed {slot.pin} carries no runtime/ and stdlib/ ({slot.library} is not staged, only its record), and tools/gate/ and tools/gen/ are built against no other library: renew the seed, {seedRenewal}")
+	let slot = try currentSlot(tree, target: target, table: table, fetcher: fetcher)
+	if not File.exists(try sys.pathOf(slot.library)) then throw sys.fail("gate: the seed {slot.pin} carries no runtime/ and stdlib/ ({slot.library} is not staged, only its record), and C1, tools/gate/ and tools/gen/ are built against no other library: renew the seed, {seedRenewal}")
 	return try sys.absolute(slot.library)
 end 'stagedSeed'
 
 // seedRenewal is how a new seed is frozen and published (maxon-bin/AGENTS.md).
 let seedRenewal = ".\\tools\\seed.ps1 (./tools/seed.sh on Linux and macOS)"
 
-// SeedParts are what a seed's slot must hold of the release that the tree pins.
-enum SeedParts
-	// binary is the seed alone: a tree other than the repository is built by its own seed, which its own fetch-seed.sh may stage no
-	// library beside.
-	binary
-	// withLibrary is the seed and the record of the staging of its release's library, which fetch-seed.sh writes with it.
-	withLibrary
-end 'SeedParts'
-
-// seedFor is the seed that builds the tree, as an absolute path: the repository's for the repository (the gate's working directory), else
-// the one in the tree's own .bootstrap/, because a seed resolves runtime/, stdlib/ and maxon-bin/ from its own location.
+// seedFor is the seed that builds C1 of the tree, as an absolute path: the repository's for the repository (the gate's working
+// directory), else the one in the tree's own .bootstrap/; either is the copy staged beside its release's library.
 export function seedFor(tree String) returns String throws sys.Failure
-	if (try physicalPath(tree)) == (try physicalPath(".")) then return try hostSeed()
+	if (try physicalPath(tree)) == (try physicalPath(".")) then return try librarySeed()
 	var fetcher = ScriptFetcher.make()
 	let table = try hosts.Targets.read()
 	return try treeSeed(tree, target: hosts.target(), table: table, rootSeed: try table.seedPath(hosts.target()), fetcher: fetcher)
@@ -90,12 +75,12 @@ function physicalPath(path String) returns String throws sys.Failure
 	return physical.path
 end 'physicalPath'
 
-// treeSeed is the tree's seed for the target, in its .bootstrap/, as an absolute path: the one it holds of the release it pins, else a
-// copy of the repository's when that is the release, else the release fetched into the tree.
+// treeSeed is the tree's staged seed for the target, in its .bootstrap/, as an absolute path: the one it holds of the release it pins,
+// else a copy of the repository's with its staging when that is the release, else the release fetched into the tree.
 function treeSeed(tree String, target String, table hosts.Targets, rootSeed String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
 	let slot = try SeedSlot.of(tree, target: target, table: table, fix: baseCompilerFix)
-	if not (try slot.holds()) and (try seedHolds(rootSeed, record: slot.expected)) then try copySeed(rootSeed, slot: slot, target: target)
-	return try pinnedSeed(tree, target: target, table: table, fetcher: fetcher, parts: SeedParts.binary)
+	if not (try slot.holdsParts()) and (try seedHolds(rootSeed, record: slot.expected)) then try copySeed(rootSeed, slot: slot, target: target)
+	return try stagedSeed(tree, target: target, table: table, fetcher: fetcher)
 end 'treeSeed'
 
 // copySeed puts the seed into the slot of the target with the slot's record, through the repository's fetch-seed.sh: a slot is
@@ -131,19 +116,10 @@ type SeedSlot
 		return SeedSlot{seed: FilePath.joinedSpelling(tree, name: try table.seedPath(target)), library: library, pin: pin, expected: expected}
 	end 'of'
 
-	// holds is whether the slot holds a seed of the pinned release.
-	function holds() returns bool throws sys.Failure
-		return try seedHolds(seed, record: expected)
-	end 'holds'
-
-	// holdsParts is whether the slot holds the parts of the pinned release.
-	function holdsParts(parts SeedParts) returns bool throws sys.Failure
-		let staged = try recordHolds(library, record: expected)
-		let held = try self.holds()
-		return match parts 'parts'
-			binary gives held
-			withLibrary gives held and staged
-		end 'parts'
+	// holdsParts is whether the slot holds a seed of the pinned release and the record of the staging of its release's library, which
+	// fetch-seed.sh writes with it.
+	function holdsParts() returns bool throws sys.Failure
+		return (try seedHolds(seed, record: expected)) and (try recordHolds(library, record: expected))
 	end 'holdsParts'
 
 	// state is what the slot holds, for a message.
@@ -171,20 +147,13 @@ type ScriptFetcher implements SeedFetcher
 	end 'fetch'
 end 'ScriptFetcher'
 
-// pinnedSeed is the tree's seed for the target, as an absolute path, fetched first unless its slot holds the parts of the release that
-// the tree pins now.
-function pinnedSeed(tree String, target String, table hosts.Targets, mutates fetcher F, parts SeedParts) uses F returns String throws sys.Failure where F implements SeedFetcher
-	let slot = try currentSlot(tree, target: target, table: table, fetcher: fetcher, parts: parts)
-	return try sys.absolute(slot.seed)
-end 'pinnedSeed'
-
 // currentSlot is the tree's slot for the target, fetched first unless it holds the parts of the release that the tree pins now.
-function currentSlot(tree String, target String, table hosts.Targets, mutates fetcher F, parts SeedParts) uses F returns SeedSlot throws sys.Failure where F implements SeedFetcher
+function currentSlot(tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns SeedSlot throws sys.Failure where F implements SeedFetcher
 	let slot = try SeedSlot.of(tree, target: target, table: table, fix: "")
-	if not (try slot.holdsParts(parts)) 'stale'
+	if not (try slot.holdsParts()) 'stale'
 		print("gate: {try slot.state()}, not {slot.expected}, which {seedPinFile} names: fetching it\n")
 		try fetcher.fetch(tree)
-		if not (try slot.holdsParts(parts)) then throw sys.fail("gate: {fetchSeedScript} left {try slot.state()}, not {slot.expected}, which {seedPinFile} names")
+		if not (try slot.holdsParts()) then throw sys.fail("gate: {fetchSeedScript} left {try slot.state()}, not {slot.expected}, which {seedPinFile} names")
 	end 'stale'
 	return slot
 end 'currentSlot'
@@ -250,15 +219,16 @@ end 'sourceTrees'
 // compilerSources are what the compiler is built from: its trees and the seed.
 function compilerSources() returns StringArray throws sys.Failure
 	var sources = compilerTrees()
-	sources.push(try hostSeed())
+	sources.push(try seedFor("."))
 	return sources
 end 'compilerSources'
 
 // BuildMethod is how the compiler is built, which its stamp records.
 export enum BuildMethod
-	// bySeed is the seed building maxon-bin/ once, the gate's compiler.
+	// bySeed is the seed building maxon-bin/ once against its release's library, the gate's compiler: a C1.
 	bySeed
-	// throughC1 is the seed building C1 and C1 building maxon-bin/, so that the compiler carries today's code generator.
+	// throughC1 is the seed building C1 and C1 building maxon-bin/ against the tree's library, so that the compiler carries today's
+	// code generator and runtime.
 	throughC1
 
 	function word() returns String
@@ -296,7 +266,7 @@ export type Builder
 		let before = try self.compilerStampOf(method)
 		sys.remove(compilerStampPath())
 		let compiler = compilerPath()
-		let seed = try hostSeed()
+		let seed = try seedFor(".")
 		match method 'method'
 			bySeed then try self.buildSelfWith(seed, path: compiler, env: cacheOffEnvironment())
 			throughC1 then try self.buildThroughC1(seed, compiler: compiler)

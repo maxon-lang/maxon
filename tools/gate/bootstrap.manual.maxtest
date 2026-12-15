@@ -1,0 +1,50 @@
+// A tree whose library uses what the seed does not have is built through C1 and reproduces itself. The tree is a copy of the
+// repository's compiler, runtime, library and gate with the host's seed: its compiler is taught a flag of `#if` that the seed
+// refuses with E2064, and its library asks for that flag, so only a seed that builds C1 against its own release's library, and
+// leaves the tree's library to C1, builds it. Manual: the gate of the copy builds C1, C2 and C3 of a whole compiler.
+
+// seedRefusedFlag is the flag of `#if` that the copy's compiler has in place of leakReport, and the seed does not.
+let seedRefusedFlag = "seedRefusedFlag"
+
+// leakReportSpelling is the declaration of the copy's compiler that names the flag leakReport.
+let leakReportSpelling = "let predicateLeakReport = \"leakReport\""
+
+let directivesSource = "maxon-bin/syntax/directives.maxon"
+
+let seedRefusedSource = "stdlib/core/seedrefused.maxon"
+
+// bootstrapTree is the copy, under tree.
+function bootstrapTree(tree String) throws sys.Failure
+	let table = try hosts.Targets.read()
+	let pin = (try sys.readText(compilers.seedPinFile)).trim().clone()
+	try seededTree(tree, seed: try table.seedPath(hosts.target()), staged: try table.librarySeedPath(hosts.target(), release: pin))
+	for dir in ["maxon-bin", "runtime", "stdlib", "tools/gate"] 'trees'
+		try sys.copyTree(dir, to: FilePath.joinedSpelling(tree, name: dir))
+	end 'trees'
+	sys.removeTree(FilePath.joinedSpelling(tree, name: compilers.compilerDirectory))
+	let directives = FilePath.joinedSpelling(tree, name: directivesSource)
+	let source = try sys.readText(directives)
+	if not source.contains(leakReportSpelling) then throw sys.fail("{directivesSource} holds no {leakReportSpelling}")
+	try sys.writeText(directives, text: source.replace(leakReportSpelling, with: "let predicateLeakReport = \"{seedRefusedFlag}\""))
+	try sys.writeText(FilePath.joinedSpelling(tree, name: seedRefusedSource), text: "#if {seedRefusedFlag}(false)\n\tlet seedRefusedFlagHolds = true\n#endif\n")
+end 'bootstrapTree'
+
+test 'a tree whose library uses a form the seed refuses is built through C1, which reproduces itself'
+	let table = try hosts.Targets.read() otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	if not table.hasSeed(hosts.target()) then return
+	let tree = try sys.temporaryDirectory("maxon-bootstrap-") otherwise panic("no directory")
+	try bootstrapTree(tree) otherwise (error) 'unmade'
+		sys.removeTree(tree)
+		panic("{error.text()}")
+	end 'unmade'
+	let commands = launchCommands()
+	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
+	let built = launched(tree, command: command, args: ["chain"])
+	if not built.succeeded 'unbuilt'
+		sys.removeTree(tree)
+		panic("{command.joined(separator: " ")} chain in a tree whose {seedRefusedSource} asks for {seedRefusedFlag}: {built.ending}\n{built.output}")
+	end 'unbuilt'
+	sys.removeTree(tree)
+end 'a tree whose library uses a form the seed refuses is built through C1, which reproduces itself'
