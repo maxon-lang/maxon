@@ -1,0 +1,52 @@
+// An async call lends a place it passes to a `let` parameter, a local or a field, to be read until the promise is awaited: the
+// caller reads it while the coroutine does, the coroutine never drops it, and the caller changes it and drops it once after the
+// await. A second round after a first leaves the live boxes of the process where they were.
+//> while pending 9 10
+//> after 9 10 then 7
+//> balanced
+type Holder
+	export var label as String
+
+	static function create(consumes label String) returns Self
+		return Self{label: label}
+	end 'create'
+end 'Holder'
+
+function made(n Count) returns String
+	return "lent {n}"
+end 'made'
+
+function measure(label String, delay Milliseconds) returns Count
+	sleep(delay)
+	return label.byteLength()
+end 'measure'
+
+function round(show bool) returns Count
+	let local = made(1234)
+	var holder = Holder.create("held{made(5)}")
+	let a = async measure(local, delay: 2)
+	let b = async measure(holder.label, delay: 1)
+	if show 'pending'
+		print("while pending {local.byteLength()} {holder.label.byteLength()}\n")
+	end 'pending'
+	let first = await a
+	let second = await b
+	holder.label = "changed"
+	if show 'settled'
+		print("after {first} {second} then {holder.label.byteLength()}\n")
+	end 'settled'
+	return try first + second otherwise 0
+end 'round'
+
+function main() returns ExitCode
+	_ = round(false)
+	let before = HeapStats.allocationsLive()
+	_ = round(true)
+	let after = HeapStats.allocationsLive()
+	if after == before 'same'
+		print("balanced\n")
+	end 'same' else 'moved'
+		print("{after} live where {before} were\n")
+	end 'moved'
+	return 0
+end 'main'

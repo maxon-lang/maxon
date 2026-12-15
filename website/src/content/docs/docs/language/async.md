@@ -57,8 +57,12 @@ run at once.
 
 - a scalar is copied, and a value passed to a `consumes` parameter moves into the coroutine;
 - a place passed to a `let` parameter is lent to the coroutine to read until the promise is awaited. The caller may
-  read it meanwhile, but changing it, moving it or passing it `mutates` is **E3943**. A temporary there is **E2015**,
-  since the statement would drop it while the coroutine reads it (a string literal is fine);
+  read it meanwhile, but changing it, moving it or passing it `mutates` is **E3943**;
+- a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the coroutine,
+  which drops them when the function has returned, or at a cancel before it started;
+- an argument that holds a borrow, such as a view of an array, lends what it borrows, as a place is lent: the array's
+  local is the coroutine's to read until the await. A view of a value the statement makes is **E3927**: bind it to a local
+  first;
 - a local `var` or a `mutates` parameter, or a field of one, passed to a `mutates` parameter is lent to the coroutine to
   change until the await: any use of it before then is **E3102**. Anything else passed by reference (an element, a
   field of `self`, a capture) is **E2015**;

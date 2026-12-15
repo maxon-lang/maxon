@@ -78,12 +78,44 @@ extension Directory
 	/// or its working directory, needs it; a POSIX host seldom does.
 	public static let afterRunWait = WaitDeadline.within(2000)
 
+	/// Whether `path` is an existing directory: a path that names an entry that is not a directory is not one.
+	public static function isDirectory(path FilePath) returns bool
+		return __Builtins.directoryIsDirectory(path.path)
+	end 'isDirectory'
+
+	/// The same as `isDirectory`.
+	public static function exists(path FilePath) returns bool
+		return __Builtins.directoryIsDirectory(path.path)
+	end 'exists'
+
+	/// The working directory.
+	public static function currentPath() returns FilePath
+		return FilePath.spelledAs(__Builtins.directoryCurrentPath())
+	end 'currentPath'
+
+	/// Remove an empty directory: one that still holds an entry throws `notEmpty`, and a file or a link at `path` throws
+	/// `deleteFailed`.
+	public static function delete(path FilePath) throws DirectoryDeleteError
+		try __Builtins.directoryDelete(path.path)
+	end 'delete'
+
+	/// The entries of a directory, each the directory's path joined to its name.
+	public static function list(path FilePath) returns FilePathArray throws DirectoryListError
+		var names = try __Builtins.directoryList(path.path)
+		var paths = FilePathArray.create(names.count(), zeroed: false)
+		for i in 0 upto names.count() 'names'
+			paths.push(FilePath.spelledAs(exchange(names.get(i), value: "")))
+		end 'names'
+		return paths
+	end 'list'
+
 	/// The directory of temporary files, as Go's os.TempDir names it: on Windows what GetTempPathW gives (TMP, TEMP,
 	/// USERPROFILE, then the Windows directory), without the separator at its end unless it is a drive's root, throwing
 	/// `unnamed` where the system names none; elsewhere TMPDIR, or /tmp where that is unset or empty. Whether the directory
 	/// exists is not asked.
 	public static function temporary() returns FilePath throws TemporaryDirectoryError
-		return try Directory.systemTemporaryPath() otherwise throw TemporaryDirectoryError.unnamed
+		let path = try __Builtins.directorySystemTemporaryPath() otherwise throw TemporaryDirectoryError.unnamed
+		return FilePath.spelledAs(path)
 	end 'temporary'
 
 	/// Make the directory `path` and the parents it is missing, as Go's `os.MkdirAll` does: a directory that is there already
@@ -116,7 +148,7 @@ extension Directory
 		for attempt in 0 upto TemporaryNameTries 'names'
 			let unique = "{Directory.zeroPadded("{Process.id()}", width: TemporaryPidDigits)}-{Directory.zeroPadded("{Clock.nowNanos()}", width: TemporaryNanosDigits)}-{Directory.zeroPadded("{attempt}", width: TemporaryAttemptDigits)}"
 			let made = base.join(Directory.temporaryName(pattern, unique: unique))
-			if Directory.create(made) then return made
+			if __Builtins.directoryCreate(made.path) then return made
 			if not Directory.entryAt(made) then throw TemporaryDirectoryError.createFailed
 		end 'names'
 		throw TemporaryDirectoryError.createFailed
@@ -124,7 +156,7 @@ extension Directory
 
 	// The one directory of createAll, taken as made when another creator got there first.
 	static function createHere(path FilePath) throws DirectoryCreateError
-		if Directory.create(path) or Directory.isDirectory(path) then return
+		if __Builtins.directoryCreate(path.path) or Directory.isDirectory(path) then return
 		throw DirectoryCreateError.createFailed(path.clone())
 	end 'createHere'
 

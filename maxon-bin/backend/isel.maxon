@@ -103,10 +103,10 @@ export type Selector
 	// that the unit does not have yet, which are written after it.
 	var tables as TableSet
 	var due as ir.WitnessTableList
-	// thunks are the thunks of the functions that async calls start which the unit has, and dueThunks the functions whose
-	// thunks the function being selected needs and the unit does not have yet, which are written after it.
+	// thunks are the thunks of the functions that async calls start which the unit has, and dueThunks the thunks the
+	// function being selected needs and the unit does not have yet, which are written after it.
 	var thunks as TableSet
-	var dueThunks as ast.FuncIDList
+	var dueThunks as DueThunks
 	// asyncWords is how many argument words an async call of each function that the function being selected starts passes
 	// its coroutine (asyncCallWords), by function.
 	var asyncWords as CoroutineWordCounts
@@ -152,7 +152,7 @@ export type Selector
 	var zeroing as SlotZeroing
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: ast.FuncIDList.create(0), asyncWords: CoroutineWordCounts.new(), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
+		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -191,8 +191,9 @@ export type Selector
 				if ast.heldAsString(ms.types, reads: p.types, t: dropped) and not stringPlaces.contains(dropped as Count) then stringPlaces.push(dropped as Count)
 			end 'drop' else if op == ir.Opcode.opAsync 'async'
 				let started = ir.asyncCallee(f, x: f.instrs.get(k))
-				let thunk = asyncThunkSymbol(self.calleeSymbol(started))
-				if firstSeen(thunks, symbol: thunk) then dueThunks.push(started)
+				let owns = ir.asyncOwnsMask(f.instrs.get(k))
+				let thunk = asyncThunkSymbol(self.calleeSymbol(started), owns: owns)
+				if firstSeen(thunks, symbol: thunk) then dueThunks.push(DueThunk.make(started, owns: owns))
 				asyncWords.insert(started as Count, value: asyncCallWords(p, ms: ms, callee: started))
 			end 'async' else if op == ir.Opcode.opIsType 'isType'
 				let ty = ir.isTypeTy(f, x: f.instrs.get(k))
@@ -1866,7 +1867,7 @@ function emitAsync(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		panic("backend: an async call of {sel.calleeSymbol(callee)} passes other words than its coroutine takes")
 	end 'words'
 	let args = CoroutineArgs.of(words)
-	let thunk = sel.address(asyncThunkSymbol(sel.calleeSymbol(callee)))
+	let thunk = sel.address(asyncThunkSymbol(sel.calleeSymbol(callee), owns: ir.asyncOwnsMask(ins)))
 	sel.addArg(thunk, float: false)
 	sel.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncNew))
 	sel.takeResult(ins.dst, float: false)
@@ -1903,10 +1904,12 @@ function storeValues(mutates sel Selector, fn ir.IrFunction, record MReg, first 
 	end 'args'
 end 'storeValues'
 
-// asyncThunkSymbol is the link name of the thunk a coroutine of the function with the link name callee runs. It starts
-// with a word and a space, as a routine's does, so no function is named like it.
-function asyncThunkSymbol(callee String) returns String
-	return "async {callee}"
+// asyncThunkSymbol is the link name of the thunk a coroutine of the function with the link name callee runs, which owns the
+// arguments whose places owns names (ir.asyncOwnsMask) besides what the function consumes. It starts with a word and a
+// space, as a routine's does, so no function is named like it.
+function asyncThunkSymbol(callee String, owns Count) returns String
+	if owns == 0 then return "async {callee}"
+	return "async {callee} owns {owns}"
 end 'asyncThunkSymbol'
 
 function emitDropValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -2359,10 +2362,10 @@ function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.
 	for i in 0 upto due.count() 'tables'
 		emitTable(sel.u, p: p, ms: ms, t: due.get(i), typeSymbol: typeNameSymbol(p, ms: ms, t: due.get(i).concrete))
 	end 'tables'
-	let thunks = exchange(sel.dueThunks, value: ast.FuncIDList.create(0))
-	for i in 0 upto thunks.count() 'thunks'
-		let started = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: thunks.get(i))
-		emitAsyncThunk(sel.u, p: p, ms: ms, symbol: asyncThunkSymbol(started), callee: thunks.get(i), calleeSymbol: started)
+	let thunks = exchange(sel.dueThunks, value: DueThunks.create(0))
+	for thunk in thunks 'thunks'
+		let started = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: thunk.callee)
+		emitAsyncThunk(sel.u, p: p, ms: ms, symbol: asyncThunkSymbol(started, owns: thunk.owns), callee: thunk.callee, calleeSymbol: started, owns: thunk.owns)
 	end 'thunks'
 	for i in 0 upto f.bodies.count() 'bodies'
 		let body = bodySymbol(symbol, index: i)

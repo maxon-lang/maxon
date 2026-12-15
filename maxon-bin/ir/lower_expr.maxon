@@ -1174,12 +1174,25 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		line gives callerLineReg(l, p: p, module: callerIndex, node: node)
 		file gives strReg(l, value: ast.callerFilePath(p.moduleAt(callerIndex), offset: callSiteOffset(p, module: callerIndex, node: node)))
 	end 'location'
+	// The default of a let parameter that an async call's coroutine owns (ast.Typing.asyncOwned) was checked as one the
+	// call lends, so the value is the statement's or the executable's until the coroutine takes it here.
+	if spec.callerLocation == ast.CallerLocation.none and spec.conv == ast.Convention.convConsumes and not isConsumed(p, module: l.module, node: spec.defaultExpr) 'owned'
+		v = takenDefault(l, p: p, ms: ms, v: v, e: spec.defaultExpr, t: spec.ty)
+	end 'owned'
 	if spec.conv == ast.Convention.convConsumes then v = boxed(l, p: p, ms: ms, v: v, t: spec.ty)
 	setModule(l, m: saved)
 	l.bindParams = savedParams
 	l.bindArgs = savedArgs
 	return v
 end 'lowerDefault'
+
+// takenDefault is the value v of the default e, of the type t, given to an owner: a temporary of the statement is taken off
+// its drops, a string that lives in the executable is never dropped, and any other value, which a constant or the data
+// holds, is copied.
+function takenDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID, t ast.TypeID) returns Reg
+	if disownTemp(l, v: v) or isImmortal(l, p: p, e: e) then return v
+	return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: t)
+end 'takenDefault'
 
 // callSiteOffset is where the name a call calls starts, the position that `__line__` and `__file__` give: a call with no node
 // of its own (a stub the compiler writes) has none to give.

@@ -169,6 +169,7 @@ function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	thread.strand = s
 	thread.startN = vm.argN.clone()
 	thread.startR = vm.argR.clone()
+	thread.moved = ir.asyncOwnsMask(x)
 	let t = vm.addThread(thread)
 	let row = vm.promises.add(t)
 	vm.threadAt(t).promise = row
@@ -200,10 +201,15 @@ function beginCoroutine(mutates vm Vm, t Count, row Count) throws Halt
 	try enterFrame(vm, fn: callee, dst: -1, err: -1)
 end 'beginCoroutine'
 
-// keepOutcome puts what a coroutine's function gave in its promise, for the await. A function that writes its result in place
-// returns the box its async call made for it (visitAsyncExpr), its last argument word; one that throws, and one that never
-// started, give nothing, and the box is dropped here.
+// keepOutcome puts what a coroutine's function gave in its promise, for the await, and drops what the async call moved in
+// for let parameters, whether the function ran or its promise was cancelled before it started. A function that writes its
+// result in place returns the box its async call made for it (visitAsyncExpr), its last argument word; one that throws,
+// and one that never started, give nothing, and the box is dropped here.
 function keepOutcome(mutates vm Vm, t Count, row Count) throws Halt
+	for i in 0 upto vm.threadAt(t).startR.count() 'moved'
+		let r = vm.threadAt(t).startRAt(i)
+		if r > 0 and ast.ownsPlace(vm.threadAt(t).moved, at: i) then try drop(vm, o: r as Count)
+	end 'moved'
 	if vm.prog.fnPlacesResultAt(vm.threadAt(t).name) and vm.threadAt(t).retR == 0 'unreturned'
 		let box = vm.threadAt(t).startRAt(table.predecessor(vm.threadAt(t).startR.count()))
 		if box <= 0 then panic("interp: a coroutine whose async call made no box for its result")

@@ -1,0 +1,60 @@
+// An async call of an ordinary function gives its coroutine what the statement makes for a `let` parameter: a temporary and a
+// managed default are the coroutine's, which drops each once after the function has returned, and drops each of a coroutine
+// cancelled before it started without running the function. A second round after a first leaves the live boxes of the process
+// where they were, so nothing is left behind and nothing is dropped twice.
+//> total 44
+//> balanced
+typealias Words = Array with String
+
+function made(n Count) returns String
+	return "made {n}"
+end 'made'
+
+function gathered(n Count) returns Words
+	var words = Words.create(0)
+	words.push(made(n))
+	words.push(made(n))
+	return words
+end 'gathered'
+
+function weigh(first String, second String = made(22)) returns Count
+	sleep(1)
+	return first.byteLength() + second.byteLength()
+end 'weigh'
+
+function weighWords(words Words, extra String = made(33)) returns Count
+	sleep(1)
+	var total = extra.byteLength()
+	for word in words 'each'
+		total = try total + word.byteLength() otherwise 0
+	end 'each'
+	return total
+end 'weighWords'
+
+function round() returns Count
+	let temporary = async weigh(made(1))
+	let given = async weigh(made(1), second: made(3))
+	let listed = async weighWords(gathered(4))
+	let neverStarted = async weigh(made(5))
+	neverStarted.cancel()
+	let neverStartedList = async weighWords(gathered(6))
+	neverStartedList.cancel()
+	let first = await temporary
+	let second = await given
+	let third = await listed
+	return try first + second + third otherwise 0
+end 'round'
+
+function main() returns ExitCode
+	_ = round()
+	let before = HeapStats.allocationsLive()
+	let total = round()
+	let after = HeapStats.allocationsLive()
+	print("total {total}\n")
+	if after == before 'same'
+		print("balanced\n")
+	end 'same' else 'moved'
+		print("{after} live where {before} were\n")
+	end 'moved'
+	return 0
+end 'main'

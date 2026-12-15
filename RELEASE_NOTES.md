@@ -325,6 +325,16 @@ release's version as its heading when the release is cut.
   `#else`, before an `#else` or an `#endif`, and before an `#if` or after an `#endif` where the line the `#if` stands for takes
   none (inside a function body, among the fields of a type). 0.6.0 read any blank line there.
   Fix: delete the blank line, or run `maxon fmt` over the project, which does.
+- An `async` call of a built-in (`async File.readText(path)`, `async File.writeBinary(path, content: bytes)`) starts its
+  coroutine as it starts a function of the library: a local or a field it passes to a parameter is lent until the promise is
+  awaited or cancelled, where 0.6.0 moved it into the coroutine. The caller may read it but not change it, move it or pass it
+  `mutates` before the await (`E3943`), and the promise stays in the scope of the local (`E3212`), so a promise returned,
+  stored or sent on while it holds a lent local is refused. What a view argument borrows is lent the same way, and a view of a
+  value the statement makes (`makeBytes().slice(0, endIndex: 4)`) is `E3927`. A temporary or a managed default the
+  statement makes for a `let` parameter, of a built-in or of a function, belongs to the coroutine, which drops it once the call
+  has ended or the promise is cancelled before it started, where the parameter of a function refused it (`E2015`).
+  Fix: pass `x.clone()` where the promise leaves the scope of the local or the local changes before the await, and bind what a
+  view borrows to a local first.
 
 ### Fixed
 

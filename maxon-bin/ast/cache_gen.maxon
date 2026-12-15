@@ -2206,6 +2206,50 @@ function loadIntMapOfNodeID(mutates r table.CacheReader) returns table.IntMap wi
 	return table.IntMap.restored(states, keys: keys, values: values, length: length, used: used)
 end 'loadIntMapOfNodeID'
 
+function storeIntMapOfOwnedLets(mutates w table.CacheWriter, v table.IntMap with OwnedLets)
+	let slots = v.capacity()
+	w.word64(slots as Word64)
+	for i in 0 upto slots 'states'
+		w.word8(v.stateAt(i) as Word64)
+	end 'states'
+	w.word64(v.count() as Word64)
+	w.word64(v.usedSlots() as Word64)
+	for i in 0 upto slots 'entries'
+		if table.mapSlotOccupied(v.stateAt(i)) 'occupied'
+			w.word64(v.keyAt(i) as Word64)
+			w.word64(v.valueAt(i) as Word64)
+		end 'occupied'
+	end 'entries'
+end 'storeIntMapOfOwnedLets'
+
+function loadIntMapOfOwnedLets(mutates r table.CacheReader) returns table.IntMap with OwnedLets
+	let slots = r.items()
+	let states = r.bytes(slots)
+	let length = r.items()
+	let used = r.word64() as Count
+	var keys as Array with Count
+	keys = Array.create(0)
+	keys.reserve(slots)
+	var values as Array with OwnedLets
+	values = Array.create(0)
+	values.reserve(length)
+	let first = r.block(16, count: length)
+	if r.broken then return table.IntMap.new()
+	var filled = 0 as Count
+	for state in states 'entries'
+		if table.mapSlotOccupied(state as Count) and filled < length 'occupied'
+			let at = try first + filled * 16 otherwise panic("cache: a place past memory")
+			keys.push(r.word64At(at, offset: 0) as Count)
+			values.push(r.word64At(at, offset: 8) as OwnedLets)
+			filled = filled + 1
+		end 'occupied' else 'free'
+			keys.push(0)
+		end 'free'
+	end 'entries'
+	if filled != length then r.broken = true
+	return table.IntMap.restored(states, keys: keys, values: values, length: length, used: used)
+end 'loadIntMapOfOwnedLets'
+
 function storeIntMapOfPatternInfo(mutates w table.CacheWriter, v table.IntMap with PatternInfo)
 	let slots = v.capacity()
 	w.word64(slots as Word64)
@@ -2913,6 +2957,7 @@ function storeTyping(mutates w table.CacheWriter, v Typing)
 	storeIntMapOfArrayOfNodeID(w, v: v.funcUses)
 	storeIntMapOfArrayOfNodeID(w, v: v.fieldUses)
 	storeIntMapOfBool(w, v: v.consumed)
+	storeIntMapOfOwnedLets(w, v: v.asyncOwned)
 	storeIntMapOfBool(w, v: v.lentTries)
 	storeIntMapOfBool(w, v: v.rebrands)
 	storeIntMapOfBool(w, v: v.castLiterals)
@@ -2953,6 +2998,7 @@ extension Typing
 		let theFuncUses = loadIntMapOfArrayOfNodeID(r)
 		let theFieldUses = loadIntMapOfArrayOfNodeID(r)
 		let theConsumed = loadIntMapOfBool(r)
+		let theAsyncOwned = loadIntMapOfOwnedLets(r)
 		let theLentTries = loadIntMapOfBool(r)
 		let theRebrands = loadIntMapOfBool(r)
 		let theCastLiterals = loadIntMapOfBool(r)
@@ -2968,7 +3014,7 @@ extension Typing
 		let theDiscards = loadArrayOfDiscardSite(r)
 		let theUnsoundBodies = FuncFlagMap.new()
 		let theDeclared = r.flag()
-		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, lentTries: theLentTries, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, counts: theCounts, operands: theOperands, discards: theDiscards, unsoundBodies: theUnsoundBodies, declared: theDeclared}
+		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, asyncOwned: theAsyncOwned, lentTries: theLentTries, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, counts: theCounts, operands: theOperands, discards: theDiscards, unsoundBodies: theUnsoundBodies, declared: theDeclared}
 	end 'cacheLoad'
 end 'Typing'
 

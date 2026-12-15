@@ -4,11 +4,16 @@
 // rt.async.error gives what f failed with and rt.async.take what it returned, and the failure goes where a call's does.
 
 // visitAsyncExpr starts the call of an async call as a coroutine. Its arguments are lowered as the call's would be: by
-// address where the parameter takes its argument's place, and by value otherwise; what a consumes parameter takes moves
-// into the coroutine, which owns it from here on.
+// address where the parameter takes its argument's place, and by value otherwise; what a consumes parameter takes, and a
+// value of a let parameter that the coroutine owns (ast.Typing.asyncOwned), moves into the coroutine, which owns it from
+// here on.
 function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let node = ast.asyncExprCall(p.moduleAt(l.mi).tree, id: e)
-	let c = callSite(l, p: p, node: node)
+	var c = callSite(l, p: p, node: node)
+	let owned = p.typingAt(l.mi).asyncOwned.getOr(e as Count, fallback: ast.noOwnedLets)
+	for i in 0 upto c.info.paramSpecs.count() 'owned'
+		if ast.ownsLet(owned, index: i) then c.info.paramSpecs.get(i).conv = ast.Convention.convConsumes
+	end 'owned'
 	let target = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
 	let mark = l.pending.count()
 	let base = l.args.count()
@@ -18,6 +23,15 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		panic("lower: an async call passes an element by address, which the ownership pass lends only from a local")
 	end 'writeBack'
 	var args = argsSince(l, base: base)
+	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
+	for i in 0 upto c.ordered.count() 'views'
+		if ast.ownsLet(owned, index: i) and ownsArrayOfView(l, p: p, ms: ms, c: c, index: i) 'view'
+			// Every argument is lowered by now, so nothing fails between the box and the async that takes it.
+			let at = try leading + i otherwise panic("lower: an argument past memory")
+			let view = try args.get(at) otherwise panic("lower: an async call's argument past its list")
+			try args.set(at, value: viewBox(l, view: view)) otherwise panic("lower: an async call's argument past its list")
+		end 'view'
+	end 'views'
 	let words = resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
 	if words > 0 'inPlace'
 		// The area is a box of the call's, which the function writes and returns and the promise then owns: the coroutine
@@ -25,12 +39,42 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		args.push(unfilledBox(l, words: words))
 	end 'inPlace'
 	let promise = newReg(l, kind: IrKind.kindManaged)
-	let instr = l.b.asyncInstr(promise, target: target, args: args)
+	let instr = l.b.asyncInstr(promise, target: target, args: args, owns: ast.ownedPlaces(owned, leading: leading))
 	emit(l, i: instr)
 	popArgs(l, n: base)
 	popPending(l, n: mark)
 	return promise
 end 'visitAsyncExpr'
+
+// asyncOwnsMask is the places of the async call x's arguments that its coroutine owns besides what its callee consumes
+// (ast.ownedPlaces), the empty set where it owns no other.
+export function asyncOwnsMask(x Instr) returns Count
+	if not asyncHasOwns(x) then return 0
+	return asyncOwns(x).unwrap()
+end 'asyncOwnsMask'
+
+// ownsArrayOfView is whether the argument at index of an async call is an array that its coroutine owns and that its let
+// parameter takes as a view of the whole array.
+function ownsArrayOfView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns bool
+	if c.orderedAt(index) == 0 then return false
+	let have = appliedTypeOf(l, p: p, ms: ms, node: c.orderedAt(index))
+	let want = applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(index).ty)
+	return ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: have, want: want)
+end 'ownsArrayOfView'
+
+// viewBox is a box of the words of view, a view of the whole of an array that a coroutine owns, which owns the array: the
+// view's frame area is the caller's, which a promise that borrows nothing may outlive, and the thunk drops the array and
+// frees the box once the function returns (backend.emitAsyncThunk).
+function viewBox(mutates l Lowerer, view Reg) returns Reg
+	let source = viewSource(l, view: view)
+	let start = viewWord(l, view: view, word: viewStartWord)
+	let count = viewWord(l, view: view, word: viewCountWord)
+	let box = unfilledBox(l, words: viewWords)
+	emit(l, i: newStoreField(box, offset: wordOffset(viewSourceWord), src: source, borrow: false))
+	emit(l, i: newStoreField(box, offset: wordOffset(viewStartWord), src: start, borrow: false))
+	emit(l, i: newStoreField(box, offset: wordOffset(viewCountWord), src: count, borrow: false))
+	return box
+end 'viewBox'
 
 // visitAwaitExpr waits for the coroutine of a promise and gives what its function returned; a failure of the function
 // goes to the try around the await.

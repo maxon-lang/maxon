@@ -91,22 +91,22 @@ function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		let conv = info.paramSpecs.get(i).conv
 		let promise = ast.hasTypeKind(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty, kind: ast.TypeKind.builtinPromise)
 		if (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and not promise and lacksCap(c, p: p, ms: ms, need: CapNeed.droppable, t: info.paramSpecs.get(i).ty).missing 'undroppable'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` gives the parameter '{info.paramSpecs.get(i).name}' a '{nameOfType(p, ms: ms, t: info.paramSpecs.get(i).ty)}', which is not Droppable, and a cancel of the promise before the coroutine starts drops what the function was given: end the value before the call, or pass what the function needs to make it", errs: errs)
+			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: asyncUndroppable(name, param: info.paramSpecs.get(i).name, ty: nameOfType(p, ms: ms, t: info.paramSpecs.get(i).ty)), errs: errs)
 			return false
 		end 'undroppable'
 	end 'owned'
-	for i in 0 upto info.paramSpecs.count() 'borrows'
-		if holdsBorrow(p, ms: ms, t: info.paramSpecs.get(i).ty) 'borrow'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` passes a value that holds a borrow to the parameter '{info.paramSpecs.get(i).name}', and a coroutine outlives the call that starts it, so the buffer the value borrows may be gone by then: pass the buffer and make the cursor inside the function", errs: errs)
-			return false
-		end 'borrow'
-	end 'borrows'
 	if holdsBorrow(p, ms: ms, t: result) 'borrowResult'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` gives a value that holds a borrow, and the promise carries it past the scope of what it borrows: give the buffer, and make the cursor where it is used", errs: errs)
 		return false
 	end 'borrowResult'
 	return true
 end 'requireStartable'
+
+// asyncUndroppable refuses a value that the coroutine of `async name(…)` owns, given to the parameter param, whose type ty is
+// not Droppable.
+function asyncUndroppable(name String, param String, ty String) returns String
+	return "`async {name}(…)` gives the parameter '{param}' a '{ty}', which is not Droppable, and a cancel of the promise before the coroutine starts drops what the function was given: end the value before the call, or pass what the function needs to make it"
+end 'asyncUndroppable'
 
 // calleeBaseText is the value an async call of a method names before the method, for a message.
 function calleeBaseText(tree ast.Tree, call ast.NodeID) returns String

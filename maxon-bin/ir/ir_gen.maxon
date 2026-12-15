@@ -1999,13 +1999,16 @@ end 'newWhen'
 
 // Async starts Callee with the words Args as a coroutine of the running green thread's strand, and gives its
 // promise: the coroutine runs the thunk of Callee, which calls it with Args and keeps what it returns, and what it
-// failed with, for the await. The coroutine owns each argument a consumes parameter takes, and borrows the others.
-export function newAsync(dst Reg, callee Index, argsStart Reg, argsCount Reg) returns Instr
+// failed with, for the await. The coroutine owns each argument a consumes parameter takes, and each of Args whose bit
+// Owns has (ast.Typing.asyncOwned, by its place among them), which it drops once Callee returns; it borrows the others.
+// An owned argument of a view parameter is a box of the view's words, which owns the array they see.
+export function newAsync(dst Reg, callee Index, argsStart Reg, argsCount Reg, owns Count) returns Instr
 	var r = Instr.make(Opcode.opAsync)
 	r.dst = dst
 	r.c = callee
 	r.a = argsStart
 	r.b = argsCount
+	r.imm = try owns as Word otherwise panic("ir: async owns is out of range")
 	return r
 end 'newAsync'
 
@@ -3478,6 +3481,16 @@ export function asyncArgsCount(x Instr) returns Count
 	if x.op != Opcode.opAsync then wrongInstr("asyncArgsCount", found: x.op)
 	return try x.b as Count otherwise panic("ir: async args is out of range")
 end 'asyncArgsCount'
+
+export function asyncHasOwns(x Instr) returns bool
+	if x.op != Opcode.opAsync then wrongInstr("asyncHasOwns", found: x.op)
+	return x.imm != 0
+end 'asyncHasOwns'
+
+export function asyncOwns(x Instr) returns Option with Count
+	if not asyncHasOwns(x) then return Option.none
+	return Option.some(try x.imm as Count otherwise panic("ir: async owns is out of range"))
+end 'asyncOwns'
 
 export function closureBody(f IrFunction, x Instr) returns Count
 	if x.op != Opcode.opClosure then wrongInstr("closureBody", found: x.op)
@@ -7316,7 +7329,9 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		return "{resultText(x.dst)}when {f.bodyName(whenBody(f, x: x))} service [{f.regsText(whenServiceStart(x), count: whenServiceCount(x))}] captures [{f.regsText(whenCapturesStart(x), count: whenCapturesCount(x))}]"
 	end 'opWhen'
 	if x.op == Opcode.opAsync 'opAsync'
-		return "{resultText(x.dst)}async {funcSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: asyncCallee(f, x: x))}({f.regsText(asyncArgsStart(x), count: asyncArgsCount(x))})"
+		var text = "{resultText(x.dst)}async {funcSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: asyncCallee(f, x: x))}({f.regsText(asyncArgsStart(x), count: asyncArgsCount(x))})"
+		if asyncHasOwns(x) then text = "{text} owns {asyncOwns(x).unwrap()}"
+		return text
 	end 'opAsync'
 	if x.op == Opcode.opClosure 'opClosure'
 		return "{resultText(x.dst)}closure {f.bodyName(closureBody(f, x: x))} [{f.regsText(closureCapturesStart(x), count: closureCapturesCount(x))}]"

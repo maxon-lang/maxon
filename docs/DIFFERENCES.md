@@ -509,12 +509,9 @@
 - **An async call lends its coroutine what it passes, instead of sharing it** (see "Coroutines: async and await" in SUBSET.md): a place
   at a `let` parameter is the coroutine's to read until the promise is awaited, so the caller may read it but not change
   it, move it or pass it `mutates` meanwhile (`E3943`, minimaxon's), where maxon lets the caller write a `var` its
-  coroutine reads, kept alive by reference counts; a temporary at a `let` parameter is refused (`E2015`), where maxon
-  counts it. An async call of a built-in starts the core's function that makes the call, which takes
-  what it is given `consumes` (see "Coroutines: async and await" in SUBSET.md): a temporary passes as maxon's does, and a local is moved
-  where maxon counts it. The spec tests that write such a variable while the call is pending are skipped with that reason. A tied
+  coroutine reads, kept alive by reference counts. The spec tests that write such a variable while the call is pending are skipped with that reason. A tied
   promise is any whose call lent a place, not only mutable data, and it may not be assigned to a variable declared before
-  it. An async call passes nothing that is not `Droppable` at a `consumes` parameter (`E2015`), where maxon refuses
+  it. An async call passes nothing that is not `Droppable` to be owned by the coroutine (`E2015`: a `consumes` parameter, a temporary or a managed default at a `let` one), where maxon refuses
   only a float result. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
   promise, where maxon's returns at once for any other and lets the coroutine run on behind it: what the coroutine prints
   after its cancel comes before what the caller prints after it. So does the drop of a promise in a container, which
@@ -907,7 +904,7 @@
   whose elements are `Stringable` and `findFirst(element)` of one whose elements are `Equatable` (`stdlib/collections/array`),
   the latter throwing `ArraySearchError.notFound` as a String's `findFirst` throws `StringError.notFound`;
   `Directory.temporary()` (`stdlib/system/directory`), the directory of temporary files as Go's `os.TempDir` names it, through
-  the library-tier row `Directory.systemTemporaryPath()` (`rt.os.temporaryPath`): on Windows what `GetTempPathW` gives (TMP,
+  the library-tier row `__Builtins.directorySystemTemporaryPath()` (`rt.os.temporaryPath`): on Windows what `GetTempPathW` gives (TMP,
   TEMP, USERPROFILE, then the Windows directory), without the separator at its end unless it is a drive's root, throwing
   `TemporaryDirectoryError.unnamed` where the system names none; elsewhere TMPDIR, or `/tmp` where it is unset or empty; the
   interpreter asks the host's (`tests/library/the-system-s-temporary-directory-is-what-its-variables-name.maxon`); and the UTF-8 decoder

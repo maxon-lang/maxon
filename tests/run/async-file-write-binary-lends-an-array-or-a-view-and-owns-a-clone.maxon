@@ -1,0 +1,74 @@
+// An async File.writeBinary lends its coroutine what it borrows until the await, and owns what the statement makes: a local
+// array, a view local and a temporary slice are lent as the array they read, and `bytes.clone()` is the coroutine's, which
+// drops the array once after the call and for a coroutine cancelled before it started, which writes nothing. A second round
+// after a first leaves the live boxes of the process where they were.
+//> local array|view of bytes|view of bytes|local array|false
+//> balanced
+
+function bytesOf(text String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for byte in text.bytes() 'eachByte'
+		bytes.push(byte)
+	end 'eachByte'
+	return bytes
+end 'bytesOf'
+
+function path(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("not a path")
+end 'path'
+
+function temporaryDirectory() returns String
+	return (try Directory.temporary() otherwise panic("the system names no directory of temporary files")).path.clone()
+end 'temporaryDirectory'
+
+function contents(file FilePath) returns String
+	let bytes = try File.readBinary(file) otherwise panic("cannot read")
+	return String.from(bytes)
+end 'contents'
+
+function round(stem String) returns String
+	let array = bytesOf("local array")
+	let run = bytesOf("view of bytes")
+	var big = bytesOf("[[")
+	big.append(run.clone())
+	big.append(bytesOf("]]"))
+	let start = 2
+	let stop = 15
+	let view = try big.slice(start, endIndex: stop) otherwise panic("the run lies in the array")
+	let toArray = path("{stem}_array.bin")
+	let toView = path("{stem}_view.bin")
+	let toSlice = path("{stem}_slice.bin")
+	let toClone = path("{stem}_clone.bin")
+	let toNever = path("{stem}_never.bin")
+	let fromArray = async File.writeBinary(toArray, content: array)
+	let fromView = async File.writeBinary(toView, content: view)
+	let fromSlice = async File.writeBinary(toSlice, content: try big.slice(start, endIndex: stop) otherwise panic("the run lies in the array"))
+	let fromClone = async File.writeBinary(toClone, content: array.clone())
+	let neverStarted = async File.writeBinary(toNever, content: array.clone())
+	neverStarted.cancel()
+	try await fromArray otherwise panic("cannot write")
+	try await fromView otherwise panic("cannot write")
+	try await fromSlice otherwise panic("cannot write")
+	try await fromClone otherwise panic("cannot write")
+	let line = "{contents(toArray)}|{contents(toView)}|{contents(toSlice)}|{contents(toClone)}|{File.exists(toNever)}"
+	try File.delete(toArray) otherwise panic("cannot delete")
+	try File.delete(toView) otherwise panic("cannot delete")
+	try File.delete(toSlice) otherwise panic("cannot delete")
+	try File.delete(toClone) otherwise panic("cannot delete")
+	return line
+end 'round'
+
+function main() returns ExitCode
+	let stem = "{temporaryDirectory()}/minimaxon_async_write_binary_{Process.id()}"
+	let line = round(stem)
+	let before = HeapStats.allocationsLive()
+	_ = round(stem)
+	let after = HeapStats.allocationsLive()
+	print("{line}\n")
+	if after == before 'same'
+		print("balanced\n")
+	end 'same' else 'moved'
+		print("{after} live where {before} were\n")
+	end 'moved'
+	return 0
+end 'main'

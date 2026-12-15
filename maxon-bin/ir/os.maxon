@@ -157,13 +157,13 @@ function isExecutable(mutates l Lowerer, mode Reg) returns Reg
 end 'isExecutable'
 
 function lowerFileWriteText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let path = boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString)
+	let path = argAt(args, index: 0)
 	let executable = isExecutable(l, mode: argAt(args, index: 2))
 	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: argAt(args, index: 1), c: executable))
 end 'lowerFileWriteText'
 
 function lowerFileWriteBinary(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let path = boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString)
+	let path = argAt(args, index: 0)
 	let executable = isExecutable(l, mode: argAt(args, index: 2))
 	// The content (argument 1) is given to the span entry as a span: a view's array, start and count, or an array's box, 0 and its count.
 	var spanned = spannedArgs(l, p: p, ms: ms, c: c, args: argsOf2(path, b: argAt(args, index: 1)), reads: spanReads(Rt.rtOsWriteBinaryModeSpan))
@@ -203,7 +203,7 @@ function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	requireUnixNanos(l, p: p, ms: ms, stamp: accessed, fails: refused)
 	requireUnixNanos(l, p: p, ms: ms, stamp: modified, fails: refused)
 	var all = RegList.create(0)
-	all.push(boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString))
+	all.push(argAt(args, index: 0))
 	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampSecondsField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampNanosField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampSecondsField))
@@ -280,7 +280,7 @@ function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let attributes = l.b.f.newSlot(IrKind.kindScalar)
 	let dst = newReg(l, kind: IrKind.kindScalar)
 	var all = RegList.create(0)
-	all.push(boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString))
+	all.push(argAt(args, index: 0))
 	all.push(slotAddr(l, slot: size))
 	all.push(slotAddr(l, slot: createdSeconds))
 	all.push(slotAddr(l, slot: createdNanos))
@@ -313,31 +313,6 @@ function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	try fields.set(ast.fileInfoIsReadOnlyField, value: isReadOnly) otherwise panic("fields: index out of range")
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
 end 'lowerFileInfo'
-
-// lowerDirectoryList makes a FilePath of each String the entry gives, moved out of the array of strings the entry made,
-// which is then dropped empty.
-function lowerDirectoryList(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let site = siteOf(l, p: p, node: c.node)
-	let dst = newReg(l, kind: IrKind.kindManaged)
-	let path = boxField(l, box: argAt(args, index: 0), field: ast.filePathPathField, kind: IrKind.kindString)
-	let paths = failing(l, p: p, ms: ms, site: site, dst: dst, symbol: Rt.rtOsList, args: argsOf1(path))
-	let listTy = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: c.node), params: l.bindParams, args: l.bindArgs)
-	let pathTy = elementType(p, ms: ms, bt: listTy)
-	let n = entry(l, p: p, site: site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(paths))
-	let box = arrayOfNode(l, p: p, ms: ms, at: c.node, typed: c.node)
-	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: n)
-	let loop = countedLoopBegin(l, limit: n)
-	let i = countedLoopIndex(l, loop: loop)
-	let addr = entry(l, p: p, site: site, symbol: Rt.rtStrsElem, kind: IrKind.kindScalar, args: argsOf2(paths, b: i))
-	let text = newReg(l, kind: IrKind.kindString)
-	emit(l, i: newMoveAt(text, addr: addr))
-	let made = builtinRecord(l, p: p, ms: ms, t: pathTy, values: argsOf1(text))
-	entryVoid(l, p: p, site: site, symbol: Rt.rtArrayInsert, args: argsOf3(out, b: i, c: made))
-	countedLoopEnd(l, loop: loop)
-	let strings = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: p.builtins.stringTy)
-	dropValue(l, p: p, ms: ms, v: paths, t: strings)
-	return out
-end 'lowerDirectoryList'
 
 // noDeadline is the deadline of rt.os.run that never passes.
 export let noDeadline = 0 as Word
