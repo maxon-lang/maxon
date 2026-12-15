@@ -1433,7 +1433,7 @@ let intLinkAliasMark = "="
 // moduleLinkPath is how a link name names the module that declares something.
 export function moduleLinkPath(p Project, modID diag.ModuleID) returns String
 	if modID == diag.stdlibID then return stdlibQualifier
-	if p.moduleAt(modIndex(modID)).tier.isRuntime then return runtimeQualifier
+	if p.moduleAt(modIndex(modID)).tier.isRuntimeSource() then return runtimeQualifier
 	let path = p.moduleAt(modIndex(modID)).path.clone()
 	if path == "" then return rootQualifier
 	return path
@@ -1660,6 +1660,7 @@ end 'describeModuleOf'
 // sees that module's unmarked declarations too. An `export` of a library module reaches the whole library and
 // never the program: a group directory only names the modules below it and is no parent for visibility (docs/COMPILER.md, "Modules").
 export function isVisibleFrom(p Project, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns bool
+	if from != diag.stdlibID and owner != diag.stdlibID and p.moduleAt(modIndex(from)).tier.testsRuntime and p.moduleAt(modIndex(owner)).tier.isRuntimeSource() then return true
 	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.isLibrary 'library'
 		let inside = from != diag.stdlibID and p.moduleAt(modIndex(from)).tier.isLibrary
 		let staged = from != diag.stdlibID and p.moduleAt(modIndex(from)).tier.stagedInLibrary
@@ -1810,6 +1811,21 @@ export function functionNamed(p Project, ms ModuleState, module diag.ModuleID, n
 	if p.moduleAt(modIndex(module)).names.find(name, slot: declaredSlot) then return declaredFunction(p, ms: ms, module: module, ord: p.moduleAt(modIndex(module)).names.valueAt(declaredSlot))
 	return noFunc
 end 'functionNamed'
+
+// codeFunctionNamed is the function whose code __Raw.codeAddress names from module: the one the name finds bare at the top
+// level, which in a test of the runtime is the runtime's where the test declares no such name (ModuleTier.testsRuntime).
+export function codeFunctionNamed(p Project, ms ModuleState, module diag.ModuleID, name String) returns FuncID
+	if moduleWithId(p, modID: module).names.has(name) or not moduleWithId(p, modID: module).tier.testsRuntime then return functionNamed(p, ms: ms, module: module, name: name)
+	return functionNamed(p, ms: ms, module: runtimeSourceModule(p), name: name)
+end 'codeFunctionNamed'
+
+// runtimeSourceModule is the runtime's module of a project that compiles a module of the runtime's tier (ModuleTier.isRuntimeSource).
+export function runtimeSourceModule(p Project) returns diag.ModuleID
+	for m in 0 upto p.moduleCount() 'modules'
+		if p.moduleAt(m).tier.isRuntimeSource() then return p.moduleAt(m).id
+	end 'modules'
+	panic("a module of the runtime's tier in a project that holds no runtime")
+end 'runtimeSourceModule'
 
 // declaredFunction is the function that a module's declaration at ord is, or noFunc when it is not a function.
 export function declaredFunction(p Project, ms ModuleState, module diag.ModuleID, ord DeclOrdinal) returns FuncID

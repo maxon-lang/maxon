@@ -2092,7 +2092,7 @@ export function discoverSourceInto(mutates p ast.Project, path String, text Stri
 end 'discoverSourceInto'
 
 // discoverSingleFile adds a module that is the one file at path, whose text is given, makes it the root, adds the library and
-// the scriptlib's packages where it sees them (seesScriptlib), and gives the file. A test of the runtime is the runtime's module instead, and a test of the library is staged in it, so that
+// the scriptlib's packages where it sees them (seesScriptlib), and gives the file. A test of the runtime is a module of its own beside the runtime's instead, and a test of the library is staged in it, so that
 // the tier of a file is decided here alone, by its path and its text, for every command.
 function discoverSingleFile(mutates p ast.Project, path String, text String, mutates walk Walk, mutates errs diag.ErrorList) returns SourceFiles
 	var held = SourceFileList.create(0)
@@ -2102,11 +2102,7 @@ function discoverSingleFile(mutates p ast.Project, path String, text String, mut
 		discoverRuntimeTest(p, path: path, walk: walk)
 		return files
 	end 'runtimeTest'
-	var m = ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0))
-	m.dir = parentDir(path)
-	m.filePaths.push(path.clone())
-	let rootMid = ast.addModule(p, m: m)
-	p.rootModule = rootMid
+	let rootMid = addRootFile(p, path: path, tier: ast.ModuleTier.new())
 	addLibrary(p, rootPath: path, walk: walk, errs: errs)
 	addScriptlib(p, rootPath: path, walk: walk, errs: errs)
 	if isLibraryTest(path) then stageLibraryTest(p, first: ast.modIndex(rootMid), path: path, text: text, memory: files, walk: walk, errs: errs)
@@ -2174,11 +2170,26 @@ export function discoverRuntime(mutates p ast.Project, mutates walk Walk)
 	p.rootModule = mid
 end 'discoverRuntime'
 
-// discoverRuntimeTest makes p the runtime with the test of it at path (isRuntimeTest) as one more file of its module.
+// discoverRuntimeTest makes p the runtime and, as its root, the test of it at path (isRuntimeTest): a module of its own in the
+// runtime's tier (ast.ModuleTier.testsRuntime).
 export function discoverRuntimeTest(mutates p ast.Project, path String, mutates walk Walk)
 	discoverRuntime(p, walk: walk)
-	p.moduleToChange(ast.modIndex(p.rootModule)).filePaths.push(path.clone())
+	var tier = ast.ModuleTier.new()
+	tier.isRuntime = true
+	tier.testsRuntime = true
+	_ = addRootFile(p, path: path, tier: tier)
 end 'discoverRuntimeTest'
+
+// addRootFile adds to p, as its root, a module of the one file at path in tier, and gives its id.
+function addRootFile(mutates p ast.Project, path String, consumes tier ast.ModuleTier) returns diag.ModuleID
+	var m = ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0))
+	m.dir = parentDir(path)
+	m.tier = tier
+	m.filePaths.push(path.clone())
+	let mid = ast.addModule(p, m: m)
+	p.rootModule = mid
+	return mid
+end 'addRootFile'
 
 // sourceFilesUnder are the paths of the source files of the modules at and under dir, in the order discovery walks them: a
 // directory's own files, then each directory below it that may be a module, by name, none where the walk does not go, given

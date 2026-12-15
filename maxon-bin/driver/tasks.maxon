@@ -1212,7 +1212,12 @@ function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.
 	for d in reached 'modules'
 		let slot = c.compiled.slotOf(d)
 		lowered.push(share(known.at(slot).code))
-		theirLeaves.push(share(known.at(slot).leaves))
+		if p.moduleAt(d).tier.isRuntimeSource() and not p.moduleAt(m).tier.isRuntimeSource() 'preemptible'
+			// No leaf of the runtime's source is copied into a module whose functions the monitor may stop (opt.Preemptible).
+			theirLeaves.push(freeze(opt.Leaves.of(ast.moduleSlot(p.moduleAt(d).id))))
+		end 'preemptible' else 'kept'
+			theirLeaves.push(share(known.at(slot).leaves))
+		end 'kept'
 	end 'modules'
 	let named = opt.NamedModules.make(lowered, leaves: theirLeaves, places: places)
 	let before = optimizer.inliner.sites
@@ -1222,8 +1227,8 @@ function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.
 	timing.inlined = try timing.inlined + (optimizer.inliner.sites - before) otherwise panic("driver: more calls inlined than memory")
 end 'inlineModule'
 
-// preemptibleFunctions says which of a module's functions are preemptible: all of a program's module's, and of the runtime's
-// only its tests'.
+// preemptibleFunctions says which of a module's functions are preemptible: all of a program's module's, and of a module of the
+// runtime's tier those that are not of the runtime's source (ast.preemptibleFunction).
 function preemptibleFunctions(p ast.Project, ms ast.ModuleState, m Count, fns ir.IrFunctionList) returns opt.Preemptible
 	if not p.moduleAt(m).tier.isRuntime then return opt.Preemptible.every()
 	var marks as Array with bool

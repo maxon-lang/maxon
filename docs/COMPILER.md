@@ -793,7 +793,7 @@ names and tiers, its projects of `tests/modules/` included; only `tests/bench/`,
 `tests` directory are a root of their own.
 
 A program under `tests/runtime/` is a test of the runtime: it is
-compiled as one more file of the runtime's module (`compileRuntimeTest`), so it may call the runtime's functions and the
+compiled as a module of its own in the runtime's tier (`compileRuntimeTest`, `ModuleTier.testsRuntime`) that sees every declaration of the runtime's module behind its own names, so a name it declares is its own where the runtime declares one too, now or later, and it may call the runtime's functions and the
 `__Raw` intrinsics, and holds `main`. Its path alone makes it one (`project.isRuntimeTest`: a `.maxon` file below the `runtime`
 directory of the nearest `tests` directory above it), and the corpus, `maxon check <file>`, `maxon build <file>` and the language
 server's check of the open document all ask that one predicate and load it the same way (`project.discoverRuntimeTest`), so no

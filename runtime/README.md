@@ -164,9 +164,9 @@ Linux and macOS wait by epoll's and kevent's own timeouts, which are not tied to
 - **A layout is a named constant of `layout_gen.maxon`** (the table is `maxon-bin/backend/abi.tsv`), never a number in the code that reads the box.
 - **Behaviour is maxon's runtime's**: the same messages, exit codes and Win32 calls, until a change is recorded in the
   root README's "Where it differs from Maxon".
-- **A test of the runtime** is a program of `tests/runtime/`, which the test runner compiles as one more file of this
-  module, so that it may call what no program can (docs/COMPILER.md, "Tests"). Its names start with `test` or `tally`, so
-  as not to clash with the runtime's own.
+- **A test of the runtime** is a program of `tests/runtime/`, which the test runner compiles as a module of its own in this
+  module's tier that sees every declaration of this module behind its own names, so that it may call what no program can
+  (docs/COMPILER.md, "Tests"), and a name the runtime declares, now or later, never collides with one the test declares.
 - **One source, a branch per system.** An entry whose work is the system's is written once for each, in `#if os(Windows)` and
   `#if os(Linux)` (the Linux ones in the `linux` files), and an entry whose work is shared calls the system only in a branch of a
   statement; the target the compile is for picks the branch (docs/CLI_REFERENCE.md, "Targets"). An entry that a system's branch lacks

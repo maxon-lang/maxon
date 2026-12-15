@@ -218,7 +218,7 @@ function noteDependency(mutates r Resolver, p ast.Project, ref ast.DeclRef, off 
 end 'noteDependency'
 
 // bareLookup looks up a name written without a module: a typealias of the type being resolved, else the module's own
-// declaration, else a built-in that no other module of the program declares where the module sees it (a built-in is a
+// declaration, else in a test of the runtime the runtime's module's, else a built-in that no other module of the program declares where the module sees it (a built-in is a
 // declaration of maxon's library, which never captures a name of the program), else, in an extension, a typealias that an extension of the library declares for the type it
 // extends, unless another module of the program declares one it does not export (hiddenInProgram), else a declaration of the standard library that the module sees and that no other module of the program declares
 // (libraryLookup). Another module's declarations are always qualified, so resolving a module reads of the others only the
@@ -233,6 +233,12 @@ function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
 		none then break
 	end 'own'
 	let ownIdx = ast.modIndex(r.modID)
+	if p.moduleAt(ownIdx).tier.testsRuntime 'tested'
+		match consumes declaredBare(p, module: ast.runtimeSourceModule(p), name: name) 'runtime'
+			some(ref) then return LookupResult.hit(ref)
+			none then break
+		end 'runtime'
+	end 'tested'
 	var stdSlot as Count
 	if p.stdlib.names.find(name, slot: stdSlot) 'std'
 		if not p.moduleAt(ownIdx).tier.isLibrary and programDeclares(r, p: p, name: name) then return LookupResult.miss()
@@ -2328,8 +2334,10 @@ end 'noteTestingDependency'
 
 // noteStagedDependency makes a module staged in a module of the library (ast.ModuleTier.stagedModule) depend on that module, as
 // a file of it does: a module sees the members and the conformances that extensions add only of the modules it names, and the
-// library's table of members, which names the others, leaves out the unexported ones the staged module may call.
+// library's table of members, which names the others, leaves out the unexported ones the staged module may call. A test of the
+// runtime depends on the runtime's module so: it names the runtime's functions bare, and by __Raw.codeAddress's literals.
 function noteStagedDependency(mutates r Resolver, p ast.Project)
+	if p.moduleAt(ast.modIndex(r.modID)).tier.testsRuntime then r.res.addDep(ast.runtimeSourceModule(p), offset: 0 as diag.U32)
 	let staged = p.moduleAt(ast.modIndex(r.modID)).tier.stagedModule.clone()
 	if staged == "" then return
 	match p.names().libraryModuleAt(staged) 'holder'
