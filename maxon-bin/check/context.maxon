@@ -1032,8 +1032,8 @@ end 'offendingBound'
 
 // gotName is how a message names the type of the value it refuses: a bare number is an 'int', whatever its value.
 function gotName(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constInt then return "int"
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constFloat then return "float"
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constInt then return ast.Primitive.integer.word()
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constFloat then return ast.Primitive.floating.word()
 	return ast.typeName(ms.types, reads: p.types, t: t)
 end 'gotName'
 
@@ -1791,9 +1791,10 @@ end 'listOpenOf'
 // full range of its kind there, as in maxon, where an argument of a type argument list may be neither: the unnamed range,
 // which no alias names, so a method that spells an alias of its kind meets a requirement written over it (unnamedSlotMet).
 function resolveBindingArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let bare = bareNumberName(p, ms: ms, tr: tr)
-	if bare.holds("int") then return p.builtins.anon64Ty
-	if bare.holds("float") then return p.builtins.anonFloatTy
+	match consumes bareNumber(ms, tr: tr) 'bare'
+		some(number) then return number.familyIn(p.builtins)
+		none then break
+	end 'bare'
 	return resolveTypeArg(c, p: p, ms: ms, tr: tr, selfTy: selfTy, buffer: false, errs: errs)
 end 'resolveBindingArg'
 
@@ -1839,13 +1840,13 @@ end 'resolveTupleTypeRef'
 // but for the argument of a buffer, an Array's or a FixedArray's, whose element a ranged float alias is.
 // An instance written in the arguments is one of its own, whose bounds are refused where it is written, not at the alias.
 function resolveTypeArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, buffer bool, mutates errs diag.ErrorList) returns ast.TypeID
-	let bareWord = bareNumberName(p, ms: ms, tr: tr)
+	let bareWord = bareNumber(ms, tr: tr)
 	if bareWord.isSome() 'bare'
 		let bare = bareWord.unwrap()
-		if bare == "float" and not buffer 'float'
+		if bare == ast.Primitive.floating and not buffer 'float'
 			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errFloatTypeArgument, msg: diag.bareFloatTypeArgument(), errs: errs)
 		end 'float' else 'int'
-			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errBareTypeArgument, msg: diag.bareTypeArgument(bare), errs: errs)
+			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errBareTypeArgument, msg: diag.bareTypeArgument(bare.word()), errs: errs)
 		end 'int'
 		return ast.noType
 	end 'bare'
@@ -1859,15 +1860,16 @@ function resolveTypeArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	return t
 end 'resolveTypeArg'
 
-// bareNumberName is "int" or "float" when a type reference is that word alone, and none for any other.
-function bareNumberName(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns Option with String
+// bareNumber is the number family whose word a type reference is alone, and none for any other.
+function bareNumber(ms ast.ModuleState, tr ast.NodeID) returns Option with ast.Primitive
 	let qualified = ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) > 0
 	let applied = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) > 0
 	if ast.typeRefIsTuple(ms.tree(), id: tr) or qualified or applied then return Option.none
-	let name = ast.typeRefName(ms.tree(), id: tr)
-	if name == "int" or name == "float" then return Option.some(name.clone())
-	return Option.none
-end 'bareNumberName'
+	return match consumes ast.primitiveNamed(ast.typeRefName(ms.tree(), id: tr)) 'named'
+		some(primitive) gives Option.some(primitive) if primitive.isNumber() else Option.none
+		none gives Option.none
+	end 'named'
+end 'bareNumber'
 
 function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = ms.tree().startOf(tr)
@@ -1881,15 +1883,10 @@ function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	end 'foundTpSlot'
 	let qualCount = ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr))
 	if qualCount == 0 'unqual'
-		let builtin = match consumes builtinNamed(p, name: tName) 'builtin'
-			some(t) gives t
-			none gives ast.noType
-		end 'builtin'
-		if builtin != ast.noType 'isBuiltin'
-			if refusesArity(c, off: off, name: tName, declared: 0, supplied: argCount, listAt: Option.none, errs: errs) then return ast.noType
-			if builtin == p.builtins.cStringTy and refusesRawType(c, p: p, ms: ms, off: off, t: builtin, keeps: false, errs: errs) then return ast.noType
-			return builtin
-		end 'isBuiltin'
+		match consumes ast.primitiveNamed(tName) 'primitive'
+			some(primitive) then return primitiveTypeRef(c, p: p, ms: ms, off: off, primitive: primitive, argCount: argCount, errs: errs)
+			none then break
+		end 'primitive'
 		if tName == "Self" 'slf'
 			if selfTy == ast.noType 'noS'
 				checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.selfOutsideType("Self"), errs: errs)
@@ -1898,16 +1895,6 @@ function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 			if refusesArity(c, off: off, name: "Self", declared: 0, supplied: argCount, listAt: Option.none, errs: errs) then return ast.noType
 			return selfTy
 		end 'slf'
-		if tName == "int" and c.bareNumbers then return p.builtins.fullRangeIntTy
-		if tName == "float" and c.bareNumbers then return p.builtins.fullRangeFloatTy
-		if tName == "int" 'bareInt'
-			checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.bareIntType(), errs: errs)
-			return ast.noType
-		end 'bareInt'
-		if tName == "float" 'bareFloat'
-			checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.bareFloatType(), errs: errs)
-			return ast.noType
-		end 'bareFloat'
 	end 'unqual'
 	if qualCount > 0 and (tName == ast.serviceHandleMember or tName == ast.serviceOwnerMember) 'handle'
 		match consumes handleTypeOf(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs) 'service'
@@ -1935,13 +1922,27 @@ function resolveNamedTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	return ast.noType
 end 'resolveNamedTypeRef'
 
-function builtinNamed(p ast.Project, name String) returns Option with ast.TypeID
-	if name == "bool" then return Option.some(p.builtins.boolTy)
-	if name == "String" then return Option.some(p.builtins.stringTy)
-	if name == "Character" then return Option.some(p.builtins.characterTy)
-	if name == "cstring" then return Option.some(p.builtins.cStringTy)
-	return Option.none
-end 'builtinNamed'
+// primitiveTypeRef is the type that a primitive's word written alone with no qualifier names. A number's word names its full
+// range only where bare numbers are allowed.
+function primitiveTypeRef(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, primitive ast.Primitive, argCount Count, mutates errs diag.ErrorList) returns ast.TypeID
+	if primitive.isNumber() 'number'
+		let isInt = isIntegerFamily(primitive)
+		if c.bareNumbers then return p.builtins.fullRangeIntTy if isInt else p.builtins.fullRangeFloatTy
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.bareIntType() if isInt else diag.bareFloatType(), errs: errs)
+		return ast.noType
+	end 'number'
+	if refusesArity(c, off: off, name: primitive.word(), declared: 0, supplied: argCount, listAt: Option.none, errs: errs) then return ast.noType
+	let t = primitive.familyIn(p.builtins)
+	if primitive == ast.Primitive.cString and refusesRawType(c, p: p, ms: ms, off: off, t: t, keeps: false, errs: errs) then return ast.noType
+	return t
+end 'primitiveTypeRef'
+
+// isIntegerFamily is whether the number family is the integers' rather than the floats'.
+function isIntegerFamily(number ast.Primitive) returns bool
+	if number == ast.Primitive.integer then return true
+	if number == ast.Primitive.floating then return false
+	panic("check: '{number.word()}' is no family of ranges")
+end 'isIntegerFamily'
 
 function resolveBoundTP(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, name String, slot Count, argCount Count, mutates errs diag.ErrorList) returns ast.TypeID
 	if refusesArity(c, off: off, name: name, declared: 0, supplied: argCount, listAt: Option.none, errs: errs) then return ast.noType

@@ -1113,12 +1113,9 @@ function checkCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		checkFail(c.modID, off: ms.tree().leadStart(targetRef, lead: ast.LeadToken.castKeyword), code: diag.errCastOperandIsACast, msg: diag.castOperandIsACast(ast.typeRefName(ms.tree(), id: targetRef)), errs: errs)
 		return ast.noType
 	end 'chained'
-	let bareWord = bareNumberName(p, ms: ms, tr: targetRef)
-	if bareWord.isSome() 'bare'
-		let bare = bareWord.unwrap()
-		var message = diag.bareIntCast()
-		if bare == "float" then message = diag.bareFloatCast()
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: targetRef), code: diag.errTypeMismatch, msg: message, errs: errs)
+	let bare = bareNumber(ms, tr: targetRef)
+	if bare.isSome() 'bare'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: targetRef), code: diag.errTypeMismatch, msg: diag.bareIntCast() if isIntegerFamily(bare.unwrap()) else diag.bareFloatCast(), errs: errs)
 		return ast.noType
 	end 'bare'
 	let target = resolveTypeRef(c, p: p, ms: ms, tr: targetRef, selfTy: owner, errs: errs)
@@ -1391,24 +1388,32 @@ function castTargetIsRefused(p ast.Project, ms ast.ModuleState, target ast.TypeI
 	end 'k'
 end 'castTargetIsRefused'
 
-// castKindWord is how maxon's messages about a cast name the type of a value: its kind, or the name of a named type.
-function castKindWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+// CastSide is which type of a cast a message names: the value's, or the one it converts to.
+enum CastSide
+	source
+	target
+end 'CastSide'
+
+// castWord is how maxon's messages about a cast name a type: its kind, or the name of a named type. A source names a ranged
+// alias and a record by its name and an enum and a union by its kind; a target the other way about.
+function castWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, side CastSide) returns String
 	let name = nameOfType(p, ms: ms, t: t)
+	let source = side == CastSide.source
 	return match kindOfType(p, ms: ms, t: t) 'k'
-		invalid gives panic("a cast names a value that has no type")
-		primBool gives "bool"
-		primString gives "String"
-		primCharacter gives "Character"
-		primCString gives "cstring"
+		invalid gives panic("a cast names a type that is no type")
+		primBool gives ast.Primitive.boolean.word()
+		primString gives ast.Primitive.string.word()
+		primCharacter gives ast.Primitive.character.word()
+		primCString gives ast.Primitive.cString.word()
 		primVoid gives name
 		primNever gives name
-		intRange gives "int" if typeIsAnonInt(ms.types, reads: p.types, t: t) else name
-		constInt gives "int"
-		floatRange gives "float" if typeIsAnonFloat(ms.types, reads: p.types, t: t) else name
-		constFloat gives "float"
-		record gives name
-		enumTy gives "enum"
-		unionTy gives "union"
+		intRange gives name if source and not typeIsAnonInt(ms.types, reads: p.types, t: t) else ast.Primitive.integer.word()
+		constInt gives ast.Primitive.integer.word()
+		floatRange gives name if source and not typeIsAnonFloat(ms.types, reads: p.types, t: t) else ast.Primitive.floating.word()
+		constFloat gives ast.Primitive.floating.word()
+		record gives name if source else "struct"
+		enumTy gives "enum" if source else name
+		unionTy gives "union" if source else name
 		builtinArray gives name
 		builtinSlotKey gives name
 		builtinLogSink gives name
@@ -1426,49 +1431,13 @@ function castKindWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns S
 		interfaceTy gives name
 		funcTy gives "function"
 	end 'k'
-end 'castKindWord'
-
-// castTargetWord is how maxon's messages about a cast name the type it converts to: the kind of the type.
-function castTargetWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
-	return match kindOfType(p, ms: ms, t: t) 'k'
-		invalid gives panic("a cast names a target that has no type")
-		primBool gives "bool"
-		primString gives "String"
-		primCharacter gives "Character"
-		primCString gives "cstring"
-		intRange gives "int"
-		constInt gives "int"
-		floatRange gives "float"
-		constFloat gives "float"
-		record gives "struct"
-		funcTy gives "function"
-		primVoid gives nameOfType(p, ms: ms, t: t)
-		primNever gives nameOfType(p, ms: ms, t: t)
-		enumTy gives nameOfType(p, ms: ms, t: t)
-		unionTy gives nameOfType(p, ms: ms, t: t)
-		builtinArray gives nameOfType(p, ms: ms, t: t)
-		builtinSlotKey gives nameOfType(p, ms: ms, t: t)
-		builtinLogSink gives nameOfType(p, ms: ms, t: t)
-		builtinVector128 gives nameOfType(p, ms: ms, t: t)
-		builtinVector256 gives nameOfType(p, ms: ms, t: t)
-		builtinFrozen gives nameOfType(p, ms: ms, t: t)
-		builtinCursor gives nameOfType(p, ms: ms, t: t)
-		builtinView gives nameOfType(p, ms: ms, t: t)
-		builtinGroups gives nameOfType(p, ms: ms, t: t)
-		builtinPromise gives nameOfType(p, ms: ms, t: t)
-		builtinReply gives nameOfType(p, ms: ms, t: t)
-		builtinService gives nameOfType(p, ms: ms, t: t)
-		builtinOwner gives nameOfType(p, ms: ms, t: t)
-		typeParam gives nameOfType(p, ms: ms, t: t)
-		interfaceTy gives nameOfType(p, ms: ms, t: t)
-	end 'k'
-end 'castTargetWord'
+end 'castWord'
 
 // failCast refuses a cast that has no conversion, with the words maxon uses for it.
 export function failCast(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList)
-	let source = castKindWord(p, ms: ms, t: src)
+	let source = castWord(p, ms: ms, t: src, side: CastSide.source)
 	let tName = nameOfType(p, ms: ms, t: target)
-	var msg = diag.invalidCast(source, target: castTargetWord(p, ms: ms, t: target))
+	var msg = diag.invalidCast(source, target: castWord(p, ms: ms, t: target, side: CastSide.target))
 	if kindOfType(p, ms: ms, t: target) == ast.TypeKind.enumTy 'toEnum'
 		msg = diag.castFormsAValue(source, target: "enum '{tName}'", remedy: diag.castToEnumRemedy(tName))
 	end 'toEnum' else if kindOfType(p, ms: ms, t: target) == ast.TypeKind.unionTy 'toUnion'

@@ -27,54 +27,29 @@ function extendedType(mutates c Checker, p ast.Project, ms ast.ModuleState, xd a
 		end 'bound'
 	end 'named'
 	match consumes extendedPrimitive(ms.tree(), xd: xd) 'primitive'
-		some(primitive) then return primitiveType(p.builtins, primitive: primitive)
+		some(primitive) then return primitive.familyIn(p.builtins)
 		none then break
 	end 'primitive'
 	failUnknownType(c, p: p, ms: ms, tr: xd.target, errs: errs)
 	return ast.noType
 end 'extendedType'
 
-// ExtendedPrimitive is a primitive that an extension may extend, which no declaration holds.
-export enum ExtendedPrimitive
-	integer
-	floating
-	boolean
-	string
-	character
-end 'ExtendedPrimitive'
-
 // extendedPrimitive is the primitive that the extension xd extends where its target names no declaration: `extension int`, or
 // a target that is the unqualified word of one; none for any other target. The check and the library's public surface both
 // read it, so the two agree on what an extension of a primitive extends.
-export function extendedPrimitive(t ast.Tree, xd ast.ExtensionDecl) returns Option with ExtendedPrimitive
-	if xd.isInt then return Option.some(ExtendedPrimitive.integer)
-	if t.listLen(ast.typeRefQualifierRef(t, id: xd.target)) > 0 then return Option.none
-	for primitive in ExtendedPrimitive.allCases 'words'
-		if ast.typeRefName(t, id: xd.target) == primitiveWord(primitive) then return Option.some(primitive)
-	end 'words'
-	return Option.none
+export function extendedPrimitive(t ast.Tree, xd ast.ExtensionDecl) returns Option with ast.Primitive
+	if not xd.isInt and t.listLen(ast.typeRefQualifierRef(t, id: xd.target)) > 0 then return Option.none
+	return primitiveWithMembers(ast.extendedTypeName(t, xd: xd))
 end 'extendedPrimitive'
 
-// primitiveWord is the word that names the primitive in a program.
-function primitiveWord(primitive ExtendedPrimitive) returns String
-	return match primitive 'primitive'
-		integer gives "int"
-		floating gives "float"
-		boolean gives "bool"
-		string gives "String"
-		character gives "Character"
-	end 'primitive'
-end 'primitiveWord'
-
-function primitiveType(b ast.Builtins, primitive ExtendedPrimitive) returns ast.TypeID
-	return match primitive 'primitive'
-		integer gives b.anon64Ty
-		floating gives b.anonFloatTy
-		boolean gives b.boolTy
-		string gives b.stringTy
-		character gives b.characterTy
-	end 'primitive'
-end 'primitiveType'
+// primitiveWithMembers is the primitive whose word is word where an extension may extend it and the word qualifies a static,
+// or none.
+function primitiveWithMembers(word String) returns Option with ast.Primitive
+	return match consumes ast.primitiveNamed(word) 'named'
+		some(primitive) gives Option.some(primitive) if primitive.hasMembers() else Option.none
+		none gives Option.none
+	end 'named'
+end 'primitiveWithMembers'
 
 // bindExtensionParams makes the type parameters the extension's code names the parameters of the extended type: the ones its
 // declaration declares (ast.Decl.declaredTypeParams), which the resolve brought into the extension's scope.

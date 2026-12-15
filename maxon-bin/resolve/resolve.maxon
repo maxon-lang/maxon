@@ -107,7 +107,7 @@ type Resolver
 end 'Resolver'
 
 function isPrimTypeName(name String) returns bool
-	return name == "bool" or name == "String" or name == "Character" or name == "Self" or name == "int" or name == "float"
+	return name == "Self" or ast.primitiveNamed(name).isSome()
 end 'isPrimTypeName'
 
 // isTablesTypeName is whether a type written with no qualifier is one of the built-in types of tables, which a program that
@@ -1575,7 +1575,7 @@ function openTypeLabel(mutates r Resolver, d ast.Decl) returns bool
 		enumDecl(ed) then r.labels.push(OpenLabel.make(ed.name.clone(), at: r.tree.declNameStart(ed.id)))
 		unionDecl(ud) then r.labels.push(OpenLabel.make(ud.name.clone(), at: r.tree.declNameStart(ud.id)))
 		interfaceDecl(ifd) then r.labels.push(OpenLabel.make(ifd.name.clone(), at: r.tree.declNameStart(ifd.id)))
-		extensionDecl(xd) then r.labels.push(OpenLabel.make(extendedName(r, xd: xd), at: r.tree.declNameStart(xd.id)))
+		extensionDecl(xd) then r.labels.push(OpenLabel.make(ast.extendedTypeName(r.tree, xd: xd), at: r.tree.declNameStart(xd.id)))
 		funcDecl(_) then return false
 		constDecl(_) then return false
 		aliasDecl(_) then return false
@@ -1767,12 +1767,6 @@ function extendedDecl(r Resolver, xd ast.ExtensionDecl) returns Option with ast.
 	return r.res.decls.copied(xd.target as Count)
 end 'extendedDecl'
 
-// extendedName is the name an extension's end label repeats: the extended type's, whether or not it is qualified.
-function extendedName(r Resolver, xd ast.ExtensionDecl) returns String
-	if xd.isInt then return "int"
-	return ast.typeRefName(r.tree, id: xd.target).clone()
-end 'extendedName'
-
 // extensionFieldNames are the fields of the type an extension extends, which a method of the extension names bare.
 function extensionFieldNames(p ast.Project, ref ast.DeclRef) returns BoolStrMap
 	var names = BoolStrMap.new()
@@ -1800,7 +1794,7 @@ end 'declaredFieldNames'
 // resolveExtensionDecl resolves the type an extension extends and the methods it adds, which see the type parameters and the
 // fields of that type. Each type parameter has a node of the extension's own, since the type's nodes are in its module.
 function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, s Surface, mutates errs diag.ErrorList)
-	let name = extendedName(r, xd: xd)
+	let name = ast.extendedTypeName(r.tree, xd: xd)
 	checkEnd(r, label: name, endNode: xd.endRef, errs: errs)
 	if not xd.isInt then resolveTypeRef(r, p: p, tr: xd.target, errs: errs)
 	let outer = cloneTypeParamMap(r.typeParams)
