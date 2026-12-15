@@ -16,13 +16,15 @@ let walkWaitStart = 0x40 as Count
 let walkCodeEnd = 0x420 as Count
 
 // The rest of the code: rt.sigreturn, the trampoline of the signals, whose first instruction a handler's return lands on on Linux;
-// the handler, runtime::fault, framed as the others are; spin, a frameless leaf; rt.asyncPreempt past its prologue (at
+// the handler, runtime::fault, framed as the others are; spin, a frameless leaf; rt.threadStart, framed; rt.asyncPreempt past its prologue (at
 // walkPreemptCall, where it returns from the call that parks the thread); and runtime::park, which it calls.
 let walkSigreturnStart = 0x60 as Count
 
 let walkFaultStart = 0x80 as Count
 
 let walkSpinStart = 0xA0 as Count
+
+let walkThreadStartStart = 0xC0 as Count
 
 let walkPreemptStart = 0x100 as Count
 
@@ -73,6 +75,7 @@ function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex) returns mxd
 	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtSigreturn), origin: mxdbg.MxdbgOrigin.synthesized, start: walkSigreturnStart as mxdbg.MxdbgIndex, past: 0x80, prologue: macosTrampolinePrologue)
 	addWalkFunction(w, name: "runtime::fault", origin: mxdbg.MxdbgOrigin.runtime, start: walkFaultStart as mxdbg.MxdbgIndex, past: 0xA0, prologue: prologue)
 	addWalkFunction(w, name: "spin", origin: mxdbg.MxdbgOrigin.authored, start: walkSpinStart as mxdbg.MxdbgIndex, past: 0xC0, prologue: 0, frameSize: 0)
+	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtThreadStart), origin: mxdbg.MxdbgOrigin.synthesized, start: walkThreadStartStart as mxdbg.MxdbgIndex, past: 0xE0, prologue: prologue)
 	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt), origin: mxdbg.MxdbgOrigin.synthesized, start: walkPreemptStart as mxdbg.MxdbgIndex, past: 0x400, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
 	addWalkFunction(w, name: "runtime::park", origin: mxdbg.MxdbgOrigin.runtime, start: walkParkStart as mxdbg.MxdbgIndex, past: 0x420, prologue: prologue)
 	return sidecarWithThreadKey(w, keyAt: walkKeyAt as mxdbg.MxdbgIndex, targetTriple: targetTriple)
@@ -273,11 +276,11 @@ end 'the places of a Linux signal frame are the kernel layout of its processor'
 
 let walkX4Offset = 4 * wordBytes
 
-function placeMacosDelivery(mutates words project.CountList, ucontext Count, mcontext Count, pc Count, context Count)
+function placeMacosDelivery(mutates words project.CountList, ucontext Count, mcontext Count, pc Count, context Count, sp Count = 0x2E00, fp Count = walkSystemFp, link Count = walkOutsideImage)
 	placeWalkWord(words, address: plus(ucontext, by: target.macosUcontextMcontextOffset), value: mcontext)
-	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextFpOffset), value: walkSystemFp)
-	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextLrOffset), value: walkOutsideImage)
-	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextSpOffset), value: 0x2E00)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextFpOffset), value: fp)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextLrOffset), value: link)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextSpOffset), value: sp)
 	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextPcOffset), value: pc)
 	placeWalkWord(words, address: plus(plus(mcontext, by: target.macosMcontextThreadStateOffset), by: walkX4Offset), value: context)
 end 'placeMacosDelivery'
@@ -317,6 +320,61 @@ test 'a chain of deliveries that never leaves the trampoline ends at the bound o
 	end 'frames'
 	expectWalked("a cycle of deliveries", names: names, wanted: wanted.joined(separator: " "))
 end 'a chain of deliveries that never leaves the trampoline ends at the bound of a walk'
+
+// A thread held in a leaf of libSystem that the stub calls with no system record stands outside the image with the caller's stack
+// and frame pointers and its return in the link register: __sigreturn, called by the trampoline, whose ucontext is below its frame
+// record at walkTrampolineFp, or a call rt.threadStart makes before the thread has a context.
+let walkSigreturnImportReturn = 0x7C as Count
+
+let walkThreadStartImportReturn = 0xD0 as Count
+
+let walkTrampolineFp = 0x2E80 as Count
+
+function heldOutsideNames(mutates words project.CountList, link Count, fp Count) returns String
+	let record = contractRecord()
+	placeWalkWord(words, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: 0)
+	let seed = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: walkOutsideImage, sp: fp, fp: fp, link: link))
+	return walkedBy(walkCode("arm64-macos", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words.clone()), seed: seed, base: Option.some(walkTsd))
+end 'heldOutsideNames'
+
+// trampolineDeliveryWords hold rt.sigreturn's frame record at walkTrampolineFp, with the ucontext below it of a delivery that stopped wait.
+function trampolineDeliveryWords() returns project.CountList
+	var words = walkWords(walkMacosKey, slot: walkTsdSlot(), entryFp: walkEntryFp)
+	placeWalkWord(words, address: minus(walkTrampolineFp, by: figureNamed(mxdbg.MacosTrampolineContextBelowFigureName)), value: walkDeliveredUcontext)
+	placeMacosDelivery(words, ucontext: walkDeliveredUcontext, mcontext: plus(walkDeliveredUcontext, by: 0x100), pc: plus(walkWaitStart, by: 8), context: 0, sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn)
+	return words
+end 'trampolineDeliveryWords'
+
+test 'a thread held in __sigreturn, which the trampoline calls, walks on from its link register through the delivery to the code the signal stopped'
+	var words = trampolineDeliveryWords()
+	let names = heldOutsideNames(words, link: walkSigreturnImportReturn, fp: walkTrampolineFp)
+	expectWalked("a thread in __sigreturn", names: names, wanted: "rt.sigreturn runtime::wait main rt.entry")
+end 'a thread held in __sigreturn, which the trampoline calls, walks on from its link register through the delivery to the code the signal stopped'
+
+// libSystem's frames of a thread held deep in a call that rt.sigreturn made: the record at walkForeignFp returns into libSystem, the
+// one above it into rt.sigreturn.
+let walkForeignFp = 0x2E40 as Count
+
+let walkForeignCallerFp = 0x2E60 as Count
+
+test 'a thread held past the prologue of the code of the system walks on from the first of its frame records that returns into the program'
+	var words = trampolineDeliveryWords()
+	placeWalkWord(words, address: walkForeignFp, value: walkForeignCallerFp)
+	placeWalkWord(words, address: plus(walkForeignFp, by: wordBytes), value: walkOutsideImage)
+	placeWalkWord(words, address: walkForeignCallerFp, value: walkTrampolineFp)
+	placeWalkWord(words, address: plus(walkForeignCallerFp, by: wordBytes), value: walkSigreturnImportReturn)
+	let names = heldOutsideNames(words, link: walkOutsideImage, fp: walkForeignFp)
+	expectWalked("a thread deep in the system's code", names: names, wanted: "rt.sigreturn runtime::wait main rt.entry")
+end 'a thread held past the prologue of the code of the system walks on from the first of its frame records that returns into the program'
+
+test 'a thread held in a call rt.threadStart makes before it has a context walks on from its link register to rt.threadStart'
+	var words = walkWords(walkMacosKey, slot: walkTsdSlot(), entryFp: walkEntryFp)
+	placeWalkWord(words, address: walkTsdSlot(), value: 0)
+	placeWalkWord(words, address: walkTrampolineFp, value: walkSystemFp)
+	placeWalkWord(words, address: plus(walkTrampolineFp, by: wordBytes), value: walkOutsideImage)
+	let names = heldOutsideNames(words, link: walkThreadStartImportReturn, fp: walkTrampolineFp)
+	expectWalked("a thread in rt.threadStart's call", names: names, wanted: ir.rtSymbol(ir.Rt.rtThreadStart))
+end 'a thread held in a call rt.threadStart makes before it has a context walks on from its link register to rt.threadStart'
 
 test 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a preempted leaf to its caller, by the link register the stub saved'
 	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)

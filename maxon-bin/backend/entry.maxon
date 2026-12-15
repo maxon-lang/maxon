@@ -210,8 +210,8 @@ function callRuntime(mutates u CodeUnit, entry ir.Rt, arg target.X64Register)
 	u.asm.callSymbol(ir.rtSymbol(entry))
 end 'callRuntime'
 
-// emitEntry writes the executable's entry point: it sets up the heap, the standard handles, the fault handler and the main
-// thread's context, runs main (or each test) by rt.runMain, which with the scheduler runs it as a green thread and ends the
+// emitEntry writes the executable's entry point: it sets up the heap, the standard handles, the main thread's context and the
+// fault handler, runs main (or each test) by rt.runMain, which with the scheduler runs it as a green thread and ends the
 // process when it returns (start.maxon), and exits with what main returns (0 after the tests). Its frame record, over the return
 // into the system, ends a walk of the main thread's frames there. start is where the entry starts: the instruction of
 // keepDebugStreamNames may come before the record.
@@ -228,9 +228,9 @@ function emitEntry(mutates u CodeUnit, start Count, count bool)
 	u.asm.movImm(rcx, imm: stdErrorHandle)
 	u.asm.callImport(ast.HostImport.getStdHandle)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
-	emitFaultHandlerSetup(u)
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
+	emitFaultHandlerSetup(u)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.windows)
 	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rbp)
 	emitRunMainAndExit(u, count: count)
@@ -321,6 +321,44 @@ function emitTlsStore(mutates u CodeUnit)
 	u.asm.callImport(ast.HostImport.tlsSetValue)
 end 'emitTlsStore'
 
+// callRecordedImport calls a DLL function with the running thread's system record written around the call, as enterSystem and
+// leaveSystem write it around the program's: a walk of a thread held in the DLL's code, which keeps no frame pointer it could
+// follow, enters the stub's frame at the call through the record. Only a thread whose slot holds its context may make it (after
+// emitTlsStore): before, the slot is another library's. The record is the call's when its owner flag, sp, is free before the call
+// and is the call's stack pointer after it, which a handler's call nested in this one never leaves there. It changes r10, r11 and
+// the flags.
+function callRecordedImport(mutates u CodeUnit, host ast.HostImport)
+	let context = r11
+	let word = r10
+	let call = u.asm.newLabel()
+	let returned = u.asm.newLabel()
+	let left = u.asm.newLabel()
+	emitLoadContext(u, system: ast.TargetSystem.windows, dst: context)
+	u.asm.jumpIfZero(context, label: call)
+	u.asm.load(word, base: context, disp: systemRecordDisp(systemRecordSpOffset))
+	u.asm.jumpIfNotZero(word, label: call)
+	u.asm.store(context, disp: systemRecordDisp(systemRecordSpOffset), src: rsp)
+	u.asm.store(context, disp: systemRecordDisp(systemRecordFpOffset), src: rbp)
+	u.asm.leaLabel(word, label: returned)
+	u.asm.store(context, disp: systemRecordDisp(systemRecordPcOffset), src: word)
+	u.asm.bind(call)
+	u.asm.callImport(host)
+	u.asm.bind(returned)
+	emitLoadContext(u, system: ast.TargetSystem.windows, dst: context)
+	u.asm.jumpIfZero(context, label: left)
+	u.asm.load(word, base: context, disp: systemRecordDisp(systemRecordSpOffset))
+	u.asm.cmp(word, right: rsp)
+	u.asm.jcc(MCond.notEqual, label: left)
+	u.asm.movImm(word, imm: 0)
+	u.asm.store(context, disp: systemRecordDisp(systemRecordPcOffset), src: word)
+	u.asm.store(context, disp: systemRecordDisp(systemRecordSpOffset), src: word)
+	u.asm.bind(left)
+end 'callRecordedImport'
+
+function systemRecordDisp(field Count) returns Imm32
+	return imm32Of(try contextSystemRecordOffset + field otherwise panic("backend: a word of the system record past memory"))
+end 'systemRecordDisp'
+
 // threadContextRegister is where a thread's start holds the thread's context across its calls: a register the internal
 // convention keeps, so that workerMain and the DLL functions leave it.
 function threadContextRegister() returns target.X64Register
@@ -369,7 +407,7 @@ function windowsStubFrameBytes(pushed Count) returns Count
 end 'windowsStubFrameBytes'
 
 // emitThreadStart writes the code a thread the runtime makes starts at, which CreateThread calls by Win64 with the
-// thread's context in rcx: it keeps stack for the fault handler, stores the context in the thread-local slot, and calls
+// thread's context in rcx: it stores the context in the thread-local slot, keeps stack for the fault handler, and calls
 // the runtime's workerMain with it by the internal convention. Its frame record, over the return into the system, ends a
 // walk of the thread's frames there.
 function emitThreadStart(mutates u CodeUnit)
@@ -383,9 +421,9 @@ function emitThreadStart(mutates u CodeUnit)
 	_ = describeWrittenFrame(u, start: start, size: try pushed * wordBytes + below otherwise panic("backend: a stub's frame past memory"))
 	u.asm.mov(context, src: x64WindowsHostArg(0))
 	u.asm.store(context, disp: imm32Of(contextStackRootOffset), src: rbp)
-	emitStackGuarantee(u)
 	u.asm.mov(rdx, src: context)
 	emitTlsStore(u)
+	emitStackGuarantee(u)
 	callRuntime(u, entry: ir.Rt.rtWorkerMain, arg: context)
 	u.asm.addImm(rsp, imm: frame)
 	emitThreadRestores(u)
@@ -568,35 +606,35 @@ let hexDigits = "0123456789abcdef"
 let guaranteeSlot = 32
 
 // emitFaultHandlerSetup keeps the system's dialogs from the program, keeps stack for the fault handler and registers it and the
-// last handler, before main runs.
+// last handler, before main runs and after the thread's context is in its slot (callRecordedImport).
 function emitFaultHandlerSetup(mutates u CodeUnit)
 	emitPreventErrorDialogs(u)
 	emitStackGuarantee(u)
 	u.asm.movImm(rcx, imm: vectoredHandlerFirst)
 	u.asm.leaSymbol(rdx, symbol: faultSymbol)
-	u.asm.callImport(ast.HostImport.addVectoredExceptionHandler)
+	callRecordedImport(u, host: ast.HostImport.addVectoredExceptionHandler)
 	u.asm.movImm(rcx, imm: continueHandlerLast)
 	u.asm.leaSymbol(rdx, symbol: lastFaultSymbol)
-	u.asm.callImport(ast.HostImport.addVectoredContinueHandler)
+	callRecordedImport(u, host: ast.HostImport.addVectoredContinueHandler)
 end 'emitFaultHandlerSetup'
 
 // emitPreventErrorDialogs keeps the system from showing a dialog of its own for a program that fails, Go's preventErrorDialogs:
 // the error mode's bits and Windows Error Reporting's flag, each added to what the process has, in a frame of the entry's shape.
 function emitPreventErrorDialogs(mutates u CodeUnit)
-	u.asm.callImport(ast.HostImport.getErrorMode)
+	callRecordedImport(u, host: ast.HostImport.getErrorMode)
 	u.asm.mov(rcx, src: rax)
 	u.asm.movImm(r10, imm: windowsErrorModeNoDialogs)
 	u.asm.bitOr(rcx, src: r10)
-	u.asm.callImport(ast.HostImport.setErrorMode)
+	callRecordedImport(u, host: ast.HostImport.setErrorMode)
 	u.asm.movImm(rax, imm: 0)
 	u.asm.store(rsp, disp: guaranteeSlot, src: rax)
 	u.asm.movImm(rcx, imm: currentProcess)
 	u.asm.lea(rdx, base: rsp, disp: guaranteeSlot)
-	u.asm.callImport(ast.HostImport.werGetFlags)
+	callRecordedImport(u, host: ast.HostImport.werGetFlags)
 	u.asm.load(rcx, base: rsp, disp: guaranteeSlot)
 	u.asm.movImm(r10, imm: windowsWerNoUi)
 	u.asm.bitOr(rcx, src: r10)
-	u.asm.callImport(ast.HostImport.werSetFlags)
+	callRecordedImport(u, host: ast.HostImport.werSetFlags)
 end 'emitPreventErrorDialogs'
 
 // emitStackGuarantee keeps stack past the guard page of the running thread for the fault handler, in a frame of the
@@ -605,7 +643,7 @@ function emitStackGuarantee(mutates u CodeUnit)
 	u.asm.movImm(rax, imm: faultStackGuarantee)
 	u.asm.store(rsp, disp: guaranteeSlot, src: rax)
 	u.asm.lea(rcx, base: rsp, disp: guaranteeSlot)
-	u.asm.callImport(ast.HostImport.setThreadStackGuarantee)
+	callRecordedImport(u, host: ast.HostImport.setThreadStackGuarantee)
 end 'emitStackGuarantee'
 
 // emitFaultHandler writes the vectored exception handler (Win64 ABI: the EXCEPTION_POINTERS in rcx, the answer in rax).

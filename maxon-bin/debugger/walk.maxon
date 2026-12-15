@@ -216,10 +216,46 @@ export type FrameWalk
 		end 'key'
 	end 'contextOf'
 
+	// A seed outside the program's code is in a call into the system's: its system record names the call, and without one (a call
+	// the stub makes with no record, such as the macOS trampoline's __sigreturn) an arm64 link register that returns into the
+	// program's code names it, or else the first of the system's frame records that does.
 	function programEntry(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		if self.inProgramCode(code, frame: seed) then return Option.some(seed.clone())
-		return self.systemEntry(memory, base: base)
+		let recorded = self.systemEntry(memory, base: base)
+		if recorded.isSome() then return recorded
+		return self.linkEntry(memory, code: code, seed: seed)
 	end 'programEntry'
+
+	// Where the system's code the seed stands in is a leaf, or has not yet saved the link register, the call's frame is the seed's
+	// stack and frame pointers. x64's call pushes its return, which code that keeps no frame pointer leaves the walk no way to find.
+	function linkEntry(memory M, code C, seed PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		if not seed.link.isSome() then return Option.none
+		let link = seed.link.clone().unwrap()
+		let caller = PhysicalFrame.make(link, sp: seed.sp, fp: seed.fp, link: Option.none, top: self.atTrampolineEntry(code, address: link))
+		if self.inProgramCode(code, frame: caller) then return Option.some(caller)
+		return self.recordChainEntry(memory, code: code, seed: seed)
+	end 'linkEntry'
+
+	// Past its prologue, a function of the system has saved the link register in its frame record, which Apple's arm64 ABI has
+	// every function keep, so the chain of records from the seed's frame pointer leads to the first return into the program's
+	// code. Each record lies above the last, within the walk's bound of frames.
+	function recordChainEntry(memory M, code C, seed PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		var fp = seed.fp
+		var floor = seed.sp
+		var records = 0 as Count
+		while records < mostFrames 'records'
+			if fp < floor then return Option.none
+			let back = callerReturn(memory, fp: fp, sp: plus(fp, by: frameRecordBytes))
+			if not back.isSome() then return Option.none
+			let r = back.unwrap()
+			let caller = PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: Option.none, top: self.atTrampolineEntry(code, address: r.address))
+			if self.inProgramCode(code, frame: caller) then return Option.some(caller)
+			floor = r.sp
+			fp = r.fp
+			records = table.successor(records)
+		end 'records'
+		return Option.none
+	end 'recordChainEntry'
 
 	// A record whose pc, its validity flag, is 0 is no record, whatever its sp and fp hold.
 	function systemEntry(memory M, base Option with Count) uses M returns Option with PhysicalFrame where M implements ProgramMemory
