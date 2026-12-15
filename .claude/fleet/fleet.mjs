@@ -1944,6 +1944,24 @@ function startOf(beat) {
   return beat ? { at: Math.round(Date.parse(beat.comment.created_at) / 1000), machine: beat.data.machine ?? null, account: beat.data.account ?? null } : null;
 }
 
+// A retired worker's open task would keep it on the panel, which names a task's owner from its title, and keep its public
+// issue claimed. The task closes as moved, and the issue goes back to Ready: the next worker resumes from the task's
+// handover and its `wip/<task>` branch, under a task of its own.
+function releaseTasksOf(id) {
+  for (const task of openIssues(LABELS.task).filter(candidate => taskOwner(candidate.title) === id)) {
+    api('POST', `repos/${repo()}/issues/${task.number}/comments`, {
+      repeat: REPEAT.once,
+      body: { body: `Moved: ${id} is retired. The next worker resumes from this task's handover and \`wip/${task.number}\`, if pushed, under a task of its own.` },
+    });
+    api('PATCH', `repos/${repo()}/issues/${task.number}`, { repeat: REPEAT.safe, body: { state: 'closed', state_reason: 'not_planned' } });
+    console.log(`task ${task.number} closed as moved`);
+    for (const issue of publicIssuesOf(task).filter(number => publicIssueState(number) === 'open')) {
+      unclaimIssue(issue);
+      console.log(`maxon#${issue} back to Ready, unassigned`);
+    }
+  }
+}
+
 // A cloud worker is reaped here, so the panel offers it no reap; its session stays in the cloud until the user archives it.
 function commandRetire(options) {
   const id = required(options, 'id');
@@ -1981,6 +1999,7 @@ function commandRetire(options) {
     api('PATCH', `repos/${repo()}/issues/${mailbox.number}`, { repeat: REPEAT.safe, body: { state: 'closed' } });
   }
   console.log(`retired ${id}${cloud ? ' (a cloud session, reaped)' : archived ? ' (archived itself)' : '; finished marker posted for the panel'}`);
+  releaseTasksOf(id);
 }
 
 const COMMANDS = {
