@@ -5147,14 +5147,14 @@ that exits with the leak report and 99 when
 a box is live, and gives the code back otherwise. Behaviour, exit codes and messages are maxon's runtime's.
 
 **Threads.** Each thread keeps its context, a record of `contextBytes` (`maxon-bin/backend/abi.tsv`), in one thread-local slot. Before
-`main` the stub takes it with `TlsAlloc` into `g.tlsSlot`, panics when it is not one of the TEB's 64 inline slots (as
+`main` the stub takes it with `TlsAlloc`, first of all, panics when it is not one of the TEB's 64 inline slots (as
 maxon's `emitRequireTebTlsSlot` does, `TLS_OUT_OF_INDEXES` included), keeps its offset in the TEB's slot array in
-`g.tlsOffset`, and stores the main thread's context, the global `g.mainContext`, with `TlsSetValue`; a program without
+`g.tlsOffset`, and stores the main thread's context, the global `g.mainContext`, in that slot of the TEB itself, as `TlsSetValue` stores an inline slot (Go's `settls`), so that `TlsAlloc` is the one call into the system the thread makes before it has a context, whose system record names every later one to a walk of the thread; a program without
 the scheduler needs it too, since the heap is the thread's. Then it calls `rt.runMain` (see "Main with or without the
 scheduler"). A thread the runtime makes starts at `rt.threadStart`, which `CreateThread` calls by Win64 with the thread's
 context: it saves the registers Win64 keeps that the internal convention does not (`rsi`, `rdi`) and the one it holds
-the context in (`rbx`), keeps the fault handler's stack (`SetThreadStackGuarantee`), stores the
-context with `TlsSetValue` and calls the runtime's `workerMain` with it. The ABI table also has the layouts of a frozen
+the context in (`rbx`), stores the context in its slot of the TEB, keeps the fault handler's stack
+(`SetThreadStackGuarantee`) and calls the runtime's `workerMain` with it. The ABI table also has the layouts of a frozen
 value's box, a service's record, a behaviour's record with its request slot, the scheduler's record, a processor, a green thread's
 record, a pooled stack and a thread's block.
 

@@ -83,8 +83,8 @@ interface ThreadSampler
 	function readingOf(mutates self, thread Count) returns ThreadReading
 	function hold(mutates self, thread Count) returns ThreadHold
 	// stackOf walks the held thread's stack and lets it run again before it names the frames, so the thread stands still only for
-	// the walk.
-	function stackOf(mutates self, thread Count) returns HeldStack
+	// the walk; none where the thread's exit began while it stood held, which leaves the walk nothing of the stop it was held at.
+	function stackOf(mutates self, thread Count) returns Option with HeldStack
 	function resume(mutates self, thread Count)
 end 'ThreadSampler'
 
@@ -132,8 +132,8 @@ type ThreadCharges
 
 	// tick holds every thread whose settled reading owes a sample, and every thread the host reports running, whose reading may
 	// lag what it ran. A held thread is charged from its clock read while it stands still: the stack it stands in carries every
-	// sample it owes in one capture, and a thread that owes none is let go unwalked. A thread that ended before its hold is dropped
-	// uncharged.
+	// sample it owes in one capture, and a thread that owes none is let go unwalked. A thread that ended before its hold, or whose
+	// exit began while it stood held, is dropped uncharged.
 	function tick(mutates self, mutates sampler S) uses S where S implements ThreadSampler
 		var at = 0 as Count
 		while at < threads.count() 'threads'
@@ -161,7 +161,7 @@ type ThreadCharges
 		match consumes hold 'hold'
 			gone then return false
 			unreadable(atLeast) then self.chargedUnreadable(at, owed: self.owedAt(at, cpu: atLeast))
-			held(cpu) then self.chargedHeld(sampler, at: at, owed: self.owedAt(at, cpu: cpu))
+			held(cpu) then return self.chargedHeld(sampler, at: at, owed: self.owedAt(at, cpu: cpu))
 		end 'hold'
 		return true
 	end 'chargedHold'
@@ -172,14 +172,18 @@ type ThreadCharges
 		self.charge(at, owed: owed)
 	end 'chargedUnreadable'
 
-	function chargedHeld(mutates self, mutates sampler S, at Count, owed OwedSamples) uses S where S implements ThreadSampler
+	function chargedHeld(mutates self, mutates sampler S, at Count, owed OwedSamples) uses S returns bool where S implements ThreadSampler
 		let id = table.itemAt(threads, at: at).id
 		if owed == 0 'owesNone'
 			sampler.resume(id)
-			return
+			return true
 		end 'owesNone'
-		self.addStack(sampler.stackOf(id), owed: owed)
+		match consumes sampler.stackOf(id) 'walked'
+			some(stack) then self.addStack(stack, owed: owed)
+			none then return false
+		end 'walked'
 		self.charge(at, owed: owed)
+		return true
 	end 'chargedHeld'
 
 	function addStack(mutates self, consumes stack HeldStack, owed OwedSamples)
@@ -207,14 +211,14 @@ function samplesOf(owed OwedSamples) returns ProfileCounts
 end 'samplesOf'
 
 // namedStack is the stack a walk of a held thread found, outermost frame first. A walk that found no frame of the program is
-// named by where the thread stood: in the image's code where no function is, or outside it. A whole walk ends at the frame that
-// started its stack, whose stack pointer is that stack's while it lives, so it tells a green thread's stack from the others of
-// its machine; a truncated walk's stack is known by its thread.
-function namedStack(reader mxdbg.MxdbgReader, textBase Count, textBytes Count, pc Count, physical PhysicalFrames, thread Count) returns HeldStack
+// named by where the thread stood: in the image's code where no function is, or else in the module of the process that holds
+// pc, module, the system's code no walk enters the program from (a thread the system made, or one before its start reached the
+// program). A whole walk ends at the frame that started its stack, whose stack pointer is that stack's while it lives, so it
+// tells a green thread's stack from the others of its machine; a truncated walk's stack is known by its thread.
+function namedStack(reader mxdbg.MxdbgReader, textBase Count, textBytes Count, pc Count, physical PhysicalFrames, thread Count, consumes module Option with String) returns HeldStack
 	if physical.count() == 0 'unwalked'
 		var unwalked = ProfileFrames.create(0)
-		let inText = pc >= textBase and minus(pc, by: textBase) < textBytes
-		unwalked.push(ProfileFrame.unnamedText() if inText else ProfileFrame.outsideText())
+		unwalked.push(unwalkedFrame(pc >= textBase and minus(pc, by: textBase) < textBytes, module: module))
 		return HeldStack.make(unwalked, identity: thread, truncated: false)
 	end 'unwalked'
 	let frames = namedLogicalFrames(reader, textBase: textBase, physical: physical)
@@ -222,6 +226,14 @@ function namedStack(reader mxdbg.MxdbgReader, textBase Count, textBytes Count, p
 	let identity = thread if truncated else table.itemAt(physical, at: table.predecessor(physical.count())).sp
 	return HeldStack.make(frames, identity: identity, truncated: truncated)
 end 'namedStack'
+
+function unwalkedFrame(inText bool, consumes module Option with String) returns ProfileFrame
+	if inText then return ProfileFrame.unnamedText()
+	return match consumes module 'module'
+		some(name) gives ProfileFrame.system(name)
+		none gives ProfileFrame.outsideText()
+	end 'module'
+end 'unwalkedFrame'
 
 // namedLogicalFrames is the logical frames of a walk of at least one physical frame, outermost first, each as the debugger's backtrace
 // names it and whether its code is the runtime's. A frame that is not `top` is read at its call, the byte before its return

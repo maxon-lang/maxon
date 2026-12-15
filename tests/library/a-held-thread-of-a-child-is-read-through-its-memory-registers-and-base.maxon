@@ -3,13 +3,15 @@
 // A held thread is walked through `read` alone: the program runs itself as a child that writes a known word into pages of its
 // own and says where, holds a thread of the child, and reads the stack at its stack pointer and the child's word through the
 // sampler, and every vector register is read at the hold. The base the system reports for the thread is there where it
-// reports one (Windows, macOS) and absent on Linux. A read past `readLimit()` is refused, a second hold of a held thread is
+// reports one (Windows, macOS) and absent on Linux, and so is a module the system lists that holds the thread's program counter,
+// listed with no wait (none on Linux, whose images are static). A read past `readLimit()` is refused, a second hold of a held thread is
 // refused, and once the thread is resumed every read and resume of it is refused with `notHeld`.
 //> registers read true
 //> every vector register read true
 //> the stack at the stack pointer reads true
 //> the child's word reads true
 //> base as the system reports it true
+//> the module of the program counter as the system lists it true
 //> a read past the limit outOfWindow
 //> a second hold alreadyHeld
 //> resumed true
@@ -68,6 +70,19 @@ function baseAsReported(mutates sampled SampledProcess, held HeldThread) returns
 	#endif
 end 'baseAsReported'
 
+function moduleAsListed(mutates sampled SampledProcess, held HeldThread) returns bool
+	let modules = sampled.listedModules()
+	#if os(Linux)
+		return modules.isEmpty()
+	#else
+		let pc = held.registers.programCounter
+		for module in modules 'modules'
+			if module.base <= pc and pc < module.limit then return true
+		end 'modules'
+		return false
+	#endif
+end 'moduleAsListed'
+
 function readPastTheLimit(mutates sampled SampledProcess, held HeldThread) returns String
 	let past = try SampledProcess.readLimit() + 1 otherwise panic("the read limit is a few pages")
 	let bytes = try sampled.read(held, address: held.registers.stackPointer(), count: past) otherwise (e) 'refused'
@@ -110,6 +125,7 @@ function walked(mutates sampled SampledProcess, held HeldThread, base RegisterWo
 	let marker = readWord(sampled, held: held, address: base)
 	print("the child's word reads {marker.isSome() and isMarker(marker.unwrap())}\n")
 	print("base as the system reports it {baseAsReported(sampled, held: held)}\n")
+	print("the module of the program counter as the system lists it {moduleAsListed(sampled, held: held)}\n")
 	print("a read past the limit {readPastTheLimit(sampled, held: held)}\n")
 	print("a second hold {secondHold(sampled, thread: held.thread)}\n")
 	try sampled.resume(held) otherwise return 12

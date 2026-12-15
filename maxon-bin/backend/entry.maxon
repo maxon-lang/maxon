@@ -92,7 +92,7 @@ end 'entryStubOf'
 // unit's data.
 function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
-		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext, ir.Rt.rtFaultThread] as ir.RtList
+		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext, ir.Rt.rtFaultThread] as ir.RtList
 		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtFaultThread] as ir.RtList
 		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtFaultThread] as ir.RtList
 		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtTlsOffset, ir.Rt.rtFaultThread] as ir.RtList
@@ -210,26 +210,27 @@ function callRuntime(mutates u CodeUnit, entry ir.Rt, arg target.X64Register)
 	u.asm.callSymbol(ir.rtSymbol(entry))
 end 'callRuntime'
 
-// emitEntry writes the executable's entry point: it sets up the heap, the standard handles, the main thread's context and the
+// emitEntry writes the executable's entry point: it sets up the main thread's context, the heap, the standard handles and the
 // fault handler, runs main (or each test) by rt.runMain, which with the scheduler runs it as a green thread and ends the
 // process when it returns (start.maxon), and exits with what main returns (0 after the tests). Its frame record, over the return
 // into the system, ends a walk of the main thread's frames there. start is where the entry starts: the instruction of
-// keepDebugStreamNames may come before the record.
+// keepDebugStreamNames may come before the record. The context comes first, so that TlsAlloc is the one call the thread makes
+// with no record of it (callRecordedImport).
 function emitEntry(mutates u CodeUnit, start Count, count bool)
 	x64EnterFrame(u, start: start, below: windowsStubFrameBytes(x64FrameRecordPushes))
-	u.asm.callImport(ast.HostImport.getProcessHeap)
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtHeap), src: rax)
-	u.asm.movImm(rcx, imm: stdInputHandle)
-	u.asm.callImport(ast.HostImport.getStdHandle)
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdin), src: rax)
-	u.asm.movImm(rcx, imm: stdOutputHandle)
-	u.asm.callImport(ast.HostImport.getStdHandle)
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdout), src: rax)
-	u.asm.movImm(rcx, imm: stdErrorHandle)
-	u.asm.callImport(ast.HostImport.getStdHandle)
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
+	callRecordedImport(u, host: ast.HostImport.getProcessHeap)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtHeap), src: rax)
+	u.asm.movImm(rcx, imm: stdInputHandle)
+	callRecordedImport(u, host: ast.HostImport.getStdHandle)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdin), src: rax)
+	u.asm.movImm(rcx, imm: stdOutputHandle)
+	callRecordedImport(u, host: ast.HostImport.getStdHandle)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdout), src: rax)
+	u.asm.movImm(rcx, imm: stdErrorHandle)
+	callRecordedImport(u, host: ast.HostImport.getStdHandle)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
 	emitFaultHandlerSetup(u)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.windows)
 	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rbp)
@@ -307,7 +308,6 @@ function emitTlsSetup(mutates u CodeUnit, pastTheTeb LabelID)
 	u.asm.loadWord32(rax, base: rsp, disp: dwordSlot)
 	u.asm.cmpImm(rax, imm: tebTlsSlots)
 	u.asm.jcc(MCond.aboveEqual, label: pastTheTeb)
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsSlot), src: rax)
 	u.asm.movImm(rcx, imm: wordBytes)
 	u.asm.imul(rcx, src: rax)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsOffset), src: rcx)
@@ -315,10 +315,11 @@ function emitTlsSetup(mutates u CodeUnit, pastTheTeb LabelID)
 	emitTlsStore(u)
 end 'emitTlsSetup'
 
-// emitTlsStore stores rdx in the running thread's thread-local slot.
+// emitTlsStore stores rdx in the running thread's thread-local slot, in the TEB as TlsSetValue stores a slot inline there, Go's
+// settls (sys_windows_amd64.s): a call into the system would run before the thread has a context, with no record of it.
 function emitTlsStore(mutates u CodeUnit)
-	u.asm.loadSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
-	u.asm.callImport(ast.HostImport.tlsSetValue)
+	u.asm.loadSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtTlsOffset))
+	u.asm.storeGs(rcx, disp: imm32Of(target.tebTlsSlotsOffset), src: rdx)
 end 'emitTlsStore'
 
 // callRecordedImport calls a DLL function with the running thread's system record written around the call, as enterSystem and

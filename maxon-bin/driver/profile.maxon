@@ -11,6 +11,10 @@ let lowestMinPercent = 0.0
 
 let unreachedMinPercent = 100.0
 
+let exitHoldVariable = "MAXON_PROFILE_EXIT_HOLD"
+
+let exitHoldOn = "on"
+
 // ProfileCommandLine is what a `profile run` command line asked for, the program's arguments among it.
 type ProfileCommandLine
 	var program as debugger.ProgramLaunch
@@ -130,9 +134,11 @@ function profiled(line ProfileCommandLine, scratches scratch.Registry.handle) re
 	end 'testFile'
 	let launched = absolutePath(exe)
 	if not launched.isSome() then return refuseProfile("'{exe}' is not a path")
+	let holdValue = try Process.environmentVariable(exitHoldVariable) otherwise ""
+	if holdValue != "" and holdValue != exitHoldOn then return refuseProfile("{exitHoldVariable} is '{holdValue}', and its one value is '{exitHoldOn}': unset it, or set it to {exitHoldOn}")
 	var program = line.program.clone()
 	program.executable = launched.unwrap()
-	let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, rateHz: line.rateHz, minPercent: line.minPercent, format: line.format())
+	let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, rateHz: line.rateHz, minPercent: line.minPercent, format: line.format(), exitHold: holdValue == exitHoldOn)
 	return match consumes loadSidecar(exe) 'loaded'
 		loaded(reader, code) gives debugger.runProfile(request, reader: reader, code: code, scratches: scratches)
 		refused(reason) gives refuseProfile("{exe}: {reason}")

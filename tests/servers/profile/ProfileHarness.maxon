@@ -184,20 +184,24 @@ function profileArguments(executable FilePath, options StringArray, programArgum
 	return arguments
 end 'profileArguments'
 
-// runProfile is `profile run <options> <exe> <program arguments>` on the program built in staged: the options come first, since
-// every word after the executable is the program's.
-function runProfile(staged FilePath, options StringArray, programArguments StringArray) returns MxCollectedOutput
-	return harness.spawnCompiler(profileArguments(harness.builtExecutable(staged), options: options, programArguments: programArguments), staged: staged, what: "`{ProfileRunLabel}`")
+// runProfile is `profile run <options> <exe> <program arguments>` on the executable given, or else the program built in staged:
+// the options come first, since every word after the executable is the program's.
+function runProfile(staged FilePath, options StringArray, programArguments StringArray, environment Environment = Environment.inherit, executable Option with FilePath = Option.none) returns MxCollectedOutput
+	let profiled = match executable 'executable'
+		some(given) gives given.clone()
+		none gives harness.builtExecutable(staged)
+	end 'executable'
+	return harness.spawnCompiler(profileArguments(profiled, options: options, programArguments: programArguments), staged: staged, what: "`{ProfileRunLabel}`", environment: environment)
 end 'runProfile'
 
 // runProfiler is runProfile told to summarize nothing: which rows are worth asserting about is the case's decision, taken against
 // the samples the run collected.
-function runProfiler(staged FilePath, options StringArray, programArguments StringArray = StringArray.create(0)) returns MxCollectedOutput
+function runProfiler(staged FilePath, options StringArray, programArguments StringArray = StringArray.create(0), environment Environment = Environment.inherit, executable Option with FilePath = Option.none) returns MxCollectedOutput
 	var floored = ["{MinPercentFlagPrefix}{NoFloorShare}"]
 	for option in options 'eachOption'
 		floored.push(option.clone())
 	end 'eachOption'
-	return runProfile(staged, options: floored, programArguments: programArguments)
+	return runProfile(staged, options: floored, programArguments: programArguments, environment: environment, executable: executable)
 end 'runProfiler'
 
 // expectCompleted holds the run to the exit code of a measurement that completed, which answers one question: whether the
@@ -212,8 +216,8 @@ function expectRefused(run MxCollectedOutput, subject String) throws TestFailure
 end 'expectRefused'
 
 // completedRun is runProfiler held to a measurement that completed.
-function completedRun(staged FilePath, options StringArray, subject String) returns MxCollectedOutput throws TestFailure
-	let run = runProfiler(staged, options: options)
+function completedRun(staged FilePath, options StringArray, subject String, environment Environment = Environment.inherit) returns MxCollectedOutput throws TestFailure
+	let run = runProfiler(staged, options: options, environment: environment)
 	try expectCompleted(run, subject: subject)
 	return run
 end 'completedRun'
@@ -274,14 +278,21 @@ function expectEveryStackNamed(report String, because String) throws TestFailure
 	try Expect.isTrue(synthetic.isEmpty(), message: "'{StacksHeader}' lists {synthetic.count()} stack(s) named by a frame the profile could not name. {because} They were:{harness.LineFeed}{harness.terminatedLines(synthetic)}{harness.LineFeed}The whole report was:{harness.LineFeed}{report}")
 end 'expectEveryStackNamed'
 
+// imageForTarget builds source for the target of targetOption as the staged output named imageName, to which the build adds the
+// target's .exe where the host's executables have none.
 function imageForTarget(source FilePath, staged FilePath, targetOption String, imageName String) returns FilePath
-	let image = staged.join(imageName)
+	let image = harness.stagedOutput(staged, stem: imageName)
 	let build = harness.spawnBuild(source, staged: staged, output: image, label: "{targetOption} image", extraArguments: [targetOption.clone()])
-	let suffixed = staged.join("{imageName}{harness.WindowsExecutableSuffix}")
-	let built = suffixed if File.exists(suffixed) else image
+	let suffixed = programDirOf(image).join("{image.filename()}{harness.WindowsExecutableSuffix}")
+	let built = image if File.exists(image) else suffixed
 	harness.requireBuiltOrPanic(build, output: built, what: "the {targetOption} image build")
 	return built
 end 'imageForTarget'
+
+// programDirOf is the directory of a program, where the profile writes its attachable copy and the program finds its neighbours.
+function programDirOf(program FilePath) returns FilePath
+	return try program.parent() otherwise panic("profile tests: the gate could not run — {program.path} has no directory.")
+end 'programDirOf'
 
 function macosImageOf(source FilePath, staged FilePath) returns FilePath
 	return imageForTarget(source, staged: staged, targetOption: MacosTargetOption, imageName: MacosImageFileName)
@@ -310,7 +321,7 @@ end 'SelfCopyRun'
 
 function stagedSelfCopyTree(caseLabel String) returns FilePath
 	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: SelfCopyFixtureName)
-	harness.writeStagedFile(staged.join(NeighbourFileName), content: "present\n")
+	harness.writeStagedFile(programDirOf(harness.builtExecutable(staged)).join(NeighbourFileName), content: "present\n")
 	return staged
 end 'stagedSelfCopyTree'
 

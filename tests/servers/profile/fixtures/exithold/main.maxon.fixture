@@ -1,0 +1,44 @@
+// The profiled program of the exit-hold case: rounds of a short task that the second thread runs while main spins, each of which
+// parks that thread once it is done, then main's spin alone, through which the parked thread waits for work it never gets until
+// the process exits. Each task's `sleep` is at its end, since `async` on a body that never yields is refused.
+
+typealias ExitCode = int(0 to 255)
+
+typealias Rounds = int(0 to i64.max)
+
+let TaskRounds = 200
+
+let TaskSpin = 200000
+
+// MainRoundSpin outlasts the task, so the task runs on the other thread and main awaits a task already done.
+let MainRoundSpin = 600000
+
+let MainSpin = 100000000
+
+function spin(rounds Rounds) returns Rounds
+	var acc = 0 as Rounds
+	var i = 0 as Rounds
+	while i < rounds 'spinLoop'
+		acc = try (acc + i) mod 1000003 otherwise panic("out of range")
+		i = i + 1
+	end 'spinLoop'
+	return acc
+end 'spin'
+
+function task(rounds Rounds) returns Rounds
+	let acc = spin(rounds)
+	sleep(1)
+	return acc
+end 'task'
+
+function main() returns ExitCode
+	var total = 0 as Rounds
+	for _ in 0 upto TaskRounds 'rounds'
+		let t = async task(TaskSpin)
+		total = try (total + spin(MainRoundSpin)) mod 1000003 otherwise panic("out of range")
+		total = try (total + await t) mod 1000003 otherwise panic("out of range")
+	end 'rounds'
+	total = try (total + spin(MainSpin)) mod 1000003 otherwise panic("out of range")
+	print("done {total}\n")
+	return 0
+end 'main'

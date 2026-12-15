@@ -39,7 +39,8 @@ test 'a thread that runs less than a period owes a sample where its phase puts t
 end 'a thread that runs less than a period owes a sample where its phase puts the end of a period in its run'
 
 // The threads of the scripted process, by id: one that spins in its own code, one the system gives no registers of, one that
-// ends before its first hold, one listed only from the second listing, and one that never runs.
+// ends before its first hold, one listed only from the second listing, one that never runs, and one whose exit begins while it
+// stands held.
 let spinningThread = 1 as Count
 
 let unreadableThread = 2 as Count
@@ -49,6 +50,8 @@ let endingThread = 3 as Count
 let lateThread = 4 as Count
 
 let sleepingThread = 5 as Count
+
+let exitingThread = 6 as Count
 
 typealias ScriptedReadings = Array with project.CountList
 
@@ -107,10 +110,11 @@ type ScriptedSampler implements ThreadSampler
 		return ThreadHold.held(cpu)
 	end 'hold'
 
-	function stackOf(mutates self, thread Count) returns HeldStack
+	function stackOf(mutates self, thread Count) returns Option with HeldStack
 		self.letGo(thread)
 		counted(walks, thread: thread)
-		return HeldStack.make(framesOf("main spin", runtimeFrom: 2), identity: thread, truncated: false)
+		if thread == exitingThread then return Option.none
+		return Option.some(HeldStack.make(framesOf("main spin", runtimeFrom: 2), identity: thread, truncated: false))
 	end 'stackOf'
 
 	function resume(mutates self, thread Count)
@@ -140,6 +144,27 @@ function counted(mutates counts project.CountList, thread Count)
 	table.setItemAt(counts, at: thread, value: table.successor(table.itemAt(counts, at: thread)))
 end 'counted'
 
+// chargesOver are the charges of the sampler's process at its first listing.
+function chargesOver(mutates sampler ScriptedSampler) returns ThreadCharges
+	var charges = ThreadCharges.new(ledgerPeriod)
+	charges.refresh(sampler)
+	return charges
+end 'chargesOver'
+
+// threadsSampled are the ids of the threads the charges still sample, in their order.
+function threadsSampled(charges ThreadCharges) returns String
+	var left = StringArray.create(0)
+	for thread in charges.threads 'threads'
+		left.push("{thread.id}")
+	end 'threads'
+	return left.joined(separator: " ")
+end 'threadsSampled'
+
+// finished is the report of the charges of a completed run, no row folded.
+function finished(mutates charges ThreadCharges) returns ProfileReport
+	return charges.accumulator.finish(runOf(true, minPercent: 0.0))
+end 'finished'
+
 // oneThread is a process of the one spinning thread, which reads `unheld` while it runs, and `held` while it is held where it reads
 // as running.
 function oneThread(consumes unheld project.CountList, consumes held project.CountList, running bool) returns ScriptedSampler
@@ -162,12 +187,11 @@ end 'oneThread'
 // thread's holds, walks and resumes, and the report's samples and captures.
 function assertOneThreadTicked(consumes unheld project.CountList, consumes held project.CountList, running bool, ticks Count, holds String, charged String)
 	var sampler = oneThread(unheld, held: held, running: running)
-	var charges = ThreadCharges.new(ledgerPeriod)
-	charges.refresh(sampler)
+	var charges = chargesOver(sampler)
 	for _ in 0 upto ticks 'ticks'
 		charges.tick(sampler)
 	end 'ticks'
-	let report = charges.accumulator.finish(runOf(true, minPercent: 0.0))
+	let report = finished(charges)
 	let counts = "{table.itemAt(sampler.holds, at: spinningThread)} {table.itemAt(sampler.walks, at: spinningThread)} {table.itemAt(sampler.resumes, at: spinningThread)}"
 	table.assertEqStr(counts, expected: holds, label: "the holds, walks and resumes")
 	table.assertEqStr("{report.weight()} {report.captures}", expected: charged, label: "the samples and the captures")
@@ -185,20 +209,15 @@ test 'a tick charges every thread the whole periods it ran by its reading while 
 	readings.push([2000 as Count, 2000, 2200])
 	readings.push([700 as Count])
 	var sampler = ScriptedSampler.settled(listings, unheld: readings)
-	var charges = ThreadCharges.new(ledgerPeriod)
-	charges.refresh(sampler)
+	var charges = chargesOver(sampler)
 	charges.tick(sampler)
 	charges.tick(sampler)
 	charges.refresh(sampler)
 	charges.tick(sampler)
 	charges.tick(sampler)
-	var left = StringArray.create(0)
-	for thread in charges.threads 'threads'
-		left.push("{thread.id}")
-	end 'threads'
-	table.assertEqStr(left.joined(separator: " "), expected: "1 2 4 5", label: "the threads sampled after the ending one ended")
+	table.assertEqStr(threadsSampled(charges), expected: "1 2 4 5", label: "the threads sampled after the ending one ended")
 	table.assertEqStr("{table.itemAt(sampler.holds, at: endingThread)} {table.itemAt(sampler.holds, at: sleepingThread)} {table.itemAt(sampler.holds, at: unreadableThread)}", expected: "1 0 1", label: "the holds of the ending, the sleeping and the unreadable thread")
-	let report = charges.accumulator.finish(runOf(true, minPercent: 0.0))
+	let report = finished(charges)
 	table.assertEqStr("{report.weight()} {report.stacksUnreadable}", expected: "11 1", label: "the samples, 6 + 2 spinning and 3 unreadable in one capture, and the unreadable captures")
 	let hottest = table.itemAt(report.functions, at: 0)
 	table.assertEqStr("{hottest.name} {weightOf(hottest.selfValues)}", expected: "spin 8", label: "the hottest function")
@@ -216,8 +235,29 @@ test 'a settled thread is held only at the tick it owes, and charged every sampl
 	assertOneThreadTicked([1000 as Count, 1000, 1300], held: project.CountList.create(0), running: false, ticks: 2, holds: "1 1 0", charged: "3 1")
 end 'a settled thread is held only at the tick it owes, and charged every sample it owes in one capture'
 
+test 'a thread whose exit began while it stood held is dropped uncharged, as one that ended before its hold'
+	var listings = ScriptedReadings.create(0)
+	listings.push([spinningThread, exitingThread])
+	var readings = ScriptedReadings.create(0)
+	for thread in 0 to exitingThread 'threads'
+		readings.push([1000 as Count, 1300] if thread == spinningThread or thread == exitingThread else project.CountList.create(0))
+	end 'threads'
+	var sampler = ScriptedSampler.settled(listings, unheld: readings)
+	var charges = chargesOver(sampler)
+	charges.tick(sampler)
+	table.assertEqStr(threadsSampled(charges), expected: "{spinningThread}", label: "the threads sampled after the exiting one was walked")
+	table.assertEqStr("{table.itemAt(sampler.walks, at: exitingThread)}", expected: "1", label: "the walks of the exiting thread")
+	let report = finished(charges)
+	table.assertEqStr("{report.weight()} {report.captures}", expected: "3 1", label: "the samples and the captures, the spinning thread's alone")
+end 'a thread whose exit began while it stood held is dropped uncharged, as one that ended before its hold'
+
 // namedFrames are a held stack's frames, outermost first, a runtime frame marked with a star, then its identity and whether it
 // was truncated.
+// unwalkedName is the name of the stack of a thread at pc that a walk found no frame of, in the module named.
+function unwalkedName(code ImageCode, pc Count, consumes module Option with String) returns String
+	return namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: pc, physical: PhysicalFrames.create(0), thread: namedThread, module: module))
+end 'unwalkedName'
+
 function namedFrames(stack HeldStack) returns String
 	return "{frameNames(stack.frames)} @{stack.identity}{" truncated" if stack.truncated else ""}"
 end 'namedFrames'
@@ -232,6 +272,8 @@ end 'frameNames'
 
 let namedThread = 9 as Count
 
+let systemModule = "ntdll.dll"
+
 // unnamedPc is in the gap of the walk's code between spin and rt.asyncPreempt.
 let unnamedPc = 0xC4 as Count
 
@@ -241,19 +283,19 @@ test 'a walked stack is named outermost first, the frames of the runtime marked,
 	let seed = waitSeed(ast.TargetArch.x64)
 	let physical = walk.frames(WordMemory.of(walkMemoryBase, words: walkWords(0, slot: walkTsdSlot(), entryFp: 0)), code: code, seed: seed, base: Option.none as Option with Count)
 	let outermost = table.itemAt(physical, at: table.predecessor(physical.count())).sp
-	let named = namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: seed.pc, physical: physical, thread: namedThread)
+	let named = namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: seed.pc, physical: physical, thread: namedThread, module: Option.none)
 	table.assertEqStr(namedFrames(named), expected: "rt.entry* main runtime::wait* @{outermost}", label: "the stack of a thread in runtime::wait")
 end 'a walked stack is named outermost first, the frames of the runtime marked, and known by the stack pointer of its outermost frame'
 
 test 'a walk that found no frame of the program is named by where the thread stood, and a truncated one by its thread'
 	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
-	let none = PhysicalFrames.create(0)
-	table.assertEqStr(namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: unnamedPc, physical: none, thread: namedThread)), expected: "[unnamed .text]* @{namedThread}", label: "a pc in the code that no function covers")
-	table.assertEqStr(namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkOutsideImage, physical: none, thread: namedThread)), expected: "[outside .text] @{namedThread}", label: "a pc outside the image's code")
+	table.assertEqStr(unwalkedName(code, pc: unnamedPc, module: Option.none), expected: "[unnamed .text]* @{namedThread}", label: "a pc in the code that no function covers")
+	table.assertEqStr(unwalkedName(code, pc: walkOutsideImage, module: Option.some(systemModule)), expected: "{systemModule} @{namedThread}", label: "a pc in a module of the system")
+	table.assertEqStr(unwalkedName(code, pc: walkOutsideImage, module: Option.none), expected: "[outside .text] @{namedThread}", label: "a pc in no module")
 	var deep = PhysicalFrames.create(0)
 	for i in 0 upto mostFrames 'frames'
 		deep.push(PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: plus(walkMemoryBase, by: i * wordBytes), fp: 0, link: Option.none, top: true))
 	end 'frames'
-	let truncated = namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkSpinStart, physical: deep, thread: namedThread))
+	let truncated = namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkSpinStart, physical: deep, thread: namedThread, module: Option.none))
 	if not truncated.endsWith(" @{namedThread} truncated") then panic("a walk that stopped at the frame limit is named '{truncated}'")
 end 'a walk that found no frame of the program is named by where the thread stood, and a truncated one by its thread'

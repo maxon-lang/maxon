@@ -9,6 +9,15 @@ let profileIncomplete = 1 as ExitCode
 // call for every tick.
 let threadRefreshNanos = 100000000 as Count
 
+// The bound and the poll of MAXON_PROFILE_EXIT_HOLD's wait for the exit, past a program's ~1 s run on a loaded host.
+let exitHoldBoundMs = 10000 as Count
+
+let exitHoldPollMs = 1 as Count
+
+// parkFunctionName is the runtime's park of a thread with no processor (Go's mPark), as a walk names it: no green thread waits
+// on such a thread, so the exit hold can keep it past the program's end.
+let parkFunctionName = "runtime::waitStopped"
+
 export typealias ProfileRateHz = int(1 to 10000)
 
 export enum ProfileFormat
@@ -18,16 +27,18 @@ export enum ProfileFormat
 end 'ProfileFormat'
 
 // ProfileRequest is a run a front end asks for: the program, how long it may run before the profile ends it, the ticks a second
-// of CPU time a thread is charged at, the share below which the text report folds a row, and the report's format.
+// of CPU time a thread is charged at, the share below which the text report folds a row, the report's format, and whether
+// MAXON_PROFILE_EXIT_HOLD asks for its testing hold.
 export type ProfileRequest
 	var program as ProgramLaunch
 	var timeoutMs as DurationMs
 	var rateHz as ProfileRateHz
 	var minPercent as ProfileShare
 	var format as ProfileFormat
+	var exitHold as bool
 
-	export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, rateHz ProfileRateHz, minPercent ProfileShare, format ProfileFormat) returns ProfileRequest
-		return ProfileRequest{program: program, timeoutMs: timeoutMs, rateHz: rateHz, minPercent: minPercent, format: format}
+	export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, rateHz ProfileRateHz, minPercent ProfileShare, format ProfileFormat, exitHold bool) returns ProfileRequest
+		return ProfileRequest{program: program, timeoutMs: timeoutMs, rateHz: rateHz, minPercent: minPercent, format: format, exitHold: exitHold}
 	end 'make'
 
 	function period() returns ProfilePeriodNanos
@@ -105,7 +116,7 @@ function attachedProfile(request ProfileRequest, mutates program ProfiledProgram
 		return ProfileOutcome.refused("{executable}: the system lists no module that is the program's executable")
 	end 'unplaced'
 	let walk = FrameWalk.of(reader, imageBase: placed.unwrap(), textRva: FrameWalk.textRvaOf(reader))
-	var sampler = ProcessSampler.over(process, code: ImageCode.of(reader, text: text), walk: walk)
+	var sampler = ProcessSampler.over(process, code: ImageCode.of(reader, text: text), walk: walk, exitHold: request.exitHold)
 	var charges = ThreadCharges.new(request.period())
 	var timer = SampleTimer.create(request.period() as SampleIntervalNanos)
 	charges.refresh(sampler)
@@ -192,11 +203,15 @@ type ProcessSampler implements ThreadSampler
 	var holding as HeldCell
 	var code as ImageCode
 	var walk as FrameWalk
+	// modules is the process's list of modules as last read, which names a stack no walk entered the program's code from.
+	var modules as SampledModuleArray
+	// exitHold is whether MAXON_PROFILE_EXIT_HOLD's testing hold has yet to hold a parked thread through the exit.
+	var exitHold as bool
 
-	static function over(consumes process SampledProcess, consumes code ImageCode, consumes walk FrameWalk) returns ProcessSampler
+	static function over(consumes process SampledProcess, consumes code ImageCode, consumes walk FrameWalk, exitHold bool) returns ProcessSampler
 		var cell = ProcessCell.create("the sampled process")
 		cell.fill(process)
-		return ProcessSampler{processCell: cell, threads: SampledThreadArray.create(0), holding: HeldCell.create("the held thread"), code: code, walk: walk}
+		return ProcessSampler{processCell: cell, threads: SampledThreadArray.create(0), holding: HeldCell.create("the held thread"), code: code, walk: walk, modules: SampledModuleArray.create(0), exitHold: exitHold}
 	end 'over'
 
 	// listed lets go of every thread the process no longer lists and of the second handle of a thread it lists again, since each
@@ -277,7 +292,28 @@ type ProcessSampler implements ThreadSampler
 		return ThreadHold.held(cpu)
 	end 'keptHold'
 
-	function stackOf(mutates self, thread Count) returns HeldStack
+	// stackOf reads whether the thread's exit has begun once the walk is done and before the resume: an exit begun by then may
+	// have taken what the walk read, and one read after the resume could have begun after the walk.
+	function stackOf(mutates self, thread Count) returns Option with HeldStack
+		var walked = self.walked(thread)
+		if exitHold and self.parks(walked) 'exitHold'
+			exitHold = false
+			self.heldThroughExit(thread)
+			walked = self.walked(thread)
+		end 'exitHold'
+		let held = self.heldThread(thread)
+		var process = self.processCell.take()
+		let exiting = exitBegunOf(process, held: held)
+		resumed(process, held: held)
+		self.processCell.fill(process)
+		if exiting then return Option.none
+		var module = Option.none as Option with String
+		if walked.physical.count() == 0 then module = self.moduleHolding(walked.pc)
+		return Option.some(namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: walked.pc, physical: walked.physical, thread: thread, module: module))
+	end 'stackOf'
+
+	// walked is the walk of the held thread, which it leaves held.
+	function walked(mutates self, thread Count) returns HeldWalk
 		let held = self.heldThread(thread)
 		var process = self.processCell.take()
 		let base = try process.base(held) otherwise (e) 'base'
@@ -287,10 +323,51 @@ type ProcessSampler implements ThreadSampler
 		let memory = HeldMemory.filled(process, held: held, sp: seed.sp)
 		let physical = walk.frames(memory, code: code, seed: seed, base: countOption(base))
 		var given = memory.process
-		resumed(given, held: memory.held)
 		self.processCell.fill(given)
-		return namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: seed.pc, physical: physical, thread: memory.held.thread.id as Count)
-	end 'stackOf'
+		holding.fill(memory.held)
+		return HeldWalk.of(seed.pc, physical: physical)
+	end 'walked'
+
+	// parks is whether a walk stands in the runtime's park of a thread, at any depth below the system's wait it calls.
+	function parks(walked HeldWalk) returns bool
+		if walked.physical.count() == 0 then return false
+		for frame in namedLogicalFrames(code.sidecar(), textBase: walk.textBase, physical: walked.physical) 'frames'
+			if frame.name == parkFunctionName then return true
+		end 'frames'
+		return false
+	end 'parks'
+
+	// heldThroughExit keeps the held thread held until the exit of its process begins, MAXON_PROFILE_EXIT_HOLD's testing hold
+	// (CLI_REFERENCE.md, "Environment"), and writes on standard error whether it began.
+	function heldThroughExit(mutates self, thread Count)
+		let held = self.heldThread(thread)
+		var process = self.processCell.take()
+		let started = Clock.nowMs()
+		var began = exitBegunOf(process, held: held)
+		while not began and Clock.remainingMs(started, deadlineMs: exitHoldBoundMs as DurationMs) > 0 'exit'
+			sleep(exitHoldPollMs as Milliseconds)
+			began = exitBegunOf(process, held: held)
+		end 'exit'
+		self.processCell.fill(process)
+		holding.fill(held)
+		printError(exitHoldLine(began))
+	end 'heldThroughExit'
+
+	// moduleHolding is the name of the module of the process whose code holds pc, read from the list again when the list as last
+	// read holds none, since the program may have loaded a module since.
+	function moduleHolding(mutates self, pc Count) returns Option with String
+		let known = moduleIn(modules, pc: pc)
+		if known.isSome() then return known
+		#if bootstrap(true)
+			// The seed's library lists no modules without a wait, and a compiler the seed builds only builds the compiler again.
+			return Option.none
+		#else
+			var process = self.processCell.take()
+			modules = process.listedModules()
+			self.processCell.fill(process)
+			return moduleIn(modules, pc: pc)
+		#endif
+	end 'moduleHolding'
 
 	function resume(mutates self, thread Count)
 		let held = self.heldThread(thread)
@@ -372,6 +449,40 @@ function resumed(mutates process SampledProcess, held HeldThread)
 		panic("profile: a held thread cannot be resumed: {e.name}")
 	end 'resume'
 end 'resumed'
+
+// exitBegunOf is whether the exit of a held thread has begun, which leaves nothing of the stop it was held at to read.
+function exitBegunOf(mutates process SampledProcess, held HeldThread) returns bool
+	#if bootstrap(true)
+		// The seed's library reads no thread's exit, and a compiler the seed builds only builds the compiler again.
+		return false
+	#else
+		return try process.exitBegun(held) otherwise (e) 'exit'
+			panic("profile: the exit of a held thread cannot be read: {e.name}")
+		end 'exit'
+	#endif
+end 'exitBegunOf'
+
+// exitHoldLine is the line heldThroughExit writes, which a-thread-held-through-its-process-exit-is-dropped matches exactly.
+function exitHoldLine(began bool) returns String
+	return "profile: hold: {"held through the exit" if began else "no exit"}\n"
+end 'exitHoldLine'
+
+// HeldWalk is the walk of a held thread from the registers it was held with.
+type HeldWalk
+	var pc as Count
+	var physical as PhysicalFrames
+
+	static function of(pc Count, consumes physical PhysicalFrames) returns HeldWalk
+		return HeldWalk{pc: pc, physical: physical}
+	end 'of'
+end 'HeldWalk'
+
+function moduleIn(modules SampledModuleArray, pc Count) returns Option with String
+	for module in modules 'modules'
+		if countOf(module.base) <= pc and pc < countOf(module.limit) then return Option.some(module.name.clone())
+	end 'modules'
+	return Option.none
+end 'moduleIn'
 
 function listsThread(threads SampledThreadArray, id SampledThreadId) returns bool
 	for thread in threads 'threads'

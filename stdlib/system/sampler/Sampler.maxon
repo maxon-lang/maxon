@@ -100,6 +100,11 @@
 
 		let TebAbsent = 0
 
+		// A thread's exit status is STILL_ACTIVE until its exit begins, which the exit of its process begins for every thread.
+		let ThreadStillActive = 0x103
+
+		let NtStatusMask = 0xFFFFFFFF
+
 		let Win64GeneralRegisterCount = 16
 
 		// The rate of the thread cycle counter is the fastest of a few short spins: a spin the scheduler preempted counts
@@ -732,6 +737,13 @@
 			#else
 				if not self.heldTable.suspend(raw) then return SampleHold.threadGone
 			#endif
+			// Windows suspends a thread whose exit has begun and reads its registers as at its last stop.
+			#if os(Windows) and arch(x64)
+				if self.exiting(raw) 'exiting'
+					_ = self.heldTable.letGo(raw)
+					return SampleHold.threadGone
+				end 'exiting'
+			#endif
 			let registers = self.heldRegisters(raw)
 			if not registers.isSome() 'noRegisters'
 				_ = self.heldTable.letGo(raw)
@@ -741,17 +753,34 @@
 		end 'hold'
 
 		// unreadHold is the hold of a thread let go after its registers could not be read, which is gone where it ended meanwhile.
-		// On Linux a read fails only once the stop has ended, which a SIGKILL does without the tracer: such a thread is leaving,
-		// and letGo has collected it. On macOS a thread the exit of its task terminated answers no state and no information.
 		function unreadHold(raw debuggee.RegisterWord) returns SampleHold
-			#if os(Linux)
-				if self.threadState(raw).isLeaving() then return SampleHold.threadGone
-			#endif
-			#if os(Macos)
-				if not self.machReadBasicInfo(raw) then return SampleHold.threadGone
-			#endif
+			if self.exiting(raw) then return SampleHold.threadGone
 			return SampleHold.unreadable
 		end 'unreadHold'
+
+		/// Whether the held thread's exit has begun, as the exit of its process begins every thread's, since it was held: it runs
+		/// none of its code again, and what the system answers of its thread-local slots (`base`) and its memory no longer
+		/// describes the stop its registers were read at.
+		public function exitBegun(held HeldThread) returns bool throws SamplerError
+			try self.requireHold(held)
+			return self.exiting(held.thread.rawHandle())
+		end 'exitBegun'
+
+		// exiting is whether the thread's exit has begun. On Windows its exit status is no longer STILL_ACTIVE. On Linux a thread
+		// a SIGKILL ends leaves its stop without the tracer, and is leaving. On macOS a thread the exit of its task terminated
+		// answers no state and no information.
+		function exiting(raw debuggee.RegisterWord) returns bool
+			#if os(Windows) and arch(x64)
+				if not self.readBasicInformation(raw) then return false
+				return (self.scratch.word(SampleThreadInformationSlot as debuggee.ScratchOffset) and NtStatusMask) != ThreadStillActive
+			#endif
+			#if os(Linux)
+				return self.threadState(raw).isLeaving()
+			#endif
+			#if os(Macos)
+				return not self.machReadBasicInfo(raw)
+			#endif
+		end 'exiting'
 
 		#if os(Macos)
 			// machLows are `count` words of the held thread's state of `flavor`, `stride` words apart from its first; `unreadable`
@@ -822,8 +851,7 @@
 		public function base(held HeldThread) returns core.Option with debuggee.RegisterWord throws SamplerError
 			try self.requireHold(held)
 			#if os(Windows) and arch(x64)
-				let status = __Builtins.profileQueryThread(held.thread.rawHandle(), ThreadBasicInformationClass, self.scratch.addressOf(SampleThreadInformationSlot), ThreadBasicInformationBytes) as debuggee.RegisterWord
-				if status != NtStatusSuccess then return core.Option.none
+				if not self.readBasicInformation(held.thread.rawHandle()) then return core.Option.none
 				let teb = self.scratch.word(ThreadTebAddressSlot)
 				if teb == TebAbsent then return core.Option.none
 				return core.Option.some(teb)
@@ -839,6 +867,14 @@
 				return core.Option.none
 			#endif
 		end 'base'
+
+		#if os(Windows) and arch(x64)
+			// readBasicInformation reads the thread's THREAD_BASIC_INFORMATION into the scratch, false where the system refuses it.
+			function readBasicInformation(raw debuggee.RegisterWord) returns bool
+				let status = __Builtins.profileQueryThread(raw, ThreadBasicInformationClass, self.scratch.addressOf(SampleThreadInformationSlot), ThreadBasicInformationBytes) as debuggee.RegisterWord
+				return status == NtStatusSuccess
+			end 'readBasicInformation'
+		#endif
 
 		/// Let `held` run again. Throws `notHeld` where it was resumed already.
 		public function resume(mutates self, held HeldThread) throws SamplerError
@@ -1007,6 +1043,32 @@
 			#endif
 		end 'modules'
 
+		/// The modules the system lists for the process now, with none of the wait of `modules`: none while the loader has not
+		/// listed them, nor for a process whose exit has taken its list, and on Linux, whose images are static.
+		public function listedModules(mutates self) returns SampledModuleArray
+			var modules = SampledModuleArray.create(0)
+			#if os(Windows) and arch(x64)
+				if not self.loaderHasInitialized() then return modules
+				let snapshot = __Builtins.profileModuleSnapshot(self.pid) as debuggee.RegisterWord
+				if snapshot == InvalidHandle or snapshot == 0 then return modules
+				self.scratch.setWord(ModuleEntrySizeSlot, value: ModuleEntryBytes)
+				var more = __Builtins.profileModuleFirst(snapshot, self.scratch.addressOf(SampleModuleEntrySlot))
+				while more != 0 'eachModule'
+					let base = self.scratch.word(ModuleEntryBaseSlot)
+					modules.push(SampledModule.spanning(base, limit: try base + (self.scratch.word(ModuleEntryExtentSlot) and u32.max) otherwise panic("out of range"), name: self.moduleName(), fileType: ModuleHasNoFileType))
+					more = __Builtins.profileModuleNext(snapshot, self.scratch.addressOf(SampleModuleEntrySlot))
+				end 'eachModule'
+				__Builtins.profileClose(snapshot)
+			#endif
+			#if os(Macos)
+				match self.dyldImageList() 'images'
+					stillLoading then return modules
+					listed(count, array) then modules = self.loadedImages(count, imageArray: array)
+				end 'images'
+			#endif
+			return modules
+		end 'listedModules'
+
 		#if os(Macos)
 			function dyldImageList(mutates self) returns DyldImageList
 				self.scratch.setWord(MachCountSlot, value: MachTaskDyldInfoWords)
@@ -1020,13 +1082,6 @@
 				end 'libSystemUninitialized'
 				return DyldImageList.listed(self.window.word(0) shr MachHighHalfShift, array: self.window.word(MachImageArrayOffset))
 			end 'dyldImageList'
-
-			function listedModules(mutates self) returns SampledModuleArray
-				return match self.dyldImageList() 'images'
-					stillLoading gives SampledModuleArray.create(0)
-					listed(count, array) gives self.loadedImages(count, imageArray: array)
-				end 'images'
-			end 'listedModules'
 
 			function loadedImages(imageCount debuggee.RegisterWord, imageArray debuggee.RegisterWord) returns SampledModuleArray
 				var modules = SampledModuleArray.create(0)
@@ -1057,22 +1112,6 @@
 				if readFailed then return false
 				return self.scratch.word(PebLoaderSlot) != PebLoaderAbsent and (self.scratch.word(PebCrossProcessFlagsSlot) and ProcessInitializingFlag) == 0
 			end 'loaderHasInitialized'
-
-			function listedModules() returns SampledModuleArray
-				var modules = SampledModuleArray.create(0)
-				if not self.loaderHasInitialized() then return modules
-				let snapshot = __Builtins.profileModuleSnapshot(self.pid) as debuggee.RegisterWord
-				if snapshot == InvalidHandle or snapshot == 0 then return modules
-				self.scratch.setWord(ModuleEntrySizeSlot, value: ModuleEntryBytes)
-				var more = __Builtins.profileModuleFirst(snapshot, self.scratch.addressOf(SampleModuleEntrySlot))
-				while more != 0 'eachModule'
-					let base = self.scratch.word(ModuleEntryBaseSlot)
-					modules.push(SampledModule.spanning(base, limit: try base + (self.scratch.word(ModuleEntryExtentSlot) and u32.max) otherwise panic("out of range"), name: self.moduleName(), fileType: ModuleHasNoFileType))
-					more = __Builtins.profileModuleNext(snapshot, self.scratch.addressOf(SampleModuleEntrySlot))
-				end 'eachModule'
-				__Builtins.profileClose(snapshot)
-				return modules
-			end 'listedModules'
 
 			function moduleName() returns String
 				var name = ByteArray.create(0)
