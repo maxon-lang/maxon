@@ -184,7 +184,9 @@ builds an executable that counts the bounds tests it runs, those of an access by
 standard error once main returns or `Process.exit` ends the process: each such access adds one to a word of the stub's
 (`g.boundsTests`, a `tally` before its test: an atomic increment), and main's green thread passes the word to the runtime's `reportBoundsTests`,
 as the stub's `rt.reportBoundsAtExit` does where the link settles `Process.exit`'s `rt.boundsTestsAtExit` as it. A build without it emits none of this, so its executable is the same,
-and the flag is part of the cache's key. `--fast-preemption` (a debugging aid that usage does not list, on `build`, `execute`,
+and the flag is part of the cache's key. `--bootstrap` (on `build`, `execute` and `run`) marks a build by a seed: `bootstrap(true)`
+holds in the conditions of the sources it compiles, `bootstrap(false)` in every other build's, and the flag is part of the cache's
+key (see "Conditional compilation, tests and annotations" in SUBSET.md). `--fast-preemption` (a debugging aid that usage does not list, on `build`, `execute`,
 `run`, `corpus` and `spec-test`, the last two building every program with it) builds an executable whose monitor stops a green
 thread after 100 µs rather than Go's 10 ms (`runtime/monitor.maxon`): its lowering calls `rt.preemptSliceFast` wherever the
 monitor calls `rt.preemptSlice` (`ir.fastPreemptionSwaps`, through the lowering's one table of runtime switches, `ir.settledSwaps`), and every other build copies `rt.preemptSlice`

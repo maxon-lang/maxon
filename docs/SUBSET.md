@@ -3705,7 +3705,10 @@ another name is false, and the case of the argument does not matter) with `not`,
 loosest). The target is `ast.Target` (`maxon-bin/ast/target.maxon`), the one place that names it, which a project holds as its
 `target`: x64 Windows, until another target is added there. `testing(...)`, `rcSanitize(...)` and `leakReport(...)` are flags
 this compiler does not have, so each holds for `false` only; `debugstream(true)` holds in a build given `--debugstream`
-and `debugstream(false)` in any other, as maxon's. Any other function in a condition is `E2064`; a condition that does not read, or that text follows on its
+and `debugstream(false)` in any other, as maxon's. `bootstrap(true)` holds in a build by a seed, given `--bootstrap`, and
+`bootstrap(false)` in any other: where the seed's library and the tree's differ in something the compiler's own code uses,
+the code writes the seed's spelling under `#if bootstrap(true)` and the tree's under `#else` (`maxon-bin/AGENTS.md`,
+"Building and testing"). Any other function in a condition is `E2064`; a condition that does not read, or that text follows on its
 line, is `E2065`; an `#if` with no `#endif`, or an `#else` or an `#endif` with no `#if`, is `E2063`. The directives are
 resolved over the tokens of a module before anything reads them (`resolveDirectives`, `maxon-bin/syntax/directives.maxon`), so a
 branch that the target leaves out is lexed, and so still has to be lexed cleanly, but is not parsed or resolved, and

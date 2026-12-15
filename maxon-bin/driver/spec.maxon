@@ -483,13 +483,16 @@ end 'stagedModule'
 // (sidecarWalkFault).
 let debugInfoDirective = "DebugInfo"
 
-// buildsDebugInfo is whether the test carries the debugInfoDirective.
-function buildsDebugInfo(test SpecTest) returns bool
-	for i in 0 upto test.directives.count() 'directives'
-		if Markdown.commentKey(test.directives.get(i)) == debugInfoDirective then return true
+// bootstrapDirective has the runner build the test as a build by a seed does (--bootstrap), so that its bootstrap(true) holds.
+let bootstrapDirective = "Bootstrap"
+
+// carriesDirective is whether the test has a comment line whose key is the directive's.
+function carriesDirective(test SpecTest, key String) returns bool
+	for directive in test.directives 'directives'
+		if Markdown.commentKey(directive) == key then return true
 	end 'directives'
 	return false
-end 'buildsDebugInfo'
+end 'carriesDirective'
 
 // discardSidecar deletes the sidecar beside exe, which the runner has walked.
 function discardSidecar(exe String)
@@ -543,6 +546,7 @@ function directiveSkip(directive String, honours RunHonours) returns Option with
 		skipOn or
 		logTrace or
 		debugInfo or
+		bootstrap or
 		procs or
 		preempt or
 		env or
@@ -2005,7 +2009,7 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, fi
 	let compiled = compileSpecSource(shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, switches: options.runtimeSwitches, keepsLowered: interprets, errs: errs)
 	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, errs: errs, sections: sections)
 	if options.compilesOnly 'compiledOnly'
-		if buildsDebugInfo(job.test) and errs.count() == 0 then discardSidecar(exe)
+		if carriesDirective(job.test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
 		let built = errs.count() == 0
 		if not checked.isSome() then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built)
 		let result = checked.unwrap()
@@ -2015,7 +2019,7 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, fi
 		return doneBuilt(result, exe: exe, built: built)
 	end 'compiledOnly'
 	if checked.isSome() then return doneBuilt(checked.unwrap(), exe: exe, built: errs.count() == 0)
-	if buildsDebugInfo(job.test) 'sidecar'
+	if carriesDirective(job.test, key: debugInfoDirective) 'sidecar'
 		let fault = sidecarWalkFault(exe)
 		discardSidecar(exe)
 		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true)
@@ -2042,7 +2046,7 @@ function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, e
 	var errs = diag.ErrorList.create(0)
 	_ = compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, switches: options.runtimeSwitches, keepsLowered: false, errs: errs)
 	let hostBuilt = errs.count() == 0
-	if buildsDebugInfo(test) and hostBuilt then discardSidecar(exe)
+	if carriesDirective(test, key: debugInfoDirective) and hostBuilt then discardSidecar(exe)
 	let checked = checkSpecTest(test, text: file.text, stem: file.stem, errs: errs, sections: sections)
 	if checked.isSome() and checked.unwrap().outcome == TestOutcome.testFailed 'hostFails'
 		return doneBuilt(TestResult.unsupported(hostFailsReason), exe: exe, built: built or hostBuilt)
@@ -2077,16 +2081,18 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, sourc
 	options.runtimeSwitches = switches.clone()
 	options.stagesInLibrary = stagedInLibrary(test)
 	options.stagedModule = stagedModule(test)
-	options.debugInfo = buildsDebugInfo(test)
+	options.debugInfo = carriesDirective(test, key: debugInfoDirective)
 	options.keepsLowered = keepsLowered
 	options.debugStream = tracesLog(test)
+	options.bootstrap = carriesDirective(test, key: bootstrapDirective)
 	// A program is compiled on the run's library (SharedRuntime) when the library's modules are what every program has: none
-	// that writes debug info, whose spans the library was not compiled with, and none whose IR is verified unless the library's
+	// that writes debug info, whose spans the library was not compiled with, none given --debugstream or --bootstrap, whose
+	// conditions the library's directives read, and none whose IR is verified unless the library's
 	// was as it was compiled (SharedRuntime.verifiesIr), so that each of its functions is verified once for the run; one that
 	// the interpreter runs needs the library's IR as well (SharedRuntime.keepsLibraryFunctions). A runtime of a test's own tiers
 	// shares no library (StagedTiers.runtimeFrom), and one staged in a library module that has files of tests shares the library
 	// compiled with them, which the run compiles once for that module (SharedRuntime.compilesOnLibrary).
-	let onLibrary = shared.sharesLibrary and not options.debugInfo and not options.debugStream and (shared.verifiesIr or not verifies) and (shared.keepsLibraryFunctions or not keepsLowered) and shared.compilesOnLibrary(options)
+	let onLibrary = shared.sharesLibrary and not options.debugInfo and not options.debugStream and not options.bootstrap and (shared.verifiesIr or not verifies) and (shared.keepsLibraryFunctions or not keepsLowered) and shared.compilesOnLibrary(options)
 	if onLibrary 'shared'
 		options.sharesLibrary = true
 	end 'shared' else 'cached'
@@ -2228,9 +2234,7 @@ end 'checkedSpecRun'
 
 // tracesLog is whether a test reads the debug stream's log family: its LogTrace directive or its log-trace block.
 function tracesLog(test SpecTest) returns bool
-	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == logTraceDirective then return true
-	end 'directives'
+	if carriesDirective(test, key: logTraceDirective) then return true
 	for fence in test.fences 'fences'
 		if fenceBase(fence.name) == logTraceFence then return true
 	end 'fences'

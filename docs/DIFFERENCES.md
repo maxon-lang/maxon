@@ -610,7 +610,8 @@
 - Conditional compilation and tests (see "Conditional compilation, tests and annotations" in SUBSET.md): a branch of `#if` is indented a tab deeper than its
   directives and each branch holds whole declarations, members or statements (Maxon lets the layout be what it likes and a branch
   be any run of tokens); the targets are x64 Windows and x64 Linux, so `os(Windows)` or `os(Linux)` and `arch(x64)` are the conditions
-  that hold, and `debugstream` is never on. A `test` of a module's `.maxtest` file runs under `maxon test`, which takes maxon's
+  that hold, `debugstream(true)` holds only in a build given `--debugstream`, and `bootstrap(true)`, a condition Maxon does not have, only
+  in a build by a seed, given `--bootstrap`. A `test` of a module's `.maxtest` file runs under `maxon test`, which takes maxon's
   `maxon test [target] [<directory> | <file.maxtest>]` (`maxon-bin/driver/unittests.maxon`) with its runner's options, outcome states
   and process per file (see "Tests" in COMPILER.md and the `test` command; the differences are the entries on `test` above). A test of a program is checked and
   left out of the program, and a `.maxtest` file is read only by a compile of tests or where a project names its files itself (a

@@ -420,11 +420,11 @@ The compiler reports it as:
 
 ### E2064 — `directiveUnknownPredicate`
 
-A '\#if' condition calls a function that is not 'os', 'arch', 'testing', 'rcSanitize', 'leakReport' or 'debugstream'.
+A '\#if' condition calls a function that is not 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream' or 'bootstrap'.
 
 The compiler reports it as:
 
-- `Unknown conditional compilation function '{name}'. Expected 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', or 'debugstream'.`
+- `Unknown conditional compilation function '{name}'. Expected 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap'.`
 
 ### E2065 — `directiveMalformedCondition`
 
@@ -432,7 +432,7 @@ A '\#if' condition is not a combination of predicate calls, or text follows it o
 
 The compiler reports it as:
 
-- `Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', or 'debugstream' -- optionally combined with 'and', 'or', 'not' and parentheses`
+- `Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses`
 - `Unexpected text after the '#if' condition -- a condition ends at the end of its own line`
 
 ### E2066 — `conformanceWithArgSurplus`

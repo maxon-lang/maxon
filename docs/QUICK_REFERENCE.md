@@ -528,7 +528,7 @@ end 'main'
 ```
 
 A directive stands on a line of its own at the indentation of the code around it, and the code of a branch one tab deeper.
-Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `arch(x64)`, `arch(arm64)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)` and `debugstream(...)`; any other function is E2064, and a malformed condition is E2065. (`os(Wasi)` and `arch(wasm32)` are read but the wasm target returns in a later release.) Boolean operators: `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Can appear at top-level, inside function bodies, and inside `type`, `enum`, `union`, `interface`, and `extension` bodies. Nested `#if` blocks are supported. An `#if` with no `#endif`, or an `#else` or `#endif` with no `#if`, is E2063.
+Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `arch(x64)`, `arch(arm64)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)`, `debugstream(...)` and `bootstrap(...)`; any other function is E2064, and a malformed condition is E2065. (`os(Wasi)` and `arch(wasm32)` are read but the wasm target returns in a later release.) Boolean operators: `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Can appear at top-level, inside function bodies, and inside `type`, `enum`, `union`, `interface`, and `extension` bodies. Nested `#if` blocks are supported. An `#if` with no `#endif`, or an `#else` or `#endif` with no `#if`, is E2063.
 
 ## Control Flow
 

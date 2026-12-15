@@ -16,7 +16,8 @@ that `maxon-bin/` must follow takes two commits: first the compiler accepts the 
 old one goes. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, so they may use a new row, intrinsic or
 language form in the commit that adds it. A change that `maxon-bin/` does not use needs no new seed, a change of a layout that the code
 a compiler makes shares with the runtime (a String's two words) included. `maxon-bin/` may use a library API only once a seed's library
-has it, and a library rename that `maxon-bin/` uses keeps the old name as an alias until the renewal after it.
+has it; where the seed's library and the tree's differ in something `maxon-bin/` uses, the code writes both spellings, the seed's under
+`#if bootstrap(true)` and the tree's under `#else`, and the landing after the next renewal deletes the `bootstrap(true)` branches.
 
 ## 0. Look at current maxon first
 

@@ -17,6 +17,8 @@ let predicateLeakReport = "leakReport"
 
 let predicateDebugstream = "debugstream"
 
+let predicateBootstrap = "bootstrap"
+
 // The flags this compiler does not have are off, and a condition holds for a flag only when it asks for it to be off.
 let flagOff = "false"
 
@@ -93,14 +95,12 @@ type DirectiveWalker
 	var frames as DirectiveFrames
 	var pos as Count
 	var file as Count
-	var target as ast.Target
+	var conditions as BuildConditions
 	var formatting as bool
-	// debugStream is whether the build is given --debugstream, which debugstream(true) holds for.
-	var debugStream as bool
 	var errors as diag.ErrorList
 
-	static function make(src Source, consumes raw Tokens, target ast.Target, formatting bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, target: target.clone(), formatting: formatting, debugStream: false, errors: diag.ErrorList.create(0)}
+	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool) returns DirectiveWalker
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0)}
 	end 'make'
 
 	function kindAt(at Count) returns TokenKind
@@ -353,13 +353,15 @@ type DirectiveWalker
 		pos = table.successor(pos)
 		let name = self.textOf(nameAt)
 		if name == predicateOs 'os'
-			return equalsIgnoringCase(argument, b: target.os())
+			return equalsIgnoringCase(argument, b: conditions.target.os())
 		end 'os' else if name == predicateArch 'arch'
-			return equalsIgnoringCase(argument, b: target.archText())
+			return equalsIgnoringCase(argument, b: conditions.target.archText())
 		end 'arch' else if name == predicateDebugstream 'debugstream'
 			// A flag this compiler has: debugstream(true) holds in a build given --debugstream, and debugstream(false) in any other.
-			return equalsIgnoringCase(argument, b: flagOn if self.debugStream else flagOff)
-		end 'debugstream' else if name == predicateTesting or name == predicateRcSanitize or name == predicateLeakReport 'flag'
+			return equalsIgnoringCase(argument, b: flagOn if conditions.debugStream else flagOff)
+		end 'debugstream' else if name == predicateBootstrap 'bootstrap'
+			return equalsIgnoringCase(argument, b: flagOn if conditions.bootstrap else flagOff)
+		end 'bootstrap' else if name == predicateTesting or name == predicateRcSanitize or name == predicateLeakReport 'flag'
 			return equalsIgnoringCase(argument, b: flagOff)
 		end 'flag'
 		throw self.refuse(diag.errDirectiveUnknownPredicate, message: diag.directiveUnknownPredicate(name), at: nameAt)
@@ -370,17 +372,18 @@ end 'DirectiveWalker'
 // with them. A formatting walk leaves every branch in, as the formatter lays the code of all of them out, and gives the text
 // of each directive line.
 export function resolveDirectives(src Source, consumes toks Tokens, target ast.Target, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
-	return try resolveBuildDirectives(src, toks: toks, target: target, debugStream: false, formatting: formatting, errs: errs)
+	return try resolveBuildDirectives(src, toks: toks, conditions: BuildConditions.make(target, debugStream: false, bootstrap: false), formatting: formatting, errs: errs)
 end 'resolveDirectives'
 
-// BuildConditions is what the conditions of a build's directives read: the target it compiles for, and whether it is given
-// --debugstream.
+// BuildConditions is what the conditions of a build's directives read: the target it compiles for, whether it is given
+// --debugstream, and whether it is a build by a seed (--bootstrap).
 export type BuildConditions
 	export var target as ast.Target
 	export var debugStream as bool
+	export var bootstrap as bool
 
-	export static function make(target ast.Target, debugStream bool) returns BuildConditions
-		return BuildConditions{target: target.clone(), debugStream: debugStream}
+	export static function make(target ast.Target, debugStream bool, bootstrap bool) returns BuildConditions
+		return BuildConditions{target: target.clone(), debugStream: debugStream, bootstrap: bootstrap}
 	end 'make'
 end 'BuildConditions'
 
@@ -389,14 +392,13 @@ end 'BuildConditions'
 // sees one that the build leaves out or misses one that the build compiles.
 export function buildTokens(src Source, conditions BuildConditions, everyBranch bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
 	let toks = try lexSource(src, errs: errs, lenient: false)
-	return try resolveBuildDirectives(src, toks: toks, target: conditions.target, debugStream: conditions.debugStream, formatting: everyBranch, errs: errs)
+	return try resolveBuildDirectives(src, toks: toks, conditions: conditions, formatting: everyBranch, errs: errs)
 end 'buildTokens'
 
-// resolveBuildDirectives is resolveDirectives of a build that is given --debugstream or not, which debugstream(...) reads.
-function resolveBuildDirectives(src Source, consumes toks Tokens, target ast.Target, debugStream bool, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
+// resolveBuildDirectives is resolveDirectives of a build under conditions, which the conditions of the directives read.
+function resolveBuildDirectives(src Source, consumes toks Tokens, conditions BuildConditions, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
 	if not holdsDirective(toks) then return Resolved.make(toks, lines: ast.StringList.create(0))
-	var w = DirectiveWalker.make(src, raw: toks, target: target, formatting: formatting)
-	w.debugStream = debugStream
+	var w = DirectiveWalker.make(src, raw: toks, conditions: conditions, formatting: formatting)
 	var failed = false
 	try 'walk'
 		w.walk()

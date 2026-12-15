@@ -166,10 +166,11 @@ atom          = 'os' '(' IDENTIFIER ')'
               | 'rcSanitize' '(' BOOL ')'
               | 'leakReport' '(' BOOL ')'
               | 'debugstream' '(' BOOL ')'
+              | 'bootstrap' '(' BOOL ')'
               | '(' condition ')'
 ```
 
-Conditional compilation directives are evaluated at parse time. Conditions support boolean operators `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Supported `os` values: `Windows`, `Linux`, `Macos`, `Wasi`. Supported `arch` values: `x64`, `arm64`, `wasm32`. An unrecognized `os` or `arch` argument is false rather than an error. `testing`, `rcSanitize` and `leakReport` name build flags the compiler does not have, so each is satisfied only by `false`; `debugstream` is true in a `--debugstream` build. Any other predicate is E2064. Nested `#if` blocks are supported.
+Conditional compilation directives are evaluated at parse time. Conditions support boolean operators `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Supported `os` values: `Windows`, `Linux`, `Macos`, `Wasi`. Supported `arch` values: `x64`, `arm64`, `wasm32`. An unrecognized `os` or `arch` argument is false rather than an error. `testing`, `rcSanitize` and `leakReport` name build flags the compiler does not have, so each is satisfied only by `false`; `debugstream` is true in a `--debugstream` build, and `bootstrap` in a build by a seed, given `--bootstrap`. Any other predicate is E2064. Nested `#if` blocks are supported.
 
 ### 1.9 Shebang Line
 

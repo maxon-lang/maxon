@@ -27,8 +27,9 @@ the seed build `tools/gate/` and the intermediate compiler `C1` against the `run
 staged in `.bootstrap/lib-<tag>-<target>/`), and `C1` build `maxon-bin/` against the tree's, so the result carries today's code
 generator and runtime even where the seed's are older. The tree's `runtime/` and `stdlib/` are compiled only by `C1` and the
 compilers after it, so they may use a new row, intrinsic or language form in the commit that adds it; `maxon-bin/` may use a
-library API only once a seed's library has it, and a library rename that `maxon-bin/` uses keeps the old name as an alias until
-the renewal after it. `tools/scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
+library API only once a seed's library has it, and where the seed's library and the tree's differ in something it uses it writes
+both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else`, which the landing after the next renewal
+trims to the tree's (a build by a seed is given `--bootstrap`). `tools/scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
 included, where the gate has no seed. Scripts and workflows that name `maxon-bin/.maxon/maxon` find it there.
 
 ⭐ **The seed is frozen, not rolling.** A release does not change it: the seed changes when a commit moves

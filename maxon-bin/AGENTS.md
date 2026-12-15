@@ -121,9 +121,11 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing.
 - **A new seed is published only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature, a built-in, a library API or a
   macOS libSystem import that the pinned seed or its release's library does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on
-  the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) on its own; then use the feature. A library rename that `maxon-bin/` uses keeps
-  the old name as an alias (a `typealias`, or a function that forwards to the new one) until the renewal after it, and the commit after the renewal
-  drops it. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, never by the seed, so they may use a new row, intrinsic
+  the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) on its own; then use the feature. Where the seed's library and the tree's differ in
+  something that `maxon-bin/`, `tools/gate/` or `tools/gen/` uses (a library rename, a type that moved), the code writes both spellings: the seed's
+  under `#if bootstrap(true)` and the tree's under `#else`, since a build by a seed is given `--bootstrap` and every other build has `bootstrap(false)`;
+  the landing after the next renewal deletes the `bootstrap(true)` branches. No alias stands for the old spelling: a `typealias` over a nominal type
+  is `E2015`, and every `typealias` is a brand, so none makes two types one. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, never by the seed, so they may use a new row, intrinsic
   or language form in the landing that adds it.
 - **Add a test only when** a bug would otherwise come back, or nothing in the corpus covers a feature. A test of a part
   of the compiler is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by

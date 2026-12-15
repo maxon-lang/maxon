@@ -119,6 +119,7 @@ end 'main'
 - `testing(...)`, `rcSanitize(...)` and `leakReport(...)` name build flags the compiler does not have, so
   each flag is off: `testing(false)` holds and `testing(true)` never does, including under `maxon test`
 - `debugstream(true)` holds in a `--debugstream` build and `debugstream(false)` otherwise
+- `bootstrap(true)` holds in a build by a seed, given `--bootstrap`, and `bootstrap(false)` in every other build
 
 An `os` or `arch` argument the compiler does not recognize is false rather than an error, so portable code
 can name a platform the compiler does not target.

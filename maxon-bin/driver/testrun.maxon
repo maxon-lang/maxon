@@ -359,7 +359,7 @@ let discoveredModule = 0 as diag.ModuleID
 // those a branch of a directive leaves out of it, from a parse of every branch. A test is known by its file and its line, since
 // one name may be declared in an `#if` and in its `#else`. A file that cannot be read or parsed stops discovery, with its
 // diagnostics: what the build would see is never guessed.
-function discoverTests(files ast.StringList, target ast.Target, debugStream bool) returns Discovered
+function discoverTests(files ast.StringList, conditions syntax.BuildConditions) returns Discovered
 	var discovery = Discovery.new()
 	var errs = diag.ErrorList.create(0)
 	var index = 0 as Count
@@ -375,7 +375,7 @@ function discoverTests(files ast.StringList, target ast.Target, debugStream bool
 		texts.push(text.clone())
 		// Every tier refuses the names that the library tier refuses, so the library tier's parse refuses nothing that the
 		// build accepts: a name the build refuses outside the tier is reported by the build.
-		let built = declaredTests(syntax.parseModuleFiles(discoveredModule, path: file.clone(), filePaths: paths, fileTexts: texts, target: target, debugStream: debugStream, order: ast.SourceOrder.forward, libraryTier: true, recovers: false, minted: ast.StringList.create(0)), errs: errs)
+		let built = declaredTests(syntax.parseModuleFiles(discoveredModule, path: file.clone(), filePaths: paths, fileTexts: texts, conditions: conditions, order: ast.SourceOrder.forward, libraryTier: true, recovers: false, minted: ast.StringList.create(0)), errs: errs)
 		let every = declaredTests(syntax.parseFile(discoveredModule, path: file, text: text.clone(), everyBranch: true), errs: errs)
 		var group = TestGroup.make(file.clone(), runner: "{maxonTestFileRunnerPrefix}{discovery.groups.count()}")
 		group.alone = saysRunsAlone(text)
@@ -512,7 +512,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	let files = ownTests(subject, walked: walked, options: options, others: others)
 	if others.count() > 0 and not flags.listOnly then return refuseOtherProjects(subject, others: others, command: flags.command)
 	var discovery as Discovery
-	match consumes discoverTests(files, target: options.target, debugStream: options.debugStream) 'discovered'
+	match consumes discoverTests(files, conditions: options.conditions()) 'discovered'
 		found(found) then discovery = found
 		unparsed(errs) then return unparsedExit(errs, command: flags.command)
 	end 'discovered'
@@ -847,7 +847,7 @@ function listedProject(other ProjectTests, lowered ast.StringList, options Optio
 end 'listedProject'
 
 function listedRoot(root String, files ast.StringList, lowered ast.StringList, options Options) returns ListedProject
-	return match consumes discoverTests(files, target: options.target, debugStream: options.debugStream) 'discovered'
+	return match consumes discoverTests(files, conditions: options.conditions()) 'discovered'
 		found(discovery) gives ListedProject.listed(root.clone(), files: selectedListing(discovery, lowered: lowered))
 		unparsed(errs) gives ListedProject.refused(root.clone(), text: refusalText(projectfile.Refusal.coded(errs, text: "")))
 	end 'discovered'

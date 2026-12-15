@@ -24,6 +24,7 @@ Maxon supports conditional compilation via `#if` / `#else` / `#endif` directives
 - `arch(Name)` — matches the build target's CPU (`x64`, `arm64`, `wasm32`).
 - `testing(true|false)`, `rcSanitize(true|false)`, `leakReport(true|false)` — build flags this compiler does not have; always false.
 - `debugstream(true|false)` — true when the build carries `--debugstream` (the DebugStream producer).
+- `bootstrap(true|false)` — true when the build is by a seed and carries `--bootstrap`; every other build has `bootstrap(false)`.
 
 **Boolean operators:** `and`, `or`, `not`, plus parentheses for grouping.
 
@@ -142,5 +143,37 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2064: <fragment>:3:6: Unknown conditional compilation function 'compiler'. Expected 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', or 'debugstream'.
+error E2064: <fragment>:3:6: Unknown conditional compilation function 'compiler'. Expected 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap'.
+```
+
+<!-- test: directives.bootstrap-false-in-every-other-build -->
+A build that no seed makes has `bootstrap(false)`, so the `#else` of `bootstrap(true)` is the branch it compiles.
+```maxon
+function main() returns ExitCode
+	#if bootstrap(true)
+		return 99
+	#else
+		return 21
+	#endif
+end 'main'
+```
+```exitcode
+21
+```
+
+<!-- test: directives.bootstrap-true-in-a-build-by-a-seed -->
+`<!-- Bootstrap -->` gives the case's compile the flag `--bootstrap`, as every build by a seed has it, so `bootstrap(true)`
+holds and the `#else` branch is left out.
+<!-- Bootstrap -->
+```maxon
+function main() returns ExitCode
+	#if bootstrap(true)
+		return 22
+	#else
+		return 99
+	#endif
+end 'main'
+```
+```exitcode
+22
 ```

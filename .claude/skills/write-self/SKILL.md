@@ -82,8 +82,9 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
   (`tools/gen/README.md`), which the gate's step `generators` runs and diffs.
 - **The seed must compile `maxon-bin/` against its own release's `runtime/` and `stdlib/`.** A language feature, a built-in or a library API
   reaches `maxon-bin/` only after `.\tools\seed.ps1` (`./tools/seed.sh`) has published a seed that has it and its pin is committed
-  (`maxon-bin/AGENTS.md`, "Building and testing"), so the feature is written first without using it, and a library rename that `maxon-bin/`
-  uses keeps the old name as an alias until the renewal after it. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after
+  (`maxon-bin/AGENTS.md`, "Building and testing"), so the feature is written first without using it, and where the seed's library and the
+  tree's differ in something `maxon-bin/` uses, the code writes both spellings: the seed's under `#if bootstrap(true)` and the tree's under
+  `#else`, and the landing after the next renewal deletes the `bootstrap(true)` branches. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after
   it, so they may use a new row, intrinsic or language form in the commit that adds it.
 
 ## 5. Testing

@@ -407,7 +407,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2064: specs/compiler-directives-positions/error.unknown-predicate.maxon:3:6: Unknown conditional compilation function 'wibble'. Expected 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', or 'debugstream'.
+error E2064: specs/compiler-directives-positions/error.unknown-predicate.maxon:3:6: Unknown conditional compilation function 'wibble'. Expected 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap'.
 ```
 
 <!-- test: error.unterminated-if -->
@@ -490,7 +490,7 @@ end 'main'
 #endif
 ```
 ```maxoncstderr
-error E2065: specs/compiler-directives-positions/error.malformed-condition.maxon:5:15: Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', or 'debugstream' -- optionally combined with 'and', 'or', 'not' and parentheses
+error E2065: specs/compiler-directives-positions/error.malformed-condition.maxon:5:15: Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses
 ```
 
 <!-- test: error.dead-branch-lexically-invalid -->

@@ -334,6 +334,7 @@ A directive that takes a value is written with its colon (`<!-- Args: -->` is an
 | `<!-- LogTrace -->` | The same capture mode for the other family of the debug stream — the events the program writes through `__DebugStream` — compared to a ` ```log-trace ` block. A case selects one family, never both |
 | `<!-- AsyncTrace -->` | maxon's `--async-trace` capture of the scheduler's events. Not provided, and skipped like `MmTrace` |
 | `<!-- DebugInfo -->` | Compile this case with debug info on, the way `maxon build` does; every other case compiles with it off |
+| `<!-- Bootstrap -->` | Compile this case as a build by a seed does, with `--bootstrap`: `bootstrap(true)` holds in its conditions and `bootstrap(false)` does not, where every other case has the reverse |
 | `<!-- PoisonFreed -->` | maxon's `--poison-freed` build of a case that pins Target IR. Not provided: nothing here fills a freed box, and a case carrying it is skipped |
 | `<!-- network: live -->` | The case opens a socket to a real external host. It is left out of a default run and runs only under `--network`; `live` is the only value |
 | `<!-- host: ipv6 -->` | The case needs a capability of the machine it runs on, which no run chooses: `ipv6` is a kernel that binds the IPv6 loopback `::1`. The runner probes for it once, after it has selected the cases and only when one it runs names a capability, where the cases run: a probe program that binds `::1` on port 0 and closes it, started through the run's runner, exits 0 where the host has IPv6 and 1 where it lacks it, and any other end of it stops the run. On a host that lacks it the case is a counted SKIP, `needs a host with IPv6 (host: ipv6), which this host lacks`, and its row of `specs/passed.txt` is kept, never LOST, as a case its target leaves out is. `ipv6` is the only value; any other is a skip of its own, and a listed case that carries one is LOST |
@@ -381,7 +382,7 @@ parse failure naming the file and line, and the run exits 1. It refuses:
   misspelling, or a marker newer than the parser); the failure lists the directives above;
 - two comments on one line, a directive repeated in one case (`env` repeats, once for each variable), a second
   `manual`, `native`, `deadline` or `positions` line, or a comment line written after the case's first fence;
-- a flag written with a value: `MmTrace`, `LogTrace`, `AsyncTrace`, `DebugInfo` and `PoisonFreed` match by their
+- a flag written with a value: `MmTrace`, `LogTrace`, `AsyncTrace`, `DebugInfo`, `Bootstrap` and `PoisonFreed` match by their
   whole body, so `<!-- DebugInfos -->` is a comment line that no directive claims;
 - a valued directive with an unrecognized value, an `env` line that sets a variable the harness sets itself, and
   a `tier` that names no directory of the library;
@@ -539,7 +540,7 @@ iteration order, differs from run to run; a case whose subject is one seed or on
 Each case is compiled alone, as a program of its own, and run once from an executable of its own; there is no batching of
 cases into shared programs. A run of many cases compiles the standard library once, after the runtime, and links every case
 with those units, so a case adds, parses and checks only its own modules. A case whose compile cannot share that library (one
-with `<!-- DebugInfo -->`, or one that stages a library or runtime file of its own) is compiled on the run's own build cache.
+with `<!-- DebugInfo -->` or `<!-- Bootstrap -->`, or one that stages a library or runtime file of its own) is compiled on the run's own build cache.
 `docs/COMPILER.md`, "The spec tests", has the details. `<!-- process: own -->` is accepted and needs nothing, since every
 case runs in a process of its own.
 
