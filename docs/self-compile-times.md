@@ -921,6 +921,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | 2580321a | The compiler the gate tests is built through C1, so it runs the tree's runtime like the programs it builds | 265177 | 4061 | 4056 | 4201 | 11954020 | 1101.2 | 1146.1 | desky x64-windows | Cached +7.7% | 2463 | 76246 |
 | 2026-12-14 | 64c67ce0 | A receiver that empties its queue lets go a sender that is slowed but not yet on its ring | 265177 | 4176 | 4170 | 4073 | 11954404 | 1103.1 | 1148.3 | desky x64-windows |  | 2475 | 76291 |
 | 2026-12-14 | 7aeac015 | Executable is the library's union, and the subprocess and debuggee rows take the executable's text under library forms | 265170 | 4721 | 4795 | 4773 | 11952676 | 1098.3 | 1141.5 | eric-pc x64-windows |  | 2980 | 76302 |
+| 2026-12-14 | bedcc51e | The compiler writes Executable only, and the three FilePath raw rows that stayed for a seed renewal go, with the new seed's pin | 265087 | 4781 | 4858 | 4749 | 11949348 | 1085.6 | 1132.0 | eric-pc x64-windows |  | 2984 | 76302 |
 
 ## Growth with the size of a program
 
@@ -999,6 +1000,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-14 | 2580321a | desky x64-windows | 6 | 61856210 | 10202.5 | 8453 | 1078.7 | 1.999 | 2.23 | 1.90 | — | 155701840 | 2.000 |
 | 2026-12-14 | 64c67ce0 | desky x64-windows | 6 | 61862218 | 10202.9 | 8234 | 1088.2 | 1.999 | 2.35 | 1.96 | — | 155701840 | 2.000 |
 | 2026-12-14 | 7aeac015 | eric-pc x64-windows | 6 | 61851305 | 10203.2 | 10156 | 1081.0 | 1.999 | 2.11 | 1.84 | — | 155668825 | 2.000 |
+| 2026-12-14 | bedcc51e | eric-pc x64-windows | 6 | 61851256 | 10203.2 | 10250 | 1081.0 | 1.999 | 2.16 | 1.85 | — | 155668727 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
