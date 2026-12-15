@@ -951,6 +951,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | cee058c2 | The runtime records each run of a green thread on a processor, for --trace's lanes | 270932 | 4961 | 5141 | 4333 | 12229988 | 1102.9 | 1150.9 | desky x64-windows | busy machine | 2517 | 78915 | 11.7 | 4.8 | 2.3 |
 | 2026-12-15 | d5dd26b6 | The profile holds a running thread whose CPU reading may lag and charges it from its clock read while held, states the CPU the system billed the program, and a Linux timed wait ends at its deadline | 271109 | 4821 | 4779 | 4786 | 12235620 | 1105.2 | 1153.1 | eric-pc x64-windows |  | 2970 | 79025 | 1.7 | 17.2 | 1.2 |
 | 2026-12-15 | 07ed56c7 | A start before main reads its variables and draws its hash secret in its own frame, so an idle heap's second scavenge gives back nothing | 271109 | 4943 | 4834 | 4794 | 12235876 | 1095.1 | 1142.8 | eric-pc x64-windows | busy machine | 2951 | 79045 | 5.1 | 3.4 | 0.6 |
+| 2026-12-15 | b5a3a58a | A build writes nothing to the shared build cache that no later build can hit | 271243 | 4880 | 4646 | 4608 | 12239524 | 1110.4 | 1157.8 | desky x64-windows | busy machine | 2383 | 79045 | 8.7 | 9.9 | 1.2 |
 
 ## Growth with the size of a program
 
@@ -1059,6 +1060,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | cee058c2 | desky x64-windows | 6 | 63863501 | 10284.7 | 8859 | 1114.9 | 1.999 | 1.76 | 1.76 | — | 167493333 | 2.015 |
 | 2026-12-15 | d5dd26b6 | eric-pc x64-windows | 6 | 63866121 | 10283.2 | 10546 | 1123.6 | 1.999 | 2.10 | 1.86 | — | 167491998 | 2.015 |
 | 2026-12-15 | 07ed56c7 | eric-pc x64-windows | 6 | 63874421 | 10284.1 | 10453 | 1119.4 | 1.999 | 2.12 | 1.86 | — | 167492009 | 2.015 |
+| 2026-12-15 | b5a3a58a | desky x64-windows | 6 | 63876303 | 10285.6 | 9593 | 1126.0 | 1.999 | 2.61 | 2.06 | — | 167493974 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
