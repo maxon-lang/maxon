@@ -14,7 +14,7 @@ category: system
 | `Process.namespace() returns String` | the name of the pid space this process belongs to; empty when the host cannot say |
 
 Two processes may probe each other's ids only when they share a pid space. Equal answers mean that both draw
-their ids from one space on one machine; on Linux and Windows a reboot keeps the name, so an id read from
+their ids from one space on one machine; on Linux, macOS and Windows a reboot keeps the name, so an id read from
 elsewhere may name a later process that reused it, after a reboot as within one boot. An empty answer means
 the process may judge no id it read from elsewhere. What names a space differs per host:
 
@@ -25,8 +25,8 @@ the process may judge no id it read from elsewhere. What names a space differs p
   and dashes, which a machine-id systemd has not yet set (`uninitialized`) is not. The answer is empty when the
   link or every one of the three is unreadable. Two machines, two containers or two WSL distributions on one kernel have
   different ones.
-- **macOS**: the boot-session UUID (`kern.bootsessionuuid`), such as `C5F6D0B2-6A3E-4F0C-9D1B-2E7A8B4C1D3F`.
-  A Mac has one pid space per boot, and the UUID names both the machine and the boot.
+- **macOS**: the platform UUID (`gethostuuid`) in upper case, such as `C5F6D0B2-6A3E-4F0C-9D1B-2E7A8B4C1D3F`.
+  A Mac has one pid space, and the UUID names the machine.
 - **Windows**: the machine's `MachineGuid` (`HKLM\SOFTWARE\Microsoft\Cryptography`), such as
   `9b7f1c2e-3a4d-4e5f-8a6b-7c8d9e0f1a2b`. A Windows machine has one pid space, and the GUID names the machine.
 - **wasm32-wasi** does not provide it, and a call is refused with `E3104` at its span.

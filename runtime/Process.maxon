@@ -4294,23 +4294,53 @@ end 'writeFramedLines'
 		return live
 	end 'hostHeldGroupsLive'
 
-	let bootSessionName = "kern.bootsessionuuid"
+	let hostUuidBytes = 16 as Count
 
-	let uuidRoomBytes = 64 as Count
+	let uuidTextBytes = 36 as Count
 
-	// osProcessNamespace is the boot session's UUID, kern.bootsessionuuid: a Mac has one pid space per boot, and the UUID names
-	// both the machine and the boot.
+	let uuidDash = 0x2D as Byte
+
+	// The octets of a UUID that begin its second to fifth groups, which are 4, 2, 2, 2 and 6 octets, a dash before each.
+	let uuidSecondGroup = 4 as Count
+
+	let uuidThirdGroup = 6 as Count
+
+	let uuidFourthGroup = 8 as Count
+
+	let uuidFifthGroup = 10 as Count
+
+	// The room of gethostuuid: the UUID, then the timespec of 0 that makes its wait for the platform's UUID a look.
+	let hostUuidRoomBytes = (hostUuidBytes + timespecBytes) as Count
+
+	// osProcessNamespace is the machine's platform UUID, gethostuuid's, in the upper-case text that uuid_unparse writes: a Mac
+	// keeps it across boots, as a Linux machine keeps its machine-id. It is empty where the system refuses the call (a sandbox does).
 	function osProcessNamespace() returns Count
 		let bytes = bytesNew()
-		let name = cStringOf(bootSessionName)
-		let room = allocUncounted(uuidRoomBytes)
-		var size = uuidRoomBytes as Count
-		let result = intResult(__Raw.callImport5("sysctlbyname", arg1: name, arg2: room, arg3: __Raw.addressOf(size), arg4: 0, arg5: 0))
-		freeUncounted(name)
-		if result == 0 then appendBytesOf(bytes, address: room, length: cLengthWithin(room, most: size))
+		let room = allocUncounted(hostUuidRoomBytes)
+		if not failed(checkedInt(__Raw.callImport2("gethostuuid", arg1: room, arg2: fieldAt(room, offset: hostUuidBytes)))) 'named'
+			appendUuidText(bytes, uuid: room)
+		end 'named'
 		freeUncounted(room)
 		return bytes
 	end 'osProcessNamespace'
+
+	// appendUuidText adds the 36 bytes of text of the UUID at an address: its octets in hexadecimal, a dash before each group.
+	function appendUuidText(bytes Count, uuid Count)
+		let text = allocUncounted(uuidTextBytes)
+		var at = 0 as Count
+		for octet in 0 upto hostUuidBytes 'octets'
+			if octet == uuidSecondGroup or octet == uuidThirdGroup or octet == uuidFourthGroup or octet == uuidFifthGroup 'dash'
+				__Raw.storeByte(text, offset: at, value: uuidDash)
+				at = __Raw.wrappingAdd(at, right: 1)
+			end 'dash'
+			let value = __Raw.loadByte(uuid, offset: octet) as Count
+			__Raw.storeByte(text, offset: at, value: __Raw.loadByte(__Raw.stringBytes(fmtDigitsUpper), offset: value shr hexDigitBits))
+			__Raw.storeByte(text, offset: __Raw.wrappingAdd(at, right: 1), value: __Raw.loadByte(__Raw.stringBytes(fmtDigitsUpper), offset: value and hexDigitMask))
+			at = __Raw.wrappingAdd(at, right: 2)
+		end 'octets'
+		appendBytesOf(bytes, address: text, length: uuidTextBytes)
+		freeUncounted(text)
+	end 'appendUuidText'
 
 	let hostnameSysctlName = "kern.hostname"
 

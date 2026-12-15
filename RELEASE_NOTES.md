@@ -104,6 +104,10 @@ release's version as its heading when the release is cut.
   kernel's boot id), `/` and the `/proc/self/ns/pid` link target, such as `73a649d35a3e0963c06ad1c963dca5c5/pid:[4026531836]`,
   where it answered the link alone, which is the same on every machine's initial namespace.
   Fix: a program that wants the pid namespace's link reads `/proc/self/ns/pid` itself.
+- `Process.namespace()` on macOS answers the machine's platform UUID (`gethostuuid`), such as
+  `C5F6D0B2-6A3E-4F0C-9D1B-2E7A8B4C1D3F`, which a reboot keeps, where it answered the boot session's UUID
+  (`kern.bootsessionuuid`), which each boot changes. It answers `""` where the system refuses the call, as a sandbox does.
+  Fix: a program that wants the boot session's UUID reads `kern.bootsessionuuid` itself, with `sysctl -n kern.bootsessionuuid`.
 - A project's walk claims each directory and file once, by its physical path through every symbolic link and junction. A
   link inside the project to a directory the walk reaches anyway (a sibling, or a directory above the link) is refused with
   `E1907` at the link, where its modules compiled twice or, for a link above it, the walk did not end. A directory that cannot
