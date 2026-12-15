@@ -954,6 +954,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | b5a3a58a | A build writes nothing to the shared build cache that no later build can hit | 271243 | 4880 | 4646 | 4608 | 12239524 | 1110.4 | 1157.8 | desky x64-windows | busy machine | 2383 | 79045 | 8.7 | 9.9 | 1.2 |
 | 2026-12-15 | 100cfa86 | A staged program is built into a directory of its own, decided in one place per tree | 271252 | 4646 | 4299 | 4115 | 12239908 | 1111.9 | 1160.3 | desky x64-windows | busy machine | 2375 | 79045 | 8.7 | 5.8 | 0.8 |
 | 2026-12-15 | 0170369b | A fresh clone builds the compiler with maxon run build and only the latest release installed | 271294 | 4779 | 4818 | 4778 | 12242532 | 1097.0 | 1144.6 | eric-pc x64-windows |  | 2989 | 79045 | 1.3 | 18.4 | 1.2 |
+| 2026-12-15 | 76a732da | A profile drops a thread whose exit began while it stood held, and names a stack that never reached the program by the module it stands in | 271411 | 4175 | 4229 | 4090 | 12246500 | 1115.1 | 1162.5 | desky x64-windows |  | 2435 | 79080 | 1.1 | 2.9 | 0.7 |
 
 ## Growth with the size of a program
 
@@ -1065,6 +1066,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | b5a3a58a | desky x64-windows | 6 | 63876303 | 10285.6 | 9593 | 1126.0 | 1.999 | 2.61 | 2.06 | — | 167493974 | 2.015 |
 | 2026-12-15 | 100cfa86 | desky x64-windows | 6 | 63876303 | 10285.6 | 8656 | 1121.5 | 1.999 | 2.06 | 1.84 | — | 167493974 | 2.015 |
 | 2026-12-15 | 0170369b | eric-pc x64-windows | 6 | 63875291 | 10283.9 | 10546 | 1123.9 | 1.999 | 2.14 | 1.87 | — | 167491998 | 2.015 |
+| 2026-12-15 | 76a732da | desky x64-windows | 6 | 63877188 | 10285.7 | 8437 | 1114.5 | 1.999 | 2.15 | 1.88 | — | 167494549 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
