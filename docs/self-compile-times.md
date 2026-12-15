@@ -956,6 +956,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 0170369b | A fresh clone builds the compiler with maxon run build and only the latest release installed | 271294 | 4779 | 4818 | 4778 | 12242532 | 1097.0 | 1144.6 | eric-pc x64-windows |  | 2989 | 79045 | 1.3 | 18.4 | 1.2 |
 | 2026-12-15 | 76a732da | A profile drops a thread whose exit began while it stood held, and names a stack that never reached the program by the module it stands in | 271411 | 4175 | 4229 | 4090 | 12246500 | 1115.1 | 1162.5 | desky x64-windows |  | 2435 | 79080 | 1.1 | 2.9 | 0.7 |
 | 2026-12-15 | fc5b7a55 | The five-day trim covers every file of the cache root, whatever directory it lies in | 271502 | 4202 | 4130 | 4184 | 12249252 | 1112.7 | 1159.4 | desky x64-windows |  | 2371 | 79080 | 5.5 | 4.3 | 1.6 |
+| 2026-12-15 | 8840ce44 | The run log stops by flushing every processor past a write in progress, and records tasks | 271583 | 4199 | 4084 | 4080 | 12251748 | 1108.7 | 1158.2 | desky x64-windows |  | 2441 | 79136 | 3.0 | 5.8 | 1.9 |
 
 ## Growth with the size of a program
 
@@ -1069,6 +1070,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 0170369b | eric-pc x64-windows | 6 | 63875291 | 10283.9 | 10546 | 1123.9 | 1.999 | 2.14 | 1.87 | — | 167491998 | 2.015 |
 | 2026-12-15 | 76a732da | desky x64-windows | 6 | 63877188 | 10285.7 | 8437 | 1114.5 | 1.999 | 2.15 | 1.88 | — | 167494549 | 2.015 |
 | 2026-12-15 | fc5b7a55 | desky x64-windows | 6 | 63877188 | 10285.7 | 8781 | 1114.4 | 1.999 | 2.07 | 1.85 | — | 167494549 | 2.015 |
+| 2026-12-15 | 8840ce44 | desky x64-windows | 6 | 63889927 | 10286.8 | 8406 | 1119.0 | 1.999 | 2.11 | 1.86 | — | 167494655 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
