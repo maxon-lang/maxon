@@ -269,9 +269,39 @@ public function specReadRefused(caseDirName String, spec TreeFile, at String, re
 	let staged = StagedSpecs.stage(caseDirName, files: [spec.clone()])
 	let ran = ranSpecTest(staged, arguments: StringArray.create(0))
 	let line = specLineOf(spec, text: at, occurrence: occurrence)
-	expectSpecRun(staged, ran: ran, exitCode: SpecReadRefusalExitCode, stdout: "", stderr: "{SpecReadRefusalSubject}: {TreePlaceholder}/{spec.path}:{line}: {reason}\n")
+	expectSpecRun(staged, ran: ran, exitCode: SpecReadRefusalExitCode, stdout: "", stderr: "{specReadRefusalHead(spec, line: line)}{reason}\n")
 	staged.discard()
 end 'specReadRefused'
+
+function specReadRefusalHead(spec TreeFile, line Count) returns String
+	return "{SpecReadRefusalSubject}: {TreePlaceholder}/{spec.path}:{line}: "
+end 'specReadRefusalHead'
+
+let RefusalListSeparator = ", "
+
+// specReadRefusedListing is specReadRefused for a refusal whose reason ends in a list of keys that the compiler's own table of
+// directives owns: the reason is `lead` and then the list, which names every key of `required` once and may name more, in any
+// order, so that a directive added to the table does not break the case.
+public function specReadRefusedListing(caseDirName String, spec TreeFile, at String, lead String, required StringArray, occurrence Count = 1)
+	let staged = StagedSpecs.stage(caseDirName, files: [spec.clone()])
+	let ran = ranSpecTest(staged, arguments: StringArray.create(0))
+	let line = specLineOf(spec, text: at, occurrence: occurrence)
+	let head = "{specReadRefusalHead(spec, line: line)}{lead}"
+	let found = normalizedOutput(ran.stderr, staged: staged.dir)
+	let afterHead = try found.cutPrefix(head) otherwise ""
+	let listed = (try afterHead.cutSuffix(LineFeed) otherwise afterHead).clone()
+	expectSpecRun(staged, ran: ran, exitCode: SpecReadRefusalExitCode, stdout: "", stderr: "{head}{listed}\n")
+	var seen = StringArray.create(0)
+	for key in listed.split(RefusalListSeparator) 'eachKey'
+		if key.isEmpty() then panic("the refusal at {at} lists {listed}, which holds an empty key")
+		if seen.contains(key) then panic("the refusal at {at} lists {listed}, which names {key} twice")
+		seen.push(key.clone())
+	end 'eachKey'
+	for key in required 'eachRequired'
+		if not seen.contains(key) then panic("the refusal at {at} lists {listed}, which leaves out {key}")
+	end 'eachRequired'
+	staged.discard()
+end 'specReadRefusedListing'
 
 public function failedLine(specName String, testName String, why String) returns String
 	return "FAIL {specName}{SpecFileExtension}: {testName}: {why}; {HashSeedVariable}={PinnedHashSeed} {HashTierVariable}={PinnedHashTier}\n"
