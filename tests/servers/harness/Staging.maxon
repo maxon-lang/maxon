@@ -134,6 +134,12 @@ let RefusalWithNoClassMeaning = "a refusal the standard library names no class f
 
 let EntryInsideStaysMeaning = "an entry inside it stays"
 
+let HeldEntriesWording = "it lists"
+
+let NoHeldEntryListedWording = "it lists none"
+
+let UnlistableHeldEntriesWording = "it cannot be listed:"
+
 let NothingFoundIsNoRefusalReason = "a delete that found nothing at the path is no refusal of it"
 
 #if os(Windows)
@@ -258,10 +264,23 @@ end 'lastAskOfAFile'
 function lastAskOfADirectory(entry FilePath) returns LastAsk
 	try Directory.delete(entry) otherwise (refusal) 'refused'
 		if refusal == DirectoryDeleteError.notFound then return LastAsk.gone
-		return LastAsk.refused(refusal.name, meaning: directoryRefusalMeaning(refusal), waitable: refusal == DirectoryDeleteError.busy)
+		return LastAsk.refused(refusal.name, meaning: directoryRefusalMeaning(refusal, directory: entry), waitable: refusal == DirectoryDeleteError.busy)
 	end 'refused'
 	return LastAsk.removed
 end 'lastAskOfADirectory'
+
+// heldEntriesOf names what a directory refused as not empty still lists: an entry the removal never asked has no line of its own.
+function heldEntriesOf(directory FilePath) returns String
+	let entries = try Directory.list(directory) otherwise (e) 'unlistable'
+		return " ({UnlistableHeldEntriesWording} {e.name})"
+	end 'unlistable'
+	if entries.isEmpty() then return " ({NoHeldEntryListedWording})"
+	var names = StringArray.create(entries.count(), zeroed: false)
+	for held in entries 'eachHeld'
+		names.push(held.filename().clone())
+	end 'eachHeld'
+	return " ({HeldEntriesWording} {names.joined(separator: ", ")})"
+end 'heldEntriesOf'
 
 function fileRefusalMeaning(refusal FileAccessError) returns String
 	return match refusal 'meaning'
@@ -272,9 +291,9 @@ function fileRefusalMeaning(refusal FileAccessError) returns String
 	end 'meaning'
 end 'fileRefusalMeaning'
 
-function directoryRefusalMeaning(refusal DirectoryDeleteError) returns String
+function directoryRefusalMeaning(refusal DirectoryDeleteError, directory FilePath) returns String
 	return match refusal 'meaning'
-		notEmpty gives EntryInsideStaysMeaning
+		notEmpty gives "{EntryInsideStaysMeaning}{heldEntriesOf(directory)}"
 		busy gives BusyMeaning
 		deleteFailed gives RefusalWithNoClassMeaning
 		notFound panic("{NothingFoundIsNoRefusalReason}")

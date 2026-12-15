@@ -15,6 +15,10 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- `Directory.removeTree` and `Directory.removeContents` remove the entries under a directory refused as `busy` (on Windows,
+  another process's working directory) and answer the directory, where they left its entries in place; a call that waits for
+  busy entries then removes the directory once the process lets it go, where it gave up on finding it not empty.
+  Fix: move what must outlast the removal out of a directory another process runs in before removing the tree around it.
 - The library's `SampledProcess` no longer copies a thread's stack: it holds a thread, reads its registers at the stop, reads
   the process's memory while the thread is held, and resumes it, and `cycles` reads a thread's CPU without stopping it.
   Removed: `SampledProcess.capture`, `SampleCapture`, `SampledStack`, `StackWindow`, `StackWindowOffset`,

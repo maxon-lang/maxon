@@ -100,7 +100,7 @@ Remove a file, a directory with everything under it, or a directory link.
 
 **Returns:** The paths that could not be removed; empty when everything is gone. A path nothing is at removes nothing and reports nothing.
 
-A directory link (a symbolic link on POSIX, a junction or directory symbolic link on Windows) is removed as an entry: what it points at is never entered, listed or removed. An entry the process may not list or delete is reported and the walk goes on, so one stuck entry does not hide the rest; a directory holding a reported entry is itself reported only through that entry.
+A directory link (a symbolic link on POSIX, a junction or directory symbolic link on Windows) is removed as an entry: what it points at is never entered, listed or removed. An entry the process may not list or delete is reported and the walk goes on, so one stuck entry does not hide the rest; a directory holding a reported entry is itself reported only through that entry. A directory refused as `busy`, another process's working directory, is reported itself, and the entries under it are removed all the same.
 
 With `WaitDeadline.within(ms)`, an entry whose removal is refused as `busy` is waited for: a file another process holds open without sharing its deletion (`FileAccessError.busy`), or a directory that is another process's working directory (`DirectoryDeleteError.busy`). After the pass, each entry that stayed is asked once more, at once and then at pauses that start at 1 ms and double up to 100 ms, and once the busy entries are gone the directories that stayed only because of them are removed. The wait ends at once when an entry stays for any other reason — access denied, a directory that cannot be listed or deleted — and it ends when the deadline passes, which covers the whole call: no pause runs past it. The answer is what stays at return.
 
@@ -1474,6 +1474,99 @@ end 'main'
 the holder announced its hold true
 the held directory refused its delete as busy
 the one-pass call reported only the held directory true
+the waiting call removed the whole tree true
+it answered far inside its deadline true
+the holder ended cleanly true
+```
+
+<!-- test: remove-tree-waiting-for-busy-removes-the-entries-of-a-directory-a-process-ran-in -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A directory that is another process's working directory is busy to a delete even while it holds entries, and once the
+process lets it go a delete finds it not empty: the waiting call then removes its entries and the directory, as it
+removes a tree nothing holds. The child is the case above's, run in a held directory that holds a file, and it ends
+only while the call waits, so the call is refused the held directory as busy before it finds it not empty.
+```maxon
+let waitForBusyMs = 60000
+
+let holderEndMs = 30000
+
+let holderAnnouncement = "holding"
+
+function holderArguments(held FilePath, release FilePath) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("-NoProfile")
+	arguments.push("-NonInteractive")
+	arguments.push("-Command")
+	arguments.push("$ErrorActionPreference = 'Stop'; [System.IO.Directory]::SetCurrentDirectory('{held.path}'); [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); while ([System.IO.File]::Exists('{release.path}')) \{ Start-Sleep -Milliseconds 10 \}")
+	return arguments
+end 'holderArguments'
+
+function heldAnnounced(mutates holder StreamingSubprocess) returns bool
+	var output = try holder.takeStdout() otherwise return false
+	let announcement = try output.readLine() otherwise return false
+	return match announcement 'announcement'
+		line(text) gives text.trim() == holderAnnouncement
+		ended gives false
+	end 'announcement'
+end 'heldAnnounced'
+
+function endedCleanly(holder StreamingSubprocess) returns bool
+	let status = try holder.wait(deadline: MxWaitDeadline.within(holderEndMs)) otherwise return false
+	return status == 0
+end 'endedCleanly'
+
+function deleteOutcome(directory FilePath) returns String
+	try Directory.delete(directory) otherwise (refusal) 'refused'
+		return refusal.name
+	end 'refused'
+	return "deleted"
+end 'deleteOutcome'
+
+function main() returns ExitCode
+	let base = Directory.currentPath().join("test_remove_tree_waiting_filled_cwd_5c1e")
+	let held = base.join("held")
+	let inside = held.join("inside.txt")
+	let release = base.join("release")
+	try Directory.createAll(held) otherwise 'couldNotCreate'
+		return 1
+	end 'couldNotCreate'
+	try File.writeText(inside, content: "x") otherwise return 2
+	try File.writeText(release, content: "x") otherwise return 2
+	var holder = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: holderArguments(held, release: release)) otherwise return 3
+	let announced = heldAnnounced(holder)
+	let refusal = deleteOutcome(held)
+	let started = Clock.nowMs()
+	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
+	let tookMs = Clock.elapsedMs(started)
+	holder.closeStdin()
+	let ended = endedCleanly(holder)
+	holder.release()
+	let treeGone = unremoved.isEmpty() and not Directory.exists(base)
+	let answeredInside = tookMs < waitForBusyMs / 2
+	print("the holder announced its hold {announced}\n")
+	print("the held directory refused its delete as {refusal}\n")
+	print("the waiting call removed the whole tree {treeGone}\n")
+	print("it answered far inside its deadline {answeredInside}\n")
+	print("the holder ended cleanly {ended}\n")
+	if not (treeGone and answeredInside) 'disagreed'
+		print("the waiting call left {unremoved.count()} after {tookMs} ms, base stands {Directory.exists(base)}, the file inside stands {File.exists(inside)}\n")
+	end 'disagreed'
+	if not Directory.removeTree(base).isEmpty() 'stillStuck'
+		return 4
+	end 'stillStuck'
+	if Directory.exists(base) 'stillThere'
+		return 5
+	end 'stillThere'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the holder announced its hold true
+the held directory refused its delete as busy
 the waiting call removed the whole tree true
 it answered far inside its deadline true
 the holder ended cleanly true
