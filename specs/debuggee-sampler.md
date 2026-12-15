@@ -394,7 +394,7 @@ function main() returns ExitCode
 	let first = try threads.get(0) otherwise return 3
 	sampled.release(first)
 	if let cycles = try sampled.cycles(first) 'known'
-		print("known {cycles}\n")
+		print("known {cycles.leastCycles()}\n")
 	end 'known' else (e) 'unknown'
 		print("{e.name}\n")
 	end 'unknown'

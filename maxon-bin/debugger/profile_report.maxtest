@@ -17,9 +17,12 @@ function charged(path String, samples ProfileCharge, identity Count) returns Cha
 	return ChargedStack.make(framesOf(path, runtimeFrom: path.byteLength()), values: weighted(samples), identity: identity, truncated: false)
 end 'charged'
 
+let runBilledNanos = 125000000 as Count
+
 function cpuRun(completed bool, durationNanos Count, minPercent ProfileShare) returns ProfileRun
 	let code = Option.some(0 as Count) if completed else Option.none as Option with Count
-	return ProfileRun.make("app.exe", exitCode: code, completed: completed, kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: durationNanos), minPercent: minPercent)
+	let billed = Option.some(runBilledNanos) if completed else Option.none as Option with Count
+	return ProfileRun.make("app.exe", exitCode: code, completed: completed, kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: durationNanos, billedNanos: billed), minPercent: minPercent)
 end 'cpuRun'
 
 function runOf(completed bool, minPercent ProfileShare) returns ProfileRun
@@ -53,7 +56,7 @@ function expectNeither(what String, report ProfileReport, inText String, inJson 
 	if report.json().contains(inJson) then panic("profile report: {what}: its json holds {inJson}")
 end 'expectNeither'
 
-let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 from 9 captures at 900 Hz over 0.1s (requested 1000 Hz)\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\nunsymbolized: 2 samples (8.7%)\nruntime: 2 samples (8.7%) in the runtime's own machinery, which no row below lists\nstacks: 1 truncated, 1 unreadable\n"
+let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 from 9 captures at 900 Hz over 0.1s (requested 1000 Hz)\ncpu billed: 0.125s from the program's start to its end, its start and the profile's own cost in it included\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\nunsymbolized: 2 samples (8.7%)\nruntime: 2 samples (8.7%) in the runtime's own machinery, which no row below lists\nstacks: 1 truncated, 1 unreadable\n"
 
 test 'the text report ranks functions, tree and stacks and lists every row at a floor of zero'
 	let report = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
@@ -83,7 +86,7 @@ test 'the json document holds the whole report and ignores the floor'
 	let functions = "[\{\"name\":\"hot\",\"selfSamples\":9,\"totalSamples\":9\},\{\"name\":\"spin\",\"selfSamples\":4,\"totalSamples\":4\},\{\"name\":\"fib\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"warm\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"[outside .text]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"[unreadable stack]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"main\",\"selfSamples\":0,\"totalSamples\":14\},\{\"name\":\"work\",\"selfSamples\":0,\"totalSamples\":12\}]"
 	let tree = "[\{\"path\":\"[outside .text]\",\"function\":\"[outside .text]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"[unreadable stack]\",\"function\":\"[unreadable stack]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"main\",\"function\":\"main\",\"samples\":14,\"selfSamples\":0\},\{\"path\":\"main;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"main;work\",\"function\":\"work\",\"samples\":11,\"selfSamples\":0\},\{\"path\":\"main;work;hot\",\"function\":\"hot\",\"samples\":8,\"selfSamples\":8\},\{\"path\":\"main;work;warm\",\"function\":\"warm\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"spin\",\"function\":\"spin\",\"samples\":4,\"selfSamples\":4\},\{\"path\":\"work\",\"function\":\"work\",\"samples\":1,\"selfSamples\":0\},\{\"path\":\"work;hot\",\"function\":\"hot\",\"samples\":1,\"selfSamples\":1\}]"
 	let stacks = "[\{\"root\":\"main\",\"samples\":14\},\{\"root\":\"spin\",\"samples\":4\},\{\"root\":\"[outside .text]\",\"samples\":1\},\{\"root\":\"[unreadable stack]\",\"samples\":1\},\{\"root\":\"work\",\"samples\":1\}]"
-	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"achievedRateHz\":900,\"requestedRateHz\":1000,\"ticks\":90,\"durationSeconds\":0.1,\"samples\":23,\"captures\":9,\"samplesUnsymbolized\":2,\"samplesInRuntime\":2,\"stacksUnreadable\":1,\"stacksTruncated\":1,\"sparse\":true,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
+	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"achievedRateHz\":900,\"requestedRateHz\":1000,\"ticks\":90,\"durationSeconds\":0.1,\"billedCpuSeconds\":0.125,\"samples\":23,\"captures\":9,\"samplesUnsymbolized\":2,\"samplesInRuntime\":2,\"stacksUnreadable\":1,\"stacksTruncated\":1,\"sparse\":true,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
 	expectText("the json document", got: report.json(), want: want)
 end 'the json document holds the whole report and ignores the floor'
 
@@ -104,6 +107,7 @@ test 'a run cut off is partial and has no exit code'
 	if not report.text().contains("PARTIAL: the program was still running when sampling stopped — this profile describes the part that ran\n") then panic("profile report: a cut off run is not partial")
 	expectNeither("a cut off run has an exit code", report: report, inText: "target exit code", inJson: "targetExitCode")
 	if not report.json().contains("\"runCompleted\":false") then panic("profile report: a cut off run is complete in its json")
+	if not report.text().contains("cpu billed: unknown: the system gave no figure for the program\n") or not report.json().contains("\"billedCpuSeconds\":null") then panic("profile report: a run the system billed nothing says a figure")
 	let whole = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
 	if whole.text().contains("PARTIAL") then panic("profile report: a completed run is partial")
 end 'a run cut off is partial and has no exit code'

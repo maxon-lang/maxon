@@ -1,0 +1,15 @@
+// A thread is charged one sample per period of its CPU time from the profile's first reading of it, the first period starting at
+// a random point up to a period before that reading. So one run's samples stand for no more CPU than the system billed the
+// program, and a period more for each thread: above that, the profile charged the program for CPU it never ran.
+
+test 'a profile charges a program no more samples than the CPU the system billed it, and a period more for each thread'
+	let staged = builtFixture("profile-samples-within-billed-cpu", fixture: CpuBandFixtureName)
+	let run = try measuredRun(staged, options: ["--rate={BilledRateHz}"], subject: "the CPU-band fixture", headers: [StacksHeader], because: "the threads are counted off its stacks.")
+	// A thread charged a sample has a row of its own among the stacks, but for the samples counted in the runtime's share.
+	let samples = try totalSamples(run.stdout) - runtimeSamples(run.stdout) otherwise panic("profile tests: the runtime's share of a report is within its samples")
+	let threads = sectionRows(harness.outputLines(run.stdout), header: StacksHeader).count() as PrintedNumber
+	let billedMs = billedMillisOf(run.stdout)
+	let bound = try billedMs + threads otherwise panic("profile tests: the gate could not run — a bill of {billedMs} ms past any count")
+	try Expect.isTrue(samples <= bound, message: "the profile charged {samples} samples at {BilledRateHz} Hz outside the runtime's share, past the {billedMs} ms of CPU the system billed the program and a period for each of its {threads} stacks: it charged the program for CPU it never ran. The report was:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'a profile charges a program no more samples than the CPU the system billed it, and a period more for each thread'

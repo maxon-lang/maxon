@@ -27,7 +27,10 @@ release's version as its heading when the release is cut.
   `SamplerError.signalTrampolineUnavailable` and `SamplerError.callingThread`. `cycles` is CPU nanoseconds on every target,
   where Windows answered the thread's cycle counter, and `open` on Windows can throw `threadNotPinned` and
   `cycleCounterStood`. A thread of the caller's own process can no longer be stopped: `hold` throws `ownProcess`.
-  Fix: walk a held thread through its memory (`hold`, then `read` from its `registers`, then `resume`), or use `maxon profile run`.
+  `cycles` answers a `SampleReading` where it answered `SampleCycles`: `settled`, or `running` with the least the thread has
+  run where Linux or macOS reports it running, whose reading those systems leave behind until it leaves its processor.
+  Fix: walk a held thread through its memory (`hold`, then `read` from its `registers`, then `resume`), or use `maxon profile run`;
+  take a reading's nanoseconds with `leastCycles()`, and read a thread that reads `running` while it is held, which reads `settled`.
 - A `DebugPort` holds each thread its `suspend` suspends until `resume`, `close()` or its drop, which resumes every thread it
   still holds, where a suspension outlived the port. A thread is held once: a `suspend` of a thread the port holds keeps it
   held as it is, where each suspend counted and needed its own resume, and `resume` of a thread the port does not hold answers

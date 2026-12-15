@@ -50,22 +50,38 @@ let lateThread = 4 as Count
 
 let sleepingThread = 5 as Count
 
-// ScriptedSampler is a process whose listings and CPU readings a test writes: each reading of a thread takes its next one, the
-// last one again once they run out. It counts the holds of every thread.
-type ScriptedSampler implements ThreadSampler
-	var listings as Array with project.CountList
-	var listingsTaken as Count
-	var readings as Array with project.CountList
-	var readingsTaken as project.CountList
-	var holds as project.CountList
+typealias ScriptedReadings = Array with project.CountList
 
-	static function of(consumes listings Array with project.CountList, consumes readings Array with project.CountList) returns ScriptedSampler
+// ScriptedSampler is a process whose listings and CPU readings a test writes: each reading takes the thread's next one, the last
+// one again once they run out. A thread among `running` reads as one the host reports running, its clock behind until a hold
+// reads it from `held`; any other thread's clock reads the same held as it last read. It counts the holds, walks and resumes of
+// every thread, and holds to one thread held at a time, let go by a walk or a resume.
+type ScriptedSampler implements ThreadSampler
+	var listings as ScriptedReadings
+	var listingsTaken as Count
+	var unheld as ScriptedReadings
+	var held as ScriptedReadings
+	var running as project.CountList
+	var unheldTaken as project.CountList
+	var heldTaken as project.CountList
+	var lastRead as project.CountList
+	var holds as project.CountList
+	var walks as project.CountList
+	var resumes as project.CountList
+	var standing as Option with Count
+
+	static function of(consumes listings ScriptedReadings, consumes unheld ScriptedReadings, consumes held ScriptedReadings, consumes running project.CountList) returns ScriptedSampler
 		var zeros = project.CountList.create(0)
-		for i in 0 upto readings.count() 'threads'
+		for i in 0 upto unheld.count() 'threads'
 			zeros.push(0)
 		end 'threads'
-		return ScriptedSampler{listings: listings, listingsTaken: 0, readings: readings, readingsTaken: zeros.clone(), holds: zeros}
+		return ScriptedSampler{listings: listings, listingsTaken: 0, unheld: unheld, held: held, running: running, unheldTaken: zeros.clone(), heldTaken: zeros.clone(), lastRead: zeros.clone(), holds: zeros.clone(), walks: zeros.clone(), resumes: zeros, standing: Option.none}
 	end 'of'
+
+	// settled is a process whose threads all read settled, each its unheld clock while it is held.
+	static function settled(consumes listings ScriptedReadings, consumes unheld ScriptedReadings) returns ScriptedSampler
+		return ScriptedSampler.of(listings, unheld: unheld, held: ScriptedReadings.create(0), running: project.CountList.create(0))
+	end 'settled'
 
 	function listed(mutates self) returns project.CountList
 		let at = listingsTaken if listingsTaken < listings.count() else table.predecessor(listings.count())
@@ -73,35 +89,102 @@ type ScriptedSampler implements ThreadSampler
 		return table.itemAt(listings, at: at).clone()
 	end 'listed'
 
-	function cpuOf(mutates self, thread Count) returns ThreadCpuNanos
-		let script = table.itemAt(readings, at: thread)
-		let taken = table.itemAt(readingsTaken, at: thread)
-		table.setItemAt(readingsTaken, at: thread, value: table.successor(taken))
-		let at = taken if taken < script.count() else table.predecessor(script.count())
-		return try table.itemAt(script, at: at) as ThreadCpuNanos otherwise panic("a scripted reading past a word")
-	end 'cpuOf'
+	function readingOf(mutates self, thread Count) returns ThreadReading
+		let cpu = nextReading(unheld, taken: unheldTaken, thread: thread)
+		table.setItemAt(lastRead, at: thread, value: cpu as Count)
+		if running.contains(thread) then return ThreadReading.running(cpu)
+		return ThreadReading.settled(cpu)
+	end 'readingOf'
+
+	function hold(mutates self, thread Count) returns ThreadHold
+		if standing.isSome() then panic("thread {thread} was held while thread {standing.clone().unwrap()} stood held")
+		counted(holds, thread: thread)
+		if thread == sleepingThread then panic("thread {thread} was held, and it never runs")
+		if thread == endingThread then return ThreadHold.gone
+		let cpu = nextReading(held, taken: heldTaken, thread: thread) if running.contains(thread) else (try table.itemAt(lastRead, at: thread) as ThreadCpuNanos otherwise panic("a scripted reading past a word"))
+		if thread == unreadableThread then return ThreadHold.unreadable(cpu)
+		standing = Option.some(thread)
+		return ThreadHold.held(cpu)
+	end 'hold'
 
 	function stackOf(mutates self, thread Count) returns HeldStack
-		table.setItemAt(holds, at: thread, value: table.successor(table.itemAt(holds, at: thread)))
-		if thread == unreadableThread then return HeldStack.unreadable
-		if thread == endingThread then return HeldStack.gone
-		if thread == spinningThread or thread == lateThread then return HeldStack.walked(framesOf("main spin", runtimeFrom: 2), identity: thread, truncated: false)
-		panic("thread {thread} was held, and it never owes a sample")
+		self.letGo(thread)
+		counted(walks, thread: thread)
+		return HeldStack.make(framesOf("main spin", runtimeFrom: 2), identity: thread, truncated: false)
 	end 'stackOf'
+
+	function resume(mutates self, thread Count)
+		self.letGo(thread)
+		counted(resumes, thread: thread)
+	end 'resume'
+
+	function letGo(mutates self, thread Count)
+		let stood = match standing 'standing'
+			some(t) gives t == thread
+			none gives false
+		end 'standing'
+		if not stood then panic("thread {thread} was let go, and it did not stand held")
+		standing = Option.none
+	end 'letGo'
 end 'ScriptedSampler'
 
-test 'a tick charges every thread the whole periods it ran since its last charge, and holds only a thread that owes one'
-	var listings = Array.create(0) as Array with project.CountList
+function nextReading(scripts ScriptedReadings, mutates taken project.CountList, thread Count) returns ThreadCpuNanos
+	let script = table.itemAt(scripts, at: thread)
+	let read = table.itemAt(taken, at: thread)
+	table.setItemAt(taken, at: thread, value: table.successor(read))
+	let at = read if read < script.count() else table.predecessor(script.count())
+	return try table.itemAt(script, at: at) as ThreadCpuNanos otherwise panic("a scripted reading past a word")
+end 'nextReading'
+
+function counted(mutates counts project.CountList, thread Count)
+	table.setItemAt(counts, at: thread, value: table.successor(table.itemAt(counts, at: thread)))
+end 'counted'
+
+// oneThread is a process of the one spinning thread, which reads `unheld` while it runs, and `held` while it is held where it reads
+// as running.
+function oneThread(consumes unheld project.CountList, consumes held project.CountList, running bool) returns ScriptedSampler
+	var listings = ScriptedReadings.create(0)
+	listings.push([spinningThread])
+	var unhelds = ScriptedReadings.create(0)
+	var helds = ScriptedReadings.create(0)
+	for thread in 0 upto spinningThread 'others'
+		unhelds.push(project.CountList.create(0))
+		helds.push(project.CountList.create(0))
+	end 'others'
+	unhelds.push(unheld)
+	helds.push(held)
+	var runs = project.CountList.create(0)
+	if running then runs.push(spinningThread)
+	return ScriptedSampler.of(listings, unheld: unhelds, held: helds, running: runs)
+end 'oneThread'
+
+// assertOneThreadTicked samples oneThread's process over a number of ticks after its first listing, and holds the spinning
+// thread's holds, walks and resumes, and the report's samples and captures.
+function assertOneThreadTicked(consumes unheld project.CountList, consumes held project.CountList, running bool, ticks Count, holds String, charged String)
+	var sampler = oneThread(unheld, held: held, running: running)
+	var charges = ThreadCharges.new(ledgerPeriod)
+	charges.refresh(sampler)
+	for _ in 0 upto ticks 'ticks'
+		charges.tick(sampler)
+	end 'ticks'
+	let report = charges.accumulator.finish(runOf(true, minPercent: 0.0))
+	let counts = "{table.itemAt(sampler.holds, at: spinningThread)} {table.itemAt(sampler.walks, at: spinningThread)} {table.itemAt(sampler.resumes, at: spinningThread)}"
+	table.assertEqStr(counts, expected: holds, label: "the holds, walks and resumes")
+	table.assertEqStr("{report.weight()} {report.captures}", expected: charged, label: "the samples and the captures")
+end 'assertOneThreadTicked'
+
+test 'a tick charges every thread the whole periods it ran by its reading while held, and holds a settled thread only when it owes one'
+	var listings = ScriptedReadings.create(0)
 	listings.push([spinningThread, unreadableThread, endingThread, sleepingThread])
 	listings.push([spinningThread, unreadableThread, lateThread, sleepingThread])
-	var readings = Array.create(0) as Array with project.CountList
+	var readings = ScriptedReadings.create(0)
 	readings.push(project.CountList.create(0))
 	readings.push([1000 as Count, 1050, 1250, 1260, 1600])
 	readings.push([0 as Count, 300])
 	readings.push([0 as Count, 500])
 	readings.push([2000 as Count, 2000, 2200])
 	readings.push([700 as Count])
-	var sampler = ScriptedSampler.of(listings, readings: readings)
+	var sampler = ScriptedSampler.settled(listings, unheld: readings)
 	var charges = ThreadCharges.new(ledgerPeriod)
 	charges.refresh(sampler)
 	charges.tick(sampler)
@@ -119,16 +202,24 @@ test 'a tick charges every thread the whole periods it ran since its last charge
 	table.assertEqStr("{report.weight()} {report.stacksUnreadable}", expected: "11 1", label: "the samples, 6 + 2 spinning and 3 unreadable in one capture, and the unreadable captures")
 	let hottest = table.itemAt(report.functions, at: 0)
 	table.assertEqStr("{hottest.name} {weightOf(hottest.selfValues)}", expected: "spin 8", label: "the hottest function")
-end 'a tick charges every thread the whole periods it ran since its last charge, and holds only a thread that owes one'
+end 'a tick charges every thread the whole periods it ran by its reading while held, and holds a settled thread only when it owes one'
+
+test 'a running thread whose clock lags is held at every tick, and its clock read while held charges it one capture of a sample a tick'
+	assertOneThreadTicked([1000 as Count], held: [1100 as Count, 1200, 1300, 1400], running: true, ticks: 4, holds: "4 4 0", charged: "4 4")
+end 'a running thread whose clock lags is held at every tick, and its clock read while held charges it one capture of a sample a tick'
+
+test 'a running thread that owes nothing by its clock read while held is let go unwalked'
+	assertOneThreadTicked([1000 as Count], held: [1000 as Count], running: true, ticks: 2, holds: "2 0 2", charged: "0 0")
+end 'a running thread that owes nothing by its clock read while held is let go unwalked'
+
+test 'a settled thread is held only at the tick it owes, and charged every sample it owes in one capture'
+	assertOneThreadTicked([1000 as Count, 1000, 1300], held: project.CountList.create(0), running: false, ticks: 2, holds: "1 1 0", charged: "3 1")
+end 'a settled thread is held only at the tick it owes, and charged every sample it owes in one capture'
 
 // namedFrames are a held stack's frames, outermost first, a runtime frame marked with a star, then its identity and whether it
 // was truncated.
 function namedFrames(stack HeldStack) returns String
-	return match stack 'stack'
-		gone gives "gone"
-		unreadable gives "unreadable"
-		walked(frames, identity, truncated) gives "{frameNames(frames)} @{identity}{" truncated" if truncated else ""}"
-	end 'stack'
+	return "{frameNames(stack.frames)} @{stack.identity}{" truncated" if stack.truncated else ""}"
 end 'namedFrames'
 
 function frameNames(frames ProfileFrames) returns String

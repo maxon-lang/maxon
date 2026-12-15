@@ -1,0 +1,45 @@
+// A SampleTimer of 1 ms, as a profile at 1 kHz makes, waited 1000 times from a green thread pinned to its machine, as the
+// profile's own: at least 3 gaps in 4 between ticks are within a quarter of the period of it. The tick wakes when the event
+// queue's timed wait ends, so a wait whose timeout the system counts in whole milliseconds makes about a quarter of the gaps
+// nearly 0 and the rest longer than the period, most by more than a quarter, and the profile's captures fall behind its
+// samples.
+// Manual: it bounds a wake's lateness, which a loaded machine stretches; run it when the event wait or the timers change, on
+// every target.
+// Not interpreted: it bounds a wake's real lateness, which the interpreter's simulated clock does not have.
+// native-only
+// runs: alone
+// runs: manual
+//> 1000 ticks of 1 ms: at least 3 gaps in 4 within a quarter period of it
+typealias Ticks = int(0 to 1000)
+
+let TickCount = 1000 as Ticks
+
+let PeriodNanos = 1000000
+
+let QuarterPeriodNanos = PeriodNanos / 4
+
+let KeptNumerator = 3
+
+let KeptDenominator = 4
+
+function main() returns ExitCode
+	if not Scheduler.pinToMachine() then panic("no machine to pin the timer's green thread to")
+	var timer = SampleTimer.create(PeriodNanos)
+	var kept = 0 as Ticks
+	var last = Clock.nowNanos()
+	for i in 0 upto TickCount 'ticks'
+		timer.wait()
+		let now = Clock.nowNanos()
+		let gap = try now - last otherwise panic("the monotonic clock went back")
+		last = now
+		if gap >= PeriodNanos - QuarterPeriodNanos and gap <= PeriodNanos + QuarterPeriodNanos then kept = try kept + 1 otherwise panic("more ticks than were waited for")
+	end 'ticks'
+	timer.close()
+	Scheduler.unpinFromMachine()
+	if kept * KeptDenominator >= TickCount * KeptNumerator 'kept'
+		print("{TickCount} ticks of 1 ms: at least {KeptNumerator} gaps in {KeptDenominator} within a quarter period of it\n")
+	end 'kept' else 'jittered'
+		print("{TickCount} ticks of 1 ms: {kept} gaps within a quarter period of it\n")
+	end 'jittered'
+	return 0
+end 'main'

@@ -50,6 +50,8 @@ let treeIndent = "  "
 
 let cpuProfileTitle = "profile"
 
+let billedLinePrefix = "cpu billed: "
+
 let heapProfileTitle = "heap profile"
 
 let cpuFunctionsTitle = "hot functions (self time)"
@@ -195,8 +197,9 @@ end 'HeapView'
 // ProfileRunKind is what a run's header says about how its figures were taken. It is the one place a report of CPU time differs
 // from one of heap: every table, the percentages and the three renderings are the same code over the columns.
 export union ProfileRunKind
-	// cpu is a run sampled at requestedRateHz: the ticks the loop woke and the time from its first wake to its last.
-	cpu(requestedRateHz Count, ticks Count, durationNanos Count)
+	// cpu is a run sampled at requestedRateHz: the ticks the loop woke, the time from its first wake to its last, and the CPU the
+	// system billed the program, where it gave a figure.
+	cpu(requestedRateHz Count, ticks Count, durationNanos Count, billedNanos Option with Count)
 	// heap is one view of the allocations, sampled every `rate` bytes on average; estimated is whether the figures are scaled from
 	// samples. selfCheck is the bytes the heap itself counted as allocated, for the one view that can be compared with it.
 	heap(view HeapView, rate Count, estimated bool, selfCheck Option with Count)
@@ -497,7 +500,7 @@ export type ProfileReport
 	// measuredLines is what the header says about the figures: how they were taken and what they add up to.
 	function measuredLines() returns String
 		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos) gives "samples: {self.weight()} from {captures} captures at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n"
+			cpu(requestedRateHz, ticks, durationNanos, billedNanos) gives "samples: {self.weight()} from {captures} captures at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n{billedLine(billedNanos)}"
 			heap(view, rate, estimated, selfCheck) gives "view: {view.name} ({heapViewMeaning(view)})\n{rateLine(rate, estimated: estimated)}total: {self.totalsText()} from {captures} sampled stacks\n{self.selfCheckLine(selfCheck, estimated: estimated)}"
 		end 'kind'
 	end 'measuredLines'
@@ -672,7 +675,7 @@ export type ProfileReport
 	// kindJson is the header fields only this kind of run has, each followed by a comma.
 	function kindJson() returns String
 		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},"
+			cpu(requestedRateHz, ticks, durationNanos, billedNanos) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},\"billedCpuSeconds\":{billedJson(billedNanos)},"
 			heap(view, rate, estimated, selfCheck) gives "\"view\":\"{view.name}\",\"rate\":{rate},\"estimated\":{estimated},{self.selfCheckJson(selfCheck)}"
 		end 'kind'
 	end 'kindJson'
@@ -863,6 +866,22 @@ function percentText(part Count, total Count) returns String
 	let tenths = roundedQuotient(scaled, denominator: total)
 	return "{tenths / tenthsPerPercent}.{tenths mod tenthsPerPercent}%"
 end 'percentText'
+
+// billedLine is the CPU the system billed the program, which counts what no sample stands for: its start before the profile's
+// first reading of a thread, a thread's run after its last, and the profile's own cost in the program.
+function billedLine(billedNanos Option with Count) returns String
+	return match billedNanos 'billed'
+		some(nanos) gives "{billedLinePrefix}{secondsText(nanos)}s from the program's start to its end, its start and the profile's own cost in it included\n"
+		none gives "{billedLinePrefix}unknown: the system gave no figure for the program\n"
+	end 'billed'
+end 'billedLine'
+
+function billedJson(billedNanos Option with Count) returns String
+	return match billedNanos 'billed'
+		some(nanos) gives secondsText(nanos)
+		none gives "null"
+	end 'billed'
+end 'billedJson'
 
 // secondsText is a duration in seconds to the millisecond, a whole number of seconds without a fraction.
 function secondsText(nanos Count) returns String

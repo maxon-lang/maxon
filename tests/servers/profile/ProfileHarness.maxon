@@ -27,6 +27,12 @@ let SelfCopyFixtureName = "selfcopy"
 
 let EndsAtOnceFixtureName = "endsatonce"
 
+let CpuBandFixtureName = "cpuband"
+
+// The rate of the cases on the CPU the system billed: a period is a millisecond, the unit the report bills in to the nearest, so
+// what rounding takes from the bill is less than the period between two whole numbers of samples.
+let BilledRateHz = 1000
+
 let ProfileCommandWord = "profile"
 
 let ProfileRunVerb = "run"
@@ -96,8 +102,23 @@ let TooFewSamplesPrefix = "TOO FEW SAMPLES:"
 
 let SyntheticFramePrefix = "["
 
-// Which word of `samples: S from C captures at …` carries the count.
+// Which words of `samples: S from C captures at …` carry the samples and the captures.
 let SamplesLineCountField = 1
+
+let SamplesLineCapturesField = 3
+
+// `cpu billed: <seconds>s from …`, the seconds to three decimals at most.
+let BilledLinePrefix = "cpu billed: "
+
+let BilledLineSecondsField = 2
+
+let SecondsSuffix = "s"
+
+let DecimalPoint = "."
+
+let BilledSecondsDecimals = 3
+
+let MillisPerSecond = 1000
 
 // A row is `<share>% <samples> <name>`, and a name may carry spaces of its own (`[unnamed .text]`), so everything past the count
 // belongs to it.
@@ -581,22 +602,46 @@ end 'syntheticNames'
 // totalSamples is the number of samples the report rests on: the denominator of every share in it, and the basis of the
 // significance floor, never a quantity a case asserts about.
 function totalSamples(report String) returns PrintedNumber
-	return countOnLine(report, prefix: SamplesLinePrefix)
+	return countOnLine(report, prefix: SamplesLinePrefix, field: SamplesLineCountField)
 end 'totalSamples'
+
+// capturesOf is how many stacks the profile charged, one for each hold that owed samples: the count its `TOO FEW SAMPLES` floor
+// is held to.
+function capturesOf(report String) returns PrintedNumber
+	return countOnLine(report, prefix: SamplesLinePrefix, field: SamplesLineCapturesField)
+end 'capturesOf'
 
 // runtimeSamples is how many of those samples the profile counted in the runtime's own machinery instead of in a row.
 function runtimeSamples(report String) returns PrintedNumber
-	return countOnLine(report, prefix: RuntimeLinePrefix)
+	return countOnLine(report, prefix: RuntimeLinePrefix, field: SamplesLineCountField)
 end 'runtimeSamples'
 
-function countOnLine(report String, prefix String) returns PrintedNumber
+// billedMillisOf is the CPU the system billed the program, in milliseconds: the report writes seconds to the nearest one.
+function billedMillisOf(report String) returns PrintedNumber
+	let token = wordOnLine(report, prefix: BilledLinePrefix, field: BilledLineSecondsField)
+	if not token.endsWith(SecondsSuffix) then panic("profile tests: the gate could not run — `{ProfileRunLabel}` billed '{token}', which is no figure in seconds. It printed:{harness.LineFeed}{report}")
+	let seconds = (try token.split(SecondsSuffix).get(0) otherwise panic("profile tests: a split gives at least one part")).clone()
+	let parts = seconds.split(DecimalPoint)
+	let whole = wholeDecimalValue((try parts.get(0) otherwise panic("profile tests: a split gives at least one part")).clone(), what: "the whole seconds `{ProfileRunLabel}` billed")
+	var fraction = (try parts.get(1) otherwise "").clone()
+	while fraction.byteLength() < BilledSecondsDecimals 'thousandths'
+		fraction = "{fraction}0"
+	end 'thousandths'
+	let millis = wholeDecimalValue(fraction, what: "the thousandths of a second `{ProfileRunLabel}` billed")
+	return try whole * MillisPerSecond + millis otherwise panic("profile tests: the gate could not run — `{ProfileRunLabel}` billed {seconds} seconds, past any count of milliseconds.")
+end 'billedMillisOf'
+
+function countOnLine(report String, prefix String, field ElementIndex) returns PrintedNumber
+	return wholeDecimalValue(wordOnLine(report, prefix: prefix, field: field), what: "the count `{ProfileRunLabel}` printed after '{prefix}'")
+end 'countOnLine'
+
+function wordOnLine(report String, prefix String, field ElementIndex) returns String
 	for line in harness.outputLines(report) 'eachLine'
 		if not line.startsWith(prefix) then continue
-		let count = (try harness.whitespaceTokens(line).get(SamplesLineCountField) otherwise panic("profile tests: the gate could not run — `{ProfileRunLabel}` printed '{line}', which opens with '{prefix}' and spells no count after it.")).clone()
-		return wholeDecimalValue(count, what: "the sample count `{ProfileRunLabel}` printed in '{line}'")
+		return (try harness.whitespaceTokens(line).get(field) otherwise panic("profile tests: the gate could not run — `{ProfileRunLabel}` printed '{line}', which opens with '{prefix}' and spells no figure after it.")).clone()
 	end 'eachLine'
-	panic("profile tests: the gate could not run — `{ProfileRunLabel}` printed no '{prefix}' line, so how many readings its report rests on is unknown. It printed:{harness.LineFeed}{report}")
-end 'countOnLine'
+	panic("profile tests: the gate could not run — `{ProfileRunLabel}` printed no '{prefix}' line, so a figure its report rests on is unknown. It printed:{harness.LineFeed}{report}")
+end 'wordOnLine'
 
 // foldedPathIn is one `--folded` line's path: everything before the sample count, which is the last word.
 function foldedPathIn(tokens StringArray) returns String

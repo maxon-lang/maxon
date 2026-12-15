@@ -491,7 +491,7 @@ const	schedStartsGateOffset	304	words	runtime	-	where the scheduler's record hol
 const	schedFileLimitRaisedOffset	305	words	runtime	-	where the scheduler's record holds 1 once the soft open-file limit is raised from the one the process started with.
 const	schedWinsockOffset	306	words	runtime	-	where the scheduler's record holds the address of the table of the sockets of Windows (windows_socket.maxon): the functions of ws2_32 and ntdll that its sockets call, found by name, and the groups of AFD handles that poll them, 0 until the first socket.
 const	schedTrustOffset	307	words	runtime	-	where the scheduler's record holds the address of the table of the functions the platform's verification of a chain calls (trust.maxon), found once by name, 0 until the first verification: on macOS Security's and CoreFoundation's with dlsym (macos_trust.maxon, to come), on Windows crypt32's with GetProcAddress (to come); a process runs on one system, so one word serves each.
-const	schedWaitTimerOffset	308	words	runtime	-	where the scheduler's record holds, on Windows, the high-resolution waitable timer that wakes the thread in the event queue's wait at the earliest timer's time (Go's m.waitIocpTimer), made with the record, 0 where the system makes none: GetQueuedCompletionStatusEx counts its timeout in the system's timer ticks, 15.6 ms by default.
+const	schedWaitTimerOffset	308	words	runtime	-	where the scheduler's record holds, on Windows, the high-resolution waitable timer that wakes the thread in the event queue's wait at the earliest timer's time (Go's m.waitIocpTimer), made with the record, 0 where the system makes none: GetQueuedCompletionStatusEx counts its timeout in the system's timer ticks, 15.6 ms by default; on Linux the timerfd that does so, registered with the event queue under eventTimerKey: epoll_wait counts its timeout in whole milliseconds.
 const	schedWaitPacketOffset	309	words	runtime	-	where the scheduler's record holds, on Windows, the wait completion packet (Go's m.waitIocpHandle, NtCreateWaitCompletionPacket) that ties the waitable timer of schedWaitTimerOffset to the completion port, so that its expiry is a packet the wait takes, keyed eventTimerKey; 0 where the system has none, and the wait then ends by its timeout alone.
 const	schedWaitAssociateOffset	310	words	runtime	-	where the scheduler's record holds, on Windows, the address of ntdll's NtAssociateWaitCompletionPacket, found by name.
 const	schedWaitCancelOffset	311	words	runtime	-	where the scheduler's record holds, on Windows, the address of ntdll's NtCancelWaitCompletionPacket, found by name.
@@ -762,7 +762,7 @@ const	threadBlockLockedOffset	288	words	runtime	-	where a thread's block holds t
 # filters), have a place of their own, apart from the events, since a take passes a break on and gives an orphan's entry
 # back while it reads them, and a box would be live while the thread makes a change, which the leak check after a drain
 # counts when another thread breaks the event queue's wait at the end.
-const	threadBlockChangesOffset	289	words	runtime	-	where a thread's block holds the changes the thread makes to the event queue in one call, two struct kevents on macOS.
+const	threadBlockChangesOffset	289	words	runtime	-	where a thread's block holds the changes the thread makes to the event queue in one call, two struct kevents on macOS, and on Linux the struct itimerspec that arms the wait timer.
 const	threadBlockMachineOffset	297	words	runtime	-	where a thread's block holds the thread's number among those the scheduler started, from 1 in the order they started, which Scheduler.currentMachine gives.
 # The thread's sleep (Go's semasleep and semawakeup, which count, so a wake that comes first is kept): on Linux a futex whose low
 # 32 bits are the count, on Windows an auto-reset event, on macOS a count under a pthread mutex and condition; then the link of
@@ -940,6 +940,8 @@ const	linuxSysEpollCreate1	291	plain	runtime	20	epoll_create1(flags): the event 
 const	linuxSysEpollCtl	233	plain	runtime	21	epoll_ctl(epoll fd, operation, fd, event).
 const	linuxSysEpollWait	232	plain	runtime	none	epoll_wait(epoll fd, events, most events, timeout in milliseconds).
 const	linuxSysEventfd2	290	plain	runtime	19	eventfd2(initial count, flags): a counter that the event queue sees readable while it is above 0.
+const	linuxSysTimerfdCreate	283	plain	runtime	85	timerfd_create(clock, flags): a timer that the event queue sees readable once it has expired.
+const	linuxSysTimerfdSettime	286	plain	runtime	86	timerfd_settime(fd, flags, new struct itimerspec, old struct itimerspec): arms a timerfd to the nanosecond and takes back an expiry that nothing has read.
 const	linuxSysPidfdOpen	434	plain	runtime	-	pidfd_open(pid, flags): an fd that the event queue sees readable once the process has ended, which the kernel has from 5.3, under the same number on every architecture.
 const	linuxSysPidfdSendSignal	424	plain	runtime	-	pidfd_send_signal(pidfd, signal, siginfo, flags): a signal to the process that a pidfd names, which is that process alone and never one that took its id after it ended, which the kernel has from 5.1, under the same number on every architecture.
 const	linuxSysSocket	41	plain	runtime	198	socket(domain, type, protocol).
@@ -963,6 +965,8 @@ const	linuxSysPpoll	271	plain	runtime	73	ppoll(fds, count, timeout, signal mask,
 # epoll and eventfd.
 const	linuxEpollCloexec	0x80000	plain	runtime	-	EPOLL_CLOEXEC: the event queue is closed in a child that execs.
 const	linuxEventfdFlags	0x80800	plain	runtime	-	EFD_CLOEXEC | EFD_NONBLOCK: an eventfd closed in a child that execs, whose read of a count of 0 fails at once.
+const	linuxTimerfdFlags	0x80800	plain	runtime	-	TFD_CLOEXEC | TFD_NONBLOCK: a timerfd closed in a child that execs, whose read before an expiry fails at once.
+const	linuxItimerspecValueOffset	16	plain	runtime	-	where a struct itimerspec holds it_value, the timespec of the timer's first expiry, after it_interval's, whose zero arms no period.
 const	linuxEpollCtlAdd	1	plain	runtime	-	EPOLL_CTL_ADD: registers an fd with the event queue.
 const	linuxEpollCtlDel	2	plain	runtime	-	EPOLL_CTL_DEL: takes an fd off the event queue.
 const	linuxEpollIn	1	plain	runtime	-	EPOLLIN: an event for an fd that has something to read.
@@ -1742,6 +1746,7 @@ import	windows	QueryFullProcessImageNameW	-
 import	windows	QueryInformationJobObject	-
 import	windows	QueryPerformanceCounter	-
 import	windows	QueryPerformanceFrequency	-
+import	windows	QueryProcessCycleTime	-
 import	windows	QueryThreadCycleTime	-
 import	windows	RaiseException	-
 import	windows	ReadConsoleW	-

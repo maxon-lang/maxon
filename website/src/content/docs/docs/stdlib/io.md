@@ -2491,7 +2491,8 @@ port on `arm64-macos`, and `ptrace` on `arm64-linux` and `x64-linux`. A walk of 
 | `SampledProcess.readLimit()` | `RegisterWord` | — | The most bytes one `read` answers. |
 | `threads()` | `SampledThreadArray` | — | Open every thread the process has now. Each stays open until `release` or `close`. |
 | `release(thread SampledThread)` | — | — | Close one thread this sampler opened, resuming it first where it is held. |
-| `cycles(thread SampledThread)` | `SampleCycles` | `SamplerError.unknownThread` | The CPU nanoseconds the thread has run, read without stopping it: `thread_info` on macOS, the thread's `/proc` `schedstat` on Linux, and on Windows `QueryThreadCycleTime` over the cycle rate `open` measured against the clock of `Clock.nowNanos()`. A reading never falls below the thread's last one. A held thread is read the same way and stays held. |
+| `cycles(thread SampledThread)` | `SampleReading` | `SamplerError.unknownThread` | The CPU nanoseconds the thread has run, read without stopping it: `thread_info` on macOS, the thread's `/proc` `schedstat` on Linux, and on Windows `QueryThreadCycleTime` over the cycle rate `open` measured against the clock of `Clock.nowNanos()`. `settled` on Windows, whose counter is live, and for a thread that is not running; `running` with the least the thread has run where macOS reports it running (`TH_STATE_RUNNING`) or Linux in state `R`, since each moves a running thread's clock only when it leaves its processor. A held thread is read the same way, reads `settled` and stays held. A reading never falls below the thread's last one. |
+| `billedCycles()` | `SampleCycles` | — | On Windows only: the CPU nanoseconds the system has billed the process, every thread it ran, ended ones included: `QueryProcessCycleTime` over the cycle rate `open` measured. |
 | `hold(thread SampledThread)` | `SampleHold` | `SamplerError.unknownThread`, `.alreadyHeld`, `.ownProcess` | Stop the thread and keep it stopped until `resume`, reading its registers at the stop. `unknownThread` refuses a thread `threads()` did not hand out or `release` let go; `alreadyHeld` one this sampler holds; `ownProcess` every thread of the caller's own process, since the held thread could hold a lock the caller's next step takes. On Linux a thread in uninterruptible sleep answers `unreadable`, and a thread that is exiting, or exits before its stop or while it stands in it, answers `threadGone`: the kernel stops no exiting thread for its tracer. |
 | `read(held HeldThread, address RegisterWord, count RegisterWord)` | `Option with ByteArray` | `SamplerError.unknownThread`, `.notHeld`, `.outOfWindow` | The `count` bytes of the process's memory at `address`, read while `held` is held; none where any of them is unreadable. The bytes are the caller's copy. `notHeld` once the thread is resumed; `outOfWindow` for more than `readLimit()` bytes. |
 | `base(held HeldThread)` | `Option with RegisterWord` | `SamplerError.unknownThread`, `.notHeld` | The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, and its pthread's TSD on macOS; none where the system reports none, and on Linux. |
@@ -2521,6 +2522,21 @@ What `SampledProcess.hold` found of one thread.
 | `threadGone` | The thread exited or is exiting, or the system refused to stop it. |
 | `unreadable` | The thread's registers, its vector registers among them, could not be read; it is not held. |
 | `held(thread)` | A `HeldThread`, stopped until `resume`. |
+
+### SampleReading
+
+```maxon
+union SampleReading
+	settled(cycles SampleCycles)
+	running(atLeast SampleCycles)
+end 'SampleReading'
+```
+
+What `SampledProcess.cycles` read of one thread: `settled`, what it has run, or `running`, the least a thread the host reports running has run.
+
+| `SampleReading` member | Type | Description |
+|------------------------|------|-------------|
+| `leastCycles()` | `SampleCycles` | The nanoseconds the thread has run at least: all of them where the reading is settled. |
 
 ### HeldThread
 

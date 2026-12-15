@@ -58,6 +58,9 @@ type ProgramChild
 	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
 	var trace as TraceCell
 	var ended as bool
+	// billed is the CPU nanoseconds the system billed the program, as the reap that took its exit measured them; none before the
+	// reap and where the system gave no figure.
+	var billed as Option with Count
 
 	// start starts the executable as the debugger's child, with the launch's arguments, in its environment and working
 	// directory, and the debug stream on where a ring is given. A traced child is the debugger's to drive: Windows's debuggee, and
@@ -87,7 +90,7 @@ type ProgramChild
 		end 'pumped'
 		var pump = PumpCell.create("the program's output pump")
 		pump.fill(made)
-		return ChildStart.started(ProgramChild{child: child, pump: pump, output: OutputSink.new(), trace: trace, ended: false})
+		return ChildStart.started(ProgramChild{child: child, pump: pump, output: OutputSink.new(), trace: trace, ended: false, billed: Option.none})
 	end 'start'
 
 	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.
@@ -201,7 +204,14 @@ type ProgramChild
 		end 'poll'
 	end 'exitPolled'
 
+	// finishedWith reads what the reap billed before the finish releases the child, whose usage the release forgets.
 	function finishedWith(mutates self, code ExitInt) returns Count
+		billed = match child.usage().cpu 'cpu'
+			value(time) gives Option.some(time.total() as Count)
+			unsupported or
+			denied or
+			ended gives Option.none
+		end 'cpu'
 		self.finish(false)
 		return code as Count
 	end 'finishedWith'

@@ -149,6 +149,10 @@
 
 		let MachInfoSecondSlot = (MachInfoSlot + 8) as debuggee.ScratchOffset
 
+		let MachInfoStateSlot = (MachInfoSlot + 24) as debuggee.ScratchOffset
+
+		let MachStateRunning = 1
+
 		let MachNoThreadHandle = 0
 
 		let MachHeaderCommandsWord = 16
@@ -384,6 +388,22 @@
 		end 'of'
 	end 'HeldThread'
 
+	/// A reading of a thread's CPU nanoseconds. `settled` is what the thread has run. `running` is a thread the host reported
+	/// running, whose reading Linux and macOS may leave behind what it ran until it leaves the processor: it ran at least
+	/// `atLeast`, and a reading taken while it is held is settled.
+	public union SampleReading
+		settled(cycles SampleCycles)
+		running(atLeast SampleCycles)
+
+		/// The nanoseconds the thread has run at least: all of them where the reading is settled.
+		public function leastCycles() returns SampleCycles
+			return match self 'reading'
+				settled(cycles) gives cycles
+				running(atLeast) gives atLeast
+			end 'reading'
+		end 'leastCycles'
+	end 'SampleReading'
+
 	public union SampleHold
 		threadGone
 		unreadable
@@ -579,23 +599,45 @@
 			dropped.release()
 		end 'dropThread'
 
-		/// The CPU nanoseconds `thread` has run, read without stopping it.
-		public function cycles(mutates self, thread SampledThread) returns SampleCycles throws SamplerError
+		/// The CPU nanoseconds `thread` has run, read without stopping it: settled, or where the host reports it running and may
+		/// leave the reading behind (Linux, macOS), the least it has run.
+		public function cycles(mutates self, thread SampledThread) returns SampleReading throws SamplerError
 			try self.requireHeld(thread)
 			#if os(Windows) and arch(x64)
-				return self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord)
+				return SampleReading.settled(self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord))
 			#endif
 			#if os(Macos)
-				if not self.machReadBasicInfo(thread.rawHandle()) then return self.lastCycles(thread.id)
-				return self.settleWatch(thread.id, exact: self.machInfoCpuNanos())
+				if not self.machReadBasicInfo(thread.rawHandle()) then return SampleReading.settled(self.lastCycles(thread.id))
+				let cycles = self.settleWatch(thread.id, exact: self.machInfoCpuNanos())
+				return self.readingOf(thread, cycles: cycles, running: (self.scratch.word(MachInfoStateSlot) and MachLowHalfMask) == MachStateRunning)
 			#endif
 			#if os(Linux)
-				return match self.schedulerNanos(thread) 'reading'
+				// The state is read before the clock: a thread that was not running then has run no more than the clock says.
+				let running = self.threadState(thread.rawHandle()).isIn(debuggee.TraceProcessState.running)
+				let cycles = match self.schedulerNanos(thread) 'reading'
 					read(nanos) gives self.settleWatch(thread.id, exact: nanos)
 					unreadable gives self.lastCycles(thread.id)
 				end 'reading'
+				return self.readingOf(thread, cycles: cycles, running: running)
 			#endif
 		end 'cycles'
+
+		#if os(Windows) and arch(x64)
+			/// The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included:
+			/// `QueryProcessCycleTime` over the cycle rate `open` measured.
+			public function billedCycles() returns SampleCycles
+				return self.nanosOfCycles(__Builtins.profileProcessCycles(self.process.handle() as debuggee.RegisterWord) as debuggee.RegisterWord)
+			end 'billedCycles'
+		#endif
+
+		#if not os(Windows)
+			// readingOf is a reading of a thread's clock the host may leave behind while the thread runs: the clock moves when the
+			// thread leaves its processor, as a hold makes it.
+			function readingOf(thread SampledThread, cycles SampleCycles, running bool) returns SampleReading
+				if running and not self.heldTable.holds(thread.rawHandle()) then return SampleReading.running(cycles)
+				return SampleReading.settled(cycles)
+			end 'readingOf'
+		#endif
 
 		#if os(Windows) and arch(x64)
 			// cycleRate is what the calling thread's cycle counter counts in a nanosecond of the clock of Clock.nowNanos,

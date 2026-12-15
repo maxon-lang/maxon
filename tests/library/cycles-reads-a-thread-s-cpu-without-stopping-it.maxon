@@ -2,7 +2,7 @@
 // native-only
 // `cycles` reads a thread's CPU without stopping it: the program runs itself as a child that spins, reads the CPU of every
 // thread of the child many times over, and finds that the child's threads went on running between two readings. A held thread
-// is read too, and the reading leaves it held: its memory still reads and its resume is the one that lets it go.
+// is read too, settled, and the reading leaves it held: its memory still reads and its resume is the one that lets it go.
 //> the child ran between the readings true
 //> a held thread's reading leaves it held true
 let spinNanos = 60000000000 as DurationNanos
@@ -26,17 +26,21 @@ end 'child'
 function totalCycles(mutates sampled SampledProcess, threads SampledThreadArray) returns SampleCycles
 	var total = 0 as SampleCycles
 	for thread in threads 'eachThread'
-		let cycles = try sampled.cycles(thread) otherwise panic("a listed thread of a running child has a CPU reading")
+		let cycles = (try sampled.cycles(thread) otherwise panic("a listed thread of a running child has a CPU reading")).leastCycles()
 		total = try total + cycles otherwise panic("the CPU of a child's threads past the counter")
 	end 'eachThread'
 	return total
 end 'totalCycles'
 
 function readingLeavesItHeld(mutates sampled SampledProcess, held HeldThread) returns bool
-	_ = try sampled.cycles(held.thread) otherwise return false
+	let reading = try sampled.cycles(held.thread) otherwise return false
+	let settled = match reading 'reading'
+		settled gives true
+		running gives false
+	end 'reading'
 	let bytes = try sampled.read(held, address: held.registers.stackPointer(), count: 8) otherwise return false
 	try sampled.resume(held) otherwise return false
-	return bytes.isSome()
+	return settled and bytes.isSome()
 end 'readingLeavesItHeld'
 
 // abandoned ends, reaps and releases the child, and gives the code.

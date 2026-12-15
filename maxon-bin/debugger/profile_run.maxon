@@ -129,10 +129,15 @@ function attachedProfile(request ProfileRequest, mutates program ProfiledProgram
 		if not exit.isSome() and Clock.remainingMs(launchedMs, deadlineMs: request.timeoutMs) == 0 then break
 	end 'ticks'
 	timer.close()
+	let billed = match ast.Target.host().system 'system'
+		windows gives sampler.billed()
+		linux or
+		macos gives program.child.billed.clone()
+	end 'system'
 	sampler.close()
 	let completed = exit.isSome()
 	if not completed then program.child.finish(true)
-	let kind = ProfileRunKind.cpu(request.rateHz as Count, ticks: ticks, durationNanos: minus(lastTick, by: firstTick))
+	let kind = ProfileRunKind.cpu(request.rateHz as Count, ticks: ticks, durationNanos: minus(lastTick, by: firstTick), billedNanos: billed)
 	let run = ProfileRun.make(executable, exitCode: exit, completed: completed, kind: kind, minPercent: request.minPercent)
 	return ProfileOutcome.measured(charges.accumulator.finish(run))
 end 'attachedProfile'
@@ -176,18 +181,22 @@ end 'executableModuleBase'
 
 typealias ProcessCell = Cell with SampledProcess
 
+typealias HeldCell = Cell with HeldThread
+
 // ProcessSampler is the process the profile samples, the threads it listed, and the code and the walk of the program.
 type ProcessSampler implements ThreadSampler
 	// processCell is empty only while a walk owns the process (HeldMemory).
 	var processCell as ProcessCell
 	var threads as SampledThreadArray
+	// holding is the thread a hold stopped, until the walk or the resume lets it go.
+	var holding as HeldCell
 	var code as ImageCode
 	var walk as FrameWalk
 
 	static function over(consumes process SampledProcess, consumes code ImageCode, consumes walk FrameWalk) returns ProcessSampler
 		var cell = ProcessCell.create("the sampled process")
 		cell.fill(process)
-		return ProcessSampler{processCell: cell, threads: SampledThreadArray.create(0), code: code, walk: walk}
+		return ProcessSampler{processCell: cell, threads: SampledThreadArray.create(0), holding: HeldCell.create("the held thread"), code: code, walk: walk}
 	end 'over'
 
 	// listed lets go of every thread the process no longer lists and of the second handle of a thread it lists again, since each
@@ -219,43 +228,58 @@ type ProcessSampler implements ThreadSampler
 		return ids
 	end 'listed'
 
-	function cpuOf(mutates self, thread Count) returns ThreadCpuNanos
+	function readingOf(mutates self, thread Count) returns ThreadReading
 		let sampled = self.threadOf(thread)
 		var process = self.processCell.take()
-		let cycles = try process.cycles(sampled) otherwise (e) 'cycles'
-			panic("profile: the CPU time of a thread the sampler listed cannot be read: {e.name}")
-		end 'cycles'
+		let reading = threadReading(process, thread: sampled)
 		self.processCell.fill(process)
-		return try cycles as ThreadCpuNanos otherwise panic("profile: a thread's CPU time past a word")
-	end 'cpuOf'
+		return reading
+	end 'readingOf'
 
-	function stackOf(mutates self, thread Count) returns HeldStack
+	function hold(mutates self, thread Count) returns ThreadHold
+		if holding.isFull() then panic("profile: thread {thread} was held while thread {holding.held().thread.id} stood held")
 		let sampled = self.threadOf(thread)
 		var process = self.processCell.take()
 		let hold = try process.hold(sampled) otherwise (e) 'holding'
 			panic("profile: a thread the sampler listed cannot be held: {e.name}")
 		end 'holding'
-		return match consumes hold 'hold'
+		return match consumes hold 'outcome'
 			threadGone gives self.endedHold(process, thread: sampled)
-			unreadable gives self.unreadHold(process)
-			held(h) gives self.walkedHold(process, held: h)
-		end 'hold'
-	end 'stackOf'
+			unreadable gives self.unreadHold(process, thread: sampled)
+			held(h) gives self.keptHold(process, held: h)
+		end 'outcome'
+	end 'hold'
 
-	function endedHold(mutates self, consumes process SampledProcess, thread SampledThread) returns HeldStack
+	function endedHold(mutates self, consumes process SampledProcess, thread SampledThread) returns ThreadHold
 		var releasing = process
 		releasing.release(thread)
 		self.processCell.fill(releasing)
 		self.forget(thread.id as Count)
-		return HeldStack.gone
+		return ThreadHold.gone
 	end 'endedHold'
 
-	function unreadHold(mutates self, consumes process SampledProcess) returns HeldStack
-		self.processCell.fill(process)
-		return HeldStack.unreadable
+	function unreadHold(mutates self, consumes process SampledProcess, thread SampledThread) returns ThreadHold
+		var reading = process
+		let after = threadReading(reading, thread: thread)
+		self.processCell.fill(reading)
+		return ThreadHold.unreadable(after.least())
 	end 'unreadHold'
 
-	function walkedHold(mutates self, consumes process SampledProcess, consumes held HeldThread) returns HeldStack
+	// keptHold keeps a held thread for the walk or the resume that lets it go, its clock read while it stands still.
+	function keptHold(mutates self, consumes process SampledProcess, consumes held HeldThread) returns ThreadHold
+		var reading = process
+		let cpu = match threadReading(reading, thread: held.thread) 'reading'
+			settled(c) gives c
+			running gives panic("profile: the clock of a held thread read as a running one's")
+		end 'reading'
+		self.processCell.fill(reading)
+		holding.fill(held)
+		return ThreadHold.held(cpu)
+	end 'keptHold'
+
+	function stackOf(mutates self, thread Count) returns HeldStack
+		let held = self.heldThread(thread)
+		var process = self.processCell.take()
 		let base = try process.base(held) otherwise (e) 'base'
 			panic("profile: the base of a held thread cannot be read: {e.name}")
 		end 'base'
@@ -263,12 +287,25 @@ type ProcessSampler implements ThreadSampler
 		let memory = HeldMemory.filled(process, held: held, sp: seed.sp)
 		let physical = walk.frames(memory, code: code, seed: seed, base: countOption(base))
 		var given = memory.process
-		try given.resume(memory.held) otherwise (e) 'resume'
-			panic("profile: a held thread cannot be resumed: {e.name}")
-		end 'resume'
+		resumed(given, held: memory.held)
 		self.processCell.fill(given)
 		return namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: seed.pc, physical: physical, thread: memory.held.thread.id as Count)
-	end 'walkedHold'
+	end 'stackOf'
+
+	function resume(mutates self, thread Count)
+		let held = self.heldThread(thread)
+		var process = self.processCell.take()
+		resumed(process, held: held)
+		self.processCell.fill(process)
+	end 'resume'
+
+	// heldThread takes the thread hold kept, which must be the one named.
+	function heldThread(mutates self, thread Count) returns HeldThread
+		if holding.isEmpty() then panic("profile: thread {thread} was let go while no thread stood held")
+		let held = holding.take()
+		if (held.thread.id as Count) != thread then panic("profile: thread {thread} was let go while thread {held.thread.id} stood held")
+		return held
+	end 'heldThread'
 
 	function threadOf(id Count) returns SampledThread
 		for thread in threads 'threads'
@@ -286,12 +323,55 @@ type ProcessSampler implements ThreadSampler
 		end 'threads'
 	end 'forget'
 
+	// billed is the CPU the system billed the process, which Windows alone reads through a handle: the cycles of every thread the
+	// process ran.
+	function billed(mutates self) returns Option with Count
+		#if os(Windows) and bootstrap(false)
+			var process = self.processCell.take()
+			let cycles = process.billedCycles()
+			self.processCell.fill(process)
+			return Option.some(cpuNanosOf(cycles) as Count)
+		#endif
+		#if os(Windows) and bootstrap(true)
+			// The seed's library bills no process, and a compiler the seed builds only builds the compiler again.
+			return Option.none
+		#endif
+		#if not os(Windows)
+			panic("profile: only Windows bills a process through a handle of its own")
+		#endif
+	end 'billed'
+
 	function close(mutates self)
 		var process = self.processCell.take()
 		process.close()
 		self.processCell.fill(process)
 	end 'close'
 end 'ProcessSampler'
+
+function threadReading(mutates process SampledProcess, thread SampledThread) returns ThreadReading
+	let read = try process.cycles(thread) otherwise (e) 'cycles'
+		panic("profile: the CPU time of a thread the sampler listed cannot be read: {e.name}")
+	end 'cycles'
+	#if bootstrap(true)
+		// The seed's library reads every thread's clock as settled, and a compiler the seed builds only builds the compiler again.
+		return ThreadReading.settled(cpuNanosOf(read))
+	#else
+		return match read 'reading'
+			settled(cycles) gives ThreadReading.settled(cpuNanosOf(cycles))
+			running(atLeast) gives ThreadReading.running(cpuNanosOf(atLeast))
+		end 'reading'
+	#endif
+end 'threadReading'
+
+function cpuNanosOf(cycles SampleCycles) returns ThreadCpuNanos
+	return try cycles as ThreadCpuNanos otherwise panic("profile: a thread's CPU time past a word")
+end 'cpuNanosOf'
+
+function resumed(mutates process SampledProcess, held HeldThread)
+	try process.resume(held) otherwise (e) 'resume'
+		panic("profile: a held thread cannot be resumed: {e.name}")
+	end 'resume'
+end 'resumed'
 
 function listsThread(threads SampledThreadArray, id SampledThreadId) returns bool
 	for thread in threads 'threads'

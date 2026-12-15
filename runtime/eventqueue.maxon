@@ -1,8 +1,8 @@
 // The event queue, Go's netpoll: one per process, an I/O completion port on Windows (GetQueuedCompletionStatusEx), epoll
-// with an eventfd to break its wait on Linux (linux_green.maxon) and a kqueue with a user event on macOS
-// (macos_green.maxon). At most one thread waits in it at a time, the one that took schedLastTakeOffset to 0, until the
-// earliest timer; others take its events without waiting. A completion's key names what it completes: the break of a wait, or a
-// event entry, which readies the green thread that waits on it.
+// with an eventfd to break its wait and a timerfd to end a timed one on Linux (linux_green.maxon) and a kqueue with a user
+// event on macOS (macos_green.maxon). At most one thread waits in it at a time, the one that took schedLastTakeOffset to 0,
+// until the earliest timer; others take its events without waiting. A completion's key names what it completes: the break of a
+// wait, or a event entry, which readies the green thread that waits on it.
 //
 // An event entry (Go's pollDesc) is what a green thread waits on, a word of state for each way it is waited on (its
 // mode: eventRead or eventWrite, the offset of the state word). It is one of two kinds:
@@ -780,16 +780,19 @@ function entryGive(scheduler Count, entry Count)
 	unlock(scheduler, offset: schedLockOffset)
 end 'entryGive'
 
-// eventWaitCut is a delay of a take that waits, cut to the longest wait the system is given.
-function eventWaitCut(delay Count) returns Count
-	return delay if delay < longestEventWaitNanos else longestEventWaitNanos
-end 'eventWaitCut'
+#if os(Windows) or os(macOS)
+	// eventWaitCut is a delay of a take that waits, cut to the longest wait the system is given.
+	function eventWaitCut(delay Count) returns Count
+		return delay if delay < longestEventWaitNanos else longestEventWaitNanos
+	end 'eventWaitCut'
+#endif
 
 // eventWaitArgument is a take's delay in nanoseconds as the timeout argument of the system's wait, the one place a delay
-// reaches it: takeEventsForever is the system's wait with no end, and any other delay is cut to the longest wait the system
-// is given (longestEventWaitNanos, from longestKeventSeconds, longestEpollMillis or longestPortWaitMillis), since each system
+// reaches it: takeEventsForever is the system's wait with no end. On macOS and Windows any other delay is cut to the longest
+// wait the system is given (longestEventWaitNanos, from longestKeventSeconds or longestPortWaitMillis), since each system
 // refuses or misreads a longer timeout; a wait so cut waits again for the time left (takeEvents). On macOS the argument is the
-// thread's block's timespec, which it fills; elsewhere it counts milliseconds (waitMillis).
+// thread's block's timespec, which it fills, and on Windows it counts milliseconds (waitMillis). On Linux, whose epoll_wait
+// counts whole milliseconds, a wait that waits has no timeout: the wait timer, armed to the nanosecond, ends it (eventsWaited).
 function eventWaitArgument(context Count, delay Count) returns Count
 	#if os(macOS)
 		if delay == takeEventsForever then return noTimeout
@@ -799,14 +802,27 @@ function eventWaitArgument(context Count, delay Count) returns Count
 		__Raw.storeWord(timeout, offset: wordBytes, value: cut mod nanosPerSecond)
 		return timeout
 	#else
-		if delay == takeEventsForever then return eventWaitForeverMillis
-		return waitMillis(eventWaitCut(delay))
+		#if os(Windows)
+			if delay == takeEventsForever then return eventWaitForeverMillis
+			return waitMillis(eventWaitCut(delay))
+		#else
+			if delay == takeEventsNoWait then return eventNoWaitMillis
+			return eventWaitForeverMillis
+		#endif
 	#endif
 end 'eventWaitArgument'
 
+#if os(Windows) or os(Linux)
+	// eventTimerKey is the key of the wait timer's expiry, which ends a timed wait of the event queue: on Windows a wait packet's
+	// completion (initWaitTimer), on Linux a timerfd's event (initEventQueue). It is no entry's address, and neither eventBreakKey
+	// nor Windows' eventPollKey.
+	let eventTimerKey = 3 as Count
+#endif
+
 // takeEvents takes what has come, waiting up to delay nanoseconds for something when nothing has, and gives the list of the green
 // threads it readied (eventsTaken). A wait for a deadline that the system ends before it with nothing taken waits again for the
-// time left (timeLeft); one that took anything, a break or the wait timer's expiry among them, ends the take.
+// time left (timeLeft), Linux's wait timer's expiry alone being such an end (eventsWaited); one that took anything, a break or
+// Windows' wait timer's expiry among them, ends the take.
 function takeEvents(context Count, delay Count) returns Count
 	if delay == takeEventsForever or delay == takeEventsNoWait 'untimed'
 		return eventsTaken(context, delay: delay, got: eventsWaited(context, delay: delay))
@@ -886,10 +902,6 @@ end 'tookBreak'
 	// eventPollKey is the completion key of the AFD handles that poll sockets (windows_poll.maxon): no entry's address, and not
 	// eventBreakKey.
 	let eventPollKey = 2 as Count
-
-	// eventTimerKey is the key of the packet that the wait timer's expiry is (initWaitTimer): no entry's address, and neither
-	// eventBreakKey nor eventPollKey.
-	let eventTimerKey = 3 as Count
 
 	// waitTimerUnitNanos is the unit of a waitable timer's time, 100 ns, and genericAll the access NtCreateWaitCompletionPacket is
 	// asked for.

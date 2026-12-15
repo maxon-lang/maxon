@@ -1,20 +1,28 @@
 // The Linux part of green threads and the scheduler, by system calls: a green thread's stack, the clock and the
 // monitor's sleep through the thread's block, the thread id the monitor signals, the preemption signal's action and its
-// handler's code, and the event queue, epoll with an eventfd that breaks its wait and an eventfd for each user event's event
-// entry.
+// handler's code, and the event queue, epoll with an eventfd that breaks its wait, a timerfd that ends a timed one and an eventfd
+// for each user event's event entry.
 
 #if os(Linux)
 	// stackGuardBytes is the guard page at the bottom of a stack's reserve.
 	let stackGuardBytes = linuxPageBytes
 
-	// eventWaitForeverMillis is epoll_wait's timeout of a wait with no end, -1.
+	// eventWaitForeverMillis and eventNoWaitMillis are epoll_wait's timeouts of a wait with no end, -1, and of one that does not
+	// wait.
 	let eventWaitForeverMillis = 0xFFFFFFFFFFFFFFFF as Count
 
-	// longestEpollMillis is the longest wait epoll_wait is given, INT_MAX milliseconds (about 24.8 days): its timeout is a C
-	// int, of which the kernel reads the low 32 bits, any negative as a wait with no end.
-	let longestEpollMillis = 0x7FFFFFFF as Count
+	let eventNoWaitMillis = 0 as Count
 
-	let longestEventWaitNanos = (longestEpollMillis * nanosPerMilli) as Count
+	// The it_interval of a timerfd's arm that expires once, the flags of an arm relative to now, and the old struct itimerspec of
+	// an arm that does not ask for it.
+	let timerOnce = 0 as Count
+
+	let timerRelative = 0 as Count
+
+	let noOldTimerValue = 0 as Count
+
+	// timerAtOnce is the delay of an arm that expires at once: an it_value of 0 would take the arm back.
+	let timerAtOnce = 1 as Count
 
 	// eventfdWordBytes is what a read or a write of an eventfd moves, its 64-bit count.
 	let eventfdWordBytes = 8 as Count
@@ -94,7 +102,11 @@
 		return __Raw.syscall2(linuxSysNanosleep, arg1: time, arg2: remaining)
 	end 'sysNanosleep'
 
-	// initEventQueue makes the epoll fd and the eventfd that breaks its wait.
+	// initEventQueue makes the epoll fd, the eventfd that breaks its wait and the wait timer that ends a timed wait. The timer
+	// is a timerfd, as Go's netpoll_windows.go has a high-resolution timer whose expiry ends its wait (netpollQueueTimer), where
+	// Go's netpoll_epoll.go waits by epoll_wait's timeout: that counts whole milliseconds, so a 1 kHz timer's wakes would come up
+	// to a period early or late. It is registered edge-triggered, so its expiry is reported once and never read: an arm takes back
+	// an expiry no take has reported (eventTimerArm), and one thread at most waits in the event queue, so one timer serves.
 	function initEventQueue(scheduler Count)
 		let eventQueue = __Raw.syscall1(linuxSysEpollCreate1, arg1: linuxEpollCloexec)
 		if failed(eventQueue) then panic("cannot make the event queue")
@@ -102,7 +114,26 @@
 		let breaker = newEventfd()
 		__Raw.storeWord(scheduler, offset: schedEventBreakOffset, value: breaker)
 		registerEventfd(scheduler, fd: breaker, key: eventBreakKey)
+		let timer = __Raw.syscall2(linuxSysTimerfdCreate, arg1: linuxClockMonotonic, arg2: linuxTimerfdFlags)
+		if failed(timer) then panic("cannot make the event queue's wait timer")
+		__Raw.storeWord(scheduler, offset: schedWaitTimerOffset, value: timer)
+		if not register(scheduler, fd: timer, key: eventTimerKey, events: linuxEpollIn or linuxEpollEt) 'refused'
+			panic("cannot register the wait timer with the event queue")
+		end 'refused'
 	end 'initEventQueue'
+
+	// eventTimerArm has the wait timer expire a delay of nanoseconds from now, on the clock of nanotime, through a struct itimerspec
+	// in the thread's block. The arm makes the timer unreadable until it expires, and epoll looks at an edge-triggered fd's readiness
+	// again as it reports it, so an expiry of an earlier arm that no take reported is never reported after it.
+	function eventTimerArm(context Count, scheduler Count, delay Count)
+		let spec = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockChangesOffset)
+		__Raw.storeWord(spec, offset: 0, value: timerOnce)
+		__Raw.storeWord(spec, offset: wordBytes, value: timerOnce)
+		__Raw.storeWord(spec, offset: linuxItimerspecValueOffset, value: delay / nanosPerSecond)
+		__Raw.storeWord(spec, offset: linuxItimerspecValueOffset + wordBytes, value: delay mod nanosPerSecond)
+		let armed = __Raw.syscall4(linuxSysTimerfdSettime, arg1: __Raw.loadWord(scheduler, offset: schedWaitTimerOffset), arg2: timerRelative, arg3: spec, arg4: noOldTimerValue)
+		if failed(armed) then panic("cannot arm the event queue's wait timer")
+	end 'eventTimerArm'
 
 	function newEventfd() returns Count
 		let fd = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
@@ -127,10 +158,13 @@
 	end 'registerEventfd'
 
 	// eventsWaited waits up to delay nanoseconds for events when none is ready, takes them into the thread's block and gives their
-	// count, 0 when the wait ended with none, at its timeout or a signal.
+	// count, 0 when the wait ended with none, at its timeout or a signal. A timed wait arms the wait timer, whose expiry, when the
+	// wait took nothing else, is that timeout: the take waits again for any time left (takeEvents), as from a system's timeout.
 	function eventsWaited(context Count, delay Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		let timed = delay != takeEventsForever and delay != takeEventsNoWait
+		if timed then eventTimerArm(context, scheduler: scheduler, delay: delay)
 		#if arch(arm64)
 			let got = __Raw.syscall6(linuxSysEpollPwait, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: events, arg3: eventSlots, arg4: eventWaitArgument(context, delay: delay), arg5: noSignalMask, arg6: linuxSignalMaskBytes)
 		#else
@@ -140,6 +174,7 @@
 			if interrupted(got) then return 0
 			panic("the event queue's wait failed")
 		end 'failed'
+		if timed and got == 1 and __Raw.loadWord(events, offset: linuxEpollEventDataOffset) == eventTimerKey then return 0
 		return got
 	end 'eventsWaited'
 
@@ -154,7 +189,12 @@
 			let key = __Raw.loadWord(event, offset: linuxEpollEventDataOffset)
 			if key == eventBreakKey 'break'
 				if drainEventfd(context, fd: __Raw.loadWord(scheduler, offset: schedEventBreakOffset)) then tookBreak(scheduler, delay: delay)
-			end 'break' else 'entry'
+			end 'break' else if key == eventTimerKey 'timer'
+				// A take that did not wait may have taken the expiry from the thread that waits in the event queue, which has no
+				// timeout but it: it passes it on as an expiry, which that thread's take reads as its timeout and waits on for any
+				// time left. A break would end that take early.
+				if delay == takeEventsNoWait then eventTimerArm(context, scheduler: scheduler, delay: timerAtOnce)
+			end 'timer' else 'entry'
 				let mask = __Raw.loadWord32(event, offset: 0)
 				let readable = (mask and (linuxEpollIn or linuxEpollRdhup or linuxEpollHup or linuxEpollErr)) != 0
 				let writable = (mask and (linuxEpollOut or linuxEpollHup or linuxEpollErr)) != 0
