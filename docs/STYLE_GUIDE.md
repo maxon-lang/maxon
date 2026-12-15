@@ -393,7 +393,7 @@ end
 
 ## Formatting Tool
 
-`maxon fmt <path>...` puts the `.maxon` and `.maxtest` files and the Maxon code blocks of `.md` files under the
+`maxon fmt <path>...` puts the `.maxon`, `.maxtest`, `.maxproj` and `.maxtasks` files and the Maxon code blocks of `.md` files under the
 paths in the layout, leaving a spec case's blocks as written: it normalizes the spacing between tokens, removes trailing whitespace and extra blank lines, and ensures
 files end with a newline.
 

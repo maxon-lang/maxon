@@ -109,7 +109,7 @@ The compiler reports it as:
 
 ### E1909 — `namedFileNotSource`
 
-A file named to `fmt`, `dupescan` or `rewrite --single-line-if` is none of the files the command reads: a Maxon source (`.maxon`), a file of tests (`.maxtest`) and, but for `dupescan`, a Markdown document (`.md`); or it is a file a generator writes (`*_gen.*`) named to `dupescan` without `--include-generated`. Nothing would be done to it. Name one of those files or a directory to walk, or add `--include-generated`.
+A file named to `fmt`, `dupescan` or `rewrite --single-line-if` is none of the files the command reads: a Maxon source (`.maxon`), a file of tests (`.maxtest`) and, but for `dupescan`, a driver file (`.maxproj` or `.maxtasks`) and a Markdown document (`.md`); or it is a file a generator writes (`*_gen.*`) named to `dupescan` without `--include-generated`. Nothing would be done to it. Name one of those files or a directory to walk, or add `--include-generated`.
 
 The compiler reports it as:
 

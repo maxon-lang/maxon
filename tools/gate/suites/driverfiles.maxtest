@@ -1,0 +1,31 @@
+let stagedDriverFiles = ["a.maxtasks", "sub/b.maxproj", "deep/tests/c.maxtasks", "tests/d.maxproj", ".hidden/e.maxproj", "bin/f.maxproj", "ignored/g.maxproj", "sub/notes.txt"]
+
+// stagedTree is a scratch directory that holds stagedDriverFiles, and the ignore marker in ignored/.
+function stagedTree() returns String
+	let root = try sys.scratchDirectory("driverfiles-") otherwise panic("no scratch directory")
+	for file in stagedDriverFiles 'files'
+		let path = "{root}/{file}"
+		try sys.makeDirectories(try sys.directoryOf(path) otherwise panic("{path} has no directory")) otherwise panic("cannot make the directory of {path}")
+		try sys.writeText(path, text: "") otherwise panic("cannot write {path}")
+	end 'files'
+	try sys.writeText("{root}/ignored/{ignoreMarker}", text: "") otherwise panic("cannot write the ignore marker")
+	return root
+end 'stagedTree'
+
+// The walk leaves out the root's tests/ alone, and every directory a source walk leaves out.
+test 'the driver files are found by the walk from the root but its tests'
+	let root = stagedTree()
+	let found = (try driverFilesUnder(root) otherwise panic("the staged tree cannot be walked")).joined(separator: " ")
+	sys.removeTree(root)
+	if found != "a.maxtasks deep/tests/c.maxtasks sub/b.maxproj" then panic("the walk found \"{found}\"")
+end 'the driver files are found by the walk from the root but its tests'
+
+test 'the repository driver files are found and the corpus driver files are not'
+	let found = try driverFilesUnder(".") otherwise panic("the checkout cannot be walked")
+	for want in ["maxon.maxtasks", "tools/gate/gate.maxproj", "tools/gen/gen.maxproj"] 'wanted'
+		if not found.contains(want) then panic("{want} is not found among {found.joined(separator: ", ")}")
+	end 'wanted'
+	for file in found 'found'
+		if file.startsWith("{testsDirectory}/") then panic("{file} is a case of the corpus, and found as a driver file")
+	end 'found'
+end 'the repository driver files are found and the corpus driver files are not'

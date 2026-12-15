@@ -113,6 +113,27 @@ export function isProjectFilePath(path String) returns bool
 	return path.endsWith(projectFileExtension)
 end 'isProjectFilePath'
 
+// The extension of a file of tasks, which `run` runs one of, maxon's TaskFileExtension.
+export let taskFileExtension = ".maxtasks"
+
+// isDriverFilePath is whether path names a driver file, whose every exported function is an entry: a project file or a file of
+// tasks.
+export function isDriverFilePath(path String) returns bool
+	return isProjectFilePath(path) or path.endsWith(taskFileExtension)
+end 'isDriverFilePath'
+
+// isMaxonText is whether a file name is Maxon text: a source, a file of tests or a driver file. Every command that lays out Maxon
+// asks it, so that none leaves a kind of Maxon file out.
+export function isMaxonText(name String) returns bool
+	return isSourceFile(name) or isDriverFilePath(name)
+end 'isMaxonText'
+
+// isLaidOutFile is whether a file name is one that `fmt` puts in the layout: Maxon text, or a Markdown document, whose Maxon
+// blocks it lays out.
+export function isLaidOutFile(name String) returns bool
+	return isMaxonText(name) or name.endsWith(markdownExtension)
+end 'isLaidOutFile'
+
 // ignoreMarkerName is the name of the file that keeps a directory, and what is below it, out of the program that discovers it.
 export let ignoreMarkerName = ".maxonignore"
 
@@ -2227,20 +2248,25 @@ export function testFilesUnder(dir String, includesManual bool, mutates walk Wal
 	return found
 end 'testFilesUnder'
 
-// formattedFilesUnder are the source files, files of tests and Markdown documents of each directory the walk goes into at and
-// under dir: what `fmt` and the commands that rewrite source read.
+// formattedFilesUnder are the files that isLaidOutFile names of each directory the walk goes into at and under dir: what `fmt` and
+// the commands that rewrite source read.
 export function formattedFilesUnder(dir String, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
 	var found = ast.StringList.create(0)
 	for listed in listedUnder(dir, given: dir, walk: walk, errs: errs) 'listed'
 		if not listed.walked then continue 'listed'
-		found.append(listed.listing.files.clone())
-		found.append(listed.listing.tests.clone())
-		for other in listed.listing.others 'documents'
-			if other.endsWith(markdownExtension) then found.push(other.clone())
-		end 'documents'
+		addLaidOut(listed.listing.files, found: found)
+		addLaidOut(listed.listing.tests, found: found)
+		addLaidOut(listed.listing.projectFiles, found: found)
+		addLaidOut(listed.listing.others, found: found)
 	end 'listed'
 	return found
 end 'formattedFilesUnder'
+
+function addLaidOut(paths ast.StringList, mutates found ast.StringList)
+	for path in paths 'paths'
+		if isLaidOutFile(path) then found.push(path.clone())
+	end 'paths'
+end 'addLaidOut'
 
 function addFilesUnder(dir String, given String, tests bool, includesManual bool, mutates walk Walk, mutates found ast.StringList, mutates errs diag.ErrorList)
 	for listed in listedUnder(dir, given: given, walk: walk, errs: errs) 'listed'

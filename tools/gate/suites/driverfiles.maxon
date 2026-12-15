@@ -1,0 +1,40 @@
+// The driver files the repository ships: a file of tasks is compiled only when a task of it runs, and the gate's and the
+// generators' project files only by the seed, so a rule that one breaks would otherwise show only when it next runs.
+
+export let driverFilesStep = "driver files"
+
+// testsDirectory holds the corpus, where a driver file is its case's subject, refused on purpose by some cases.
+let testsDirectory = "tests"
+
+let taskFileExtension = ".maxtasks"
+
+// driverFilesUnder are the project files and files of tasks below the directory root, each as its path from root with `/`
+// between its parts, sorted: those of every directory a source walk goes into, but root's own testsDirectory.
+export function driverFilesUnder(root String) returns StringArray throws sys.Failure
+	var found = StringArray.create(0)
+	try addDriverFiles(root, prefix: "", found: found)
+	found.sort()
+	return found
+end 'driverFilesUnder'
+
+function addDriverFiles(dir String, prefix String, mutates found StringArray) throws sys.Failure
+	for name in try sys.sortedNames(dir) 'names'
+		let path = "{dir}/{name}"
+		if Directory.isDirectory(try sys.pathOf(path)) 'directory'
+			if sys.isLeftOutDirectoryName(name) or (prefix == "" and name == testsDirectory) then continue 'names'
+			if File.exists(try sys.pathOf("{path}/{ignoreMarker}")) then continue 'names'
+			try addDriverFiles(path, prefix: "{prefix}{name}/", found: found)
+		end 'directory' else if name.endsWith(projectFileExtension) or name.endsWith(taskFileExtension) 'driver'
+			found.push("{prefix}{name}")
+		end 'driver'
+	end 'names'
+end 'addDriverFiles'
+
+function checkDriverFiles(suite Suite) throws sys.Failure
+	for file in try driverFilesUnder(".") 'files'
+		var args = StringArray.create(0)
+		args.push("check")
+		args.push(file.clone())
+		try suite.compile(args)
+	end 'files'
+end 'checkDriverFiles'
