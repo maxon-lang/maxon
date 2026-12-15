@@ -931,6 +931,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | 428a6bfd | maxon profile run samples a program out of process, on the debugger's own walk, launch and sidecar | 267210 | 4329 | 4200 | 4220 | 12085092 | 1120.5 | 1170.5 | desky x64-windows |  | 2468 | 77395 |
 | 2026-12-15 | ab530dca | The sidecar's display name holds a test's declaration, and every surface that names a function to a user reads it | 267294 | 4028 | 4047 | 4095 | 12086500 | 1121.0 | 1170.3 | desky x64-windows |  | 2590 | 77395 |
 | 2026-12-15 | 20a65a1e | A tree removal removes the entries of a directory a process runs in, and the profile case compares paths of a copy that is gone | 267295 | 4138 | 4102 | 4111 | 12086884 | 1108.2 | 1155.4 | desky x64-windows |  | 2530 | 77413 |
+| 2026-12-15 | c61618ee | The allocation-tag readers are removed: HeapStats.allocationsTagged, bytesTagged, HeapBucketIndex and monitor --filter=mm | 267268 | 4062 | 3989 | 4050 | 12086052 | 1120.4 | 1169.2 | desky x64-windows |  | 2487 | 77444 |
 
 ## Growth with the size of a program
 
@@ -1019,6 +1020,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-14 | 428a6bfd | desky x64-windows | 6 | 61668833 | 10159.3 | 7812 | 1081.2 | 1.999 | 1.99 | 1.82 | — | 155016139 | 2.000 |
 | 2026-12-15 | ab530dca | desky x64-windows | 6 | 61695438 | 10160.0 | 7812 | 1085.0 | 1.999 | 1.64 | 1.74 | — | 155018707 | 2.000 |
 | 2026-12-15 | 20a65a1e | desky x64-windows | 6 | 61702548 | 10162.7 | 8578 | 1077.7 | 1.999 | 2.30 | 1.93 | — | 155028485 | 2.000 |
+| 2026-12-15 | c61618ee | desky x64-windows | 6 | 61695438 | 10160.0 | 7937 | 1079.9 | 1.999 | 2.76 | 1.90 | — | 155019798 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
