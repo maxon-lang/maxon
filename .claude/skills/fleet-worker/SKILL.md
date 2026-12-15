@@ -68,10 +68,11 @@ skill and never this one.
   the task's stated area.
 - **A defect you find during your task is fixed in your task**, wherever it lies and however old it is
   (AGENTS.md's first rule): a task that leaves one works around it anyway. Fix the class, not the
-  instance, and name the defect and its files in your next message that goes anyway; the fix goes
-  in the task's commit, or a landing of its own inside the task when it is large, and the `DONE` names
-  it. **The one exception:** a defect you cannot fix yourself (it needs a host you do not have) is a `FOUND`, and you wait for the
-  `RULING` that says who takes it. You never work around a defect, switch a cache or a check off
+  instance. **Send a `FOUND` for each new defect as soon as you find it**, and go on fixing it: the
+  orchestrator answers only when another worker already has that defect, and then you leave it to them.
+  The fix goes in the task's commit, or a landing of its own inside the task when it is large, and the
+  `DONE` names it. A defect you cannot fix yourself (it needs a host you do not have) is a `FOUND` too, and
+  for that one you wait for the `RULING` that says who takes it. You never work around a defect, switch a cache or a check off
   to get past it, or leave it for an issue.
 - **New work that is not a defect** (a feature a `RULING` adds, a wider design) is a `QUESTION`, not part
   of your task, unless your red set cannot go green without it. You hold one task: while it is held you
@@ -92,7 +93,7 @@ skill and never this one.
 - **Message the orchestrator only when it has something to do.** Every message wakes it, and each
   wake is a turn over its whole context. A message goes for: a `QUESTION`, `FOUND` or `BLOCKED`; a
   landing inside your task (a `PROGRESS` with the `Landed:` line); a `PAUSE` handover; a `PING`; the
-  `DONE`. Everything else — a `RULED:` line, a defect you fixed, a design detail you settled, a
+  `DONE`. Everything else — a `RULED:` line, a design detail you settled, a
   measurement, what you are doing next — waits and rides in the next of those, usually the `DONE`.
 - **Keep your own context small: you coordinate, agents read.** Your context is re-read on every tool
   call for the rest of the task, so what you read yourself costs many times over. Surveys, code
@@ -125,8 +126,8 @@ skill and never this one.
   (about 1% is noise). Everything wider is CI's.
 - **You do not edit the boards — a `design` issue, a project item, a milestone — or another design's
   wiki page (`/plan-and-land` §4: yours is yours), and you do not file, claim or close a known issue.**
-  A defect you cannot fix yourself is a `FOUND` carrying the issue's fields
-  (`ci-red.md`, beside this file); every other one you fix in your task, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
+  Every new defect is a `FOUND` carrying the issue's fields
+  (`ci-red.md`, beside this file), and you fix it in your task unless told another worker has it, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
   hands you the next issue. A finding that a `RULING` joins to your task, yours or another worker's, has
   no issue: its fix goes in your task's main commit, not a landing of its own, and the commit message
   says what it fixed. Your fix's

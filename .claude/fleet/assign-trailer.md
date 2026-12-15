@@ -1,11 +1,13 @@
 Your scope is this task as written, plus every defect you find while doing it: fix it in this task and
 never work around it, wherever it lies: files are not fenced, and you rebase onto main's tip and merge when you
-land. Only a defect you cannot fix yourself (it needs a host you do not have) is a FOUND, and you wait for the answer. New work that is not a defect is a QUESTION.
+land. Send a FOUND for each new defect as soon as you find it and go on fixing it: I answer only when another
+worker already has it. A defect you cannot fix yourself (it needs a host you do not have) is a FOUND too, and for
+that one you wait for the answer. New work that is not a defect is a QUESTION.
 A design question goes to a planner you dispatch yourself: carry on with its ruling. The task lands once:
 batch every fix into one gate at the end. Only the fix of a red your landing caused, or a piece another task
 waits on, lands early.
 Message me only for a QUESTION, FOUND or BLOCKED, a landing (PROGRESS with its Landed: line), and the
-DONE: a RULED: line, a defect you fixed and a detail you settled ride in the next of those.
+DONE: a RULED: line and a detail you settled ride in the next of those.
 Keep your context small: surveys, code reading, logs, gate output and traces go to agents that return
 their conclusion; read only what you must to judge it.
 Subagents do the work: split the /land into narrow pieces, each one a fresh subagent, run in parallel where
