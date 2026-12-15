@@ -116,7 +116,7 @@ rose over the median of this machine's last five rows that have it (at least thr
 (least to most, in percent of their median) and the spread of the landing's five runs of it. No figure is compared in absolute terms,
 so a larger `maxon-bin/` alone marks nothing; the words say which figure rose and both spreads;
 quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
-does. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):
+does. That explanation is the whole duty: no `selftime` rerun to confirm it, since the next landings' rows settle it. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):
 quote it as possibly perturbed, not as a regression. `settled N s` says how long the timing waited for the machine. **`growth BENT` and `growth NONDETERMINISTIC`**
 are the verdict of `gate scale` on the compiler the landing built (its row is in the second table of `docs/self-compile-times.md`, recorded whatever the verdict, and it never fails the landing):
 quote them in the report and name the stage that grew faster than the program (run `gate scale`, `--knob=<name>` finds the shape); `growth WATCH` is the processor time of the top rung, a reading and no verdict;
