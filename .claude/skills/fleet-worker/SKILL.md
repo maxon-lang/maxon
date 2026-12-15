@@ -123,7 +123,13 @@ skill and never this one.
   things land early, each on its own: the fix of a red assigned to you (`ci-red.md`), and a piece that another
   task is waiting on, named in its `PROGRESS`.
 - **Test the least that proves the change.** While you work, run the cases your change wrote or touched,
-  and nothing wider. Never run the full gate, a whole suite, or a gate on a tree you have not changed since the last one.
+  and nothing wider. Never run the full gate, a whole suite (`test tests/servers`, `spec-test specs`), or a gate on a tree
+  you have not changed since the last one.
+  - **Your subagents follow this too, and they do not load this skill:** every brief you give one says which cases
+    its piece may run, `--filter`ed, and that it runs no whole suite and no gate. A subagent that reports a whole
+    suite's count was briefed wrong.
+  - **Another host is CI's.** Run nothing by hand under WSL, on the shared Mac or in a loop over targets, except to
+    reproduce a failure that host showed; the focused gate's own steps already run what your change needs there.
   A repeat count is for a flake whose mechanism is still unknown; once a test fails before the fix and passes after
   it, a modest repeat is enough. A timing claim takes the fewest paired runs that separate it from noise
   (about 1% is noise). Everything wider is CI's.

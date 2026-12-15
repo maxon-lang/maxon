@@ -222,9 +222,12 @@ owner you have already sent a `PING`:
 6. `stale-claim` and `release`: done by the wake; nothing more unless its line says so.
 7. **Improve the process.** Ask of what this wake brought: did a worker ask what a written rule already
    answers, wait on you for nothing, or work against a rule? Did a tool mislead you, wake you for nothing or
-   need a hand step? Did a task cost a round trip a brief could have saved? Each yes is fixed at its cause in
-   the same turn, in the fleet's rules, skills or `.claude/fleet/`, landed with `gate land` (no approval is
-   needed), and told to the user in a line. A cause you cannot fix alone goes to the user.
+   need a hand step? Did a task cost a round trip a brief could have saved? Did a worker or its subagents run
+   more than the testing rule allows (a whole suite, the full gate, a gate on an unchanged tree, another host by
+   hand)? Read the runs each `PROGRESS` and `DONE` reports, and for a worker on this machine its session's commands
+   (its transcript under `~/.claude/projects/`, subagents included). Each yes is fixed at its cause in
+   the same turn, in the fleet's rules, skills, briefs or `.claude/fleet/`, landed with `gate land` (no approval
+   is needed), told to the worker when it is still running, and told to the user in a line. A cause you cannot fix alone goes to the user.
 8. Start the `wake` again.
 
 **A parked task records what it waits on.** When you hold a task behind other tasks (a landing order,
