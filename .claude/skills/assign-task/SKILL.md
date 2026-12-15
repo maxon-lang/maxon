@@ -5,8 +5,9 @@ description: The orchestrator's procedure for giving a free fleet worker its nex
 
 # Assign a task to a worker
 
-A task is one `/land` (or one `/plan-and-land`), never a slice of one. No two open tasks share an area,
-and no issue is assigned twice.
+A task is one `/land` (or one `/plan-and-land`), never a slice of one. No two open tasks do the same work (one issue,
+one defect, one design), and no issue is assigned twice. Tasks may change the same files: each worker rebases onto
+main's tip and merges when it lands.
 
 ## 1. May this worker take a task?
 
@@ -46,8 +47,8 @@ It must be:
 - **not blocked.** Every issue in its "Blocked by" list is closed
   (`gh api repos/maxon-lang/maxon/issues/<n>/dependencies/blocked_by -q '[.[]|select(.state=="open")|.number]'`
   prints `[]`).
-- **clear of every open task's area.** If the best candidate overlaps an active task, take the next one.
-  If only overlapping work is left, park the worker, or the task, behind it (step 4's `Waits on:`).
+- **not work an open task is doing.** A candidate whose defect, design or code another open task's change is
+  already fixing or rewriting waits behind it (step 4's `Waits on:`). Sharing files is no reason to wait.
 - **for a worker that holds no other open task.** A held task is cleared, or reopened for the next free
   worker, first.
 - **runnable on this worker's host.** An OS-specific defect needs a worker on that OS. Otherwise the host
@@ -72,13 +73,13 @@ Write it in your scratchpad. It starts after the `Owner:` line, which `fleet.mjs
 2. the process: `/land <goal>`, or `/plan-and-land <problem>` when the approach still needs the worker's
    survey. Where the issue already carries a plan, name it and say there is no approval halt. A task
    lands once (the `fleet-worker` skill): work too large for one landing is split into tasks here;
-3. **the area**: the passes, directories or files it will change, as tightly as you can state them;
+3. **the area**: the passes, directories or files it is expected to change: a guide, never a fence;
 4. every Roadmap ruling it touches, quoted with its issue number;
-5. what it must not touch, naming the tasks that own neighbouring areas;
+5. the open tasks whose work it meets, so the worker knows whose changes it will rebase over;
 6. `Waits on: #<task>, …` on a line of its own, if it is parked behind other tasks;
 7. `Scope:` the goal as written, plus every defect the worker finds while doing it: a finding is fixed
    in this task (AGENTS.md's first rule), since a task that leaves one works around it anyway. The one
-   exception is a fix in files another open task owns. New work a ruling adds that is not a defect is
+   exception is a defect another open task's own change is fixing or rewriting. New work a ruling adds that is not a defect is
    a new task, unless this task's red set cannot go green without it;
 8. `Report:` the `DONE` carries the `Landed:` line whole, with its `WATCH`, and, for a task that changes
    `maxon-bin/` or `runtime/`, the self-compile row the worker took on its machine before its first edit;

@@ -14,12 +14,12 @@ A finding from a worker's task, or a follow-up the planner names for it, is not 
 holding the task is the right one to do it now. It joins the task when all of these hold:
 - it is the same class or mechanism as the task's own change, or sits in code the task is already
   rewriting, so a second worker would have to learn again what this one knows;
-- it is inside the task's area, or widens it only into files no other task owns;
+- no other open task's change is already fixing it;
 - the task still lands as one coherent commit, and its landing is not held up for long: a P0, or a task
   other work waits on, takes nothing that delays it.
 
 Then widen the task instead (the orchestrator's `FOUND` row): no new issue. A finding with its own
-mechanism, in another task's area, or large enough to be planned by itself, is filed.
+mechanism, one another task's change is already fixing, or large enough to be planned by itself, is filed.
 
 ## 1. Is it already recorded?
 

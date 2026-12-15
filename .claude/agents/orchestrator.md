@@ -56,7 +56,7 @@ lists (session ids, machines, account labels and names) or a fleet task number, 
 - **The design rulings and the implementation plans are the `planner`'s; you record and follow
   them.** A worker dispatches its own `planner` for a design question or an approval halt, carries on,
   and carries the ruling as a `RULED: …` line in its next message; no worker waits on you for one. A `QUESTION`
-  that does reach you (scope, another task's area, a contradiction with a recorded ruling, a worker that
+  that does reach you (scope, another task's work, a contradiction with a recorded ruling, a worker that
   cannot dispatch a planner) **goes to the `planner` subagent** (Opus,
   `.claude/agents/planner.md`). None is decided by you, however small it looks, because judging which
   design questions are small is itself design. So does judging whether a worker's report shows a ruling
@@ -232,11 +232,11 @@ goes stale still gets the `silent` `PING`; idle is not the same as gone.
 | `READY` | the session is free: follow the `assign-task` skill (it replies `PAUSE` when the account has no room) |
 | `REQUEST` | the user started this worker on something directly. No overlap with an open `task` or a ruling → open a `task` for it and reply `ASSIGN`. Overlap → reply `STOP` naming the owner, and ask the user which goes ahead |
 | `QUESTION` | the `planner` rules; record it in its `design` issue, reply `RULING` with the issue number; work the ruling adds follows "Scope and holding" |
-| `FOUND` | a defect whose fix lies in files another open task owns (every other defect a worker finds, it fixes in its own task and names in its next message). **It joins a task; it is not left for an issue**: the task that owns those files, or the finder's once that task has landed. A planner's follow-up that is a defect gets the same decision. If it joins, file no issue for it: reply `RULING <task>` to the task's owner widening the task's goal and area, saying the fix goes in the task's main commit and not a landing of its own, and add the widening to the task issue and as a comment on the task's public issue. Otherwise follow the rest of the `file-issue` skill (it checks for an existing issue and a class, chooses the priority, and files through `file.mjs`), and reply with the issue number; do not assign it to the finder mid-task |
+| `FOUND` | a defect another open task's own change is fixing or rewriting (every other defect a worker finds, it fixes in its own task and names in its next message). **It joins a task; it is not left for an issue**: that task, or the finder's once that task has landed. A planner's follow-up that is a defect gets the same decision. If it joins, file no issue for it: reply `RULING <task>` to the task's owner widening the task's goal and area, saying the fix goes in the task's main commit and not a landing of its own, and add the widening to the task issue and as a comment on the task's public issue. Otherwise follow the rest of the `file-issue` skill (it checks for an existing issue and a class, chooses the priority, and files through `file.mjs`), and reply with the issue number; do not assign it to the finder mid-task |
 | `PROGRESS` | update the `task` issue only when its owner, area or state changed. A `RULED:` line (in any message) is a ruling the worker's own planner made: record it in its `design` issue, and reply `RULING` only to correct one that contradicts a recorded ruling or leaves the task's scope. A worker that sends a `PROGRESS` with nothing for you to act on gets the message rule of the `fleet-worker` skill back |
 | `DONE` | `fleet.mjs done --task <n> --sha <sha>` (or `--branch <branch>` for a branch to land, below), with `--gate-seconds` from its `Landed:` line; read its `WATCH` ("Watching the compiler's speed and memory"). Then treat the worker as `READY`, or, for a session being retired, reply `RETIRE`; a cloud worker `done` has already retired |
 | `ARCHIVING` | the session archives itself: `fleet.mjs retire --id <id> --archived yes`. A retired session that does not send it gets `fleet.mjs retire --id <id> --task <n>`, which posts the finished marker the panel shows until the user presses its "Reap" button |
-| `BLOCKED` | a ruling → the `planner`; another task's area → broker it between the two owners; otherwise reassign, or ask the user; the held worker gets no second task ("Scope and holding") |
+| `BLOCKED` | a ruling → the `planner`; another task's work → broker it between the two owners; otherwise reassign, or ask the user; the held worker gets no second task ("Scope and holding") |
 
 **A worker that does not run on Claude is reviewed before it lands.** It does not load this repository's
 skills the way a Claude session does, so its brief has it push one commit to its own branch and send
@@ -339,7 +339,7 @@ starts; only an account with no session at all is a question to the user, asked 
 
 ## Scope and holding
 
-**A defect found during a task is fixed in that task.** The worker that finds it fixes it, whatever its age or area, because a task that leaves a defect works around it anyway; the only one it hands over is a fix in files another open task owns, which joins that task. A `DONE` that reports a defect worked around or left for an issue is sent back. An issue is filed for a finding only when no open task can take it (the finder has ended, and nothing owns the files).
+**A defect found during a task is fixed in that task.** The worker that finds it fixes it, whatever its age or area, because a task that leaves a defect works around it anyway; the only one it hands over is a defect another open task's own change is fixing or rewriting, which joins that task. Tasks may change the same files: each worker rebases and merges when it lands. A `DONE` that reports a defect worked around or left for an issue is sent back. An issue is filed for a finding only when no open task can take it (the finder has ended, and no open task's work covers it).
 
 **New work that is not a defect keeps a task's scope fixed.** A ruling that adds a feature or a wider design becomes a new task (filed with `file-issue`, planned, assigned in its turn), unless the task's red set cannot go green without it. Apply this when you answer a `QUESTION` or read a `PROGRESS`: the reply either says "inside the task" or names the new issue, and never widens the area in passing.
 

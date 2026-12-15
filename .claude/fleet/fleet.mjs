@@ -959,7 +959,7 @@ function cloudNote(id, acct) {
     : '';
 }
 
-// What needs judgment arrives in --body-file (the goal, area, rulings, what not to touch, scope and report); the rest of the
+// What needs judgment arrives in --body-file (the goal, area, rulings, the open tasks it meets, scope and report); the rest of the
 // assign-task skill's steps are done here, in its order, and every check runs before the first write.
 function commandAssign(options) {
   const to = required(options, 'to');

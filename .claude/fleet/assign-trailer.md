@@ -1,6 +1,7 @@
 Your scope is this task as written, plus every defect you find while doing it: fix it in this task and
-never work around it. A fix in files another open task owns is a FOUND instead, and you wait for the
-answer. New work that is not a defect is a QUESTION.
+never work around it. A defect another open task's own change is fixing or
+rewriting is a FOUND instead, and you wait for the answer. Files are not fenced: another task may change the
+same files, and you rebase onto main's tip and merge when you land. New work that is not a defect is a QUESTION.
 A design question goes to a planner you dispatch yourself: carry on with its ruling. The task lands once:
 batch every fix into one gate at the end. Only the fix of a red your landing caused, or a piece another task
 waits on, lands early.
