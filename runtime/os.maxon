@@ -404,6 +404,18 @@ let infoNotReportedFlag = 4
 	// maxEnvironmentReads is how many times a variable's value is read again when it grows between the call that sizes it
 	// and the one that reads it.
 	let maxEnvironmentReads = 4
+
+	// osEnvironmentBytes's frame: the UTF-16 name, of at most environmentNameUnits units with its zero, and the UTF-8 of the
+	// value's first units, which holds environmentRoomLimit + 1 units at maxUtf8BytesPerUnit bytes each.
+	let environmentNameUnits = 64 as Count
+
+	let environmentNameBytes = 128 as Count
+
+	let environmentRoomLimit = 256 as Count
+
+	let environmentStagingBytes = 1024 as Count
+
+	let entrySeparatorUnit = 0x3D as Count
 #endif
 
 #if os(Windows)
@@ -735,39 +747,50 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'osEnvironmentVariable'
 
 	// osEnvironmentBytes writes the first bytes of the value of a variable to room, as UTF-8, at most capacity of them, and
-	// gives how many: 0 for a variable that is not set and for an empty one. Unlike osEnvironmentVariable it allocates nothing
-	// from the program's heap: its working memory is the runtime's own.
+	// gives how many: 0 for a variable that is not set and for an empty one. It takes no memory but its frame and the copy of
+	// the environment that GetEnvironmentStringsW hands over, which is the system's: a page it took and gave back before main
+	// would be a free page of a program that freed nothing, which an-idle-heap-releases-nothing's second scavenge gives back.
+	// The variable is the first entry whose name is the name ignoring case, as GetEnvironmentVariableW finds it.
 	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
 		let nameLength = __Raw.stringLength(name)
 		if bytesHoldNul(__Raw.stringBytes(name), length: nameLength) then return 0
-		if nameLength >= textUnitLimit then panic("environment variable name too long to read")
-		let nameBytes = (nameLength + 1) * wideUnitBytes
-		let wideName = keep(nameBytes)
-		_ = utf16FromUtf8(__Raw.stringBytes(name), byteLength: nameLength, dst: wideName)
+		if nameLength >= environmentNameUnits then panic("environment variable name too long to read")
+		if capacity > environmentRoomLimit then panic("environment variable room too large to read into")
+		let wideName = __Raw.frameBuffer(environmentNameBytes)
+		let staging = __Raw.frameBuffer(environmentStagingBytes)
+		let nameUnits = utf16FromUtf8(__Raw.stringBytes(name), byteLength: nameLength, dst: wideName)
+		let block = __Raw.callImport0("GetEnvironmentStringsW")
+		if block == 0 then panic("the environment cannot be read")
 		var length = 0 as Count
-		var needed = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0))
-		var reads = 0 as Count
-		while needed != 0 and reads < maxEnvironmentReads 'read'
-			if needed >= textUnitLimit then panic("environment variable too long to read")
-			let valueBytes = needed * wideUnitBytes
-			let blockBytes = valueBytes + needed * maxUtf8BytesPerUnit
-			let block = keep(blockBytes)
-			let units = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: block, arg3: needed))
-			if units < needed 'fits'
-				let staging = __Raw.wrappingAdd(block, right: valueBytes)
-				length = utf8FromUtf16(block, units: units, dst: staging)
+		var at = block
+		while unitAt(at, index: 0) != 0 'entries'
+			let units = wideLength(at)
+			if units >= textUnitLimit then panic("environment entry too long to read")
+			if entryNameUnits(at, units: units) == nameUnits and nameUnits < units and dword(__Raw.callImport5("CompareStringOrdinal", arg1: at, arg2: nameUnits, arg3: wideName, arg4: nameUnits, arg5: ordinalIgnoreCase)) == ordinalEqual 'named'
+				let valueUnits = __Raw.wrappingSub(units, right: __Raw.wrappingAdd(nameUnits, right: 1))
+				var taken = __Raw.wrappingAdd(capacity, right: 1)
+				if valueUnits < taken then taken = valueUnits
+				length = utf8FromUtf16(__Raw.wrappingAdd(at, right: (nameUnits + 1) * wideUnitBytes), units: taken, dst: staging)
 				if length > capacity then length = capacity
 				if length != 0 then copyBytes(staging, target: room, count: length)
-				needed = 0
-			end 'fits' else 'grown'
-				needed = units
-				reads = reads + 1
-			end 'grown'
-			unkeep(block, bytes: blockBytes)
-		end 'read'
-		unkeep(wideName, bytes: nameBytes)
+				break 'entries'
+			end 'named'
+			at = __Raw.wrappingAdd(at, right: (units + 1) * wideUnitBytes)
+		end 'entries'
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: block)
 		return length
 	end 'osEnvironmentBytes'
+
+	// entryNameUnits is the units of the name of an entry of the environment of units units: those before its first `=` after
+	// its first unit, which may be `=` itself (the entries of the drives' directories, `=C:=C:\`), or the whole entry.
+	function entryNameUnits(entry Count, units Count) returns Count
+		var index = 1 as Count
+		while index < units 'name'
+			if unitAt(entry, index: index) == entrySeparatorUnit then return index
+			index = __Raw.wrappingAdd(index, right: 1)
+		end 'name'
+		return units
+	end 'entryNameUnits'
 
 	// osSetEnvironmentVariable sets a variable of the process's environment, which Windows keeps itself.
 	function osSetEnvironmentVariable(name String, value String) returns bool

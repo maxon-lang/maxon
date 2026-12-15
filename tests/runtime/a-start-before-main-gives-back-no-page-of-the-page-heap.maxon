@@ -1,0 +1,33 @@
+// What a start runs before main to read its variables and draw its hash secret works in its own frame: it gives back no page of
+// the page heap, which would be a free page in a program that freed nothing, given back by the second of two scavenges
+// (an-idle-heap-releases-nothing in slab-scavenger.md). After a scavenge, which ends with no page freed since, each reader runs
+// with every variable set, and no page of any arena is then one freed since that scavenge.
+// native-only
+//> pages freed by the readers 0
+
+function main() returns ExitCode
+	if not osSetEnvironmentVariable(werVariable, value: switchOff) then panic("MAXON_WER cannot be set")
+	if not osSetEnvironmentVariable(hashSeedVariable, value: "1111111111111111") then panic("MAXON_HASH_SEED cannot be set")
+	if not osSetEnvironmentVariable(hashTierVariable, value: "software") then panic("MAXON_HASH_TIER cannot be set")
+	let pages = runningPages()
+	_ = scavengeNow(pages)
+	werAtStart()
+	_ = makeHashState()
+	let room = __Raw.frameBuffer(hashPinBytes)
+	_ = osEnvironmentBytes(hashSeedVariable, room: room, capacity: hashPinBytes)
+	_ = chooseHashTier(room, honoured: true)
+	let freed = recentPages(pages)
+	print("pages freed by the readers {freed}\n")
+	return 0
+end 'main'
+
+// recentPages is how many pages of every arena of the page heap were freed since its last release pass.
+function recentPages(pages Count) returns Count
+	var count = 0 as Count
+	var arena = pages
+	while arena != noArena 'arenas'
+		count = __Raw.wrappingAdd(count, right: countBits(arena, bitmap: bitmapRecent, first: 0, count: __Raw.loadWord(arena, offset: arenaPagesOffset)))
+		arena = __Raw.loadWord(arena, offset: arenaNextOffset)
+	end 'arenas'
+	return count
+end 'recentPages'

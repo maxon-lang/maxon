@@ -62,11 +62,13 @@ let hashTierUnavailableTail = " is not available on this host: its best hash tie
 
 	let entropyFunction = "ProcessPrng"
 
-	// The two names are zero-terminated in one block of the runtime's own memory, which a draw makes and gives back, so that
-	// it allocates nothing from the program's heap: the library's at its start, the function's at entropyFunctionOffset.
+	// The two names are zero-terminated in one area of the draw's frame, so that a draw before main takes no page of the page
+	// heap: the library's at its start, the function's at entropyFunctionOffset.
 	let entropyNamesBytes = 64 as Count
 
 	let entropyFunctionOffset = 32 as Count
+
+	let entropyNameEnd = 0 as Byte
 #endif
 
 // hashSeed is __Builtins.hashSeed: the fold of no bytes under the process's secret.
@@ -145,11 +147,12 @@ end 'mainContext'
 
 // makeHashState is a new hash state, of the pinned secret or a drawn one. An empty pin is no pin, as in maxon, and so is any
 // pin where the environment is not honoured (hashEnvironmentHonoured). Nothing of it comes from the program's heap, whose
-// counts a program reads (HeapStats), which the first hash of the program would move: the pin is read into a block of the
-// runtime's own memory, and parsed from there as two words.
+// counts a program reads (HeapStats), which the first hash of the program would move: the pin is read into the function's
+// frame, and parsed from there as two words, since a page of the page heap taken and given back before main would be one a
+// scavenge finds free in a program that freed nothing.
 function makeHashState() returns Count
 	let state = keep(hashStateBytes)
-	let room = keep(hashPinBytes)
+	let room = __Raw.frameBuffer(hashPinBytes)
 	let honoured = hashEnvironmentHonoured()
 	var length = 0 as Count
 	if honoured then length = osEnvironmentBytes(hashSeedVariable, room: room, capacity: hashPinBytes)
@@ -166,7 +169,6 @@ function makeHashState() returns Count
 		secret = drawEntropy()
 	end 'drawn'
 	let tier = chooseHashTier(room, honoured: honoured)
-	unkeep(room, bytes: hashPinBytes)
 	__Raw.storeWord(state, offset: hashSecretOffset, value: secret)
 	__Raw.storeWord(state, offset: hashTierOffset, value: tier)
 	__Raw.storeWord(state, offset: hashSeedOffset, value: hashSpanByTier(0, count: 0, seed: secret, aes: tier == hashTierAes))
@@ -223,13 +225,15 @@ end 'hashSpanByTier'
 	// fillEntropy overwrites count bytes at an address with the system's entropy, from ProcessPrng, which is found by name and
 	// asked once for all of them.
 	function fillEntropy(at Count, count Count)
-		let names = keep(entropyNamesBytes)
+		let names = __Raw.frameBuffer(entropyNamesBytes)
+		let prngName = __Raw.wrappingAdd(names, right: entropyFunctionOffset)
 		copyBytes(__Raw.stringBytes(entropyLibrary), target: names, count: __Raw.stringLength(entropyLibrary))
-		copyBytes(__Raw.stringBytes(entropyFunction), target: __Raw.wrappingAdd(names, right: entropyFunctionOffset), count: __Raw.stringLength(entropyFunction))
+		__Raw.storeByte(names, offset: __Raw.stringLength(entropyLibrary), value: entropyNameEnd)
+		copyBytes(__Raw.stringBytes(entropyFunction), target: prngName, count: __Raw.stringLength(entropyFunction))
+		__Raw.storeByte(prngName, offset: __Raw.stringLength(entropyFunction), value: entropyNameEnd)
 		let module = __Raw.callImport1("LoadLibraryA", arg1: names)
 		if module == 0 then panic("the operating system refused to supply the entropy for a hash seed")
-		let prng = __Raw.callImport2("GetProcAddress", arg1: module, arg2: __Raw.wrappingAdd(names, right: entropyFunctionOffset))
-		unkeep(names, bytes: entropyNamesBytes)
+		let prng = __Raw.callImport2("GetProcAddress", arg1: module, arg2: prngName)
 		if prng == 0 then panic("the operating system refused to supply the entropy for a hash seed")
 		if dword(__Raw.callHost2(prng, arg1: at, arg2: count)) == 0 'refused'
 			panic("the operating system refused to supply the entropy for a hash seed")
