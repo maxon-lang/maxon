@@ -20,6 +20,8 @@ let settleLooks = 5000 as Count
 
 let childrenRoom = 4096 as Count
 
+let detailsRoomBytes = 4096 as Count
+
 // The record that the end's green thread shares with main: what the end answered, and whether it has returned.
 let endAnswerOffset = 0 as Count
 
@@ -31,6 +33,8 @@ function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	let shell = spawnDetached(shellScript)
 	let sleeper = firstChild(shell)
+	let sleeperOpen = osProcessOpen(sleeper, start: 0, check: 0)
+	if failed(sleeperOpen) then panic("the sleeper {sleeper} did not open")
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldListedOpen)
 	let record = alloc(endRecordBytes)
 	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
@@ -57,9 +61,10 @@ function main() returns ExitCode
 	print("the end is complete: {descendantsEndComplete(__Raw.loadWord(record, offset: endAnswerOffset))}\n")
 	print("the shell was ended at the first open: {shellEnded}\n")
 	print("its sleeper was this program's child then: {adopted}\n")
-	let running = processRunning(sleeper)
+	let running = not openHasEnded(sleeperOpen)
 	print("its sleeper is running: {running}\n")
 	if running then _ = signalProcess(sleeper, signal: linuxSigkill)
+	osProcessClose(sleeperOpen)
 	free(record)
 	return 0
 end 'main'
@@ -74,6 +79,17 @@ function endRunner(g Count) returns Count
 	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
 	return 0
 end 'endRunner'
+
+// openHasEnded is whether the open process of a word has ended, as its details say now.
+function openHasEnded(open Count) returns bool
+	let record = bytesNew()
+	bytesFill(record, count: detailsRoomBytes, value: 0)
+	let needed = osProcessDetails(open, buffer: record, capacity: detailsRoomBytes)
+	if needed == processDetailsNoProcess or needed > detailsRoomBytes then panic("the details of the open sleeper did not fit")
+	let ended = wordAt(collectionData(record), offset: processDetailsEndedOffset) != 0
+	dropBytes(record)
+	return ended
+end 'openHasEnded'
 
 function dropBytes(array Count)
 	let data = __Raw.loadWord(array, offset: arrayDataOffset)

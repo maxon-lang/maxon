@@ -6,11 +6,9 @@
 // native-only
 // unsupported-targets: arm64-macos
 //> exit=0 framed=1 listed=true ended=true
-let endsWithinMs = 5000 as Milliseconds
+let endsWithinMs = 5000 as Count
 
 let sleeperMs = 30000 as Milliseconds
-
-let pollMs = 50 as Milliseconds
 
 let sleeperLabel = "sleeper="
 
@@ -39,6 +37,24 @@ function detachSleeper() returns ExitCode
 	print("{sleeperLabel}{pid}\n")
 	return 0
 end 'detachSleeper'
+
+// endedWithin says whether the process of an id has ended within the wait that an ended process is given: an id that no process has
+// has ended.
+function endedWithin(id Pid) returns bool
+	let handle = try Process.open(id) otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return true
+		panic("the process {id} could not be opened")
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise (e) 'unwaited'
+		handle.close()
+		panic("the process {id} could not be waited for")
+	end 'unwaited'
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithin'
 
 function framedPids(text String) returns PidArray
 	var found = PidArray.create(0)
@@ -77,11 +93,6 @@ function main() returns ExitCode
 	for pid in framed 'eachFrame'
 		if pid == sleeper then listed = true
 	end 'eachFrame'
-	var waitedMs = 0 as Milliseconds
-	while Process.isAlive(sleeper) and waitedMs < endsWithinMs 'untilEnded'
-		sleep(pollMs)
-		waitedMs = waitedMs + pollMs
-	end 'untilEnded'
-	print("exit={child.status.code()} framed={framed.count()} listed={listed} ended={not Process.isAlive(sleeper)}\n")
+	print("exit={child.status.code()} framed={framed.count()} listed={listed} ended={endedWithin(sleeper)}\n")
 	return 0
 end 'main'

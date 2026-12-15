@@ -16,13 +16,9 @@
 //> the deadline ended the tree: kind=2
 //> the sleeper has ended: true
 
-typealias Pids = Array with Pid
-
 let deadlineMilliseconds = 200
 
 let sleeperName = "sleep.exe"
-
-let killNumber = 9
 
 // The shell's script: it starts a sleeper in the background, waits until the sleeper is the process that its exec made (its
 // /proc/$p/exename is the sleep's, where before the exec it is the shell's), says the Windows id of it, and waits for it.
@@ -67,23 +63,20 @@ function isSleeper(id Pid) returns bool
 	return entry.name() == sleeperName
 end 'isSleeper'
 
-// everyEnded is whether none of the processes of a list runs.
-function everyEnded(ids Pids) returns bool
-	for id in ids 'ids'
-		if Process.isAlive(id) then return false
-	end 'ids'
-	return true
-end 'everyEnded'
+// openProcess opens the process of an id that the shell said, which runs when its id is known.
+function openProcess(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+end 'openProcess'
 
-// endAll ends the processes of a list that run, so that a sleeper that outlived the run does not outlive the test.
-function endAll(ids Pids)
-	for id in ids 'ids'
-		if not Process.isAlive(id) then continue
-		let word = __Builtins.processOpen(id as Count, 0, 0)
-		_ = __Builtins.processSignal(word, killNumber)
-		__Builtins.processClose(word)
-	end 'ids'
-end 'endAll'
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
+end 'hasEnded'
+
+// endSleeper ends the process of a handle if it runs, so that a sleeper that outlived the run does not outlive the test.
+function endSleeper(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise return
+end 'endSleeper'
 
 // kindOf is the kind that a wait's deadline gave: 2 for timedOut, 3 for treeNotEnded, and 0 for a wait that did not end by its
 // deadline.
@@ -118,12 +111,13 @@ function main() returns ExitCode
 	let shellFile = try FilePath.from(shell) otherwise return 1
 	var streaming = try StreamingSubprocess.spawn(Executable.path(shellFile), arguments: shellArguments()) otherwise return 1
 	let id = try idSaid(streaming) otherwise return 2
-	var sleepers = Pids.create(0)
-	if isSleeper(id) then sleepers.push(id)
-	print("the shell started a sleeper: {sleepers.count() != 0}\n")
+	let said = openProcess(id)
+	let sleeper = isSleeper(id)
+	print("the shell started a sleeper: {sleeper}\n")
 	print("the deadline ended the tree: kind={kindOf(streaming)}\n")
 	streaming.release()
-	print("the sleeper has ended: {everyEnded(sleepers)}\n")
-	endAll(sleepers)
+	print("the sleeper has ended: {hasEnded(said)}\n")
+	if sleeper then endSleeper(said)
+	said.close()
 	return 0
 end 'main'

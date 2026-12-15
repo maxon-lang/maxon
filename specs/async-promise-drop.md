@@ -307,7 +307,7 @@ the `waiting` arm takes it off that source and RENOUNCES it, so the thread resum
 closes the child's handle (abandon the WAIT, do not kill the child) and unwinds its own frame. The abandoned
 child runs to completion independently, deleting the flag as it leaves; the program exits promptly with 42 and
 the live count balances to zero. `main` ends by calling `Process.endDescendants()`: the flag's removal is the
-child's last signal and not its end, and a case that abandoned its child holds no pid to poll `Process.isAlive` with.
+child's last signal and not its end, and a case that abandoned its child holds no handle of the child to wait on.
 
 ⚠ **`s` MUST BE BOUND.** `_ = async slowProc()` discards the promise at its own statement, before `main`
 ever parks: `__gt_spawn` → `__gt_ready` → `__gt_promise_drop` run back to back, so `slowProc` never runs,
@@ -375,7 +375,7 @@ flag file exists, and so really does outlive the `await` however slow the host i
 after `parkAndDrop` has returned and dropped `s`. The road is the same one: a child park is a poll source here
 too, so the `waiting` arm renounces rather than freeing the stack under a suspended thread. `main` ends by calling
 `Process.endDescendants()`: the flag's removal is the child's last signal and not its end, and a case that abandoned
-its child holds no pid to poll `Process.isAlive` with.
+its child holds no handle of the child to wait on.
 ```maxon
 
 let flagName = "async-promise-drop-posix-subprocess-drop.flag"
@@ -441,7 +441,7 @@ DIFFERENCE.** Its coroutine holds nothing, so a drop that frees the parked stack
 answer 42 alike — there is nothing on that stack to strand.
 
 `main` ends by calling `Process.endDescendants()`: the flag's removal is the child's last signal and not its end,
-and a case that abandoned its child holds no pid to poll `Process.isAlive` with.
+and a case that abandoned its child holds no handle of the child to wait on.
 `posix-parked-subprocess-drop-reclaims-the-frames-heap` is this case on the POSIX lane.
 ```maxon
 
@@ -506,7 +506,7 @@ A child park is a poll source on this lane too, so the `waiting` arm renounces t
 own frame, releasing the interpolated `String`. A drop that freed the stack the suspended thread sits on would
 strand that `String`, and the leak gate would report **exit 101**. `main` ends by calling
 `Process.endDescendants()`: the flag's removal is the child's last signal and not its end, and a case that abandoned
-its child holds no pid to poll `Process.isAlive` with.
+its child holds no handle of the child to wait on.
 ```maxon
 
 let flagName = "async-promise-drop-posix-subprocess-heap.flag"

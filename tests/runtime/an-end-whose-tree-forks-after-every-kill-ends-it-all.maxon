@@ -16,6 +16,8 @@ let exitWaitMs = 10000 as Count
 
 let holdLookNanos = 200000 as Count
 
+let detailsRoomBytes = 4096 as Count
+
 // The record that the end's green thread shares with main: what the end answered, and whether it has returned.
 let endAnswerOffset = 0 as Count
 
@@ -26,7 +28,8 @@ let endRecordBytes = 16 as Count
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	let handles = alloc(entriesBytes(__Raw.wrappingAdd(lateChildren, right: 1), each: wordBytes))
-	__Raw.storeWord(handles, offset: 0, value: spawnShell(sleeperScript))
+	let opens = alloc(entriesBytes(__Raw.wrappingAdd(lateChildren, right: 1), each: wordBytes))
+	startShell(handles, opens: opens, at: 0)
 	var started = 1 as Count
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldEndKilled)
 	let record = alloc(endRecordBytes)
@@ -40,7 +43,7 @@ function main() returns ExitCode
 			continue 'holds'
 		end 'running'
 		if started <= lateChildren 'fork'
-			__Raw.storeWord(handles, offset: entriesBytes(started, each: wordBytes), value: spawnShell(sleeperScript))
+			startShell(handles, opens: opens, at: started)
 			started = __Raw.wrappingAdd(started, right: 1)
 		end 'fork'
 		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
@@ -52,12 +55,15 @@ function main() returns ExitCode
 	var running = 0 as Count
 	for i in 0 upto started 'children'
 		let handle = __Raw.loadWord(handles, offset: entriesBytes(i, each: wordBytes))
-		if processRunning(subprocessGetPid(handle)) then running = running + 1
+		let open = __Raw.loadWord(opens, offset: entriesBytes(i, each: wordBytes))
+		if not openHasEnded(open) then running = running + 1
 		_ = subprocessWaitExit(handle, ms: exitWaitMs)
 		subprocessReleaseHandle(handle)
+		osProcessClose(open)
 	end 'children'
 	print("children still running: {running}\n")
 	free(record)
+	free(opens)
 	free(handles)
 	return 0
 end 'main'
@@ -78,6 +84,26 @@ function dropBytes(array Count)
 	if data != 0 then free(data)
 	free(array)
 end 'dropBytes'
+
+// startShell opens the shell's process as soon as its id is known, so that the end's answer is read of that process.
+function startShell(handles Count, opens Count, at Count)
+	let handle = spawnShell(sleeperScript)
+	let open = osProcessOpen(subprocessGetPid(handle), start: 0, check: 0)
+	if failed(open) then panic("the shell {subprocessGetPid(handle)} did not open")
+	__Raw.storeWord(handles, offset: entriesBytes(at, each: wordBytes), value: handle)
+	__Raw.storeWord(opens, offset: entriesBytes(at, each: wordBytes), value: open)
+end 'startShell'
+
+// openHasEnded is whether the open process of a word has ended, as its details say now.
+function openHasEnded(open Count) returns bool
+	let record = bytesNew()
+	bytesFill(record, count: detailsRoomBytes, value: 0)
+	let needed = osProcessDetails(open, buffer: record, capacity: detailsRoomBytes)
+	if needed == processDetailsNoProcess or needed > detailsRoomBytes then panic("the details of the open shell did not fit")
+	let ended = wordAt(collectionData(record), offset: processDetailsEndedOffset) != 0
+	dropBytes(record)
+	return ended
+end 'openHasEnded'
 
 // spawnShell starts /bin/sh with a script, its streams discarded, and gives the run's handle.
 function spawnShell(script String) returns Count

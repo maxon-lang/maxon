@@ -25,10 +25,21 @@ end 'runConcurrentSessionsCheck'
 // outlast the idle timeout and sweep it.
 function listWhileSleeping(server HttpMcpServer, pidFile FilePath) returns (Option with String, HttpWireAnswer, bool) throws McpClientError
 	let pid = try tryRecordedPid(pidFile)
+	let sleeper = try tryOpenedSleeper(pid)
+	let (otherSession, duringCall) = try listOnOtherSession(server) otherwise (e) 'err'
+		sleeper.close()
+		throw e
+	end 'err'
+	let running = isRunning(sleeper, pid: pid)
+	sleeper.close()
+	return (otherSession, duringCall, running)
+end 'listWhileSleeping'
+
+function listOnOtherSession(server HttpMcpServer) returns (Option with String, HttpWireAnswer) throws McpClientError
 	let otherSession = try server.initializeOk()
 	let duringCall = try server.address.post(methodRequest(3, method: ToolsListMethod), sessionId: otherSession)
-	return (otherSession, duringCall, Process.isAlive(pid))
-end 'listWhileSleeping'
+	return (otherSession, duringCall)
+end 'listOnOtherSession'
 
 test 'another sessions tools/list is answered while a long execute runs, and both sessions survive'
 	let program = harness.stagedProgram(ConcurrentSessionStagingDir, source: concurrentSleeperSource())

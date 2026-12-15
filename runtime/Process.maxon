@@ -1,6 +1,6 @@
 // What maxon's Process tells of processes beyond this one's id, as maxon's runtime answers it (runtime/Process.maxon,
-// Compiler/Runtime/ProcessRuntime.maxon): whether a process of an id is running (osProcessIsAlive), the name of the pid space
-// this one belongs to (osProcessNamespace), the executable's path as bytes (osExecutablePathBytes), the listing of the processes
+// Compiler/Runtime/ProcessRuntime.maxon): the name of the pid space this one belongs to
+// (osProcessNamespace), the executable's path as bytes (osExecutablePathBytes), the listing of the processes
 // with their figures (osProcessList), and the end of every live descendant of this process (osEndDescendants, and the exit's
 // osEndDescendantsForExit, which first closes the process to new starts), with the tracking that keeps its descendants findable.
 //
@@ -22,16 +22,9 @@
 // waits until each has ended and walks again, until a round finds none; an end that has not by treeEndBoundMs fails. No round is
 // an end's last while a start is on its way (startsAwaited), since the child of that start may not be findable yet.
 
-// highestProbedProcessId is the largest id a probe asks about: every host takes an id as 32 bits, and kill reads a negative
-// one as a group, so a wider word would probe another id.
+// highestProbedProcessId is the largest id an open asks about: every host takes an id as 32 bits, and kill reads a negative
+// one as a group, so a wider word would name another id.
 let highestProbedProcessId = 2147483647 as Count
-
-// osProcessIsAlive is whether a process of the id is running: false for 0 and for an id past what a host hands out, for a process
-// whose exit is under way, and for one that has ended, whether or not its parent has waited for it.
-function osProcessIsAlive(pid Count) returns bool
-	if pid == 0 or pid > highestProbedProcessId then return false
-	return processRunning(pid)
-end 'osProcessIsAlive'
 
 // osExecutablePathBytes is a new byte array of the running executable's full path, empty where the host cannot give it.
 function osExecutablePathBytes() returns Count
@@ -1431,8 +1424,6 @@ function writeFramedLines(slot Count, report Count, length Count, token Count, t
 end 'writeFramedLines'
 
 #if os(Linux) or os(macOS)
-	let probeSignal = 0 as Count
-
 	// What a look at a process reads of it (pidLook): nothing (no state could be read), running, stopped, exiting (processExiting) or
 	// ended, the last that holds of them in this order (lookOf).
 	let lookUnread = 0 as Count
@@ -1483,27 +1474,6 @@ end 'writeFramedLines'
 	end 'decimalRead'
 
 	let decimalDigitsMax = 10 as Count
-
-	// processRunning is whether a process of the id runs: kill delivers nothing for signal 0 and answers whether the id names a
-	// process (a refusal names one that is not this process's to signal), and a process the kernel still lists after it has ended,
-	// one its parent has not waited for, has ended too, as has one whose exit is under way (processExiting). The state is read first
-	// and the probe sent after, so that an answer of "ended" is never followed by one of "running": a process that is waited for
-	// between the two reads as gone, which the probe then says, where the other order saw it named by the probe and found its state
-	// unreadable.
-	function processRunning(pid Count) returns bool
-		let look = allocUncounted(stopLookBytes)
-		let state = pidLook(pid, look: look)
-		freeUncounted(look)
-		if state == lookEnded or state == lookExiting then return false
-		return processNamed(pid)
-	end 'processRunning'
-
-	// processNamed is whether the id names a process, one that has ended and is not waited for yet included: kill delivers nothing for
-	// signal 0 and answers whether the id names a process, and a refusal names one that is not this process's to signal.
-	function processNamed(pid Count) returns bool
-		let probe = signalProcess(pid, signal: probeSignal)
-		return not noSuchProcess(probe)
-	end 'processNamed'
 
 	// The words of a process that hostListProcesses lists, and that a walk names as a child: its id, its parent's, its group's, set
 	// where it has ended, set where it leads a session, as a detached child does, and the length of its name and the name, at most
@@ -4417,18 +4387,6 @@ end 'writeFramedLines'
 	let jobListFirstIds = 256 as Count
 
 	let imagePathUnits = 2048 as Count
-
-	// processRunning is whether a process of the id runs: one that cannot be opened for a reason but that the id names none is one
-	// that is not this process's to open, and one that is opened runs while a wait for it times out, since an ended process stays
-	// openable while any handle of it is held, and its exit is not under way (processExiting).
-	function processRunning(pid Count) returns bool
-		if (pid and processIdGranuleMask) != 0 then return false
-		let process = __Raw.callImport3("OpenProcess", arg1: processQueryLimited or processSynchronize, arg2: 0, arg3: pid)
-		if process == 0 then return win32Error() != errorInvalidParameter
-		let running = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) == waitTimeout and not processExiting(process)
-		closeHandle(process)
-		return running
-	end 'processRunning'
 
 	// hostTrack puts this process in the nested jobs that a run's child is put in (jobsNested), whose outer one nothing this process
 	// starts can leave, a detached child included; the record keeps the outer job.

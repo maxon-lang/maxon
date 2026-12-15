@@ -41,7 +41,9 @@ export type PidSpace
 
 	// ownerEnded is whether name, an entry of prefix, is of a process of this space that has ended: the one judgement of every
 	// sweep. An entry of another space, or one named otherwise, is never judged ended here, as its id says nothing in this space:
-	// the sweeps of its own space judge it.
+	// the sweeps of its own space judge it. The owner is asked through a handle opened for the question and closed before the
+	// answer, so a sweep never waits and holds no process: an id that opens no process has ended, and one that a process the host
+	// refuses, fails to read or finds running holds keeps its entry, a process that reused the id until that one ends.
 	export function ownerEnded(name String, prefix String) returns bool
 		if not judges then return false
 		let rest = try name.cutPrefix(prefix) otherwise return false
@@ -49,7 +51,12 @@ export type PidSpace
 		let digits = try rest.cutPrefix(owned) otherwise return false
 		let owner = try int.fromString(digits) otherwise return false
 		if owner < 1 or owner > i32.max then return false
-		return not Process.isAlive(owner as Pid)
+		var handle = try Process.open(owner as Pid) otherwise (e) 'unopened'
+			return e == ProcessError.notFound
+		end 'unopened'
+		let ended = try handle.hasEnded() otherwise false
+		handle.close()
+		return ended
 	end 'ownerEnded'
 end 'PidSpace'
 

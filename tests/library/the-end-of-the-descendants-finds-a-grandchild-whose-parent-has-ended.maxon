@@ -9,8 +9,8 @@
 // Apple binary, whose environment is hidden), and this program waits for the middle process to have ended and then asks for the end.
 // Both of the end's paths are asked: Process.endDescendants, and the descendants gate at a clean exit, which a child of this program
 // armed by a token, as the harness arms one, meets with the sleeper of its own middle process running and names in a frame on standard
-// error. Whether the sleeper runs is asked of its id (Process.isAlive, false for a process that has ended and is not yet reaped), and a
-// sleeper that an end missed is killed through a handle opened by its id, so that no run leaves one.
+// error. Whether the sleeper runs is asked of a handle opened as its id is said (ProcessHandle.hasEnded, true for a process that has
+// ended and is not yet reaped), and a sleeper that an end missed is killed through that handle, so that no run leaves one.
 // native-only
 //> the middle process has ended: true
 //> the sleeper runs: true
@@ -131,20 +131,34 @@ function middleEnded(mutates started StreamingSubprocess) returns bool
 	return true
 end 'middleEnded'
 
-// endSleeper ends the sleeper by a handle opened by its id where it still runs, and waits for its end.
-function endSleeper(sleeper Pid)
-	if not Process.isAlive(sleeper) then return
-	let handle = try Process.open(sleeper) otherwise return
-	try handle.kill() otherwise (e) 'unkilled'
-		handle.close()
-		return
-	end 'unkilled'
-	_ = try handle.waitExit() otherwise (e) 'unwaited'
-		handle.close()
-		return
-	end 'unwaited'
-	handle.close()
+// hasEnded says whether the process of the handle has ended.
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the sleeper could not be asked whether it has ended")
+end 'hasEnded'
+
+// endSleeper ends the sleeper of the handle where it still runs, and waits for its end.
+function endSleeper(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise panic("the sleeper that an end missed refused its kill")
+	_ = try handle.waitExit() otherwise panic("the sleeper that an end missed was not waited for")
 end 'endSleeper'
+
+// endedOrKilledById says whether the sleeper of an id, said only after the gate's child has returned, has ended, and ends it if it
+// has not: an id that no process has is an ended one.
+function endedOrKilledById(sleeper Pid) returns bool
+	let handle = try Process.open(sleeper) otherwise (e) 'opened'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'opened'
+	let ended = hasEnded(handle)
+	endSleeper(handle)
+	handle.close()
+	return ended
+end 'endedOrKilledById'
 
 // framedPids is the ids that the frames of a gate's report name.
 function framedPids(text String) returns PidArray
@@ -202,8 +216,7 @@ function theGate()
 		if framed == sleeper then listed = true
 	end 'frames'
 	print("the gate names the sleeper: {listed}\n")
-	print("the gate's sleeper no longer runs: {sleeper != 0 and not Process.isAlive(sleeper)}\n")
-	if sleeper != 0 then endSleeper(sleeper)
+	print("the gate's sleeper no longer runs: {sleeper != 0 and endedOrKilledById(sleeper)}\n")
 end 'theGate'
 
 function main() returns ExitCode
@@ -220,12 +233,14 @@ function main() returns ExitCode
 		_ = middleEnded(started)
 		return 1
 	end 'unsaid'
+	let sleeperHandle = try Process.open(sleeper) otherwise panic("the sleeper {sleeper} cannot be opened: it has ended already or is refused")
 	print("the middle process has ended: {middleEnded(started)}\n")
-	print("the sleeper runs: {Process.isAlive(sleeper)}\n")
+	print("the sleeper runs: {not hasEnded(sleeperHandle)}\n")
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	print("the end found the sleeper: {names(found, pid: sleeper)}\n")
-	print("the sleeper no longer runs: {not Process.isAlive(sleeper)}\n")
-	endSleeper(sleeper)
+	print("the sleeper no longer runs: {hasEnded(sleeperHandle)}\n")
+	endSleeper(sleeperHandle)
+	sleeperHandle.close()
 	theGate()
 	return 0
 end 'main'

@@ -121,6 +121,11 @@ function names(found DescendantProcessArray, pid Pid) returns bool
 	return false
 end 'names'
 
+// hasEnded says whether the process of the handle has ended.
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the grandchild could not be asked whether it has ended")
+end 'hasEnded'
+
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 then return child(try args.get(2) otherwise "")
@@ -136,14 +141,16 @@ function main() returns ExitCode
 	end 'unsaid'
 	let holderId = try holder.processId() as Pid otherwise 0 as Pid
 	let own = try Process.entry(Process.id()) otherwise return 2
-	print("the parent of this program is not taken: {__Builtins.debugDescendantAdopt(own.parent) == notTaken}\n")
 	let holderEntry = try Process.entry(holderId) otherwise return 2
+	let grandchildHandle = try Process.open(grandchild) otherwise panic("the grandchild {grandchild} cannot be opened: it has ended already or is refused")
+	print("the parent of this program is not taken: {__Builtins.debugDescendantAdopt(own.parent) == notTaken}\n")
 	let childId = holderId if holderEntry.parent == Process.id() else holderEntry.parent
 	print("the child of this program is taken: {__Builtins.debugDescendantAdopt(childId) == taken}\n")
-	print("the grandchild of the child goes on running: {Process.isAlive(grandchild)}\n")
+	print("the grandchild of the child goes on running: {not hasEnded(grandchildHandle)}\n")
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	print("the end names the child: {names(found, pid: holderId)}\n")
-	print("the grandchild of the child no longer runs: {not Process.isAlive(grandchild)}\n")
+	print("the grandchild of the child no longer runs: {hasEnded(grandchildHandle)}\n")
+	grandchildHandle.close()
 	_ = try holder.wait() otherwise 0
 	holder.release()
 	return 0

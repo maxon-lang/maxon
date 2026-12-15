@@ -153,14 +153,38 @@ public function startSleeperCall(mutates session McpSession, caseDir FilePath, c
 	return try tryRecordedPid(pidFile)
 end 'startSleeperCall'
 
-// treeEnded is whether the process `pid` has ended, waiting a little for an end that is on its way.
+// tryOpenedSleeper opens the process `pid`, which its program has just written and which runs until its tree is ended, so that every
+// later question is about that process and never about one that took its id.
+public function tryOpenedSleeper(pid Pid) returns ProcessHandle throws McpClientError
+	return try Process.open(pid) otherwise (e) 'unopened'
+		throw McpClientError.failed("the process {pid} had ended or could not be opened as soon as its id was known ({e})")
+	end 'unopened'
+end 'tryOpenedSleeper'
+
+// isRunning is whether the open process has not ended.
+public function isRunning(sleeper ProcessHandle, pid Pid) returns bool
+	return not (try sleeper.hasEnded() otherwise panic("the process {pid} could not be asked whether it has ended"))
+end 'isRunning'
+
+// handleEnded is whether the open process has ended, waiting a little for an end that is on its way.
+public function handleEnded(sleeper ProcessHandle, pid Pid) returns bool
+	let found = try sleeper.waitExit(WaitDeadline.within(TreeEndWaitMs)) otherwise panic("the process {pid} could not be waited for")
+	return match found 'found'
+		ended(_) gives true
+		stillRunning gives false
+	end 'found'
+end 'handleEnded'
+
+// treeEnded is whether the process `pid` has ended, waiting a little for an end that is on its way: a process that no handle
+// opens has ended.
 public function treeEnded(pid Pid) returns bool
-	let started = Clock.nowMs()
-	while Clock.elapsedMs(started) < TreeEndWaitMs 'wait'
-		if not Process.isAlive(pid) then return true
-		sleep(PollPauseMs)
-	end 'wait'
-	return false
+	let sleeper = try Process.open(pid) otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return true
+		panic("the process {pid} could not be opened to wait for its end ({e})")
+	end 'unopened'
+	let ended = handleEnded(sleeper, pid: pid)
+	sleeper.close()
+	return ended
 end 'treeEnded'
 
 // stagedCheckout is a checkout whose slot holds a copy of the tested compiler: the directory a checkout is recognised by, and

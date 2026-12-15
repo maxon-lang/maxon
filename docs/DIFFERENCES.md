@@ -2191,12 +2191,12 @@
   is not written as the type's values are, so a program tells the two apart.
 - `try p.get(k).n = v` is minimaxon's: a try before an assignment's target covers the call that lends the place and passes
   its failure on, where maxon has no place a call lends to be changed.
-- `__Builtins.processIsAlive` takes the id as a
-  word of no sign, where maxon's takes a signed one, so a `Pid` goes into it whole and a negative constant is refused (`E3005`)
-  where maxon answers false; `Process.isAlive` answers false for any id past 2^31 - 1, as maxon's does.
-  `Process.currentEnvironmentEntries()` and the rest of the environment functions are maxon's, but the interpreter has no way to
+- maxon's `Process.isAlive(pid)` is not in the library: another process can take an id once its process has ended, so no answer
+  about a bare id is exact. Whether a process has ended is asked of its handle, `Process.open(pid)` and then `hasEnded()` or
+  `waitExit`.
+- `Process.currentEnvironmentEntries()` and the rest of the environment functions are maxon's, but the interpreter has no way to
   walk its own environment that the compiler's seed compiles, so a program that calls one is `// native-only` and halts under
-  the interpreter, as one that sets or reads its priority does, and as one that asks `Process.isAlive`, `Process.namespace` or
+  the interpreter, as one that sets or reads its priority does, and as one that asks `Process.namespace` or
   `Process.endDescendants`, which the seed cannot ask of its own process, or which would end the interpreter's descendants.
 - `Process.hostname()` is minimaxon's, an addition beyond maxon, which has no function for the machine's name: it gives the
   name as Go's `os.Hostname` finds it, and throws `HostnameError.unavailable` where the host gives none (see "The OS" in SUBSET.md). The

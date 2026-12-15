@@ -28,33 +28,44 @@ function runSameIdTwoSessions(mutates server HttpMcpServer, program FilePath) re
 	return (try resA.unwrap(), try resB.unwrap())
 end 'runSameIdTwoSessions'
 
-function sendDupAndCancel(address HttpMcpAddress, sessionId Option with String, pidFile FilePath) returns (Pid, HttpWireAnswer, bool, HttpWireAnswer) throws McpClientError
-	let pid = try tryRecordedPid(pidFile)
+function sendDupAndCancel(address HttpMcpAddress, sessionId Option with String, sleeper ProcessHandle, pid Pid) returns (HttpWireAnswer, bool, HttpWireAnswer) throws McpClientError
 	let duplicate = try address.post(methodRequest(SharedRequestId, method: PingMethod), sessionId: sessionId)
-	let aliveAfterDup = Process.isAlive(pid)
+	let aliveAfterDup = isRunning(sleeper, pid: pid)
 	let cancelled = try address.post(cancelledNotification(SharedRequestId), sessionId: sessionId)
-	return (pid, duplicate, aliveAfterDup, cancelled)
+	return (duplicate, aliveAfterDup, cancelled)
 end 'sendDupAndCancel'
 
 function runDuplicateInFlightId(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
 	let sessionId = try server.initializeOk()
 	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
 	let firstPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let (pid, duplicate, aliveAfterDup, cancelled) = try sendDupAndCancel(server.address, sessionId: sessionId, pidFile: pidFile) otherwise (e) 'err'
+	let pid = try tryRecordedPid(pidFile) otherwise (e) 'noPid'
 		firstPost.cancel()
 		throw e
+	end 'noPid'
+	let sleeper = try tryOpenedSleeper(pid) otherwise (e) 'unopened'
+		firstPost.cancel()
+		throw e
+	end 'unopened'
+	let (duplicate, aliveAfterDup, cancelled) = try sendDupAndCancel(server.address, sessionId: sessionId, sleeper: sleeper, pid: pid) otherwise (e) 'err'
+		firstPost.cancel()
+		sleeper.close()
+		throw e
 	end 'err'
-	let firstOutcome = try (await firstPost).unwrap()
-	_ = treeEnded(pid)
+	let firstOutcome = try (await firstPost).unwrap() otherwise (e) 'noOutcome'
+		sleeper.close()
+		throw e
+	end 'noOutcome'
+	_ = handleEnded(sleeper, pid: pid)
+	sleeper.close()
 	return (duplicate, cancelled, firstOutcome, aliveAfterDup)
 end 'runDuplicateInFlightId'
 
-function waitPidsAndCancelA(address HttpMcpAddress, sessionA Option with String, pidFileA FilePath, pidFileB FilePath) returns (Pid, Pid, HttpWireAnswer) throws McpClientError
+function waitPids(pidFileA FilePath, pidFileB FilePath) returns (Pid, Pid) throws McpClientError
 	let pidA = try tryRecordedPid(pidFileA)
 	let pidB = try tryRecordedPid(pidFileB)
-	let cancelA = try address.post(cancelledNotification(SharedRequestId), sessionId: sessionA)
-	return (pidA, pidB, cancelA)
-end 'waitPidsAndCancelA'
+	return (pidA, pidB)
+end 'waitPids'
 
 function runCancelIsolation(mutates server HttpMcpServer, program FilePath, pidFileA FilePath, pidFileB FilePath) returns (HttpWireAnswer, HttpRawOutcome, bool, bool, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
 	let sessionA = try server.initializeOk()
@@ -63,24 +74,50 @@ function runCancelIsolation(mutates server HttpMcpServer, program FilePath, pidF
 	let bodyB = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFileB, extra: StringArray.create(0)))
 	let postA = async postOutcomeAsync(server.address.clone(), body: bodyA, sessionId: sessionA.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
 	let postB = async postOutcomeAsync(server.address.clone(), body: bodyB, sessionId: sessionB.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let (pidA, pidB, cancelA) = try waitPidsAndCancelA(server.address, sessionA: sessionA, pidFileA: pidFileA, pidFileB: pidFileB) otherwise (e) 'err'
+	let (pidA, pidB) = try waitPids(pidFileA, pidFileB: pidFileB) otherwise (e) 'err'
 		postA.cancel()
 		postB.cancel()
 		throw e
 	end 'err'
+	let sleeperA = try tryOpenedSleeper(pidA) otherwise (e) 'unopenedA'
+		postA.cancel()
+		postB.cancel()
+		throw e
+	end 'unopenedA'
+	let sleeperB = try tryOpenedSleeper(pidB) otherwise (e) 'unopenedB'
+		postA.cancel()
+		postB.cancel()
+		sleeperA.close()
+		throw e
+	end 'unopenedB'
+	let cancelA = try server.address.post(cancelledNotification(SharedRequestId), sessionId: sessionA) otherwise (e) 'errCancelA'
+		postA.cancel()
+		postB.cancel()
+		sleeperA.close()
+		sleeperB.close()
+		throw e
+	end 'errCancelA'
 	let resA = await postA
 	let outcomeA = try resA.unwrap() otherwise (e) 'errA'
 		postB.cancel()
+		sleeperA.close()
+		sleeperB.close()
 		throw e
 	end 'errA'
-	let endedA = treeEnded(pidA)
-	let aliveB = Process.isAlive(pidB)
+	let endedA = handleEnded(sleeperA, pid: pidA)
+	sleeperA.close()
+	let aliveB = isRunning(sleeperB, pid: pidB)
 	let cancelB = try server.address.post(cancelledNotification(SharedRequestId), sessionId: sessionB) otherwise (e) 'errB'
 		postB.cancel()
+		sleeperB.close()
 		throw e
 	end 'errB'
-	let outcomeB = try (await postB).unwrap()
-	let endedB = treeEnded(pidB)
+	let outcomeB = try (await postB).unwrap() otherwise (e) 'errOutcomeB'
+		sleeperB.close()
+		throw e
+	end 'errOutcomeB'
+	let endedB = handleEnded(sleeperB, pid: pidB)
+	sleeperB.close()
 	return (cancelA, outcomeA, endedA, aliveB, cancelB, outcomeB, endedB)
 end 'runCancelIsolation'
 

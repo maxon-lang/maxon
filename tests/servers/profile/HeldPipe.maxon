@@ -21,8 +21,6 @@ let HeldPipeStopFileName = "heldpipe.stop"
 
 let HeldPipeHolderEndMs = 10000 as DurationMs
 
-let HeldPipeHolderPollMs = 50
-
 function stagedHeldPipe(caseLabel String) returns FilePath
 	return harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: HeldPipeFixtureName)
 end 'stagedHeldPipe'
@@ -57,15 +55,21 @@ function endHeldPipeHolder(staged FilePath, forwarded String, forwardedBy String
 	end 'holderUnknown'
 end 'endHeldPipeHolder'
 
+// stopHeldPipeHolder opens the holder before it is told to stop, so the wait is for that process and not one that took its id after
+// it ended; a holder that opens no process has ended already. Its end is the handle's, after which it holds nothing of the directory.
 function stopHeldPipeHolder(staged FilePath, holder Pid)
+	var handle = try Process.open(holder) otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("the gate could not clean up — the process the held-pipe program started ({holder}) could not be opened ({e}), so its end cannot be waited for, and a later run cannot clear the staging directory it runs in.")
+	end 'unopened'
 	harness.writeStagedFile(staged.join(HeldPipeStopFileName), content: "stop")
-	if not endedWithin(holder, boundMs: HeldPipeHolderEndMs) then panic("the gate could not clean up — the process the held-pipe program started ({holder}) is still alive {HeldPipeHolderEndMs} ms after it was told to stop, and a later run cannot clear the staging directory it runs in.")
+	let waited = try handle.waitExit(WaitDeadline.within(HeldPipeHolderEndMs as Count)) otherwise (e) 'unwaited'
+		handle.close()
+		panic("the gate could not clean up — the wait for the end of the process the held-pipe program started ({holder}) failed ({e}), and a later run cannot clear the staging directory it runs in.")
+	end 'unwaited'
+	handle.close()
+	match waited 'waited'
+		ended(_) then return
+		stillRunning then panic("the gate could not clean up — the process the held-pipe program started ({holder}) is still alive {HeldPipeHolderEndMs} ms after it was told to stop, and a later run cannot clear the staging directory it runs in.")
+	end 'waited'
 end 'stopHeldPipeHolder'
-
-function endedWithin(process Pid, boundMs DurationMs) returns bool
-	let begun = Clock.nowMs()
-	while Process.isAlive(process) and Clock.elapsedMs(begun) < boundMs 'untilItEnds'
-		sleep(HeldPipeHolderPollMs)
-	end 'untilItEnds'
-	return not Process.isAlive(process)
-end 'endedWithin'

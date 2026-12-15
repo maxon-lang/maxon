@@ -351,7 +351,7 @@ public let RunDirectoryLabel = ".spec-run"
 
 public let LeftEntryPrefix = "left "
 
-public let LeftRunningAdvice = "wait for every process it starts before it ends"
+public let LeftRunningAdvice = "wait for the end of every process it starts before it ends, on its handle (`Process.open(pid)`, then `waitExit`)"
 
 public let SurvivorPidFileName = "survivor.pid"
 
@@ -455,12 +455,26 @@ public function recordedPid(staged StagedSpecs, fileName String, ran MxCollected
 end 'recordedPid'
 
 // requireEnded holds a process to having ended by the time a run returned, and ends it before it says it had not, with what the run
-// said.
+// said. A process that no handle opens has ended and been reaped.
 public function requireEnded(pid Pid, what String, ran MxCollectedOutput)
-	if not Process.isAlive(pid) then return
 	let left = "{what}: the process {pid} was still running after the run"
-	let handle = try Process.open(pid) otherwise panic("{left}. The run said: {ran.stdout}{ran.stderr}")
-	try handle.kill() otherwise panic("{left}, and could not be ended. The run said: {ran.stdout}{ran.stderr}")
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("{what}: the process {pid} could not be opened to see whether it ended ({e}). The run said: {ran.stdout}{ran.stderr}")
+	end 'unopened'
+	let ended = try handle.hasEnded() otherwise (e) 'unasked'
+		handle.close()
+		panic("{what}: the process {pid} could not be asked whether it ended ({e}). The run said: {ran.stdout}{ran.stderr}")
+	end 'unasked'
+	if ended 'gone'
+		handle.close()
+		return
+	end 'gone'
+	try handle.kill() otherwise 'unended'
+		handle.close()
+		panic("{left}, and could not be ended. The run said: {ran.stdout}{ran.stderr}")
+	end 'unended'
+	handle.close()
 	panic("{left}. The run said: {ran.stdout}{ran.stderr}")
 end 'requireEnded'
 

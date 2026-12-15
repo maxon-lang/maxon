@@ -161,12 +161,19 @@ function kindOf(mutates streaming StreamingSubprocess) returns Count
 	end 'ended'
 end 'kindOf'
 
-// endLeft ends the process of an id, if it runs, so that one that outlived the run does not outlive the test.
-function endLeft(id Pid)
-	if not Process.isAlive(id) then return
-	let word = __Builtins.processOpen(id as Count, 0, 0)
-	_ = __Builtins.processSignal(word, 9)
-	__Builtins.processClose(word)
+// openProcess opens the process of an id that a child said, which runs when its id is known.
+function openProcess(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+end 'openProcess'
+
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
+end 'hasEnded'
+
+// endLeft ends the process of a handle, if it runs, so that one that outlived the run does not outlive the test.
+function endLeft(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise return
 end 'endLeft'
 
 function main() returns ExitCode
@@ -177,10 +184,12 @@ function main() returns ExitCode
 		print("the stub did not start (a job that forbids the breakaway?): {e.displayReason()}\n")
 		return 1
 	end 'unstarted'
-	print("the stub's child runs: {Process.isAlive(id)}\n")
+	let stubChild = openProcess(id)
+	print("the stub's child runs: {not hasEnded(stubChild)}\n")
 	print("the deadline ended the tree: kind={kindOf(streaming)}\n")
 	streaming.release()
-	print("after the deadline the stub's child has ended: {not Process.isAlive(id)}\n")
-	endLeft(id)
+	print("after the deadline the stub's child has ended: {hasEnded(stubChild)}\n")
+	endLeft(stubChild)
+	stubChild.close()
 	return 0
 end 'main'

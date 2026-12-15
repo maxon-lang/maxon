@@ -65,19 +65,20 @@ function beat() returns ExitCode
 	return 0
 end 'beat'
 
-// endSleeper ends the sleeper by a handle opened by its id where it still runs, and waits for its end.
-function endSleeper(sleeper Pid)
-	if not Process.isAlive(sleeper) then return
-	let handle = try Process.open(sleeper) otherwise return
-	try handle.kill() otherwise (e) 'unkilled'
-		handle.close()
-		return
-	end 'unkilled'
-	_ = try handle.waitExit() otherwise (e) 'unwaited'
-		handle.close()
-		return
-	end 'unwaited'
-	handle.close()
+// openProcess opens the process of an id that a child said, which runs when its id is known.
+function openProcess(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+end 'openProcess'
+
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
+end 'hasEnded'
+
+// endSleeper ends the process of a handle where it still runs, and waits for its end.
+function endSleeper(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise return
+	_ = try handle.waitExit() otherwise return
 end 'endSleeper'
 
 function main() returns ExitCode
@@ -104,6 +105,7 @@ function main() returns ExitCode
 		started.release()
 		return 1
 	end 'unsaid'
+	let sleeperHandle = openProcess(sleeper)
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var middleAnswered = false
 	var sleeperAnswered = false
@@ -116,13 +118,10 @@ function main() returns ExitCode
 	print("the end answered the middle program: {middleAnswered}\n")
 	print("the end answered the sleeper as the host's rule says: {sleeperAnswered == sleeperInTree}\n")
 	print("the end answered a reaper: {reaperAnswered}\n")
-	print("the sleeper has ended as the host's rule says: {not Process.isAlive(sleeper) == sleeperInTree}\n")
-	_ = try started.wait() otherwise (e) 'unwaited'
-		started.release()
-		endSleeper(sleeper)
-		return 0
-	end 'unwaited'
+	print("the sleeper has ended as the host's rule says: {hasEnded(sleeperHandle) == sleeperInTree}\n")
+	_ = try started.wait() otherwise 0
 	started.release()
-	endSleeper(sleeper)
+	endSleeper(sleeperHandle)
+	sleeperHandle.close()
 	return 0
 end 'main'

@@ -45,14 +45,21 @@ type OrderedCase
 		harness.nameTemporaryArea(environment, dir: self.temporaryArea)
 		var compiler = harness.spawnServer(harness.testedCompilerPath(), arguments: words, environment: Environment.inheritUpdating(environment), what: what)
 		let pid = self.recordedPid(compiler, what: what)
+		let program = try Process.open(pid) otherwise (e) 'unopened'
+			compiler.closeStdin()
+			compiler.release()
+			panic("{what}: its program {pid} had ended or could not be opened as soon as its id was known ({e})")
+		end 'unopened'
 		compiler.closeStdin()
 		let code = try compiler.wait(MxWaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
 			// On macOS the program leads a group of its own, which no end of this test's tree reaches.
-			_ = endedIfAlive(pid, what: what)
+			_ = endedIfAlive(program, pid: pid, what: what)
+			program.close()
 			panic("{what} did not exit within {OrderBoundMs} ms of the close of its input: {e.displayReason()}")
 		end 'unended'
 		compiler.release()
-		let left = endedIfAlive(pid, what: what)
+		let left = endedIfAlive(program, pid: pid, what: what)
+		program.close()
 		try Expect.equal(code, expected: OrderEndedExitCode, message: "{what} exits with the order's code")
 		try Expect.isFalse(left, message: "{what} ended its program {pid} before it exited")
 		try Expect.equal(harness.filesUnder(self.temporaryArea).count(), expected: 0, message: "{what} leaves no file in its temporary area {self.temporaryArea.path}")
@@ -75,12 +82,11 @@ type OrderedCase
 	end 'recordedPid'
 end 'OrderedCase'
 
-// endedIfAlive ends the program of an id where it still runs, and says whether it did.
-function endedIfAlive(pid Pid, what String) returns bool
-	if not Process.isAlive(pid) then return false
-	let handle = try Process.open(pid) otherwise panic("{what}: the program {pid} outlived it and cannot be opened")
-	try handle.kill() otherwise panic("{what}: the program {pid} outlived it and cannot be ended")
-	handle.close()
+// endedIfAlive ends the program of an open handle where it still runs, and says whether it did.
+function endedIfAlive(program ProcessHandle, pid Pid, what String) returns bool
+	let ended = try program.hasEnded() otherwise panic("{what}: the program {pid} cannot be asked whether it has ended")
+	if ended then return false
+	try program.kill() otherwise panic("{what}: the program {pid} outlived it and cannot be ended")
 	return true
 end 'endedIfAlive'
 

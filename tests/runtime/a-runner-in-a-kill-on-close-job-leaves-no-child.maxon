@@ -20,8 +20,6 @@ let runnerDeadlineMs = 5000 as Count
 
 let goneBoundMs = 1500 as Count
 
-let watchMs = 10 as Count
-
 let sleeperMs = 20000 as Count
 
 let runnerNoHold = 4 as Count
@@ -93,28 +91,15 @@ function pidOf(bytes Count, length Count) returns Count
 end 'pidOf'
 
 #if os(Windows)
-	// synchronize is SYNCHRONIZE, the access that a wait on a process needs; a process that is gone has no handle to open, and
-	// one that has ended and is held open is signalled.
-	let synchronize = 0x100000 as Count
-
-	let waitSignalled = 0 as Count
-
-	function isAlive(pid Count) returns bool
-		let handle = __Raw.callImport3("OpenProcess", arg1: synchronize, arg2: 0, arg3: pid)
-		if handle == 0 then return false
-		let state = dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: 0))
-		closeHandle(handle)
-		return state != waitSignalled
-	end 'isAlive'
-
-	// goneWithin waits for a process to be gone, as long as goneBoundMs, and says whether it was.
+	// goneWithin opens the process of an id, which the runner said while it lived, and waits for its end, as long as goneBoundMs,
+	// and says whether it ended: a process that has no handle to open has ended already.
 	function goneWithin(pid Count) returns bool
-		var waited = 0 as Count
-		while isAlive(pid) and waited < goneBoundMs 'wait'
-			sleepMs(watchMs)
-			waited = waited + watchMs
-		end 'wait'
-		return not isAlive(pid)
+		let open = osProcessOpen(pid, start: 0, check: 0)
+		if open == processOpenNotFound then return true
+		if failed(open) then panic("the child {pid} of the runner did not open")
+		let ended = osProcessWait(open, ms: goneBoundMs) == processWaitEnded
+		osProcessClose(open)
+		return ended
 	end 'goneWithin'
 
 	// runner takes the job, starts the child that would sleep, says its process id and ends at once, with nothing freed and no

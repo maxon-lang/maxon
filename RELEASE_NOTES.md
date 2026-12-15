@@ -93,11 +93,12 @@ release's version as its heading when the release is cut.
   entry is added or removed, and a file still being written has the size written, where both lagged until the directory was
   next listed or the file closed.
   Fix: a program that wanted the link itself reads its kind with `File.linkMode` and its text with `File.readLink`.
-- `Process.isAlive` answers `false` for a process whose exit has begun, where it answered `true` until the exit had ended: on Linux
-  for the milliseconds a large heap takes to be given back, on macOS until the process is a zombie, and on Windows until it is
-  signalled. On Linux a process whose main thread has left while another of its threads runs answers `true`, where it answered
-  `false`, and `Process.endDescendants` ends and answers it, where it left it running.
-  Fix: a program that read a process's figures after `isAlive` answered `false` opens it first (`Process.open`) and waits for its end with `waitExit`.
+- `Process.isAlive` is removed: another process can take an id once its process has ended, so no answer about a bare id is
+  exact. Whether a process has ended is asked of its handle, whose `hasEnded` and `waitExit` answer an end after which the process
+  holds none of its handles, file descriptors, locks or its working directory that no other process shares. On Linux
+  `Process.endDescendants` ends and answers a process whose main thread has left while another of its threads runs, where it left
+  it running.
+  Fix: `Process.open(pid)`, then `hasEnded()` or `waitExit`.
 - `Process.namespace()` on Linux names the machine as well as the pid space, so that equal answers mean two processes may
   probe each other's ids. It answers the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the
   kernel's boot id), `/` and the `/proc/self/ns/pid` link target, such as `73a649d35a3e0963c06ad1c963dca5c5/pid:[4026531836]`,

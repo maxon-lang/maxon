@@ -518,11 +518,9 @@ A feed the child never reads leaves the owner watching for the pipe to become wr
 long before the child, which exits without reading, writes its last line. The tail that follows must keep
 reading until both streams end, so the line arrives and the tail reports `drained`: a finished watch is not a
 quiet stream. The streams end when the child closes its pipes, which is before the child has ended, and the
-tail releases the child without waiting for it, so the case polls the child's pid until the child has ended.
+tail releases the child without waiting for it, so the case waits through a handle of the child until the child has ended.
 ```maxon
 let ChildEndsWithinMs = 30000
-
-let ChildPollMs = 50
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'childMode'
@@ -541,16 +539,17 @@ function main() returns ExitCode
 	end 'fill'
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	let pid = try child.processId() otherwise return 5
-	var pump = try ChildPump.of(child) otherwise return 4
+	let handle = try Process.open(pid) otherwise panic("the child {pid} had ended before it was opened")
+	var pump = try ChildPump.of(child) otherwise (e) 'unpumped'
+		handle.close()
+		return 4
+	end 'unpumped'
 	var feed = StdinFeed.afterLine("anchor", line: builder)
 	feed.offer(PumpEvent.said(StdioStream.stdout, text: "anchor"), child: child, pump: pump)
 	var capture = StreamCapture.create()
 	let tail = PumpTail.begin(2000, capMs: 10000).drainAndRelease(pump, child: child, into: capture)
-	var waitedMs = 0 as DurationMs
-	while Process.isAlive(pid) and waitedMs < ChildEndsWithinMs 'untilEnded'
-		sleep(ChildPollMs)
-		waitedMs = waitedMs + ChildPollMs
-	end 'untilEnded'
+	_ = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child {pid} failed")
+	handle.close()
 	print("{tail.name} {capture.stdout}")
 	return 0
 end 'main'

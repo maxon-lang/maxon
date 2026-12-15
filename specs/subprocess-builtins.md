@@ -1092,16 +1092,16 @@ end 'memberPid'
 
 function memberEndsWithinGrace(pid Pid) returns bool
 	let graceMs = 2000
-	let pollMs = 50
-	var waited = 0 as DurationMs
-	while waited < graceMs 'poll'
-		if not Process.isAlive(pid) 'gone'
-			return true
-		end 'gone'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return not Process.isAlive(pid)
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the member {pid} could not be opened")
+		return true
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the member {pid} failed")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
 end 'memberEndsWithinGrace'
 
 function main() returns ExitCode
@@ -1188,16 +1188,16 @@ end 'memberPid'
 
 function memberEndsWithinGrace(pid Pid) returns bool
 	let graceMs = 2000
-	let pollMs = 50
-	var waited = 0 as DurationMs
-	while waited < graceMs 'poll'
-		if not Process.isAlive(pid) 'gone'
-			return true
-		end 'gone'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return not Process.isAlive(pid)
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the member {pid} could not be opened")
+		return true
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the member {pid} failed")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
 end 'memberEndsWithinGrace'
 
 function main() returns ExitCode
@@ -1443,29 +1443,20 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-typealias PidArray = Array with Pid
-
 let endsWithinMs = 30000
 
-let pollMs = 50
-
-function allEnded(pids PidArray) returns bool
-	var waited = 0 as DurationMs
-	while waited < endsWithinMs 'poll'
-		var alive = 0 as Count
-		for pid in pids 'eachPid'
-			if Process.isAlive(pid) 'stillThere'
-				alive = alive + 1
-			end 'stillThere'
-		end 'eachPid'
-		if alive == 0 'none'
-			return true
-		end 'none'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return false
-end 'allEnded'
+function endedWithin(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
+		return true
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithin'
 
 function main() returns ExitCode
 	let argv = ByteArray.create(0)
@@ -1476,13 +1467,11 @@ function main() returns ExitCode
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	let pid = __Builtins.subprocessDetach(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 	print("positive={pid > 0}")
-	let pids = PidArray.create(0)
 	if pid > 0 'started'
-		pids.push(pid as Pid)
+		if not endedWithin(pid as Pid) 'lingers'
+			return 4
+		end 'lingers'
 	end 'started'
-	if not allEnded(pids) 'lingers'
-		return 4
-	end 'lingers'
 	return 0
 end 'main'
 ```
@@ -1518,29 +1507,20 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-typealias PidArray = Array with Pid
-
 let endsWithinMs = 30000
 
-let pollMs = 50
-
-function allEnded(pids PidArray) returns bool
-	var waited = 0 as DurationMs
-	while waited < endsWithinMs 'poll'
-		var alive = 0 as Count
-		for pid in pids 'eachPid'
-			if Process.isAlive(pid) 'stillThere'
-				alive = alive + 1
-			end 'stillThere'
-		end 'eachPid'
-		if alive == 0 'none'
-			return true
-		end 'none'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return false
-end 'allEnded'
+function endedWithin(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
+		return true
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithin'
 
 function main() returns ExitCode
 	let argv = ByteArray.create(0)
@@ -1549,13 +1529,11 @@ function main() returns ExitCode
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	let pid = __Builtins.subprocessDetach(argv, 1, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 	print("positive={pid > 0}")
-	let pids = PidArray.create(0)
 	if pid > 0 'started'
-		pids.push(pid as Pid)
+		if not endedWithin(pid as Pid) 'lingers'
+			return 4
+		end 'lingers'
 	end 'started'
-	if not allEnded(pids) 'lingers'
-		return 4
-	end 'lingers'
 	return 0
 end 'main'
 ```
@@ -1591,29 +1569,20 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-typealias PidArray = Array with Pid
-
 let endsWithinMs = 30000
 
-let pollMs = 50
-
-function allEnded(pids PidArray) returns bool
-	var waited = 0 as DurationMs
-	while waited < endsWithinMs 'poll'
-		var alive = 0 as Count
-		for pid in pids 'eachPid'
-			if Process.isAlive(pid) 'stillThere'
-				alive = alive + 1
-			end 'stillThere'
-		end 'eachPid'
-		if alive == 0 'none'
-			return true
-		end 'none'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return false
-end 'allEnded'
+function endedWithin(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
+		return true
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithin'
 
 function main() returns ExitCode
 	let argv = ByteArray.create(0)
@@ -1624,12 +1593,14 @@ function main() returns ExitCode
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	var spawned = 0 as Count
 	var firstFailure = -1 as FullRangeInt
-	let pids = PidArray.create(0)
+	var lingering = 0 as Count
 	for i in 0 upto 65 'detachLoop'
 		let pid = __Builtins.subprocessDetach(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 		if pid > 0 'counted'
 			spawned = spawned + 1
-			pids.push(pid as Pid)
+			if not endedWithin(pid as Pid) 'lingers'
+				lingering = lingering + 1
+			end 'lingers'
 		end 'counted' else 'failed'
 			if firstFailure < 0 'firstOnly'
 				firstFailure = i
@@ -1637,9 +1608,9 @@ function main() returns ExitCode
 		end 'failed'
 	end 'detachLoop'
 	print("spawned={spawned} firstFailure={firstFailure}\n")
-	if not allEnded(pids) 'lingers'
+	if lingering > 0 'anyLingers'
 		return 4
-	end 'lingers'
+	end 'anyLingers'
 	return 0
 end 'main'
 ```
@@ -1671,29 +1642,20 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-typealias PidArray = Array with Pid
-
 let endsWithinMs = 30000
 
-let pollMs = 50
-
-function allEnded(pids PidArray) returns bool
-	var waited = 0 as DurationMs
-	while waited < endsWithinMs 'poll'
-		var alive = 0 as Count
-		for pid in pids 'eachPid'
-			if Process.isAlive(pid) 'stillThere'
-				alive = alive + 1
-			end 'stillThere'
-		end 'eachPid'
-		if alive == 0 'none'
-			return true
-		end 'none'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return false
-end 'allEnded'
+function endedWithin(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
+		return true
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithin'
 
 function main() returns ExitCode
 	let argv = ByteArray.create(0)
@@ -1702,12 +1664,14 @@ function main() returns ExitCode
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	var spawned = 0 as Count
 	var firstFailure = -1 as FullRangeInt
-	let pids = PidArray.create(0)
+	var lingering = 0 as Count
 	for i in 0 upto 65 'detachLoop'
 		let pid = __Builtins.subprocessDetach(argv, 1, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 		if pid > 0 'counted'
 			spawned = spawned + 1
-			pids.push(pid as Pid)
+			if not endedWithin(pid as Pid) 'lingers'
+				lingering = lingering + 1
+			end 'lingers'
 		end 'counted' else 'failed'
 			if firstFailure < 0 'firstOnly'
 				firstFailure = i
@@ -1715,9 +1679,9 @@ function main() returns ExitCode
 		end 'failed'
 	end 'detachLoop'
 	print("spawned={spawned} firstFailure={firstFailure}\n")
-	if not allEnded(pids) 'lingers'
+	if lingering > 0 'anyLingers'
 		return 4
-	end 'lingers'
+	end 'anyLingers'
 	return 0
 end 'main'
 ```
@@ -1765,29 +1729,20 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-typealias PidArray = Array with Pid
-
 let endsWithinMs = 30000
 
-let pollMs = 50
-
-function allEnded(pids PidArray) returns bool
-	var waited = 0 as DurationMs
-	while waited < endsWithinMs 'poll'
-		var alive = 0 as Count
-		for pid in pids 'eachPid'
-			if Process.isAlive(pid) 'stillThere'
-				alive = alive + 1
-			end 'stillThere'
-		end 'eachPid'
-		if alive == 0 'none'
-			return true
-		end 'none'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return false
-end 'allEnded'
+function endedWithin(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the detached child {pid} could not be opened")
+		return true
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of the detached child {pid} failed")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithin'
 
 function main() returns ExitCode
 	let empty = ""
@@ -1805,6 +1760,10 @@ function main() returns ExitCode
 	appendToken(probe, token: "-c")
 	appendToken(probe, token: "mine=$(python3 -c 'import os;print(os.getsid(0))'); theirs=$(python3 -c 'import os,sys;print(os.getsid(int(sys.argv[1])))' $PPID); if [ x$mine != x ] && [ x$mine != x$theirs ]; then echo differs; else echo same; fi > posix-detach-session-probe.txt")
 	let pid = __Builtins.subprocessDetach(probe, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
+	var lingers = false
+	if pid > 0 'started'
+		lingers = not endedWithin(pid as Pid)
+	end 'started'
 	let reader = ByteArray.create(0)
 	appendToken(reader, token: "/bin/sh")
 	appendToken(reader, token: "-c")
@@ -1816,13 +1775,9 @@ function main() returns ExitCode
 	print("detached={pid > 0} newSession={newSession}\n")
 	__Builtins.subprocessResultRelease(readerResult)
 	__Builtins.subprocessReleaseHandle(readerHandle)
-	let pids = PidArray.create(0)
-	if pid > 0 'started'
-		pids.push(pid as Pid)
-	end 'started'
-	if not allEnded(pids) 'lingers'
+	if lingers 'lingering'
 		return 4
-	end 'lingers'
+	end 'lingering'
 	return 0
 end 'main'
 ```

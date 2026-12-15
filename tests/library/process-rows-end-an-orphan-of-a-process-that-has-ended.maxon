@@ -27,8 +27,6 @@ let parentEnvironment = 1
 
 let idleMs = 60000 as Milliseconds
 
-let killNumber = 9
-
 // What processWait answers when the process has ended.
 let waitEnded = 0 as FullRangeInt
 
@@ -102,12 +100,15 @@ function spawnLeave() returns StreamingSubprocess throws MxSubprocessError
 	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: arguments)
 end 'spawnLeave'
 
-// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
-function endGrandchild(id Pid)
-	if not Process.isAlive(id) then return
-	let word = __Builtins.processOpen(id as Count, 0, 0)
-	_ = __Builtins.processSignal(word, killNumber)
-	__Builtins.processClose(word)
+// hasEnded says whether the process of the handle has ended.
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the grandchild could not be asked whether it has ended")
+end 'hasEnded'
+
+// endGrandchild ends the grandchild of the handle, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise panic("the grandchild that outlived the run refused its kill")
 end 'endGrandchild'
 
 function main() returns ExitCode
@@ -122,15 +123,17 @@ function main() returns ExitCode
 		return 1
 	end 'unsaid'
 	let childId = try started.processId() otherwise return 1
+	let orphanHandle = try Process.open(orphan) otherwise panic("the orphan {orphan} cannot be opened: it has ended already or is refused")
 	let word = __Builtins.processOpen(childId as Count, 0, 0)
 	started.closeStdin()
 	print("the child ended: {__Builtins.processWait(word, noDeadline) == waitEnded}\n")
-	print("its orphan runs: {Process.isAlive(orphan)}\n")
+	print("its orphan runs: {not hasEnded(orphanHandle)}\n")
 	print("the end of the tree of the ended root: {__Builtins.processEndTree(word)}\n")
-	print("after the end the orphan has ended: {not Process.isAlive(orphan)}\n")
+	print("after the end the orphan has ended: {hasEnded(orphanHandle)}\n")
 	__Builtins.processClose(word)
 	_ = try started.wait() otherwise 0
 	started.release()
-	endGrandchild(orphan)
+	endGrandchild(orphanHandle)
+	orphanHandle.close()
 	return 0
 end 'main'

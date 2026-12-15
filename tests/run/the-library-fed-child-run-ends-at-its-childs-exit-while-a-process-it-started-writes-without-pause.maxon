@@ -26,8 +26,6 @@ let GraceMs = 3000
 
 let PromptBoundMs = 30000
 
-let PollMs = 20
-
 function survivorIdIn(stdout String) returns Pid
 	for line in stdout.split("\n") 'eachLine'
 		if line.startsWith(SurvivorLine) then return try Pid.fromString(line.sliceBytes(SurvivorLine.byteLength(), endPos: line.byteLength()).trim()) otherwise panic("the survivor named no process id: {line}")
@@ -35,14 +33,23 @@ function survivorIdIn(stdout String) returns Pid
 	panic("the survivor named no process id: {stdout}")
 end 'survivorIdIn'
 
+// endsWithinGrace says whether the survivor of an id, said only in the output that the run kept, has ended within the grace: an id
+// that no process has is an ended one.
 function endsWithinGrace(pid Pid) returns bool
-	var waited = 0 as DurationMs
-	while waited < GraceMs 'poll'
-		if not Process.isAlive(pid) then return true
-		sleep(PollMs)
-		waited = waited + PollMs
-	end 'poll'
-	return not Process.isAlive(pid)
+	let handle = try Process.open(pid) otherwise (e) 'opened'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'opened'
+	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor {pid} could not be waited for")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
 end 'endsWithinGrace'
 
 function writeNoise() returns ExitCode

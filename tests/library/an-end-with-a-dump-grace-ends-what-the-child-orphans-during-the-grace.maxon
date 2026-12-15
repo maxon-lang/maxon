@@ -107,21 +107,37 @@ function treeText(found TreeEnd) returns String
 	end 'found'
 end 'treeText'
 
-// endedOrLeft says whether the process of an id has ended, which a tree end that reached it waited for before it returned; one that
-// has not is ended by its own kill, so that nothing outlives the test.
-function endedOrLeft(id Pid) returns bool
-	let handle = try Process.open(id) otherwise return true
-	let ended = try handle.hasEnded() otherwise (e) 'unasked'
-		handle.close()
-		return false
-	end 'unasked'
+// openAt opens the first grandchild the moment its id is said, so that every later question is about that process.
+function openAt(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("the grandchild {id} cannot be opened: it has ended already or is refused")
+end 'openAt'
+
+// endedOrLeft says whether the process of the handle has ended, which a tree end that reached it waited for before it returned; one
+// that has not is ended by its own kill, so that nothing outlives the test.
+function endedOrLeft(handle ProcessHandle) returns bool
+	let ended = try handle.hasEnded() otherwise panic("a grandchild could not be asked whether it has ended")
 	if not ended 'left'
 		try handle.kill() otherwise panic("the grandchild that was left refused its kill")
 		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the grandchild that was left was not waited for")
 	end 'left'
-	handle.close()
 	return ended
 end 'endedOrLeft'
+
+// secondEndedOrLeft is `endedOrLeft` for the grandchild started during the grace, whose id is said only after the tree end, which
+// may have ended and reaped it already: an id that no process has is an ended one.
+function secondEndedOrLeft(id Pid) returns bool
+	let handle = try Process.open(id) otherwise (e) 'opened'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'opened'
+	let ended = endedOrLeft(handle)
+	handle.close()
+	return ended
+end 'secondEndedOrLeft'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
@@ -130,15 +146,19 @@ function main() returns ExitCode
 	run.setDumpGrace(MxWaitDeadline.within(dumpGraceMs))
 	var out = try run.takeStdout() otherwise return 1
 	let first = try idOfLine(out) otherwise return 1
-	print("the first grandchild runs: {Process.isAlive(first)}\n")
+	let firstHandle = openAt(first)
+	let firstRuns = try firstHandle.hasEnded() otherwise panic("the first grandchild could not be asked whether it has ended")
+	print("the first grandchild runs: {not firstRuns}\n")
 	print("the end of the tree: {treeText(run.endTree())}\n")
 	let second = try idOfLine(out) otherwise (e) 'unsaid'
-		_ = endedOrLeft(first)
+		_ = endedOrLeft(firstHandle)
+		firstHandle.close()
 		print("the child did not say the second grandchild: {e.displayReason()}\n")
 		return 1
 	end 'unsaid'
-	print("the grandchild whose parent ended during the grace has ended: {endedOrLeft(first)}\n")
-	print("the grandchild started during the grace has ended: {endedOrLeft(second)}\n")
+	print("the grandchild whose parent ended during the grace has ended: {endedOrLeft(firstHandle)}\n")
+	firstHandle.close()
+	print("the grandchild started during the grace has ended: {secondEndedOrLeft(second)}\n")
 	_ = try run.wait() otherwise 0
 	run.release()
 	return 0

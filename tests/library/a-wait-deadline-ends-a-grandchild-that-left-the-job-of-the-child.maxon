@@ -131,12 +131,19 @@ function treeText(found TreeEnd) returns String
 	end 'found'
 end 'treeText'
 
-// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
-function endGrandchild(id Pid)
-	if not Process.isAlive(id) then return
-	let word = __Builtins.processOpen(id as Count, 0, 0)
-	_ = __Builtins.processSignal(word, 9)
-	__Builtins.processClose(word)
+// openProcess opens the process of an id that a child said, which runs when its id is known.
+function openProcess(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+end 'openProcess'
+
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
+end 'hasEnded'
+
+// endGrandchild ends the grandchild of a handle, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise return
 end 'endGrandchild'
 
 function main() returns ExitCode
@@ -147,17 +154,21 @@ function main() returns ExitCode
 		print("the tree did not start (a job that forbids the breakaway?): {e.displayReason()}\n")
 		return 1
 	end 'unstarted'
-	print("the grandchild runs: {Process.isAlive(firstId)}\n")
+	let firstGrandchild = openProcess(firstId)
+	print("the grandchild runs: {not hasEnded(firstGrandchild)}\n")
 	print("the deadline ended the tree: kind={kindOf(first)}\n")
 	first.release()
-	print("after the deadline the grandchild has ended: {not Process.isAlive(firstId)}\n")
-	endGrandchild(firstId)
+	print("after the deadline the grandchild has ended: {hasEnded(firstGrandchild)}\n")
+	endGrandchild(firstGrandchild)
+	firstGrandchild.close()
 	var second = try spawnAway() otherwise return 1
 	let secondId = try grandchildOf(second) otherwise return 1
+	let secondGrandchild = openProcess(secondId)
 	print("the end of the tree: {treeText(second.endTree())}\n")
-	print("after the end the grandchild has ended: {not Process.isAlive(secondId)}\n")
+	print("after the end the grandchild has ended: {hasEnded(secondGrandchild)}\n")
 	_ = try second.wait() otherwise 0
 	second.release()
-	endGrandchild(secondId)
+	endGrandchild(secondGrandchild)
+	secondGrandchild.close()
 	return 0
 end 'main'

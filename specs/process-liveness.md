@@ -1,31 +1,43 @@
 ---
 feature: process-liveness
 status: stable
-keywords: [process, Process.isAlive, processIsAlive, pid, liveness]
+keywords: [process, ProcessHandle, Process.open, hasEnded, waitExit, pid, liveness]
 category: system
 ---
 
-# `Process.isAlive(pid)` — whether a process with that id exists
+# `ProcessHandle` — whether a process has ended
 
 ## Documentation
 
 | Function | Meaning |
 |---|---|
-| `Process.isAlive(pid Pid) returns bool` | `true` while a process with id `pid` is running, `false` once it has ended, whether or not its parent has reaped it |
+| `Process.open(pid Pid) returns ProcessHandle throws ProcessError` | opens the process that has the id `pid` now; throws `notFound` where no process has it |
+| `ProcessHandle.hasEnded() returns bool throws ProcessError` | `false` while the process runs, `true` once it has ended, whether or not its parent has reaped it; it never waits |
+| `ProcessHandle.waitExit(deadline WaitDeadline) returns ProcessWait throws ProcessError` | parks until the process has ended (`ended`) or the deadline has passed (`stillRunning`) |
+| `ProcessHandle.close()` | lets go of the handle; the process is untouched |
 
-An id no host can hand out — zero, one past the 32-bit range, any `Pid` up to `u64.max` — answers `false`,
-never a range panic. Its body is the library-tier intrinsic `__Builtins.processIsAlive(pid)`, which takes a
-signed word; the cases pinning that intrinsic's negative words and arity compile as library-tier
-sources (`<!-- tier: stdlib -->`).
+A bare id cannot say whether a process has ended, because an id is used again once its process is gone: the question
+is asked of the handle, which is the process it opened. An id no host can hand out — zero, one past the 32-bit range,
+any `Pid` up to `u64.max` — opens as `notFound`, never a range panic, and an id that no process has now is the same
+`notFound`. A negative id is no `Pid`: a constant one is refused at compile time (`E3005`), because `Pid` has no sign.
+The runtime's floor of the open is the library-tier intrinsic `__Builtins.processOpen`, whose arity is pinned by a case
+that compiles as a library-tier source (`<!-- tier: stdlib -->`).
+
+Once a process has ended, it has let go of every handle, file descriptor and lock it held and of its working
+directory, except those another process shares. It does not promise its executable file: that may still be held, on
+Windows by its image section or by an antivirus scan.
 
 ## Tests
 
-<!-- test: process-liveness.this-process-is-alive -->
+<!-- test: process-liveness.this-process-opens-and-has-not-ended -->
 ```maxon
 function main() returns ExitCode
-	if Process.isAlive(Process.id()) 'alive'
+	let handle = try Process.open(Process.id()) otherwise return 2
+	let ended = try handle.hasEnded() otherwise panic("the end of this process could not be asked")
+	handle.close()
+	if not ended 'running'
 		return 3
-	end 'alive'
+	end 'running'
 	return 1
 end 'main'
 ```
@@ -36,59 +48,58 @@ end 'main'
 <!-- test: process-liveness.no-process-has-id-zero -->
 ```maxon
 function main() returns ExitCode
-	if Process.isAlive(0) 'claimed'
-		return 1
-	end 'claimed'
-	return 3
+	let handle = try Process.open(0) otherwise (e) 'none'
+		if e != ProcessError.notFound then return 2
+		return 3
+	end 'none'
+	handle.close()
+	return 1
 end 'main'
 ```
 ```exitcode
 3
 ```
 
-<!-- test: process-liveness.an-id-past-every-host-range-is-not-alive -->
+<!-- test: process-liveness.an-id-past-every-host-range-opens-no-process -->
 ```maxon
 function main() returns ExitCode
-	if Process.isAlive(try 4294967296 + Process.id() otherwise panic("out of range")) 'claimed'
-		return 1
-	end 'claimed'
-	return 3
+	let handle = try Process.open(try 4294967296 + Process.id() otherwise panic("out of range")) otherwise (e) 'none'
+		if e != ProcessError.notFound then return 2
+		return 3
+	end 'none'
+	handle.close()
+	return 1
 end 'main'
 ```
 ```exitcode
 3
 ```
 
-<!-- test: process-liveness.a-negative-id-is-not-alive -->
-<!-- skip: language difference: __Builtins.processIsAlive takes the id as a word of no sign, so a negative constant id is refused at compile time (E3005) where maxon answers false at run time (docs/DIFFERENCES.md: Process.id() gives a Count) -->
-<!-- tier: stdlib -->
+<!-- test: process-liveness.a-negative-id-is-no-pid -->
+A negative constant id has no `Pid` to be: the call is refused where the program writes it.
 ```maxon
-typealias SignedWord = int(i64.min to i64.max)
-
 function main() returns ExitCode
-	let own = __Builtins.currentProcessId() as SignedWord
-	if __Builtins.processIsAlive(0 - 1) 'claimed'
-		return 1
-	end 'claimed'
-	if __Builtins.processIsAlive(0 - own) 'mirrored'
-		return 4
-	end 'mirrored'
-	return 3
+	let handle = try Process.open(0 - 1) otherwise return 3
+	handle.close()
+	return 1
 end 'main'
 ```
-```exitcode
-3
+```maxoncstderr
+error E3005: <fragment>:3:27: Value -1 is outside the range of 'Pid' (int(0 to 18446744073709551615))
 ```
 
-<!-- test: process-liveness.a-windows-id-off-the-granule-is-not-alive -->
+<!-- test: process-liveness.a-windows-id-off-the-granule-opens-no-process -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ```maxon
 function main() returns ExitCode
 	let pid = Process.id()
 	for offset in 1 to 3 'offGranule'
-		if Process.isAlive(try pid + offset otherwise panic("out of range")) 'claimed'
-			return offset
-		end 'claimed'
+		let handle = try Process.open(try pid + offset otherwise panic("out of range")) otherwise (e) 'none'
+			if e != ProcessError.notFound then return 8
+			continue 'offGranule'
+		end 'none'
+		handle.close()
+		return offset
 	end 'offGranule'
 	return 7
 end 'main'
@@ -97,9 +108,10 @@ end 'main'
 7
 ```
 
-<!-- test: process-liveness.an-exited-child-still-held-is-not-alive -->
+<!-- test: process-liveness.an-exited-child-still-held-has-ended -->
 <!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+The handle is opened as soon as the child reports its id, while the program still holds the child, so it is the child's own process that is asked about after the program has waited for it.
 ```maxon
 function main() returns ExitCode
 	var argv = StringArray.create(0)
@@ -114,13 +126,20 @@ function main() returns ExitCode
 		ended gives ""
 	end 'read'
 	let pid = try int.fromString(printed.trim()) otherwise return 5
-	let code = try child.wait() otherwise return 6
+	let handle = try Process.open(try pid as Pid otherwise panic("out of range")) otherwise (e) 'unopened'
+		panic("the child {pid} could not be opened")
+	end 'unopened'
+	let code = try child.wait() otherwise 'unwaited'
+		handle.close()
+		return 6
+	end 'unwaited'
 	var answer = 3 as ExitCode
 	if code != 0 'failed'
 		answer = 8
-	end 'failed' else if Process.isAlive(try pid as Pid otherwise panic("out of range")) 'stillThere'
+	end 'failed' else if not (try handle.hasEnded() otherwise panic("the end of the child could not be asked")) 'stillThere'
 		answer = 9
 	end 'stillThere'
+	handle.close()
 	child.release()
 	return answer
 end 'main'
@@ -129,7 +148,7 @@ end 'main'
 3
 ```
 
-<!-- test: process-liveness.a-reaped-child-is-gone -->
+<!-- test: process-liveness.a-reaped-child-opens-no-process -->
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
@@ -148,21 +167,21 @@ function main() returns ExitCode
 	if result.pid == 0 'noId'
 		return 4
 	end 'noId'
-	if Process.isAlive(result.pid) 'stillThere'
-		return 5
-	end 'stillThere'
-	return 3
+	let handle = try Process.open(result.pid) otherwise (e) 'none'
+		if e != ProcessError.notFound then return 6
+		return 3
+	end 'none'
+	handle.close()
+	return 5
 end 'main'
 ```
 ```exitcode
 3
 ```
 
-<!-- test: process-liveness.a-running-child-is-alive -->
+<!-- test: process-liveness.a-running-child-has-not-ended-until-it-does -->
 ```maxon
 let ChildEndsWithinMs = 30000
-
-let ChildPollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -175,18 +194,21 @@ function main() returns ExitCode
 		config.arguments.push("2")
 	#endif
 	let pid = try config.runDetached() otherwise return 2
-	let aliveAtStart = Process.isAlive(pid)
-	var waitedMs = 0 as DurationMs
-	while Process.isAlive(pid) and waitedMs < ChildEndsWithinMs 'untilItEnds'
-		sleep(ChildPollMs)
-		waitedMs = waitedMs + ChildPollMs
-	end 'untilItEnds'
-	if Process.isAlive(pid) 'neverEnded'
+	let handle = try Process.open(pid) otherwise panic("the child {pid} had ended before it could be opened")
+	let runningAtStart = not (try handle.hasEnded() otherwise panic("the end of the child could not be asked"))
+	let waited = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
+	let endedAfter = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
+	handle.close()
+	let waitEnded = match waited 'waited'
+		ended(_) gives true
+		stillRunning gives false
+	end 'waited'
+	if not waitEnded or not endedAfter 'neverEnded'
 		return 5
 	end 'neverEnded'
-	if aliveAtStart 'alive'
+	if runningAtStart 'running'
 		return 3
-	end 'alive'
+	end 'running'
 	return 4
 end 'main'
 ```
@@ -195,11 +217,23 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-detached-child-that-ended-reads-ended-though-unreaped -->
-A detached child is one nobody waits for, so under POSIX it stays an unreaped zombie after it ends. It reads as ended all the same: the id still names an entry in the process table, and `isAlive` answers about the process.
+A detached child is one nobody waits for, so under POSIX it stays an unreaped zombie after it ends. It reads as ended all the same: the id still names an entry in the process table, and the handle asks about the process. A child that had ended and let go of its id before the open is `notFound`, which is an end as well.
 ```maxon
 let ChildEndsWithinMs = 30000
 
-let ChildPollMs = 50
+function endsWithin(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the child {pid} could not be opened")
+		return true
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
+	let ended = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
+	handle.close()
+	return ended and match found 'found'
+		ended(_) gives true
+		stillRunning gives false
+	end 'found'
+end 'endsWithin'
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -213,17 +247,7 @@ function main() returns ExitCode
 		config.arguments.push("exit 0")
 	#endif
 	let pid = try config.runDetached() otherwise return 2
-	var waitedMs = 0 as DurationMs
-	var everReadEnded = false
-	while waitedMs < ChildEndsWithinMs and not everReadEnded 'untilItEnds'
-		if not Process.isAlive(pid) 'ended'
-			everReadEnded = true
-		end 'ended' else 'running'
-			sleep(ChildPollMs)
-			waitedMs = waitedMs + ChildPollMs
-		end 'running'
-	end 'untilItEnds'
-	print("ended={everReadEnded}\n")
+	print("ended={endsWithin(pid)}\n")
 	return 0
 end 'main'
 ```
@@ -242,9 +266,12 @@ typealias ProbeWord = int(0 to 10)
 
 function main() returns ExitCode
 	let small = 7 as ProbeWord
-	if Process.isAlive(Process.id()) 'alive'
+	let handle = try Process.open(Process.id()) otherwise return 1
+	let ended = try handle.hasEnded() otherwise panic("the end of this process could not be asked")
+	handle.close()
+	if not ended 'running'
 		return (small - 4) as ExitCode
-	end 'alive'
+	end 'running'
 	return 1
 end 'main'
 ```
@@ -267,9 +294,12 @@ end 'ProbeWord'
 
 function main() returns ExitCode
 	let probe = ProbeWord.create()
-	if Process.isAlive(Process.id()) 'alive'
+	let handle = try Process.open(Process.id()) otherwise return 1
+	let ended = try handle.hasEnded() otherwise panic("the end of this process could not be asked")
+	handle.close()
+	if not ended 'running'
 		return probe.count as ExitCode
-	end 'alive'
+	end 'running'
 	return 1
 end 'main'
 ```
@@ -277,19 +307,27 @@ end 'main'
 3
 ```
 
-<!-- test: process-liveness.an-unsigned-id-past-every-host-range-is-not-alive -->
-An unsigned id no signed word can hold names no process, and asking about one answers `false`, never a range
+<!-- test: process-liveness.an-unsigned-id-past-every-host-range-opens-no-process -->
+An unsigned id no signed word can hold names no process, and opening one is `notFound`, never a range
 panic.
 ```maxon
+function opensNothing(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'none'
+		return e == ProcessError.notFound
+	end 'none'
+	handle.close()
+	return false
+end 'opensNothing'
+
 function main() returns ExitCode
-	if Process.isAlive(u64.max as Pid) 'claimed'
+	if not opensNothing(u64.max as Pid) 'claimed'
 		return 1
 	end 'claimed'
 	let pids = [u64.max as Pid, 9223372036854775807 as Pid]
 	for pid in pids 'each'
-		if Process.isAlive(pid) 'alive'
+		if not opensNothing(pid) 'opened'
 			return 2
-		end 'alive'
+		end 'opened'
 	end 'each'
 	return 0
 end 'main'
@@ -302,26 +340,12 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
-	if __Builtins.processIsAlive() 'alive'
+	if __Builtins.processOpen() == 0 'opened'
 		return 1
-	end 'alive'
+	end 'opened'
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:16: '__Builtins.processIsAlive' takes exactly 1 argument, but 0 were given
-```
-
-<!-- test: process-liveness.rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-```maxon
-function main() returns ExitCode
-	if Process.isAlive(1) 'alive'
-		return 1
-	end 'alive'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3104: <fragment>:3:13: 'Process.isAlive' lowers to the runtime entry '__proc_alive', which has no wasm32-wasi implementation
+error E3036: <fragment>:3:16: '__Builtins.processOpen' takes exactly 3 arguments, but 0 were given
 ```

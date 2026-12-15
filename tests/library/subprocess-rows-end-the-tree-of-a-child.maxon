@@ -43,8 +43,6 @@ let parentEnvironment = 1
 
 let idleMs = 60000 as Milliseconds
 
-let killNumber = 9
-
 // The exit code of a child that the kill ended: Windows' TerminateProcess gives 1, and elsewhere it is 128 plus the signal.
 #if os(Windows)
 	let killedExit = 1 as ExitInt
@@ -165,13 +163,33 @@ function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws 
 	return try idIn(text)
 end 'grandchildOf'
 
-// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
-function endGrandchild(id Pid)
-	if not Process.isAlive(id) then return
-	let word = __Builtins.processOpen(id as Count, 0, 0)
-	_ = __Builtins.processSignal(word, killNumber)
-	__Builtins.processClose(word)
+// hasEnded says whether the process of the handle has ended.
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the grandchild could not be asked whether it has ended")
+end 'hasEnded'
+
+// endGrandchild ends the grandchild of the handle, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise panic("the grandchild that outlived the run refused its kill")
 end 'endGrandchild'
+
+// endedOrKilledById says whether the grandchild of an id, said only in the output that a deadline kept, has ended, and ends it if
+// it has not: an id that no process has is an ended one.
+function endedOrKilledById(id Pid) returns bool
+	let handle = try Process.open(id) otherwise (e) 'opened'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'opened'
+	let ended = hasEnded(handle)
+	endGrandchild(handle)
+	handle.close()
+	return ended
+end 'endedOrKilledById'
 
 function treeText(found TreeEnd) returns String
 	return match found 'found'
@@ -208,8 +226,7 @@ function main() returns ExitCode
 	print("deadline: kind={__Builtins.subprocessResultStatusKind(result)} stdout kept={said.byteLength() != 0} timed={ran >= 2000 and ran < 30000}\n")
 	__Builtins.subprocessResultRelease(result)
 	__Builtins.subprocessReleaseHandle(handle)
-	print("after the deadline the grandchild has ended: {not Process.isAlive(kept)}\n")
-	endGrandchild(kept)
+	print("after the deadline the grandchild has ended: {endedOrKilledById(kept)}\n")
 	var streaming = try spawnStreamingTree() otherwise (e) 'unspawned'
 		print("the tree did not start: {e.displayReason()}\n")
 		return 1
@@ -218,13 +235,15 @@ function main() returns ExitCode
 		print("the tree did not start: {e.displayReason()}\n")
 		return 1
 	end 'unsaid'
-	print("the grandchild of a streaming child runs: {Process.isAlive(grandchild)}\n")
+	let grandchildHandle = try Process.open(grandchild) otherwise panic("the grandchild {grandchild} cannot be opened: it has ended already or is refused")
+	print("the grandchild of a streaming child runs: {not hasEnded(grandchildHandle)}\n")
 	print("the end of the tree of a streaming child: {treeText(streaming.endTree())}\n")
-	print("after the end the grandchild has ended: {not Process.isAlive(grandchild)}\n")
+	print("after the end the grandchild has ended: {hasEnded(grandchildHandle)}\n")
 	let streamed = try streaming.wait() otherwise 0
 	print("the streaming child was ended by the kill: {streamed == killedExit}\n")
 	streaming.release()
-	endGrandchild(grandchild)
+	endGrandchild(grandchildHandle)
+	grandchildHandle.close()
 	let second = spawnTree(outputCollect)
 	print("the end of the tree: {__Builtins.subprocessEndTree(second)}\n")
 	let ended = __Builtins.subprocessWaitCollect(second, 0)

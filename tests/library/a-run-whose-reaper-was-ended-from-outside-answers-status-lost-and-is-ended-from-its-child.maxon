@@ -99,11 +99,22 @@ function endedWithin(handle ProcessHandle) returns bool
 	end 'found'
 end 'endedWithin'
 
-// endsReaper ends the process of an id by its own kill, which has ended within the bound when it answers true; an id that is this
-// program's is never ended.
+// openProcess opens the process of an id that a child said, which runs when its id is known.
+function openProcess(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+end 'openProcess'
+
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
+end 'hasEnded'
+
+// endsReaper ends the process of an id by its own kill and says whether it has ended within the bound: an id that no process has
+// has ended, and one that is this program's is never ended.
 function endsReaper(id Pid) returns bool
 	if id == Process.id() then return false
-	let handle = try Process.open(id) otherwise return false
+	let handle = try Process.open(id) otherwise (e) 'unopened'
+		return e == ProcessError.notFound
+	end 'unopened'
 	try handle.kill() otherwise (e) 'unkilled'
 		handle.close()
 		return false
@@ -113,16 +124,11 @@ function endsReaper(id Pid) returns bool
 	return ended
 end 'endsReaper'
 
-// endsProcess ends the process of an id by its own kill if it runs, so that nothing outlives the test.
-function endsProcess(id Pid)
-	if not Process.isAlive(id) then return
-	let handle = try Process.open(id) otherwise return
-	try handle.kill() otherwise (e) 'unkilled'
-		handle.close()
-		return
-	end 'unkilled'
+// endsProcess ends the process of a handle by its own kill if it runs, so that nothing outlives the test.
+function endsProcess(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise return
 	_ = endedWithin(handle)
-	handle.close()
 end 'endsProcess'
 
 // kindOf is the kind that a wait gave, with the deadline: 2 for timedOut, 3 for treeNotEnded, 4 for statusLost, and 0 for a wait that
@@ -154,36 +160,42 @@ function treeText(found TreeEnd) returns String
 	end 'found'
 end 'treeText'
 
-// startedWithoutReaper gives what the child of a run said, once the run's reaper has been ended from outside.
-function startedWithoutReaper(mutates streaming StreamingSubprocess) returns RunIds throws MxSubprocessError
-	let ids = try idsOfFirstLine(streaming)
-	_ = endsReaper(ids.reaper)
-	return ids
-end 'startedWithoutReaper'
-
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 2 then return child(args.get(2))
 	var lost = try spawnMode("member") otherwise return 1
-	let lostIds = try startedWithoutReaper(lost) otherwise return 1
-	print("the child's parent is the run's reaper and not this program: {lostIds.reaper != Process.id() and not Process.isAlive(lostIds.reaper)}\n")
+	let lostIds = try idsOfFirstLine(lost) otherwise return 1
+	let lostGrandchild = openProcess(lostIds.grandchild)
+	let lostReaperEnded = endsReaper(lostIds.reaper)
+	print("the child's parent is the run's reaper and not this program: {lostIds.reaper != Process.id() and lostReaperEnded}\n")
 	lost.closeStdin()
 	print("the child's end after the reaper was ended: {"statusLost" if kindOf(lost, deadline: MxWaitDeadline.none) == 4 else "answered otherwise"}\n")
 	lost.release()
-	endsProcess(lostIds.grandchild)
+	endsProcess(lostGrandchild)
+	lostGrandchild.close()
 	var deadline = try spawnMode("member") otherwise return 1
-	let deadlineIds = try startedWithoutReaper(deadline) otherwise return 1
+	let deadlineIds = try idsOfFirstLine(deadline) otherwise return 1
+	let deadlineMember = openProcess(deadlineIds.member)
+	let deadlineGrandchild = openProcess(deadlineIds.grandchild)
+	_ = endsReaper(deadlineIds.reaper)
 	let kind = kindOf(deadline, deadline: MxWaitDeadline.within(deadlineMilliseconds))
-	print("the deadline ended the run: kind={kind}, the child and the grandchild ended: {not Process.isAlive(deadlineIds.member) and not Process.isAlive(deadlineIds.grandchild)}\n")
+	print("the deadline ended the run: kind={kind}, the child and the grandchild ended: {hasEnded(deadlineMember) and hasEnded(deadlineGrandchild)}\n")
 	deadline.release()
-	endsProcess(deadlineIds.member)
-	endsProcess(deadlineIds.grandchild)
+	endsProcess(deadlineMember)
+	endsProcess(deadlineGrandchild)
+	deadlineMember.close()
+	deadlineGrandchild.close()
 	var ended = try spawnMode("member") otherwise return 1
-	let endedIds = try startedWithoutReaper(ended) otherwise return 1
+	let endedIds = try idsOfFirstLine(ended) otherwise return 1
+	let endedMember = openProcess(endedIds.member)
+	let endedGrandchild = openProcess(endedIds.grandchild)
+	_ = endsReaper(endedIds.reaper)
 	let found = ended.endTree()
-	print("the end of the tree: {treeText(found)}, the child and the grandchild ended: {not Process.isAlive(endedIds.member) and not Process.isAlive(endedIds.grandchild)}\n")
+	print("the end of the tree: {treeText(found)}, the child and the grandchild ended: {hasEnded(endedMember) and hasEnded(endedGrandchild)}\n")
 	ended.release()
-	endsProcess(endedIds.member)
-	endsProcess(endedIds.grandchild)
+	endsProcess(endedMember)
+	endsProcess(endedGrandchild)
+	endedMember.close()
+	endedGrandchild.close()
 	return 0
 end 'main'

@@ -519,7 +519,7 @@ and, when the program ends, ends each process of the groups it holds still runni
 harness takes out of the stderr the case is compared against the frames that carry its own token; every other line, a
 child's echoed frame included, is output the case is compared on. A process the case waited for has
 ended by then; a case that
-starts a detached child polls `Process.isAlive` until it answers `false`; a case that holds no pid ends its
+starts a detached child opens it (`Process.open`) and waits for its end (`waitExit`); a case that holds no pid ends its
 children with `Process.endDescendants()`. A host that refuses the tracking
 ends the program with the fatal `the host refused to track this process's descendants`. On macOS a
 descendant is found in the process groups the program holds: each start leads its own group, and a process

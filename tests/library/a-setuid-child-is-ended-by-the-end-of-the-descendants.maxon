@@ -8,7 +8,7 @@
 // user id), so the child there is this program in its idle mode, the case of any child, whose details give the start; on Windows there
 // is no setuid, and the child is the same. The gate's path is a child of this program armed by a token, as the harness arms one, that
 // spawns the child, says its id and returns with it running: the gate ends it and names it in a frame on standard error. Whether the
-// child runs is asked of its id (Process.isAlive, false for a process that has ended and is not yet reaped), and a child that an end
+// child runs is asked of a handle opened as soon as its id is known (ProcessHandle.hasEnded, true for a process that has ended and is not yet reaped), and a child that an end
 // missed is killed through its own handle before any wait for it, so that a failed end never waits on a top that never ends.
 // native-only
 //> the child runs: true
@@ -86,24 +86,40 @@ function names(found DescendantProcessArray, pid Pid) returns bool
 	return false
 end 'names'
 
+// openProcess opens the process of an id that its parent said or spawned, which runs when its id is known.
+function openProcess(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+end 'openProcess'
+
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
+end 'hasEnded'
+
 // endChild kills the child where an end missed it, so that the wait that follows ends, and waits for it and lets it go.
-function endChild(mutates child StreamingSubprocess, pid Pid)
-	if Process.isAlive(pid) then try child.kill() otherwise ignore
+function endChild(mutates child StreamingSubprocess, handle ProcessHandle)
+	if not hasEnded(handle) then try child.kill() otherwise ignore
 	_ = try child.wait() otherwise 0
 	child.release()
 end 'endChild'
 
-// killById ends the process of an id that an end missed, through a handle opened by the id.
-function killById(pid Pid)
-	if not Process.isAlive(pid) then return
-	let handle = try Process.open(pid) otherwise return
-	try handle.kill() otherwise ignore
-	_ = try handle.waitExit() otherwise (e) 'unwaited'
-		handle.close()
-		return
-	end 'unwaited'
+// endedByTheGate says whether the gate ended the process of an id, which no process has any more once it is reaped; one that an end
+// missed is killed through a handle, so that nothing outlives the test.
+function endedByTheGate(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return true
+		panic("the process {pid} could not be opened")
+	end 'unopened'
+	let ended = hasEnded(handle)
+	if not ended 'missed'
+		try handle.kill() otherwise ignore
+		_ = try handle.waitExit() otherwise (e) 'unwaited'
+			handle.close()
+			return ended
+		end 'unwaited'
+	end 'missed'
 	handle.close()
-end 'killById'
+	return ended
+end 'endedByTheGate'
 
 // gateChild is the armed child of the gate's path: it spawns the child, says its id and returns with the child running, which the
 // gate at its exit ends.
@@ -149,8 +165,7 @@ function theGate()
 		if framed == pid then listed = true
 	end 'frames'
 	print("the gate names the child: {listed}\n")
-	print("the gate's child has ended: {pid != 0 and not Process.isAlive(pid)}\n")
-	if pid != 0 then killById(pid)
+	print("the gate's child has ended: {pid != 0 and endedByTheGate(pid)}\n")
 end 'theGate'
 
 function main() returns ExitCode
@@ -166,13 +181,15 @@ function main() returns ExitCode
 		print("the child did not start: {e.displayReason()}\n")
 		return 1
 	end 'unspawned'
-	let pid = try child.processId() as Pid otherwise 0 as Pid
-	print("the child runs: {Process.isAlive(pid)}\n")
+	let pid = try child.processId() as Pid otherwise panic("the child's id is unknown")
+	let handle = openProcess(pid)
+	print("the child runs: {not hasEnded(handle)}\n")
 	print("the child's details are what the host gives: {detailsAsHostGives(child)}\n")
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	print("the end names the child: {names(found, pid: pid)}\n")
-	print("the child has ended: {not Process.isAlive(pid)}\n")
-	endChild(child, pid: pid)
+	print("the child has ended: {hasEnded(handle)}\n")
+	endChild(child, handle: handle)
+	handle.close()
 	theGate()
 	return 0
 end 'main'

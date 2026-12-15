@@ -7,8 +7,6 @@ let LeakerPidFile = "leaker.pid"
 // The longest a case waits for the process it started to end.
 let LeakEndsWithinMs = 30000
 
-let LeakPollMs = 50
-
 let LeakForgedFrame = "@@maxon-spec@@!4242 sleep\\t0-0"
 
 // The first byte of the variable a program reads: the harness arms it with `A` and a program that tracks its descendants turns it into `D`.
@@ -85,12 +83,17 @@ end 'a case whose detached grandchild outlives the only process that was its par
 
 test 'a case that polls the process it detached until it has ended passes and reports nothing'
 	var statements = harness.startedSleeperStatements(harness.SleeperLife.brief)
-	statements.push("var waitedMs = 0 as DurationMs")
-	statements.push("while Process.isAlive(pid) and waitedMs < {LeakEndsWithinMs} 'untilEnded'")
-	statements.push("\tsleep({LeakPollMs})")
-	statements.push("\twaitedMs = waitedMs + {LeakPollMs}")
-	statements.push("end 'untilEnded'")
-	statements.push("print(\"ended=\{not Process.isAlive(pid)\}\\n\")")
+	statements.push("let sleeper = try Process.open(pid) otherwise return 2")
+	statements.push("let waited = try sleeper.waitExit(WaitDeadline.within({LeakEndsWithinMs})) otherwise 'unwaited'")
+	statements.push("\tsleeper.close()")
+	statements.push("\treturn 3")
+	statements.push("end 'unwaited'")
+	statements.push("sleeper.close()")
+	statements.push("let finished = match waited 'waited'")
+	statements.push("\tended(_) gives true")
+	statements.push("\tstillRunning gives false")
+	statements.push("end 'waited'")
+	statements.push("print(\"ended=\{finished\}\\n\")")
 	statements.push("return 0")
 	let polling = harness.specCase("leaks.polls-until-ended", directives: StringArray.create(0), source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("ended=true")])
 	harness.specRunEnds(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [polling])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))

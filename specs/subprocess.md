@@ -620,8 +620,6 @@ let deadlineMs = 2000
 
 let graceMs = 1000
 
-let pollMs = 50
-
 function grandchildIdFrom(line String) returns Pid throws ParseError
 	let parsed = try int.fromString(line.trim())
 	if parsed < 0 'negative'
@@ -636,18 +634,6 @@ function textOf(read LineOrEnd) returns String
 		ended gives "<ended>"
 	end 'read'
 end 'textOf'
-
-function endsWithinGrace(pid Pid) returns bool
-	var waited = 0 as DurationMs
-	while waited < graceMs 'poll'
-		if not Process.isAlive(pid) 'gone'
-			return true
-		end 'gone'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return not Process.isAlive(pid)
-end 'endsWithinGrace'
 
 function argumentsFor(mode String) returns StringArray
 	var argv = StringArray.create(0)
@@ -669,24 +655,42 @@ function streamingVerdict(me Executable) returns String throws MxSubprocessError
 	var reader = try child.takeStdout()
 	let line = textOf(try reader.readLine() otherwise panic("the child's stdout is readable"))
 	let pid = try grandchildIdFrom(line) otherwise panic("the child prints the grandchild's id")
+	let grandchild = try Process.open(pid) otherwise panic("the grandchild {pid} had ended before it was opened")
 	var timedOut = false
 	try child.wait(MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
 		timedOut = e.timedOut()
 	end 'expired'
 	child.release()
-	return "wait: timed out {timedOut}, grandchild ended {endedOrLeft(pid)}"
+	let ended = endedOrLeft(grandchild)
+	grandchild.close()
+	return "wait: timed out {timedOut}, grandchild ended {ended}"
 end 'streamingVerdict'
 
 // endedOrLeft says whether the grandchild ended within the grace; one that did not is ended by its own kill, so that nothing
 // outlives the case.
-function endedOrLeft(pid Pid) returns bool
-	if endsWithinGrace(pid) then return true
-	let handle = try Process.open(pid) otherwise return false
+function endedOrLeft(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the grandchild failed")
+	let endedInTime = match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+	if endedInTime then return true
 	try handle.kill() otherwise panic("the grandchild that the deadline left refused its kill")
 	_ = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the grandchild that the deadline left was not waited for")
-	handle.close()
 	return false
 end 'endedOrLeft'
+
+// endedOrLeftById is endedOrLeft for a grandchild whose id is known only once its run is over: an id that no process has any more
+// is a grandchild that ended.
+function endedOrLeftById(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the grandchild {pid} could not be opened")
+		return true
+	end 'unopened'
+	let ended = endedOrLeft(handle)
+	handle.close()
+	return ended
+end 'endedOrLeftById'
 
 function collectedVerdict(me Executable) returns String
 	var partial = ""
@@ -706,7 +710,7 @@ function collectedVerdict(me Executable) returns String
 		end 'kind'
 	end 'expired'
 	let pid = try grandchildIdFrom(partial) otherwise panic("the child prints the grandchild's id before the deadline")
-	return "deadline: timed out {timedOut}, grandchild ended {endedOrLeft(pid)}"
+	return "deadline: timed out {timedOut}, grandchild ended {endedOrLeftById(pid)}"
 end 'collectedVerdict'
 
 function main() returns ExitCode
@@ -750,8 +754,6 @@ let sleeperMs = 30000
 
 let graceMs = 2000
 
-let pollMs = 50
-
 function grandchildIdFrom(line String) returns Pid throws ParseError
 	let parsed = try int.fromString(line.trim())
 	if parsed < 0 'negative'
@@ -760,16 +762,12 @@ function grandchildIdFrom(line String) returns Pid throws ParseError
 	return parsed
 end 'grandchildIdFrom'
 
-function endsWithinGrace(pid Pid) returns bool
-	var waited = 0 as DurationMs
-	while waited < graceMs 'poll'
-		if not Process.isAlive(pid) 'gone'
-			return true
-		end 'gone'
-		sleep(pollMs)
-		waited = waited + pollMs
-	end 'poll'
-	return not Process.isAlive(pid)
+function endsWithinGrace(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the wait for the end of the grandchild failed")
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
 end 'endsWithinGrace'
 
 function argumentsFor(mode String) returns StringArray
@@ -822,19 +820,19 @@ function main() returns ExitCode
 		ended gives ""
 	end 'read'
 	let pid = try grandchildIdFrom(announced) otherwise panic("the child prints the grandchild's id")
+	let grandchild = try Process.open(pid) otherwise panic("the grandchild {pid} had ended before it was opened")
 	let treeEnded = treeEndedCleanly(child.endTree())
-	let grandchildEnded = endsWithinGrace(pid)
+	let grandchildEnded = endsWithinGrace(grandchild)
 	print("tree ended {treeEnded}, child exited {exited(child.pollExit())}, grandchild ended {grandchildEnded}\n")
-	if not grandchildEnded then endLeftover(pid)
+	if not grandchildEnded then endLeftover(grandchild)
+	grandchild.close()
 	child.release()
 	return 0
 end 'main'
 
-function endLeftover(pid Pid)
-	let handle = try Process.open(pid) otherwise return
+function endLeftover(handle ProcessHandle)
 	try handle.kill() otherwise panic("the grandchild that the end left refused its kill")
 	_ = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the grandchild that the end left was not waited for")
-	handle.close()
 end 'endLeftover'
 ```
 ```exitcode
@@ -1180,12 +1178,18 @@ function killedAndEnded(handle ProcessHandle) returns bool
 	end 'found'
 end 'killedAndEnded'
 
-function endedByParent(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise return false
-	let ended = killedAndEnded(handle)
+// survivedTheDeadline says whether the detached grandchild still runs after the deadline; one that does is ended by its own kill,
+// so that nothing outlives the case. An id that no process has any more is a grandchild that ended.
+function survivedTheDeadline(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		if e != ProcessError.notFound then panic("the detached grandchild {pid} could not be opened")
+		return false
+	end 'unopened'
+	let ended = try handle.hasEnded() otherwise panic("the end of the detached grandchild could not be asked")
+	if not ended then _ = killedAndEnded(handle)
 	handle.close()
-	return ended
-end 'endedByParent'
+	return not ended
+end 'survivedTheDeadline'
 
 function argumentsFor(mode String) returns StringArray
 	var argv = StringArray.create(0)
@@ -1230,8 +1234,7 @@ function main() returns ExitCode
 		end 'kind'
 	end 'expired'
 	let pid = try detachedIdFrom(partial) otherwise panic("the child prints the detached grandchild's id before the deadline")
-	let survived = Process.isAlive(pid)
-	if survived then _ = endedByParent(pid)
+	let survived = survivedTheDeadline(pid)
 	print("timed out {timedOut}, detached grandchild ended with the child's tree {not survived}\n")
 	return 0
 end 'main'
@@ -3743,22 +3746,20 @@ until the `ping` exits. Every collect must finish well inside the `ping` childre
 ```maxon
 typealias Tally = int(0 to 30)
 
-typealias PidArray = Array with Pid
-
 let rounds = 30 as Tally
 
 let slowMs = 1500
 
-let pollMs = 50
-
 let endsWithinMs = 30000
 
+// A ping is held by its entry, taken as it starts: the entry opens only the process that started when it says, so a process that
+// takes the id of a ping that has ended is not mistaken for it.
 service Spawner
 	var started as Tally
-	var pids as PidArray
+	var pings as ProcessEntryArray
 
 	static function create() returns Self
-		return Self{started: 0, pids: PidArray.create(0)}
+		return Self{started: 0, pings: ProcessEntryArray.create(0)}
 	end 'create'
 
 	export function burst(mutates self)
@@ -3770,7 +3771,7 @@ service Spawner
 		config.arguments = argv
 		for _ in 0 upto rounds 'spawn'
 			let pid = try config.runDetached() otherwise panic("ping starts")
-			self.pids.push(pid)
+			self.pings.push(try Process.entry(pid) otherwise panic("the ping {pid} was not listed after it started"))
 			self.started = try self.started + 1 otherwise panic("out of range")
 		end 'spawn'
 	end 'burst'
@@ -3780,26 +3781,24 @@ service Spawner
 	end 'count'
 
 	export function stillRunningAfterWaiting() returns Tally
-		var waited = 0 as DurationMs
-		while waited < endsWithinMs 'poll'
-			if self.running() == 0 'allEnded'
-				return 0
-			end 'allEnded'
-			sleep(pollMs)
-			waited = waited + pollMs
-		end 'poll'
-		return self.running()
-	end 'stillRunningAfterWaiting'
-
-	function running() returns Tally
-		var alive = 0 as Tally
-		for pid in self.pids 'eachPid'
-			if Process.isAlive(pid) 'stillThere'
-				alive = try alive + 1 otherwise panic("out of range")
+		var running = 0 as Tally
+		for entry in self.pings 'eachPing'
+			let handle = try entry.open() otherwise (e) 'unopened'
+				if e != ProcessError.notFound then panic("a ping could not be opened")
+				continue
+			end 'unopened'
+			let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the wait for the end of a ping failed")
+			handle.close()
+			let endedInTime = match found 'found'
+				ended gives true
+				stillRunning gives false
+			end 'found'
+			if not endedInTime 'stillThere'
+				running = try running + 1 otherwise panic("out of range")
 			end 'stillThere'
-		end 'eachPid'
-		return alive
-	end 'running'
+		end 'eachPing'
+		return running
+	end 'stillRunningAfterWaiting'
 end 'Spawner'
 
 function main() returns ExitCode

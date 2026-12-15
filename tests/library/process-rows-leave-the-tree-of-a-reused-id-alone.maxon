@@ -124,12 +124,15 @@ function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws 
 	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the holder said an id that is none")
 end 'grandchildOf'
 
-// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
-function endGrandchild(id Pid)
-	if not Process.isAlive(id) then return
-	let word = __Builtins.processOpen(id as Count, 0, 0)
-	_ = __Builtins.processSignal(word, killNumber)
-	__Builtins.processClose(word)
+// hasEnded says whether the process of the handle has ended.
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the grandchild could not be asked whether it has ended")
+end 'hasEnded'
+
+// endGrandchild ends the grandchild of the handle, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(handle ProcessHandle)
+	if hasEnded(handle) then return
+	try handle.kill() otherwise panic("the grandchild that outlived the run refused its kill")
 end 'endGrandchild'
 
 // release waits for a child that has ended, so that nothing of it is left, and gives its handle back.
@@ -155,6 +158,7 @@ function main() returns ExitCode
 		print("the processes did not start: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
 		return 1
 	end 'unstarted'
+	let grandchildHandle = try Process.open(grandchild) otherwise panic("the grandchild {grandchild} cannot be opened: it has ended already or is refused")
 	let holderId = try holder.processId() as Count otherwise 0
 	let idleId = try __Builtins.subprocessGetPid(idle) as Count otherwise 0
 	// The holder is opened first: two records of one id and one start time (the ticks of Linux are ten milliseconds long, and two
@@ -169,12 +173,13 @@ function main() returns ExitCode
 	print("the end of the tree of the stale root: {__Builtins.processEndTree(stale)}\n")
 	print("the signal to the stale root: {__Builtins.processSignal(stale, killNumber)}\n")
 	print("the holder still runs: {__Builtins.processWait(own, probeMilliseconds) == waitExpired}\n")
-	print("the grandchild of the holder still runs: {Process.isAlive(grandchild)}\n")
+	print("the grandchild of the holder still runs: {not hasEnded(grandchildHandle)}\n")
 	print("the end of the holder's own tree: {__Builtins.processEndTree(own)}\n")
 	__Builtins.processClose(own)
 	__Builtins.processClose(stale)
 	_ = try holder.wait() otherwise 0
 	holder.release()
-	endGrandchild(grandchild)
+	endGrandchild(grandchildHandle)
+	grandchildHandle.close()
 	return 0
 end 'main'

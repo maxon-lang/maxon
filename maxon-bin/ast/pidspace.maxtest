@@ -40,3 +40,129 @@ test 'a pid space keeps one tag, the same length for every space'
 	let unnamed = PidSpace.named("")
 	if unnamed.tag.byteLength() != spaceTagDigits then panic("the tag {unnamed.tag} of an unnamed space is not {spaceTagDigits} digits long")
 end 'a pid space keeps one tag, the same length for every space'
+
+// childWaitMs bounds every wait of a test for a child to end.
+let childWaitMs = 10000 as Count
+
+// sleeperChild starts a child that runs for a minute on every system.
+function sleeperChild() returns StreamingSubprocess
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		let sleeper = Executable.name("ping")
+		arguments.push("-n")
+		arguments.push("60")
+		arguments.push("127.0.0.1")
+	#else
+		let sleeper = Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is not a path"))
+		arguments.push("60")
+	#endif
+	return try StreamingSubprocess.spawn(sleeper, arguments: arguments) otherwise panic("the sleeper does not start")
+end 'sleeperChild'
+
+// requireEnded holds the process of owner to having ended, within childWaitMs.
+function requireEnded(owner ProcessHandle, what String)
+	match try owner.waitExit(WaitDeadline.within(childWaitMs)) otherwise panic("{what} cannot be waited for") 'waited'
+		ended(_) then break
+		stillRunning then panic("{what} is still running after {childWaitMs} ms")
+	end 'waited'
+end 'requireEnded'
+
+test 'the entry of a child that ended is swept before anything has waited for the child, and the entry of a running child is kept'
+	var child = sleeperChild()
+	let pid = try child.processId() otherwise panic("the sleeper has no process id")
+	let space = PidSpace.own()
+	let name = space.entryNameOf(sweptPrefix, pid: pid)
+	expectJudged(space, name: name, ended: false, what: "the entry of a child that runs")
+	let owner = try Process.open(pid) otherwise panic("the sleeper {pid} cannot be opened")
+	try child.kill() otherwise panic("the sleeper {pid} cannot be killed")
+	requireEnded(owner, what: "the killed sleeper {pid}")
+	expectJudged(space, name: name, ended: true, what: "the entry of a child that ended and has not been waited for")
+	owner.close()
+	child.release()
+end 'the entry of a child that ended is swept before anything has waited for the child, and the entry of a running child is kept'
+
+#if os(Windows)
+	// heldFileName is the file of the debuggee that no other process may delete or rename while it is open.
+	let heldFileName = "held.txt"
+
+	// heldMs is how long the debuggee keeps its file open before it exits.
+	let heldMs = 200 as Count
+
+	// debugEventWaitMs bounds the wait for the next debug event of the debuggee.
+	let debugEventWaitMs = 10000 as DebuggeeWaitMs
+
+	let breakpointFault = 0x80000003 as DebuggeeFaultCode
+
+	function heldScratch(test String) returns FilePath
+		let dir = try FilePath.from(temporaryPath("ast-pidspace-{Process.id()}-{test}")) otherwise panic("the scratch path of {test} is not a path")
+		_ = Directory.removeTree(dir.clone())
+		try Directory.createAll(dir.clone()) otherwise panic("the scratch directory of {test} cannot be made")
+		try File.writeBinary(dir.join(heldFileName), content: heldFileName.toByteArray(), mode: FilePermission.normal) otherwise panic("the file of {test} cannot be written")
+		return dir
+	end 'heldScratch'
+
+	// holdingArguments run a PowerShell that makes dir its working directory and opens its file for reading without sharing
+	// its deletion, until it exits.
+	function holdingArguments(dir FilePath) returns StringArray
+		var arguments = StringArray.create(0)
+		arguments.push("-NoProfile")
+		arguments.push("-NonInteractive")
+		arguments.push("-Command")
+		arguments.push("[Environment]::CurrentDirectory = '{dir.path}'; $held = [IO.File]::Open('{dir.join(heldFileName).path}', 'Open', 'Read', 'Read'); Start-Sleep -Milliseconds {heldMs}")
+		return arguments
+	end 'holdingArguments'
+
+	// removalRefused is whether the removal of dir leaves entries of it, which a working directory and a file held without the
+	// sharing of its deletion both make.
+	function removalRefused(dir FilePath) returns bool
+		return Directory.removeTree(dir.clone()).count() > 0
+	end 'removalRefused'
+
+	// dispositionOf is how the debuggee's fault is continued: the loader's breakpoint is handled, every other fault is the program's.
+	function dispositionOf(code DebuggeeFaultCode) returns DebugDisposition
+		if code == breakpointFault then return DebugDisposition.handled
+		return DebugDisposition.unhandled
+	end 'dispositionOf'
+
+	// expectHeld holds the debuggee that has just exited, and that the debugger has not continued, to being a process that has
+	// not ended in any of the three ways a sweep and a removal ask, and says that its exit has been seen.
+	function expectHeld(owner ProcessHandle, dir FilePath, space PidSpace, name String, exitCode DebuggeeExitCode) returns bool
+		if exitCode != 0 then panic("the holder exited {exitCode}: it did not open its file")
+		if (try owner.hasEnded() otherwise panic("the debuggee cannot be read")) then panic("the debuggee held at its exit has ended")
+		if not removalRefused(dir) then panic("the directory of the debuggee held at its exit is removable")
+		expectJudged(space, name: name, ended: false, what: "the entry of a debuggee held at its exit")
+		return true
+	end 'expectHeld'
+
+	test 'a debuggee held at its exit has not ended: its handle, its directory and its entry all say so, and all three change once it is let go'
+		if not Scheduler.pinToMachine() then panic("no machine to pin to")
+		let dir = heldScratch("held")
+		let pid = try Debuggee.launch(Executable.name("powershell"), arguments: holdingArguments(dir), outputToError: true) otherwise panic("the holder does not start")
+		let owner = try Process.open(pid as Pid) otherwise panic("the debuggee {pid} cannot be opened")
+		let space = PidSpace.own()
+		let name = space.entryNameOf(sweptPrefix, pid: pid as Pid)
+		var port = DebugPort.create()
+		var exited = false
+		while not exited 'events'
+			var disposition = DebugDisposition.handled
+			match port.waitEvent(debugEventWaitMs) 'event'
+				timedOut then panic("no debug event came from the debuggee {pid}")
+				processExited(_, code) then exited = expectHeld(owner, dir: dir, space: space, name: name, exitCode: code)
+				exception(_, code, _) then disposition = dispositionOf(code)
+				processCreated or
+				threadCreated or
+				threadExited or
+				libraryLoaded or
+				other then break
+			end 'event'
+			if not port.continueEvent(disposition) then panic("an event of the debuggee {pid} cannot be continued")
+		end 'events'
+		port.close()
+		Scheduler.unpinFromMachine()
+		requireEnded(owner, what: "the debuggee {pid} let go")
+		if not (try owner.hasEnded() otherwise panic("the debuggee {pid} cannot be read")) then panic("the debuggee {pid} let go has not ended")
+		if removalRefused(dir) then panic("the directory of the debuggee {pid} let go is not removable")
+		expectJudged(space, name: name, ended: true, what: "the entry of a debuggee let go")
+		owner.close()
+	end 'a debuggee held at its exit has not ended: its handle, its directory and its entry all say so, and all three change once it is let go'
+#endif

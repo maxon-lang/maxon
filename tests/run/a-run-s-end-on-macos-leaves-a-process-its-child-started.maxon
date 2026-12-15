@@ -23,15 +23,17 @@ let GraceMs = 3000
 
 let PollMs = 5
 
-function endsWithinGrace(pid Pid) returns bool
-	var waited = 0 as DurationMs
-	while waited < GraceMs 'poll'
-		if not Process.isAlive(pid) then return true
-		sleep(PollMs)
-		waited = waited + PollMs
-	end 'poll'
-	return not Process.isAlive(pid)
+function endsWithinGrace(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor could not be waited for")
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
 end 'endsWithinGrace'
+
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the survivor could not be asked whether it has ended")
+end 'hasEnded'
 
 function pathOf(spelling String) returns FilePath
 	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
@@ -69,13 +71,14 @@ function survivorId(marker FilePath) returns Pid
 	panic("the survivor's id was never read")
 end 'survivorId'
 
-// endAtMarker ends the run once the survivor has written its id, and gives the id.
-function endAtMarker(runEnd RunEnd.handle, marker String) returns Pid
+// endAtMarker opens the survivor once it has written its id, ends the run, and gives the survivor.
+function endAtMarker(runEnd RunEnd.handle, marker String) returns ProcessHandle
 	let path = pathOf(marker)
 	awaitFile(path)
 	let pid = survivorId(path)
+	let survivorHandle = try Process.open(pid) otherwise panic("the survivor {pid} cannot be opened: it has ended already or is refused")
 	_ = try await runEnd.end() otherwise false
-	return pid
+	return survivorHandle
 end 'endAtMarker'
 
 function endingText(ending ChildEnd) returns String
@@ -108,10 +111,11 @@ function held(me FilePath) returns String
 		ran(r) gives r
 		outputBroken(_, _, r) gives r
 	end 'outcome'
-	let pid = await ending
-	let outlived = Process.isAlive(pid)
+	let survivorHandle = await ending
+	let outlived = not hasEnded(survivorHandle)
 	try File.writeText(pathOf(release), content: "") otherwise panic("the release cannot be written")
-	let released = endsWithinGrace(pid)
+	let released = endsWithinGrace(survivorHandle)
+	survivorHandle.close()
 	runEnd.handle.shutdown()
 	runEnd.wait()
 	removeFile(marker)

@@ -114,19 +114,23 @@ function treeText(found TreeEnd) returns String
 	end 'found'
 end 'treeText'
 
-// endedOrLeft says whether the process of an id has ended, which a tree end that reached it waited for before it returned; one that
-// has not is ended by its own kill, so that nothing outlives the test.
-function endedOrLeft(id Pid) returns bool
-	let handle = try Process.open(id) otherwise return true
-	let ended = try handle.hasEnded() otherwise (e) 'unasked'
-		handle.close()
-		return false
-	end 'unasked'
+// openProcess opens the process of an id that a child said, which runs when its id is known.
+function openProcess(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
+end 'openProcess'
+
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
+end 'hasEnded'
+
+// endedOrLeft says whether the process of a handle has ended, which a tree end that reached it waited for before it returned; one
+// that has not is ended by its own kill, so that nothing outlives the test.
+function endedOrLeft(handle ProcessHandle) returns bool
+	let ended = hasEnded(handle)
 	if not ended 'left'
 		try handle.kill() otherwise panic("the grandchild that was left refused its kill")
 		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the grandchild that was left was not waited for")
 	end 'left'
-	handle.close()
 	return ended
 end 'endedOrLeft'
 
@@ -135,14 +139,18 @@ function main() returns ExitCode
 	if args.count() > 2 then return child(args.get(2))
 	var first = try spawnMode("away") otherwise return 1
 	let firstId = try idOfFirstLine(first) otherwise return 1
-	print("the grandchild runs: {Process.isAlive(firstId)}\n")
+	let firstGrandchild = openProcess(firstId)
+	print("the grandchild runs: {not hasEnded(firstGrandchild)}\n")
 	print("the deadline ended the tree: kind={kindOf(first)}\n")
 	first.release()
-	print("after the deadline the grandchild has ended as the host's rule says: {endedOrLeft(firstId) == endReachesGrandchild}\n")
+	print("after the deadline the grandchild has ended as the host's rule says: {endedOrLeft(firstGrandchild) == endReachesGrandchild}\n")
+	firstGrandchild.close()
 	var second = try spawnMode("away") otherwise return 1
 	let secondId = try idOfFirstLine(second) otherwise return 1
+	let secondGrandchild = openProcess(secondId)
 	print("the end of the tree: {treeText(second.endTree())}\n")
-	print("after the end the grandchild has ended as the host's rule says: {endedOrLeft(secondId) == endReachesGrandchild}\n")
+	print("after the end the grandchild has ended as the host's rule says: {endedOrLeft(secondGrandchild) == endReachesGrandchild}\n")
+	secondGrandchild.close()
 	_ = try second.wait() otherwise 0
 	second.release()
 	return 0

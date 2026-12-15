@@ -41,8 +41,6 @@ let GraceMs = 3000
 
 let PromptBoundMs = 5000
 
-let PollMs = 20
-
 // Whether the end of a run's tree reaches a process the child started, which on macOS leads a group of its own.
 #if os(macOS)
 	let TreeHoldsSurvivor = false
@@ -59,23 +57,34 @@ function survivorIdIn(stdout String) returns Pid
 	panic("the survivor named no process id: {stdout}")
 end 'survivorIdIn'
 
-function endsWithinGrace(pid Pid) returns bool
-	var waited = 0 as DurationMs
-	while waited < GraceMs 'poll'
-		if not Process.isAlive(pid) then return true
-		sleep(PollMs)
-		waited = waited + PollMs
-	end 'poll'
-	return not Process.isAlive(pid)
-end 'endsWithinGrace'
+// endedWithinGrace says whether the survivor of a handle has ended within the grace.
+function endedWithinGrace(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor was not waited for")
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithinGrace'
 
-// endSurvivor ends a survivor that no end of the run reached.
-function endSurvivor(pid Pid)
-	let handle = try Process.open(pid) otherwise return
-	try handle.kill() otherwise panic("the survivor refused its kill")
-	_ = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor was not waited for")
+// endsWithinGrace says whether the survivor of an id, said only in the output that the run kept, has ended within the grace, and
+// ends one that no end of the run reached: an id that no process has is an ended one.
+function endsWithinGrace(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'opened'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'opened'
+	let gone = endedWithinGrace(handle)
+	if not gone 'left'
+		try handle.kill() otherwise panic("the survivor refused its kill")
+		_ = endedWithinGrace(handle)
+	end 'left'
 	handle.close()
-end 'endSurvivor'
+	return gone
+end 'endsWithinGrace'
 
 function pathOf(spelling String) returns FilePath
 	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
@@ -182,7 +191,6 @@ function held(me FilePath, role String) returns String
 	removeMarker(marker)
 	let survivorId = survivorIdIn(report.stdout)
 	let gone = endsWithinGrace(survivorId)
-	if not gone then endSurvivor(survivorId)
 	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone where the tree holds it {gone or not TreeHoldsSurvivor}"
 end 'held'
 
