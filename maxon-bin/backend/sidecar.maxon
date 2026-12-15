@@ -23,6 +23,7 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 	end 'modules'
 	let ids = lines.types.types.writeInto(w)
 	let siteModules = siteModulesOf(p, lines: lines)
+	let shown = DisplayNames.of(p)
 	var r = 0 as Count
 	var local = 0 as Count
 	for f in 0 upto lines.functions.count() 'functions'
@@ -33,7 +34,7 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 		if r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.endAt(f) 'placed'
 			origin = originOf(p, module: ir.spanModule(lines.origins, s: lines.rowSpanAt(r)))
 		end 'placed'
-		w.addFunction(lines.functions.get(f), displayName: lines.functions.get(f), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params))
+		w.addFunction(lines.functions.get(f), displayName: shown.nameOf(lines.functions.get(f)), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params))
 		while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
 			writeLocal(w, types: lines.types.types, ids: ids, local: lines.locals.get(local))
 			local = local + 1
@@ -49,7 +50,7 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 	for s in 0 upto lines.siteCallees.count() 'sites'
 		let call = lines.siteCallAt(s)
 		let place = SourcePlace.of(p, shells: shells, span: call, origins: lines.origins, firstFile: firstFile)
-		w.addInlineSite(lines.siteCallees.get(s), parent: sidecarSite(ir.spanSite(lines.origins, s: call)), callFileId: place.file, callLine: place.line, callColumn: place.column, origin: originOf(p, module: try siteModules.get(s) otherwise panic("siteModules: index out of range")))
+		w.addInlineSite(shown.nameOf(lines.siteCallees.get(s)), parent: sidecarSite(ir.spanSite(lines.origins, s: call)), callFileId: place.file, callLine: place.line, callColumn: place.column, origin: originOf(p, module: try siteModules.get(s) otherwise panic("siteModules: index out of range")))
 	end 'sites'
 	writeRanges(w, lines: lines)
 	for word in lines.constWords 'constants'
@@ -369,6 +370,31 @@ function originOf(p ast.Project, module diag.ModuleID) returns mxdbg.MxdbgOrigin
 		program gives mxdbg.MxdbgOrigin.authored
 	end 'layer'
 end 'originOf'
+
+// DisplayNames are the names a user is shown for the functions of the program whose link name is not what the author wrote,
+// keyed by the link name: its tests', whose link name holds the symbol the prose compiles to.
+type DisplayNames
+	var byLink as table.StringMap with String
+
+	static function of(p ast.Project) returns DisplayNames
+		var byLink = table.StringMap.new() as table.StringMap with String
+		for m in 0 upto p.moduleCount() 'modules'
+			let module = p.moduleAt(m).id
+			for d in p.moduleAt(m).decls 'decls'
+				let prose = d.testName()
+				if prose != "" then byLink.insert(ast.qualifiedLinkName(p, modID: module, name: d.name()), value: ast.testDisplayName(p, modID: module, prose: prose))
+			end 'decls'
+		end 'modules'
+		return DisplayNames{byLink: byLink}
+	end 'of'
+
+	// nameOf is the name a user is shown for the function whose link name is link.
+	function nameOf(link String) returns String
+		var slot as Count
+		if byLink.find(link, slot: slot) then return byLink.valueAt(slot).clone()
+		return link.clone()
+	end 'nameOf'
+end 'DisplayNames'
 
 let spanKeyModuleShift = 32 as Count
 

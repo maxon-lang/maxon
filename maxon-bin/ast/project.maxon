@@ -1439,6 +1439,17 @@ export function moduleLinkPath(p Project, modID diag.ModuleID) returns String
 	return path
 end 'moduleLinkPath'
 
+// qualifiedLinkName is name as a link name spells it in the module that declares it, after the module's path.
+export function qualifiedLinkName(p Project, modID diag.ModuleID, name String) returns String
+	return "{moduleLinkPath(p, modID: modID)}{linkSeparator}{name}"
+end 'qualifiedLinkName'
+
+// testDisplayName is the name a test is shown by where its link name would show the symbol its prose compiles to
+// (testSymbol), which loses the prose.
+export function testDisplayName(p Project, modID diag.ModuleID, prose String) returns String
+	return qualifiedLinkName(p, modID: modID, name: testHeading(prose))
+end 'testDisplayName'
+
 // TypeNaming is what a name of a type is for: the link name, which the code of a type is named and linked by, or the debug key,
 // which the debug info merges the description of a type under (debugTypeKeyIn).
 enum TypeNaming
@@ -1464,7 +1475,7 @@ function nominalLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, nami
 		panic("the type {typeEntry(tt, reads: reads, t: origin).name} has no declaration, so no module can be named for its code")
 	end 'undeclared'
 	let declaring = typeEntry(tt, reads: reads, t: origin).decl.module
-	let base = "{moduleLinkPath(p, modID: declaring)}{linkSeparator}{typeEntry(tt, reads: reads, t: origin).name}"
+	let base = qualifiedLinkName(p, modID: declaring, name: typeEntry(tt, reads: reads, t: origin).name)
 	if typeEntry(tt, reads: reads, t: t).typeArgs.count() == 0 then return base
 	if statesCount(tt, reads: reads, t: t) 'counted'
 		return countedSpelling(base, count: "{statedCount(tt, reads: reads, t: t)}", element: typeNamedIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0), naming: naming))
@@ -1537,7 +1548,7 @@ function interfaceLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, na
 	let name = typeEntry(tt, reads: reads, t: t).name.clone()
 	return match naming 'naming'
 		link gives name
-		debug gives instanceSpelling("{moduleLinkPath(p, modID: declaringModuleIn(tt, reads: reads, t: t))}{linkSeparator}{name}", args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: naming))
+		debug gives instanceSpelling(qualifiedLinkName(p, modID: declaringModuleIn(tt, reads: reads, t: t), name: name), args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: naming))
 	end 'naming'
 end 'interfaceLinkName'
 
@@ -1559,7 +1570,7 @@ function funcTypeLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, nam
 	if naming == TypeNaming.debug 'debug'
 		if funcIsBrand(tt, reads: reads, t: t) 'brand'
 			let brand = funcBrandDecl(tt, reads: reads, t: t)
-			b.append("{brandLinkMark}{moduleLinkPath(p, modID: brand.module)}{linkSeparator}{typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name}".toByteArray())
+			b.append("{brandLinkMark}{qualifiedLinkName(p, modID: brand.module, name: typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name)}".toByteArray())
 		end 'brand'
 		if funcMutatesCaptures(tt, reads: reads, t: t) then b.append(capturesLinkMark.toByteArray())
 	end 'debug'
@@ -1610,7 +1621,7 @@ export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncS
 	let iface = funcEntry(ft, funcReads: funcReads, f: fid).extendedIface
 	if iface != noType 'ofInterface'
 		let args = typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs, naming: TypeNaming.link).joined(separator: ", ")
-		return "{moduleLinkPath(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module)}{linkSeparator}{extensionLinkWord} {typeLinkNameIn(p, tt: tt, reads: reads, t: iface)}.{name}[{args}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
+		return "{qualifiedLinkName(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module, name: "{extensionLinkWord} {typeLinkNameIn(p, tt: tt, reads: reads, t: iface)}.{name}[{args}]")}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 	end 'ofInterface'
 	if owner != noType 'method'
 		let ownerName = typeLinkNameIn(p, tt: tt, reads: reads, t: owner)
@@ -1625,11 +1636,11 @@ export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncS
 		end 'own'
 		let declaring = funcEntry(ft, funcReads: funcReads, f: fid).module
 		if declaring != declaringModuleIn(tt, reads: reads, t: owner) 'extension'
-			return "{moduleLinkPath(p, modID: declaring)}{linkSeparator}{extensionLinkWord} {text}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
+			return "{qualifiedLinkName(p, modID: declaring, name: "{extensionLinkWord} {text}")}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 		end 'extension'
 		return "{text}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 	end 'method'
-	let base = "{moduleLinkPath(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module)}{linkSeparator}{name}"
+	let base = qualifiedLinkName(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module, name: name)
 	if funcEntry(ft, funcReads: funcReads, f: fid).typeArgs.count() > 0 'instance'
 		return "{base}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs, naming: TypeNaming.link).joined(separator: ", ")}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 	end 'instance'

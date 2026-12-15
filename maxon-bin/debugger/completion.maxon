@@ -15,9 +15,10 @@ export typealias Completions = Array with Completion
 typealias SeenNames = table.StringMap with bool
 
 // completionsOf are the completions of a partial command line, each once: for its first word, the words of the commands that
-// start with it, spellings and aliases in the order of the command table; for the word after a command whose argument names a
-// function (completesFunctionName), the functions of the program a break target may name by a spelling that starts with it.
-// Any other word completes to nothing. Only the sidecar is read.
+// start with it, spellings and aliases in the order of the command table; for the target after a command whose argument names a
+// function (completesFunctionName), the rest of the line, spaces included since a display name may hold them, the functions of
+// the program a break target may name by a spelling that starts with it. A target followed by a condition, and any other word,
+// complete to nothing. Only the sidecar is read.
 export function completionsOf(line String, reader mxdbg.MxdbgReader) returns Completions
 	let wordStart = firstAt(line, from: 0, space: false)
 	let wordEnd = firstAt(line, from: wordStart, space: true)
@@ -26,8 +27,9 @@ export function completionsOf(line String, reader mxdbg.MxdbgReader) returns Com
 	let named = commandNamed(word)
 	if not named.isSome() or not completesFunctionName(named.unwrap()) then return Completions.create(0)
 	let targetStart = firstAt(line, from: wordEnd, space: false)
-	if firstAt(line, from: targetStart, space: true) != line.byteLength() then return Completions.create(0)
-	return functionCompletions(reader, partial: line.sliceBytes(targetStart, endPos: line.byteLength()), start: targetStart)
+	let partial = line.sliceBytes(targetStart, endPos: line.byteLength())
+	if splitCondition(partial).condition.isSome() then return Completions.create(0)
+	return functionCompletions(reader, partial: partial, start: targetStart)
 end 'completionsOf'
 
 // firstAt is the first offset from from on whose byte is a space, or is not, the line's length where none is.
@@ -56,7 +58,7 @@ function functionCompletions(reader mxdbg.MxdbgReader, partial String, start Cou
 	var completions = Completions.create(0)
 	var seen = SeenNames.new()
 	for f in 0 upto reader.functionCount() 'functions'
-		if not isRuntimeCode(reader, f: f) then offerName(completions, seen: seen, name: reader.nameOf(reader.funcs, i: f), partial: partial, start: start)
+		if not isRuntimeCode(reader, f: f) then offerName(completions, seen: seen, name: reader.displayNameOf(f), partial: partial, start: start)
 	end 'functions'
 	for r in 0 upto reader.rangeCount() 'ranges'
 		let site = reader.word(reader.ranges, i: r, field: mxdbg.MxdbgInlineRangeSite) as Count

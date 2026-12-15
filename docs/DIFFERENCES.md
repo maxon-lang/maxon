@@ -821,7 +821,7 @@
   `freeze` or `thaw` fix. Not supported: a tuple of a type parameter read by field in a
   generic body, and a one-element target list `(x) = e`.
 - **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows and arm64 macOS; macOS's host
-  drives the program through its Mach task, where maxon went through debugserver. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
+  drives the program through its Mach task, where maxon went through debugserver. Its events, its breakpoints and the profiler name a function by its display name (see "Debug info" in COMPILER.md): its symbol (`export::named`), and for a test its module and its declaration (`export::test 'zero is zero'`), and a `stop` carries
   no `thread`: `threads` lists the green threads, by the ids the runtime gives them. Stepping finds a call by what the instruction did to
   the stack (it pushed the address after itself), where maxon decodes it with its x64 classifier, whose conversion needs
   maxon's own code shapes.
@@ -835,7 +835,7 @@
   (`g.mainContext`, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`, `g.pinDepth`, `g.exitCode`, `g.exitSet`, those the target
   defines and the link keeps), where maxon's had words this runtime has not (the green threads' list, the hold epoch, the
   saved frame). A constant word is four bytes of a value's layout, a word two of them, where maxon's held one field's value. A
-  function's display name is its symbol; a row is where the span of the code changes (every
+  row is where the span of the code changes (every
   statement's start, and the code of inlined bodies), a line entry where its line differs from the row's before it or it
   starts its function; the layout table adds `ImageTextBytes`, the length of the code the build id hashes, beside maxon's
   `ImageTextRva`; and the header names the compiler as `minimaxon`. The types are minimaxon's layout: a String is two words in

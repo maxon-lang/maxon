@@ -8,7 +8,7 @@ function completionSidecar() returns mxdbg.MxdbgReader
 	addAuthored(w, name: "export::Ledger.deposit", at: 32)
 	addAuthored(w, name: "export::depositAll", at: 48)
 	addAuthored(w, name: "export::reconcileEverything", at: 64)
-	addFramelessFunction(w, name: "runtime::depositRuntime", displayName: "depositRuntime", origin: mxdbg.MxdbgOrigin.runtime, codeStart: 80, codeEnd: 96)
+	addFramelessFunction(w, name: "runtime::depositRuntime", displayName: "runtime::depositRuntime", origin: mxdbg.MxdbgOrigin.runtime, codeStart: 80, codeEnd: 96)
 	addCallSite(w, callee: "export::depositInline", line: 1, column: 1)
 	w.addInlineRange(0, codeEnd: 8, site: 0)
 	addCallSite(w, callee: "export::Ledger.deposit", line: 2, column: 1)
@@ -74,6 +74,56 @@ test 'a break target names no copy of the code of the runtime, as it names none 
 	let inlined = functionTarget(reader, spelling: "depositInline")
 	if inlined.offsets.count() != 1 then panic("'break depositInline' arms {inlined.offsets.count()} copies of the program's own inlined code")
 end 'a break target names no copy of the code of the runtime, as it names none of its functions'
+
+let zeroTestLink = "export::__test_zero_is_zero"
+
+let zeroTestShown = "export::test 'zero is zero; a.b'"
+
+// displaySidecar is the sidecar of a program whose main is followed by a test, whose display name is not its link name, and an
+// instance of a generic function and a method of an instance of a generic type, whose link names qualify each type argument.
+function displaySidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addFile("names.maxon")
+	addFramelessFunction(w, name: zeroTestLink, displayName: zeroTestShown, origin: mxdbg.MxdbgOrigin.authored, codeStart: 16, codeEnd: 32)
+	addAuthored(w, name: "export::swap[stdlib::Count, export::Pair]", at: 32)
+	addAuthored(w, name: "(export::Box with stdlib::Count).make", at: 48)
+	return readSidecar(w)
+end 'displaySidecar'
+
+test 'a function is shown, completed and armed by its display name, and a test by its heading'
+	let reader = displaySidecar()
+	let shown = presentedAt(reader, offset: 20, hidden: 0).name(reader)
+	if shown != zeroTestShown then panic("a frame of the test is named '{shown}', not its display name")
+	let armed = functionTarget(reader, spelling: "test 'zero is zero; a.b'")
+	if armed.action != "" or armed.functionName != zeroTestShown then panic("'break test ...' answers {armed.action} in '{armed.functionName}'")
+	if functionTarget(reader, spelling: "__test_zero_is_zero").action != "no-match" then panic("the symbol a test's prose compiles to names it")
+	let offered = texts(completionsOf("break te", reader: reader))
+	if offered != ["test 'zero is zero; a.b'"] then panic("'break te' completes to {offered.joined(separator: ", ")}")
+end 'a function is shown, completed and armed by its display name, and a test by its heading'
+
+test 'a target completes from any prefix of a name that holds spaces and quotes, and not inside a condition'
+	let reader = displaySidecar()
+	for (line, start) in [("break test 'ze", 6 as Count), ("b  test 'zero is zero; a", 3 as Count), ("u export::test 'zero is", 2 as Count)] 'lines'
+		let completions = completionsOf(line, reader: reader)
+		if texts(completions) != ["test 'zero is zero; a.b'"] then panic("'{line}' completes to {texts(completions).joined(separator: ", ")}")
+		let length = try line.byteLength() - start otherwise panic("a start past the line")
+		if completions.get(0).start != start or completions.get(0).length != length then panic("'{line}' replaces {completions.get(0).length} bytes from {completions.get(0).start}")
+	end 'lines'
+	if texts(completionsOf("break swap[Count, P", reader: reader)) != ["swap[Count, Pair]"] then panic("a generic instance does not complete past its space")
+	if completionsOf("break test 'zero is zero; a.b' if te", reader: reader).count() != 0 then panic("a word of a condition completes to a function")
+end 'a target completes from any prefix of a name that holds spaces and quotes, and not inside a condition'
+
+test 'a module-local name leaves out every module qualifier, and a leaf name is past the last dot outside brackets'
+	table.assertEqStr(moduleLocal("export::swap[stdlib::Count, export::Pair]"), expected: "swap[Count, Pair]", label: "a generic instance")
+	table.assertEqStr(leafName("export::swap[stdlib::Count, export::Pair]"), expected: "swap[Count, Pair]", label: "a generic instance's leaf")
+	table.assertEqStr(moduleLocal("(export::Box with stdlib::Count).make"), expected: "(Box with Count).make", label: "a method of an instance")
+	table.assertEqStr(leafName("(export::Box with stdlib::Count).make"), expected: "make", label: "a method of an instance's leaf")
+	table.assertEqStr(moduleLocal("geo/shapes::test 'a::b.c'"), expected: "test 'a::b.c'", label: "a test of a nested module")
+	table.assertEqStr(leafName("geo/shapes::test 'a::b.c'"), expected: "test 'a::b.c'", label: "a test's leaf")
+	let reader = displaySidecar()
+	if functionTarget(reader, spelling: "swap[Count, Pair]").offsets.count() != 1 then panic("'break swap[Count, Pair]' arms no instance")
+	if functionTarget(reader, spelling: "make").offsets.count() != 1 then panic("'break make' arms no method of an instance")
+end 'a module-local name leaves out every module qualifier, and a leaf name is past the last dot outside brackets'
 
 test 'a word after another command, past the target, or after no command completes to nothing'
 	for line in ["locals d", "print d", "trace 2", "break depos if", "nothing d", "break depositAll "] 'lines'

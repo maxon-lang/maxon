@@ -2718,7 +2718,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 - **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 13: a 160-byte header (the target, the
   build id, the root, the image base, the compiler), the files (the runtime's as `runtime/<file>`, the library's by its
   module's path, the program's relative to its root), the functions with their code ranges, frames, windows of rows and of
-  locals and origin (`authored`, `library`, `runtime`, `synthesized`), the line table (20-byte rows with the `statement`,
+  locals, origin (`authored`, `library`, `runtime`, `synthesized`) and display name (the name every surface shows a user for it: its link name, and for a test its module and its declaration, `export::test 'zero is zero'`, since the symbol its prose compiles to cannot be read back; a reader identifies a function by its link name and names it by this; an inline site holds its callee's display name), the line table (20-byte rows with the `statement`,
   `coverage`, `line-entry` and `call-entry` flags: where an inline site's copy begins, before the row of the body there, each
   site that begins at that offset has a `call-entry` row at the place of its call, outermost first, one in no file and on line
   0 for a call with no place, and the writer holds each to the start of an inline range; `--dump-info` tags them `call-entry`),
@@ -2742,7 +2742,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   first eight bytes of the SHA-256 of the code, maxon's, which `debug` takes again of the executable's code (in a PE image
   the section at `ImageTextRva`, in an ELF or Mach-O image the file at that offset) and refuses a sidecar of another build.
   "Where it differs from Maxon" lists what v1 leaves empty.
-- **`debug --dump-info`** prints the sections as maxon's does: each function with its frame and its locals (a register by
+- **`debug --dump-info`** prints the sections as maxon's does: each function with its frame, `  as <display name>` where that is not its link name, and its locals (a register by
   its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure and a
   folded aggregate, its window as many words as its type's bytes), the types with their fields, the constant words
@@ -2755,7 +2755,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   every image, and a PE with `DYNAMIC_BASE` may be moved, so the sidecar's image base says nothing of where a fault was; a
   `rip=` with no `diag_base=`, a `diag_base=` with no `rip=`, two `diag_base=` and a `rip=` below its base are refused,
   exit 1) and prints maxon's line
-  for each, `0x1290  main.maxon:6:2  (in export::down)`, and under it each inlined call the code is in, innermost first,
+  for each, `0x1290  main.maxon:6:2  (in export::down)`, the function by its display name, and under it each inlined call the code is in, innermost first,
   `  inlined export::square called at main.maxon:12:3`.
 - **The debugger** (`maxon-bin/debugger`) drives an executable that a build without `--no-debug-info` made
   from outside it, on x64 Windows and arm64 macOS: `debug --batch --commands=<cmd;cmd;...|@file|-> [--stop-timeout=<seconds>] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <args>...]`

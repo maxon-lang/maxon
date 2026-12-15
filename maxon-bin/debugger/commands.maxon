@@ -1110,7 +1110,7 @@ function functionTarget(reader mxdbg.MxdbgReader, spelling String) returns Break
 		var names = StringArray.create(0)
 		var offsets = project.CountList.create(0)
 		for f in 0 upto reader.functionCount() 'functions'
-			let name = reader.nameOf(reader.funcs, i: f)
+			let name = reader.displayNameOf(f)
 			if nameMatches(name, spelling: spelling, pass: pass) and not isRuntimeCode(reader, f: f) and not names.contains(name) 'match'
 				names.push(name.clone())
 				offsets.push(bodyStart(reader, f: f))
@@ -1169,28 +1169,61 @@ function isSiteEntry(reader mxdbg.MxdbgReader, range Count) returns bool
 	return true
 end 'isSiteEntry'
 
-// moduleLocal is a symbol past its module, `export::Pair.make` as `Pair.make`.
+// moduleLocal is a function's name with every module that qualifies a name in it left out: `export::Pair.make` as
+// `Pair.make`, `export::swap[stdlib::Count, export::Pair]` as `swap[Count, Pair]`. A test's quoted prose is kept as written.
 function moduleLocal(symbol String) returns String
-	var at = symbol.byteLength()
-	while at > 1 'back'
-		if symbol.byteAt(at - 1) == colonByte and symbol.byteAt(at - 2) == colonByte 'module'
-			return symbol.sliceBytes(at, endPos: symbol.byteLength()).clone()
-		end 'module'
-		at = at - 1
-	end 'back'
-	return symbol.clone()
+	var out = ByteArray.create(0)
+	var word = ByteArray.create(0)
+	var quoted = false
+	var at = 0 as Count
+	while at < symbol.byteLength() 'bytes'
+		let b = symbol.byteAt(at)
+		if not quoted and b == colonByte and at + 1 < symbol.byteLength() and symbol.byteAt(at + 1) == colonByte 'qualifier'
+			word = ByteArray.create(0)
+			at = at + 2
+			continue 'bytes'
+		end 'qualifier'
+		if b == apostropheByte then quoted = not quoted
+		word.push(b)
+		if quoted or not isQualifierByte(b) then out.append(exchange(word, value: ByteArray.create(0)))
+		at = at + 1
+	end 'bytes'
+	out.append(word)
+	return String.from(out)
 end 'moduleLocal'
 
-// leafName is a symbol's last name, `export::Pair.make` as `make`.
+// isQualifierByte is whether a byte may stand in the path of a module that qualifies a name.
+function isQualifierByte(b Byte) returns bool
+	return ast.isIdentByte(b) or b == dotByte or b == slashByte
+end 'isQualifierByte'
+
+// leafName is a function's last name, the part of its module-local name after its last `.` outside brackets, parentheses
+// and quotes: `export::Pair.make` as `make`, `(export::Box with stdlib::Count).make` as `make`, and a test's whole heading.
 function leafName(symbol String) returns String
 	let local = moduleLocal(symbol)
-	var at = local.byteLength()
-	while at > 0 'back'
-		if local.byteAt(at - 1) == 46 then return local.sliceBytes(at, endPos: local.byteLength()).clone()
-		at = at - 1
-	end 'back'
-	return local
+	var depth = 0 as Count
+	var quoted = false
+	var leaf = 0 as Count
+	for at in 0 upto local.byteLength() 'bytes'
+		let b = local.byteAt(at)
+		if b == apostropheByte then quoted = not quoted
+		if quoted then continue 'bytes'
+		if b == openBracketByte or b == openParenByte then depth = depth + 1
+		if (b == closeBracketByte or b == closeParenByte) and depth > 0 then depth = depth - 1
+		if b == dotByte and depth == 0 then leaf = at + 1
+	end 'bytes'
+	return local.sliceBytes(leaf, endPos: local.byteLength()).clone()
 end 'leafName'
+
+let slashByte = 47 as Byte
+
+let openBracketByte = 91 as Byte
+
+let closeBracketByte = 93 as Byte
+
+let openParenByte = 40 as Byte
+
+let closeParenByte = 41 as Byte
 
 function lastColon(spelling String) returns Option with Count
 	var at = spelling.byteLength()
