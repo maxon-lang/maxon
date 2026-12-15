@@ -1,0 +1,81 @@
+// poisonProbeSource is a test of the runtime that frees a small box and a large one and then reads, before any alloc can take
+// either again, a word it wrote in each and the last word of the large one's capacity, which it never wrote.
+let poisonProbeSource = "function main() returns ExitCode\n\tlet small = alloc(40)\n\t__Raw.storeWord(small, offset: 32, value: 77)\n\tlet large = alloc(16384)\n\t__Raw.storeWord(large, offset: 16376, value: 99)\n\tlet largeEnd = __Raw.wrappingSub(boxCapacity(large), right: wordBytes)\n\tfree(small)\n\tfree(large)\n\tlet smallAfter = __Raw.loadWord(small, offset: 32)\n\tlet largeAfter = __Raw.loadWord(large, offset: 16376)\n\tlet endAfter = __Raw.loadWord(large, offset: largeEnd)\n\tlet out = __Raw.loadWord(__Raw.stdoutAddress(), offset: 0)\n\twrite(out, text: itoa(smallAfter, unsigned: true))\n\twrite(out, text: \" \")\n\twrite(out, text: itoa(largeAfter, unsigned: true))\n\twrite(out, text: \" \")\n\twrite(out, text: itoa(endAfter, unsigned: true))\n\twrite(out, text: \"\\n\")\n\treturn 0\nend 'main'\n"
+
+// poisonedWordText is a word of eight 0x3F bytes, unsigned.
+let poisonedWordText = "4557430888798830399"
+
+let poisonProbeName = "poison-probe"
+
+// freeDoors are the runtime's functions that every box freed passes through, one for the counted frees and one for the uncounted.
+let freeDoors = ["free", "freeUncounted"]
+
+// poisonSymbols are the runtime's functions of the poison as the IR's calls name them, which a build without --poison-freed calls
+// nowhere.
+let poisonSymbols = ["poisonFreed", "poisonFreedFill"]
+
+let poisonFillSymbol = "poisonFreedFill"
+
+// probeCompiled compiles poisonProbeSource as a test of the runtime in made, with the free doors' poison where poisons says,
+// keeping the text of its IR.
+function probeCompiled(made TestDirectory, poisons bool) returns CompiledProgram
+	let file = FilePath.joinedSpelling(made.path, name: "{poisonProbeName}{sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("poison: {file} is not a path"), content: poisonProbeSource) otherwise panic("poison: cannot write {file}")
+	var options = testOptions(made.process.options(project.findHome()))
+	options.runtimeSwitches.poisonsFreed = poisons
+	options.keepsIrText = true
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileRuntimeTest(file, output: probeExecutable(made), options: options, errs: errs)
+	if errs.count() > 0 then panic("poison: the probe does not compile: {joinErrors(errs)}")
+	return compiled
+end 'probeCompiled'
+
+function probeExecutable(made TestDirectory) returns String
+	return FilePath.joinedSpelling(made.path, name: "{poisonProbeName}{executableExtension(hostTarget())}")
+end 'probeExecutable'
+
+// probePrinted is what the probe built in made prints, which must end with exit 0.
+function probePrinted(made TestDirectory) returns String
+	return match consumes runExecutable(probeExecutable(made), runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
+		ran(out) gives out.stdout.clone() if programExitCode(out) == 0 else panic("poison: the probe ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+		leftRunning(out, _) gives panic("poison: the probe left a process running: {out.stdout}")
+		cannotStart(reason) gives panic("poison: the probe did not start: {reason}")
+		timedOut(report) gives panic("poison: the probe timed out: {report}")
+	end 'run'
+end 'probePrinted'
+
+// doorCalls is how many calls of symbol the IR of the free door named door makes.
+function doorCalls(irText String, door String, symbol String) returns Count
+	for f in irFunctionTexts(irText) 'functions'
+		if f.name == door then return countCalls(f.lines, symbol: symbol)
+	end 'functions'
+	panic("poison: the IR has no function {door}")
+end 'doorCalls'
+
+test 'a box read after its free reads 0x3F in each byte under --poison-freed, large boxes included, and what it held without'
+	var plain = TestDirectory.make("poison", of: "plain")
+	_ = probeCompiled(plain, poisons: false)
+	let held = probePrinted(plain)
+	plain.ended()
+	table.assertEqStr(held, expected: "77 99 0\n", label: "the words of the freed boxes in a build without the poison")
+	var poisoned = TestDirectory.make("poison", of: "poisoned")
+	_ = probeCompiled(poisoned, poisons: true)
+	let filled = probePrinted(poisoned)
+	poisoned.ended()
+	table.assertEqStr(filled, expected: "{poisonedWordText} {poisonedWordText} {poisonedWordText}\n", label: "the words of the freed boxes under --poison-freed")
+end 'a box read after its free reads 0x3F in each byte under --poison-freed, large boxes included, and what it held without'
+
+test 'a build without --poison-freed carries no call of the poison at its free doors, and one given it calls the fill at each'
+	var plain = TestDirectory.make("poison", of: "uncalled")
+	let unpoisoned = probeCompiled(plain, poisons: false)
+	plain.ended()
+	var poisoned = TestDirectory.make("poison", of: "called")
+	let filled = probeCompiled(poisoned, poisons: true)
+	poisoned.ended()
+	for door in freeDoors 'doors'
+		for symbol in poisonSymbols 'symbols'
+			if doorCalls(unpoisoned.generated.irText, door: door, symbol: symbol) > 0 then panic("poison: {door} of a build without --poison-freed calls {symbol}")
+		end 'symbols'
+		if doorCalls(filled.generated.irText, door: door, symbol: poisonFillSymbol) != 1 then panic("poison: {door} of a build given --poison-freed does not call {poisonFillSymbol} once")
+	end 'doors'
+end 'a build without --poison-freed carries no call of the poison at its free doors, and one given it calls the fill at each'

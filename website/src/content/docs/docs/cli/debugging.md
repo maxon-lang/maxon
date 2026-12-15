@@ -48,6 +48,6 @@ See [the CLI reference](/docs/cli/) for every flag.
 - **The debugger on Linux.** Debug info is written and read there, and `--symbolize` works, but `maxon debug` and
   `maxon dap` do not yet run a program under the debugger.
 - **`maxon profile run <exe>`**. The library's `Sampler` it is built on is in this release.
-- **The sanitizer, and `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag`, `--metrics` and `--log=`** among the
-  diagnostic options of `build`. `--timings` and `--trace=<file>` replace the timing ones.
+- **The sanitizer, and `--async-trace`, `--census-by-tag` and `--allocations-by-tag`** among the
+  diagnostic options of `build`. `--timings`, `--metrics=<file>` and `--trace=<file>` show where a compile spends its time.
 - **Debug info for a record whose box the optimizer split into slots**, which reads as optimized out.

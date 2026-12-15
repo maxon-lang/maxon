@@ -298,7 +298,7 @@ As in Go, the process exits as soon as `main` returns, so `main` ends its servic
 
 ### What is not provided
 
-There is no per-allocation trace: the debug stream carries the log family only, so `maxon monitor --filter=mm` and `--filter=sched` have nothing to show. `--poison-freed`, the heap census by tag and the counts of allocations by tag return in a later release or are not provided. Ownership makes the faults they catch compile-time errors: a use after a move is `E3102`, and a borrow that outlives its lender is `E3186`.
+There is no per-allocation trace: the debug stream carries the log family only, so `maxon monitor --filter=mm` and `--filter=sched` have nothing to show. The heap census by tag and the counts of allocations by tag return in a later release or are not provided. `--poison-freed` fills every box a program frees with `0x3F`, so that a read after a free shows in what it reads (CLI_REFERENCE.md), and `maxon spec-test` builds every case with it. Ownership makes the faults these catch compile-time errors: a use after a move is `E3102`, and a borrow that outlives its lender is `E3186`.
 
 ## Summary of Invariants
 

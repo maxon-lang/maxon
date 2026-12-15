@@ -187,7 +187,13 @@ part of the cache's key. A value that a stop between two instructions breaks (a 
 builds. `.\tools\gate.ps1 preempt [--runs=<n>]`, run by hand when the lowering of places, the register allocator or the
 runtime's stop moved, builds the compiler with it and has that compiler build `maxon-bin/` n times (30 by default), uncached, three
 at once, naming each build that fails; it is no step of the gate, a round taking minutes. `maxon corpus --behaviours
---fast-preemption` runs the programs that schedule behaviours under it. `--reverse-modules` (development only) runs the modules of each stage
+--fast-preemption` runs the programs that schedule behaviours under it. `--poison-freed` (on `build`, `execute` and `run`, as maxon's)
+builds an executable whose free doors fill every box they free with the byte `0x3F` over its whole capacity, a large box's included,
+before the box goes on any list (`runtime/heap.maxon`, Go's `clobberfree`), so that a read after a free reads `0x3F3F3F3F3F3F3F3F`
+rather than what the box held: its lowering calls `rt.poisonFreedFill` wherever the doors call `rt.poisonFreed`
+(`ir.poisonFreedSwaps`, through `ir.settledSwaps`), and every other build copies the empty `rt.poisonFreed` into the doors as
+nothing, so a build without the flag carries no code of it. The flag is part of the cache's key, and `spec-test` builds every
+program with it. `--reverse-modules` (development only) runs the modules of each stage
 in another order that still puts each after the modules it names: the modules that name nothing of each other in the
 reverse of their usual order. The executable must be byte for byte the one a plain build makes, since nothing a module
 makes depends on when it runs. `--verify-reads` (development only) names the task, in the internal error, that reads a type or
@@ -711,7 +717,7 @@ the same for any program ([STDLIB_REFERENCE](STDLIB_REFERENCE.md#configuration))
 the system's entropy and takes the best tier. A pin is readable by the program and inherited by the processes it starts, and
 gives no collision resistance against anyone who knows it, so a deployed program runs unpinned.
 
-`--async-trace`, `--poison-freed`, `--census-by-tag` and `--allocations-by-tag`, the old compiler's diagnostic options of `build` that need the heap's or the scheduler's own counters, are not in this one. `--timings`, `--metrics=<file>` and `--trace=<file>` (above) show where a compile spends its time. They return in a
+`--async-trace`, `--census-by-tag` and `--allocations-by-tag`, the old compiler's diagnostic options of `build` that need the heap's or the scheduler's own counters, are not in this one. `--timings`, `--metrics=<file>` and `--trace=<file>` (above) show where a compile spends its time. They return in a
 later release.
 
 ## Project Structure

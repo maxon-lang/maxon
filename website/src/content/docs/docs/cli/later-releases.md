@@ -14,7 +14,7 @@ later release, and a command or option that is not here is refused, never ignore
 | WebAssembly output | `--target=wasm32-wasi` | native targets: x64 and arm64 on Linux, x64 on Windows, arm64 on macOS |
 | Profiling command | `maxon profile run <exe>` | `--emit-map`, for an external profiler, and the library's `Sampler` |
 | Sanitizer | a sanitizing build | none |
-| Diagnostic and measurement options of `build` | `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag` | `--timings`, `--metrics=<file>`, `--trace=<file>`, `--emit-ir`, `--emit-ir-function=<symbol>`, `--log=` |
+| Diagnostic and measurement options of `build` | `--async-trace`, `--census-by-tag`, `--allocations-by-tag` | `--poison-freed`, `--timings`, `--metrics=<file>`, `--trace=<file>`, `--emit-ir`, `--emit-ir-function=<symbol>`, `--log=` |
 
 [Breaking Changes in v0.6.0](/docs/release-notes/) lists every difference from the previous compiler, and
 [the CLI reference](/docs/cli/) lists what this compiler has.
