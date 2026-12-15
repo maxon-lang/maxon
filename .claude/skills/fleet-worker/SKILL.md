@@ -110,9 +110,12 @@ skill and never this one.
   `RULED: <the question in a line, the ruling, the option it refused>` in your next message that goes
   anyway: the orchestrator records it and corrects it only if it contradicts a recorded ruling.
   - **A plan the task's issue already carries settles the approach:** there is no approval halt for it.
+  - **A question a written rule answers is not a question:** apply the rule, carry on and name it in your
+    next message. A breaking change gets its `## Unreleased` entry (AGENTS.md) and is never avoided for its own
+    sake; a red on main you meet is a `FOUND`. Only how a rule applies, where that is unclear, goes to your planner.
   - **Send a `QUESTION` and wait only for what a planner cannot give:** whether work is inside your
-    scope or another task's area, a ruling that would contradict a recorded one, or an action a rule
-    reserves for the user. A worker that cannot dispatch a planner sends a `QUESTION`.
+    scope, a ruling that would contradict a recorded one, or an action a rule reserves for the orchestrator or
+    the user (a seed renewal). A worker that cannot dispatch a planner sends a `QUESTION`.
 - **A task lands once.** Every fix it makes, the defects it finds included, waits for that one gate and one landing at
   its end: a gate costs the same for one fix as for ten. Until then, run only the cases your change wrote or
   touched, `--filter`ed; the focused gate runs over those cases alone (the `land` skill), so a compiler change that

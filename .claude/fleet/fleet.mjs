@@ -1603,23 +1603,38 @@ const METRICS_ROW_HEADLINE = /^Self compile time of /;
 // error, a lane GitHub never gave a runner) is passed over, as the next decided run covers it. The suspects of a red are the
 // commits this verdict is the first decided one on, back to the previous decided verdict of either colour: a red that was
 // already red was reported when it first was, so only the commits since can have broken it again.
+// A red that a red owner's landing follows waits for the verdict on that landing, which may be green. It was never reported,
+// so it is no previous verdict: the next red's suspects and failures reach back past it.
 function redMain() {
   const [owner, name] = PUBLIC_REPO.split('/');
   const answer = JSON.parse(gh(['api', 'graphql', '-f', `query=${MAIN_VERDICTS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
     '-f', `branch=${MAIN_BRANCH}`, '-F', `depth=${MAIN_COMMITS_SCANNED}`], { repeat: REPEAT.safe }));
   const commits = answer.data.repository.ref.target.history.nodes;
   const verdict = commit => commit.status?.context?.state;
-  const red = commits.findIndex(commit => VERDICTS_DECIDED.includes(verdict(commit)));
+  const decided = index => VERDICTS_DECIDED.includes(verdict(commits[index]));
+  const red = commits.findIndex((commit, index) => decided(index));
   if (red < 0 || verdict(commits[red]) !== VERDICT_RED) return [];
 
-  const previous = commits.findIndex((commit, index) => index > red && VERDICTS_DECIDED.includes(verdict(commit)));
+  const landings = landingsSince(commits[commits.length - 1].committedDate);
+  const fixLanded = (from, to) => commits.slice(from, to)
+    .some(commit => landings.some(landing => landing.redOwner && sameCommit(landing.sha, commit.oid)));
+  if (fixLanded(0, red)) return [];
+
+  let newer = red;
+  let previous = -1;
+  for (let index = red + 1; index < commits.length && previous < 0; index++) {
+    if (!decided(index)) continue;
+    if (verdict(commits[index]) === VERDICT_RED && fixLanded(newer, index)) newer = index;
+    else previous = index;
+  }
+
   const afterRed = previous >= 0 && verdict(commits[previous]) === VERDICT_RED;
   const url = commits[red].status.context.targetUrl;
   const sameRed = afterRed && redStillOwned(url, commits[previous].status.context.targetUrl);
   const suspects = sameRed ? [] : commits.slice(red, previous < 0 ? commits.length : previous)
     .filter(commit => !METRICS_ROW_HEADLINE.test(commit.messageHeadline))
     .map(commit => ({ sha: commit.oid.slice(0, SHORT_SHA_LENGTH), at: commit.committedDate }));
-  return [{ headSha: commits[red].oid, url, suspects, afterRed }];
+  return [{ headSha: commits[red].oid, url, suspects, afterRed, landings }];
 }
 
 const RUN_ID_IN_URL = /\/actions\/runs\/(\d+)/;
@@ -1673,28 +1688,31 @@ function redStillOwned(runUrl, previousRunUrl) {
   return open.length > 0;
 }
 
-// A worker reports each landing to the orchestrator: a `Landed: … at <sha> (gate …` line, or `DONE <task> <sha>`. That report,
-// not the commit's author, says whose task pushed a commit; a sha a message only mentions (another's landing, a red's range)
-// is no claim.
-const LANDED_SHA = /\bat ([0-9a-f]{7,40}) \(/g;
-const DONE_SHA = /^DONE \d+ ([0-9a-f]{7,40})\b/gm;
-const SENDER = /^FROM (\S+)/;
+// Every landing of a task goes through landTaskCommit, which records on the task's issue the sha main holds, a cherry-picked
+// one included. That record, not a worker's message or the commit's author, says whose task put a commit on main.
+const LANDING_RECORD = /^Landed as ([0-9a-f]{7,40})\b/;
 const SHA_PREFIX_MATCHED = 7;
 
-function landers(suspects) {
-  const oldest = suspects.map(suspect => suspect.at).sort()[0];
-  const reports = mailboxes(ORCHESTRATOR_ID).flatMap(box => comments(box, oldest)).flatMap(comment => {
-    const from = SENDER.exec(comment.body)?.[1];
-    if (!from) return [];
-    return [...comment.body.matchAll(LANDED_SHA), ...comment.body.matchAll(DONE_SHA)].map(match => ({ from, sha: match[1] }));
-  });
+function sameCommit(a, b) {
+  return a.slice(0, SHA_PREFIX_MATCHED) === b.slice(0, SHA_PREFIX_MATCHED);
+}
 
-  const sameCommit = (a, b) => a.slice(0, SHA_PREFIX_MATCHED) === b.slice(0, SHA_PREFIX_MATCHED);
+// Each landing recorded since `since`: its sha, its task's owner, and whether that task holds a red on main.
+function landingsSince(since) {
+  const tasks = apiAll(`repos/${repo()}/issues?labels=${LABELS.task}&state=all&since=${encodeURIComponent(since)}&per_page=100`);
+  return tasks.flatMap(task => comments(task, since).flatMap(comment => {
+    const sha = LANDING_RECORD.exec(comment.body)?.[1];
+    if (!sha) return [];
+    return [{ sha, owner: taskOwner(task.title), redOwner: task.labels.some(label => label.name === LABELS.ciRed) }];
+  }));
+}
+
+function landers(suspects, landings) {
   const byWorker = new Map();
   const unclaimed = [];
   for (const { sha } of suspects) {
-    const report = reports.find(candidate => sameCommit(candidate.sha, sha));
-    if (report) byWorker.set(report.from, [...(byWorker.get(report.from) ?? []), sha]);
+    const owner = landings.find(landing => sameCommit(landing.sha, sha))?.owner;
+    if (owner) byWorker.set(owner, [...(byWorker.get(owner) ?? []), sha]);
     else unclaimed.push(sha);
   }
 
@@ -1748,10 +1766,10 @@ function reportRed(run) {
       : `${red}; no code commit is new since the last green verdict, so a case failed by chance: read the failing job, and give the flaky case an owner as a ci-red (orchestrator.md, \`main-red\`)`;
   }
 
-  const { byWorker, unclaimed } = landers(run.suspects);
+  const { byWorker, unclaimed } = landers(run.suspects, run.landings);
   const suspects = [
     ...[...byWorker.entries()].map(([id, shas]) => `${shas.join(' ')} by ${id}`),
-    ...unclaimed.map(sha => `${sha} by no reporting worker`),
+    ...unclaimed.map(sha => `${sha} by no fleet task`),
   ];
   return `${red}; suspects ${suspects.join(', ')}. Read the failing job, decide whose it is, and give it to the culprit or the worker best placed to fix it, ahead of everything: inside that worker's open task (label the task ci-red, no public issue), or as a ci-red issue (file-issue) when no open task takes it`;
 }

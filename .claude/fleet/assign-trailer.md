@@ -3,7 +3,8 @@ never work around it, wherever it lies: files are not fenced, and you rebase ont
 land. Send a FOUND for each new defect as soon as you find it and go on fixing it: I answer only when another
 worker already has it. A defect you cannot fix yourself (it needs a host you do not have) is a FOUND too, and for
 that one you wait for the answer. New work that is not a defect is a QUESTION.
-A design question goes to a planner you dispatch yourself: carry on with its ruling. The task lands once:
+A design question goes to a planner you dispatch yourself: carry on with its ruling. A question a written rule
+answers (a breaking change's release note, say) is no question: apply the rule. The task lands once:
 batch every fix into one gate at the end. Only the fix of a red your landing caused, or a piece another task
 waits on, lands early.
 Message me only for a QUESTION, FOUND or BLOCKED, a landing (PROGRESS with its Landed: line), and the

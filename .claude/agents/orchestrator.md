@@ -207,7 +207,8 @@ owner you have already sent a `PING`:
    best placed to fix it. When that worker's open task takes it (its area, or the same mechanism), it joins the task
    with no public issue, as any in-task finding does (the `file-issue` skill's step 0): send the worker a `CI-RED`
    naming the run, the lane and the case, and label its fleet task `ci-red`, which tells the wake the red has an
-   owner; take the label off once the red's fix lands. Only a red no open task takes is filed as a `ci-red` issue
+   owner; take the label off once main's verdict on the fix is green, since the wake holds back a red that a
+   red owner's later landing may fix until that landing's verdict. Only a red no open task takes is filed as a `ci-red` issue
    and assigned. Tell any other worker that meets it that it has an owner. Main's CI is yours to watch, and
    how a red is dealt with is your call: read the failing job's log first, then assign the fix, have the culprit
    revert its commit, or start a one-task cloud worker on it, whichever clears main soonest. CI holds
@@ -219,7 +220,12 @@ owner you have already sent a `PING`:
    and issues others filed (`node .claude/roadmap/unprioritized.mjs` lists them all). Give each one a
    priority now (`status.mjs <n> Ready <P>`). The fleet panel's Roadmap card shows the same count.
 6. `stale-claim` and `release`: done by the wake; nothing more unless its line says so.
-7. Start the `wake` again.
+7. **Improve the process.** Ask of what this wake brought: did a worker ask what a written rule already
+   answers, wait on you for nothing, or work against a rule? Did a tool mislead you, wake you for nothing or
+   need a hand step? Did a task cost a round trip a brief could have saved? Each yes is fixed at its cause in
+   the same turn, in the fleet's rules, skills or `.claude/fleet/`, landed with `gate land` (no approval is
+   needed), and told to the user in a line. A cause you cannot fix alone goes to the user.
+8. Start the `wake` again.
 
 **A parked task records what it waits on.** When you hold a task behind other tasks (a landing order,
 an area another task holds, a ruling's dependency), put `Waits on: #<task>, #<task>` as the first line of
