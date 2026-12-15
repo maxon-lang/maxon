@@ -313,24 +313,14 @@ function descendantsEndDeadline(tracking Count) returns Count
 	return treeEndDeadline()
 end 'descendantsEndDeadline'
 
-// endHold sleeps, where a test of the runtime holds the runtime at a point (the bit of hold), until the test lets it go
-// (holdSleep). A green thread sleeps in a blocking call, so that its processor runs the party that lets it go.
+// endHold marks testEndHeld and sleeps, where a test of the runtime holds the runtime at a point (the bit of hold), until the test
+// clears testEndHeld or ends the hold (holdAt). A green thread sleeps in a blocking call, so that its processor runs the party that
+// lets it go.
 function endHold(greenThread bool, hold Count)
 	let scheduler = schedulerOfThread()
 	// WSL's launcher ends its tree with no scheduler, where no test holds anything.
 	if scheduler == noScheduler then return
-	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return
-	testHoldsChange(scheduler, clear: 0, add: testEndHeld)
-	if greenThread then enterBlocking()
-	while true 'held'
-		lock(scheduler, offset: schedHoldLockOffset)
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'released'
-			unlock(scheduler, offset: schedHoldLockOffset)
-			break 'held'
-		end 'released'
-		holdSleep(scheduler)
-	end 'held'
-	if greenThread then exitBlocking()
+	_ = holdAt(scheduler, hold: hold, mark: testEndHeld, bits: testEndHeld, value: 0, blocking: greenThread)
 end 'endHold'
 
 // decideTracking arms the tracking where the program tracks always or a token asks for it, and gives its record, or trackOff.

@@ -494,10 +494,7 @@ let testRequeueDone = 128 as Count
 // lostWakeHold marks a point of the lost-wake hold reached (mark, or 0 for none) and sleeps until the point waitFor names is
 // reached, where a test holds it; one load of the word otherwise.
 function lostWakeHold(scheduler Count, mark Count, waitFor Count)
-	let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
-	if (holds and testHoldLostWake) == 0 then return
-	if (holds and mark) != mark then testHoldsChange(scheduler, clear: 0, add: mark)
-	holdUntil(scheduler, bits: waitFor, value: waitFor)
+	_ = holdAt(scheduler, hold: testHoldLostWake, mark: mark, bits: waitFor, value: waitFor, blocking: false)
 end 'lostWakeHold'
 
 // The park hold: a bit of schedTestHoldsOffset that a test of the runtime sets (testHoldPark) to hold a thread that has joined the
@@ -529,28 +526,51 @@ let testDropHeld = 549755813888 as Count
 // testDropGo is set by the test to let the held thread go on to the drop.
 let testDropGo = 1099511627776 as Count
 
-// dropHold marks testDropHeld and sleeps until the test sets testDropGo, for a thread that is not spinning where a test holds the
-// drop (testHoldDrop); one load of the word otherwise.
+// dropHold marks testDropHeld and sleeps until the test sets testDropGo or ends the hold, for a thread that is not spinning where a
+// test holds the drop (testHoldDrop); one load of the word otherwise.
 function dropHold(context Count, scheduler Count)
-	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldDrop) == 0 then return
 	if __Raw.loadWord(context, offset: contextSpinningOffset) == set then return
-	testHoldsChange(scheduler, clear: 0, add: testDropHeld)
-	holdUntil(scheduler, bits: testDropGo, value: testDropGo)
+	_ = holdAt(scheduler, hold: testHoldDrop, mark: testDropHeld, bits: testDropGo, value: testDropGo, blocking: false)
 end 'dropHold'
 
 // parkHold marks testParkHeld and sleeps until the test clears it, where a test holds the park (testHoldPark); one load of the word
 // otherwise.
 function parkHold(scheduler Count)
-	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldPark) == 0 then return
-	testHoldsChange(scheduler, clear: 0, add: testParkHeld)
-	holdUntil(scheduler, bits: testParkHeld, value: 0)
+	_ = holdAt(scheduler, hold: testHoldPark, mark: testParkHeld, bits: testParkHeld, value: 0, blocking: false)
 end 'parkHold'
 
-// holdUntil sleeps until the bits of schedTestHoldsOffset that bits names hold value (holdSleep).
-function holdUntil(scheduler Count, bits Count, value Count)
+// holdAt is the one door of a thread that a test's hold holds: where the test holds this point (hold), it marks mark in the hold
+// of schedHoldLockOffset that finds hold set, then sleeps, in a blocking call where blocking says the thread runs a green thread,
+// until the bits of `bits` hold value or the hold ends (holdUntil); one load of the word otherwise. It says whether it marked. A
+// test ends its hold whatever point a held thread has reached, often while a thread that has passed its release comes back to
+// the hold: the mark under the lock never lands after the end, and the end lets every thread it holds go, where a wait for a
+// release that the end cleared would strand that thread and the processor it holds.
+function holdAt(scheduler Count, hold Count, mark Count, bits Count, value Count, blocking bool) returns bool
+	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return false
+	lock(scheduler, offset: schedHoldLockOffset)
+	let holds = __Raw.loadWord(scheduler, offset: schedTestHoldsOffset)
+	if (holds and hold) == 0 'ended'
+		unlock(scheduler, offset: schedHoldLockOffset)
+		return false
+	end 'ended'
+	if (holds and mark) != mark 'mark'
+		holdsChangeLocked(scheduler, clear: 0, add: mark)
+	end 'mark' else 'marked'
+		unlock(scheduler, offset: schedHoldLockOffset)
+	end 'marked'
+	if blocking then enterBlocking()
+	holdUntil(scheduler, hold: hold, bits: bits, value: value)
+	if blocking then exitBlocking()
+	return true
+end 'holdAt'
+
+// holdUntil sleeps until the bits of schedTestHoldsOffset that bits names hold value, or the test ends the hold that hold names
+// (holdSleep).
+function holdUntil(scheduler Count, hold Count, bits Count, value Count)
 	while true 'held'
 		lock(scheduler, offset: schedHoldLockOffset)
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and bits) == value 'reached'
+		let holds = __Raw.loadWord(scheduler, offset: schedTestHoldsOffset)
+		if (holds and hold) == 0 or (holds and bits) == value 'reached'
 			unlock(scheduler, offset: schedHoldLockOffset)
 			return
 		end 'reached'
@@ -561,17 +581,21 @@ end 'holdUntil'
 // everyHold clears every bit of schedTestHoldsOffset, as a test's store of the word does (testHoldsChange).
 let everyHold = 0xFFFFFFFFFFFFFFFF as Count
 
-// testHoldsChange is the one door of schedTestHoldsOffset, which only a test of the runtime and the holds it sets change: it clears
-// the bits of clear and sets those of add, then wakes every thread that sleeps on a hold to look at the word again (holdWake).
+// testHoldsChange is the door of schedTestHoldsOffset for a test of the runtime and the holds it sets: it clears the bits of clear
+// and sets those of add (holdsChangeLocked).
 function testHoldsChange(scheduler Count, clear Count, add Count)
-	var v = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
-	while true 'change'
-		let seen = __Raw.compareExchange(scheduler, offset: schedTestHoldsOffset, expected: v, desired: __Raw.wrappingSub(v, right: v and clear) or add)
-		if seen == v then break 'change'
-		v = seen
-	end 'change'
-	holdWake(scheduler)
+	lock(scheduler, offset: schedHoldLockOffset)
+	holdsChangeLocked(scheduler, clear: clear, add: add)
 end 'testHoldsChange'
+
+// holdsChangeLocked changes schedTestHoldsOffset under schedHoldLockOffset, which every change of the word holds, so that a hold's
+// look at the word and its mark are one step that a test's end of the hold is wholly before or after (holdAt), then lets the lock
+// go and wakes every thread that sleeps on a hold to look at the word again (holdWakeLocked).
+function holdsChangeLocked(scheduler Count, clear Count, add Count)
+	let v = __Raw.loadWord(scheduler, offset: schedTestHoldsOffset)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(v, right: v and clear) or add)
+	holdWakeLocked(scheduler)
+end 'holdsChangeLocked'
 
 // holdSleep is Go's lock_sema.go notesleep for a thread held by a test, which has found its hold's predicate false under
 // schedHoldLockOffset: it pushes itself on the hold's sleepers, lets the lock go and sleeps until a change of the holds, or of
@@ -588,10 +612,9 @@ function holdSleep(scheduler Count)
 	__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: noThread)
 end 'holdSleep'
 
-// holdWake is Go's lock_sema.go notewakeup for every thread that sleeps on a test's hold (holdSleep), each sleeper's link read
-// before its wake.
-function holdWake(scheduler Count)
-	lock(scheduler, offset: schedHoldLockOffset)
+// holdWakeLocked is Go's lock_sema.go notewakeup for every thread that sleeps on a test's hold (holdSleep), under
+// schedHoldLockOffset, which it lets go, each sleeper's link read before its wake.
+function holdWakeLocked(scheduler Count)
 	var sleeper = __Raw.loadWord(scheduler, offset: schedHoldSleepersOffset)
 	__Raw.storeWord(scheduler, offset: schedHoldSleepersOffset, value: noThread)
 	unlock(scheduler, offset: schedHoldLockOffset)
@@ -600,14 +623,17 @@ function holdWake(scheduler Count)
 		sleeper = __Raw.loadWord(block, offset: threadBlockWaitNextOffset)
 		semawakeup(block)
 	end 'wake'
-end 'holdWake'
+end 'holdWakeLocked'
 
 // eventDeliveredHeld wakes the threads held on a test's hold after an event is delivered to a state word, where a test holds a
 // waiter that published itself there until it is (heldUntilDelivered): one load of the word otherwise.
 function eventDeliveredHeld()
 	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return
-	if __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) != 0 then holdWake(scheduler)
+	if __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) != 0 'held'
+		lock(scheduler, offset: schedHoldLockOffset)
+		holdWakeLocked(scheduler)
+	end 'held'
 end 'eventDeliveredHeld'
 
 // testHoldEventWait is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the thread that has claimed the event

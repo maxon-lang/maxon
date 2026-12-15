@@ -528,21 +528,21 @@ let adjustScanThreads = 2 as Count
 // adjustPollMicros is how long the adjusting thread sleeps between two looks at the count of the threads that run.
 let adjustPollMicros = 100 as Count
 
-// adjustHold marks a stage of the adjust hold reached, testAdjustHeld or testAdjustScanning, and waits there where a test holds it; one
-// load of the word otherwise. The count of the threads that run is read without the scheduler's lock, which no thread takes under a
-// timers' lock, so it is looked at until it has settled.
+// adjustHold marks a stage of the adjust hold reached, testAdjustHeld or testAdjustScanning, and waits there where a test holds it,
+// until the test ends the hold at the latest (holdAt); one load of the word otherwise. The count of the threads that run is read
+// without the scheduler's lock, which no thread takes under a timers' lock, so it is looked at until it has settled.
 function adjustHold(stage Count)
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldAdjust) == 0 then return
-	testHoldsChange(scheduler, clear: 0, add: stage)
 	if stage == testAdjustHeld 'held'
-		holdUntil(scheduler, bits: testAdjustHeld, value: 0)
+		_ = holdAt(scheduler, hold: testHoldAdjust, mark: testAdjustHeld, bits: testAdjustHeld, value: 0, blocking: false)
 		return
 	end 'held'
 	if stage != testAdjustScanning then panic("the adjust hold has no stage {stage}")
-	holdUntil(scheduler, bits: testWaitPastScan, value: testWaitPastScan)
+	let held = holdAt(scheduler, hold: testHoldAdjust, mark: testAdjustScanning, bits: testWaitPastScan, value: testWaitPastScan, blocking: false)
+	if not held then return
 	while threadsRunning(scheduler) != adjustScanThreads 'others'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldAdjust) == 0 then return
 		sleepMicros(context, micros: adjustPollMicros)
 	end 'others'
 	testHoldsChange(scheduler, clear: testHoldAdjust or testAdjustScanning or testWaitPastScan, add: 0)

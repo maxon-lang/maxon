@@ -279,26 +279,6 @@ end 'eventProcessOrphan'
 
 	let testReleaseDraining = 1048576 as Count
 
-	// testNoMark is the mark of a hold that only its test's clear lets go.
-	let testNoMark = 0 as Count
-
-	// takeHeld holds a take with a read event in hand while a test's hold bit is set and its letGo mark is not, and says whether it
-	// did.
-	function takeHeld(scheduler Count, hold Count, letGo Count) returns bool
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return false
-		testHoldsChange(scheduler, clear: 0, add: testTakenReadHeld)
-		while true 'held'
-			lock(scheduler, offset: schedHoldLockOffset)
-			let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
-			if (holds and hold) == 0 or (holds and letGo) != 0 'released'
-				unlock(scheduler, offset: schedHoldLockOffset)
-				return true
-			end 'released'
-			holdSleep(scheduler)
-		end 'held'
-		panic("a held take's sleep left without its release")
-	end 'takeHeld'
-
 	// takenReadDelivered ends the mark of a held take once it has delivered its event.
 	function takenReadDelivered(scheduler Count, held bool)
 		if held then testHoldsChange(scheduler, clear: testTakenReadHeld, add: 0)
@@ -326,11 +306,11 @@ end 'eventProcessOrphan'
 	// readies a wait, and any other event of the entry clears the note, as Go's netpoll does with setEventErr.
 	function entryEventTaken(context Count, key Count, readable bool, writable bool, errored bool, list Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let held = readable and takeHeld(scheduler, hold: testHoldTakenRead, letGo: testNoMark)
+		let held = readable and holdAt(scheduler, hold: testHoldTakenRead, mark: testTakenReadHeld, bits: testHoldTakenRead, value: 0, blocking: false)
 		let entry = deliveryEntered(key)
 		var readied = list
 		if entry != noEntry 'current'
-			let delivering = readable and takeHeld(scheduler, hold: testHoldDeliveringRead, letGo: testReleaseDraining)
+			let delivering = readable and holdAt(scheduler, hold: testHoldDeliveringRead, mark: testTakenReadHeld, bits: testReleaseDraining, value: testReleaseDraining, blocking: false)
 			let orphan = takeOrphan(scheduler, entry: entry)
 			if __Raw.loadAcquire(entry, offset: entryKindOffset) == entryKindUser 'user'
 				if userEventDrained(context, entry: entry) then readied = eventQueuedInto(entry, mode: eventRead, list: readied)
@@ -459,13 +439,14 @@ end 'eventWaitOnce'
 // heldUntilDelivered keeps a waiter that has published itself in a state word from parking until another thread has delivered an
 // event there (testHoldPublishedWaiter), so that a test holds every wake in the window between the publication and the park. The
 // green thread is in a blocking call meanwhile, so that its processor runs the party that delivers, and may come back on another
-// thread.
+// thread. The test's end of the hold lets it go to its park, as holdAt's waits are let go.
 function heldUntilDelivered(entry Count, mode Count)
 	enterBlocking()
 	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
 	while true 'held'
 		lock(scheduler, offset: schedHoldLockOffset)
-		if __Raw.loadAcquire(entry, offset: mode) == eventQueued 'delivered'
+		let ended = (__Raw.loadWord(scheduler, offset: schedTestHoldsOffset) and testHoldPublishedWaiter) == 0
+		if ended or __Raw.loadAcquire(entry, offset: mode) == eventQueued 'delivered'
 			unlock(scheduler, offset: schedHoldLockOffset)
 			break 'held'
 		end 'delivered'
