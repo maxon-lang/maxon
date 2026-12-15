@@ -43,11 +43,14 @@ let noHeap = 0 as Count
 // boxHeaderBytes is the header before every box.
 let boxHeaderBytes = wordBytes
 
-// heapKeyMask keeps the key of a box's header, and heapRecordMask the address of its heap's record: the bits below and
-// above heapAlignBytes.
+// heapKeyMask keeps the key of a box's header, every key being below heapSampledBit, and heapRecordMask the address of its
+// heap's record, the bits from heapAlignBytes up. heapSampledBit, between them, marks a box the heap profile sampled
+// (heapprofile.maxon), which only a build given --heap-profile sets.
 let heapKeyMask = 0x1FF as Count
 
-let heapRecordMask = 0xFFFFFFFFFFFFFE00 as Count
+let heapSampledBit = 0x200 as Count
+
+let heapRecordMask = 0xFFFFFFFFFFFFFC00 as Count
 
 // The classes: up to linearLimitBytes, one per word of size (8, 16, ..., 256), since most boxes are records of a few
 // words; above it, classesPerDoubling per power of two (320, 384, 448, 512, 640, ...), which keeps a slot at most a
@@ -121,8 +124,13 @@ function alloc(bytes Count) returns Count
 	if heap == noHeap then return allocFirst(bytes)
 	countAlloc(heap, bytes: bytes)
 	let box = classPop(heap, bytes: bytes)
-	if box == noBox then return classMiss(heap, bytes: bytes, zeroed: true)
+	if box == noBox 'miss'
+		let missed = classMiss(heap, bytes: bytes, zeroed: true)
+		heapProfileAlloc(heap, box: missed, bytes: bytes)
+		return missed
+	end 'miss'
 	zeroSlot(box, bytes: bytes)
+	heapProfileAlloc(heap, box: box, bytes: bytes)
 	return box
 end 'alloc'
 
@@ -134,13 +142,19 @@ function allocUnzeroed(bytes Count) returns Count
 	if heap == noHeap then return allocFirst(bytes)
 	countAlloc(heap, bytes: bytes)
 	let box = classPop(heap, bytes: bytes)
-	if box == noBox then return classMiss(heap, bytes: bytes, zeroed: false)
+	if box == noBox 'miss'
+		let missed = classMiss(heap, bytes: bytes, zeroed: false)
+		heapProfileAlloc(heap, box: missed, bytes: bytes)
+		return missed
+	end 'miss'
+	heapProfileAlloc(heap, box: box, bytes: bytes)
 	return box
 end 'allocUnzeroed'
 
 // classPop is a slot of the linear class of a number of bytes popped off its stack in heap, the running thread's, or noBox
 // where the class is not linear or its stack is empty, for classMiss. It and zeroSlot are leaves, so each allocator's hit path
-// is straight-line in its own frame, and its one call, classMiss, ends its path, so the frame saves no register.
+// is straight-line in its own frame, and its one call, classMiss, ends its path, so the frame saves no register: the heap
+// profile's hook after it is nothing but in a build given --heap-profile, which keeps heap and bytes across it.
 function classPop(heap Count, bytes Count) returns Count
 	if bytes > linearLimitBytes then return noBox
 	return popSlot(heap, key: linearKey(bytes))
@@ -235,7 +249,8 @@ end 'freeUncounted'
 // large one, so held alone says which. Where nothing is kept, as when an empty array first grows, it is a new box, with
 // nothing to grow in place or copy. A growth counts an allocation of bytes and a free of the box it leaves wherever the new
 // buffer lands: in place it counts both here, and a move counts the free when the caller frees the old box. So the
-// counters are a function of the program's requests, not of which pages happened to be free after a run.
+// counters are a function of the program's requests, not of which pages happened to be free after a run. The heap profile's
+// hooks follow the counters: in place the free's hook comes before the allocation's, since both act on the box's one mark.
 function grownBox(box Count, held Count, kept Count, bytes Count) returns Count
 	if kept == 0 then return allocUnzeroed(bytes)
 	var moved = noBox
@@ -246,9 +261,12 @@ function grownBox(box Count, held Count, kept Count, bytes Count) returns Count
 		countAlloc(heap, bytes: bytes)
 		if held > largestSmallBytes and growInPlace(box, bytes: bytes) 'inPlace'
 			countFree(heap)
+			heapProfileFree(box)
+			heapProfileAlloc(heap, box: box, bytes: bytes)
 			return box
 		end 'inPlace'
 		moved = allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: false)
+		heapProfileAlloc(heap, box: moved, bytes: bytes)
 	end 'large'
 	copyBytes(box, target: moved, count: kept)
 	return moved
@@ -277,10 +295,12 @@ function heapPages(heap Count) returns Count
 end 'heapPages'
 
 // free gives a box back to its class, or a large one's block back (freeLarge). An empty place is skipped. A box of another
-// thread's heap goes on that heap's list.
+// thread's heap goes on that heap's list. The heap profile's hook reads and clears the box's mark before the header is read
+// here, and before any list links the box.
 function free(box Count)
 	if box == noBox then return
 	poisonFreed(box)
+	heapProfileFree(box)
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
 	let header = __Raw.loadWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0)
 	if (header and heapRecordMask) != heap 'other'
@@ -631,7 +651,7 @@ function newHeapRecord() returns Count
 	if __Raw.loadWord(heap, offset: __Raw.wrappingAdd(lastKey, right: heapBoxBytesOffset)) != largestSmallBytes or doublingKey(largestSmallBytes) != lastKey 'ladder'
 		panic("heap: the class ladder does not end at lastKey")
 	end 'ladder'
-	if lastKey >= heapOutOffset or heapLargeKey >= heapLimitsOffset or __Raw.wrappingAdd(heapKeyMask, right: 1) != heapAlignBytes or heapLargeKey >= heapAlignBytes or heapLargeSlotsOffset >= heapRecordBytes or (heap and heapKeyMask) != 0 'layout'
+	if lastKey >= heapOutOffset or heapLargeKey >= heapLimitsOffset or __Raw.wrappingAdd(heapKeyMask, right: 1) != heapSampledBit or __Raw.wrappingAdd(heapSampledBit, right: heapSampledBit) != heapAlignBytes or __Raw.wrappingAdd(heapRecordMask, right: heapAlignBytes) != 0 or heapLargeKey > heapKeyMask or heapLargeSlotsOffset >= heapRecordBytes or (heap and heapKeyMask) != 0 'layout'
 		panic("heap: the classes' keys do not fit the heap's record")
 	end 'layout'
 	__Raw.storeWord(__Raw.threadContext(), offset: contextHeapOffset, value: heap)

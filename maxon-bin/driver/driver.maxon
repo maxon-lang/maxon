@@ -30,6 +30,9 @@ type Options
 	// coverage makes the executable count the coverage points of the program's own modules and write them to <output>.mxcov at its
 	// exit; it needs the debug info, whose sidecar places the points.
 	var coverage as bool
+	// sidecarFlag is the first option of the command line that needs the debug-info sidecar (commandline.sidecarFlagIn), which a
+	// build that writes none refuses (refusedWithoutSidecar).
+	var sidecarFlag as Option with String
 	// honoursHashEnvironment makes the executable, or the interpreter's run, read MAXON_HASH_SEED and MAXON_HASH_TIER
 	// (--hash-env, which the runners imply); without it the program draws its hash seed and takes the processor's tier.
 	var honoursHashEnvironment as bool
@@ -165,7 +168,7 @@ type Options
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, keepsLowered: false, timings: false, metrics: "", trace: "", reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, log: CompilerLog.new()}
+		return Options{scratches: scratches.clone(), home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, keepsLowered: false, timings: false, metrics: "", trace: "", reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, log: CompilerLog.new()}
 	end 'new'
 
 	// blank is the options of a compile by the same compiler in the same process: self's home, registry, order, source order and
@@ -305,7 +308,9 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 				options.countsBoundsTests = true
 			end 'countBounds' else if arg == commandline.coverageFlag 'coverage'
 				options.coverage = true
-			end 'coverage' else if arg == commandline.hashEnvironmentFlag 'hashEnvironment'
+			end 'coverage' else if arg == commandline.heapProfileFlag 'heapProfile'
+				options.runtimeSwitches.profilesHeap = true
+			end 'heapProfile' else if arg == commandline.hashEnvironmentFlag 'hashEnvironment'
 				options.honoursHashEnvironment = true
 			end 'hashEnvironment' else if arg == commandline.fastPreemptionFlag 'fastPreemption'
 				options.runtimeSwitches.preemptsFast = true
@@ -369,6 +374,7 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 		some(code) then return code
 		none then break
 	end 'refused'
+	options.sidecarFlag = commandline.sidecarFlagIn(seen)
 	match malformed 'malformed'
 		some(value) then return refusedOptionValue(value, command: command)
 		none then break
@@ -396,7 +402,7 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 	rest.push(command.clone())
 	rest.append(words.clone())
 	options.buildsFor(command, writesDebugInfo: writesDebugInfo)
-	if options.coverage and not options.debugInfo then return refusedCoverage(false)
+	if options.sidecarFlag.isSome() and not options.debugInfo then return refusedWithoutSidecar(options.sidecarFlag.unwrap(), projectTurnsOff: false)
 	if options.metrics != "" then ast.writeOutputText(options.metrics, content: "")
 	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
 	if options.usesCache then warnOfUnmadeCache()
@@ -427,6 +433,7 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	if command == commandline.breakingChangesCommandName then return breakingChangesCommand(rest)
 	if command == commandline.debugCommandName then return debugCommand(rest, ordered: options.ordered, scratches: options.scratches)
 	if command == commandline.coverageCommandName then return coverageCommand(rest)
+	if command == commandline.heapCommandName then return heapCommand(rest)
 	if command == commandline.profileCommandName then return profileCommand(rest, scratches: options.scratches)
 	if command == commandline.monitorCommandName then return monitorCommand(rest, input: options.programInput())
 	if command == commandline.initCommandName then return projectfile.initCommand(positionals)
@@ -593,22 +600,23 @@ function builtAndRepeated(source String, output String, debugInfo bool, rebuild 
 	built.defines = defines.clone()
 	built.defines.append(options.defines.clone())
 	built.debugInfo = built.debugInfo and debugInfo
-	if built.coverage and not built.debugInfo then return refusedCoverage(not debugInfo)
+	if built.sidecarFlag.isSome() and not built.debugInfo then return refusedWithoutSidecar(built.sidecarFlag.unwrap(), projectTurnsOff: not debugInfo)
 	built.keepsRunning = rebuild
 	let code = deliveredBuild(source, output: output, options: built)
 	if code != 0 or not rebuild then return code
 	return exitOf(projectfile.repeatedWithOutput(output, target: options.target, input: options.programInput()))
 end 'builtAndRepeated'
 
-// refusedCoverage refuses --coverage on a build that writes no debug info: the sidecar places the points the counts are of.
-function refusedCoverage(projectTurnsOff bool) returns ExitCode
+// refusedWithoutSidecar refuses a build given an option that needs the debug-info sidecar (commandline.sidecarFlagIn) and writing
+// none: the sidecar places the points or the code addresses that the counts and the profile are of.
+function refusedWithoutSidecar(flag String, projectTurnsOff bool) returns ExitCode
 	if projectTurnsOff 'project'
-		printError("error: {commandline.coverageFlag} requires the debug-info sidecar, which the project file's `debug_info: false` turns off: set it to true, or build without {commandline.coverageFlag}\n")
+		printError("error: {flag} requires the debug-info sidecar, which the project file's `debug_info: false` turns off: set it to true, or build without {flag}\n")
 	end 'project' else 'flag'
-		printError("error: {commandline.coverageFlag} requires the debug-info sidecar, which {commandline.noDebugInfoFlag} turns off: drop one of the two\n")
+		printError("error: {flag} requires the debug-info sidecar, which {commandline.noDebugInfoFlag} turns off: drop one of the two\n")
 	end 'flag'
 	return projectfile.refusedExitCode
-end 'refusedCoverage'
+end 'refusedWithoutSidecar'
 
 // runCommand is `run`: the task of the working directory's file of tasks that the first word names, with the words after it
 // as its arguments, or with none the list of its tasks (maxon-bin/projectfile). The first commandline.programArgumentsMark only ends the flags.

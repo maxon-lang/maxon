@@ -1,0 +1,19 @@
+// At rate 1 the profile holds every box, so each view is what the population fixture decides: gather's boxes, all live at once
+// and freed before it returns, are allocated and the peak, and keep's, which main holds when Process.exit ends it, are allocated and
+// what is left at the exit door. The allocated view's bytes are the heap's own count.
+
+test 'each view charges a population to the function that made it: the freed one at the peak, the kept one at the exit door'
+	let staged = profiledFixture("heap-each-view", fixture: PopulationFixtureName)
+	let allocated = try exactRun(staged, view: AllocatedViewName, options: StringArray.create(0), subject: "the population fixture")
+	try expectLine(allocated.stdout, prefix: ExactRateLine, because: "the run was given {EveryBoxRateFlag}, at which nothing is estimated.")
+	try expectLine(allocated.stdout, prefix: SelfCheckEqualPrefix, because: "at rate 1 the profile holds every box the heap counted, so its bytes are the heap's.")
+	try expectAllocatedBy(allocated.stdout, allocator: GatherFunctionName, boxes: GatheredBoxes, view: AllocatedViewName)
+	try expectAllocatedBy(allocated.stdout, allocator: KeepFunctionName, boxes: KeptBoxes, view: AllocatedViewName)
+	let peak = try exactRun(staged, view: PeakViewName, options: StringArray.create(0), subject: "the population fixture")
+	try expectAllocatedBy(peak.stdout, allocator: GatherFunctionName, boxes: GatheredBoxes, view: PeakViewName)
+	try expectNotHeld(peak.stdout, allocator: KeepFunctionName, view: PeakViewName, because: "gather's boxes, all live at once and freed before keep runs, are the most the heap held.")
+	let exit = try exactRun(staged, view: ExitViewName, options: StringArray.create(0), subject: "the population fixture")
+	try expectAllocatedBy(exit.stdout, allocator: KeepFunctionName, boxes: KeptBoxes, view: ExitViewName)
+	try expectNotHeld(exit.stdout, allocator: GatherFunctionName, view: ExitViewName, because: "gather freed its boxes before it returned, and main ended by Process.exit holding keep's.")
+	harness.discardStagedDir(staged)
+end 'each view charges a population to the function that made it: the freed one at the peak, the kept one at the exit door'

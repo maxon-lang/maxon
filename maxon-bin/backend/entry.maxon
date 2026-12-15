@@ -51,14 +51,16 @@ end 'RuntimeOptions'
 
 // EntryCalls is the function the entry calls, by symbol: the program's entry, main or an executable of tests'
 // __maxon_test_main, whose result is the exit code. reportsBoundsTests has main's green thread write the count of the bounds
-// tests run after it (RuntimeOptions.countsBoundsTests). coverage is the .mxcov image of a coverage build.
+// tests run after it (RuntimeOptions.countsBoundsTests). coverage is the .mxcov image of a coverage build, and heapProfile the
+// absolute path of the .mxheap file of a build given --heap-profile.
 type EntryCalls
 	var symbol as String
 	var reportsBoundsTests as bool
 	var coverage as Option with CoverageImage
+	var heapProfile as Option with String
 
-	static function make(consumes symbol String, reportsBoundsTests bool, consumes coverage Option with CoverageImage) returns EntryCalls
-		return EntryCalls{symbol: symbol, reportsBoundsTests: reportsBoundsTests, coverage: coverage}
+	static function make(consumes symbol String, reportsBoundsTests bool, consumes coverage Option with CoverageImage, consumes heapProfile Option with String) returns EntryCalls
+		return EntryCalls{symbol: symbol, reportsBoundsTests: reportsBoundsTests, coverage: coverage, heapProfile: heapProfile}
 	end 'make'
 end 'EntryCalls'
 
@@ -230,6 +232,7 @@ function emitEntry(mutates u CodeUnit, start Count, count bool)
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.windows)
+	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rbp)
 	emitRunMainAndExit(u, count: count)
 	emitStubPanic(u, at: pastTheTeb, message: tlsSlotPastTheTeb)
 end 'emitEntry'
@@ -379,6 +382,7 @@ function emitThreadStart(mutates u CodeUnit)
 	u.asm.subImm(rsp, imm: frame)
 	_ = describeWrittenFrame(u, start: start, size: try pushed * wordBytes + below otherwise panic("backend: a stub's frame past memory"))
 	u.asm.mov(context, src: x64WindowsHostArg(0))
+	u.asm.store(context, disp: imm32Of(contextStackRootOffset), src: rbp)
 	emitStackGuarantee(u)
 	u.asm.mov(rdx, src: context)
 	emitTlsStore(u)

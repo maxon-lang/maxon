@@ -20,39 +20,46 @@ end 'coverageAtExit'
 // dumpCoverage stores the status in the image and writes the image, up to its path, to the file the path names.
 function dumpCoverage(status Count, image Count, path Count)
 	__Raw.storeWord(image, offset: coverageStatusOffset, value: status)
-	writeCoverageData(path, image: image, length: __Raw.wrappingSub(path, right: image))
+	let slot = __Raw.frameBuffer(slotBytes)
+	if not openSidecar(path, slot: slot) then return
+	_ = writeSlot(slot, data: image, length: __Raw.wrappingSub(path, right: image))
+	closeSidecar(slot)
 end 'dumpCoverage'
 
-// writeCoverageHandle writes the image to the handle of the file each system's writeCoverageData opened.
-function writeCoverageHandle(handle Count, image Count, length Count)
-	let slot = __Raw.frameBuffer(slotBytes)
-	initSlot(slot, handle: handle)
-	_ = writeSlot(slot, data: image, length: length)
-end 'writeCoverageHandle'
-
+// openSidecar opens the file at a path that the start unit holds, one the exit door writes beside the executable (.mxcov,
+// .mxheap), for writing, empty, made where it is not, by the system's own open, makes the memory at slot its slot, which
+// writeSlot writes, and says whether it did; closeSidecar closes it.
 #if os(Windows)
-	function writeCoverageData(path Count, image Count, length Count)
+	function openSidecar(path Count, slot Count) returns bool
 		let file = __Raw.callImport7("CreateFileW", arg1: path, arg2: genericWrite, arg3: fileShareAll, arg4: noSecurity, arg5: createAlways, arg6: fileAttributeNormal, arg7: noTemplate)
-		if file == invalidHandle then return
-		writeCoverageHandle(file, image: image, length: length)
-		_ = __Raw.callImport1("CloseHandle", arg1: file)
-	end 'writeCoverageData'
+		if file == invalidHandle then return false
+		initSlot(slot, handle: file)
+		return true
+	end 'openSidecar'
 #endif
 
 #if os(Linux)
-	function writeCoverageData(path Count, image Count, length Count)
+	function openSidecar(path Count, slot Count) returns bool
 		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: openReplace, arg4: newFileMode)
-		if failed(fd) then return
-		writeCoverageHandle(fd, image: image, length: length)
-		closeFd(fd)
-	end 'writeCoverageData'
+		if failed(fd) then return false
+		initSlot(slot, handle: fd)
+		return true
+	end 'openSidecar'
 #endif
 
 #if os(macOS)
-	function writeCoverageData(path Count, image Count, length Count)
+	function openSidecar(path Count, slot Count) returns bool
 		let fd = checkedInt(__Raw.callImport3("open", arg1: path, arg2: openReplace, arg3: newFileMode))
-		if failed(fd) then return
-		writeCoverageHandle(fd, image: image, length: length)
-		closeFd(fd)
-	end 'writeCoverageData'
+		if failed(fd) then return false
+		initSlot(slot, handle: fd)
+		return true
+	end 'openSidecar'
 #endif
+
+function closeSidecar(slot Count)
+	#if os(Windows)
+		closeHandle(slotHandle(slot))
+	#else
+		closeFd(slotHandle(slot))
+	#endif
+end 'closeSidecar'

@@ -1,0 +1,57 @@
+// dataSymbolAt is where the unit defines a data symbol, which it defines once at most.
+function dataSymbolAt(u CodeUnit, symbol String) returns Option with Count
+	var found = Option.none as Option with Count
+	for def in u.dataSymbols 'symbols'
+		if def.symbol != symbol then continue 'symbols'
+		if found.isSome() then panic("the unit defines {symbol} twice")
+		found = Option.some(def.offset)
+	end 'symbols'
+	return found
+end 'dataSymbolAt'
+
+function definedAt(u CodeUnit, symbol String) returns Count
+	return match consumes dataSymbolAt(u, symbol: symbol) 'at'
+		some(at) gives at
+		none gives panic("the unit does not define {symbol}")
+	end 'at'
+end 'definedAt'
+
+// holdsAt is whether the unit's data holds the bytes from at.
+function holdsAt(u CodeUnit, at Count, bytes ByteArray) returns bool
+	if target.sum(at, b: bytes.count()) > u.data.bytes.count() then return false
+	for i in 0 upto bytes.count() 'bytes'
+		if (try u.data.bytes.get(target.sum(at, b: i)) otherwise return false) != bytes.get(i) then return false
+	end 'bytes'
+	return true
+end 'holdsAt'
+
+function startUnitOf(platform ast.Target, consumes coverage Option with CoverageImage, consumes heapProfile Option with String) returns CodeUnit
+	return emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: coverage, heapProfile: heapProfile), options: RuntimeOptions.make(false), target: platform)
+end 'startUnitOf'
+
+test 'the start unit of a build given --heap-profile holds the path of its .mxheap file above the build id the link stamps'
+	let windows = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)
+	let path = "C:/p/a.exe.mxheap"
+	let u = startUnitOf(windows, coverage: Option.none, heapProfile: Option.some(path.clone()))
+	let id = definedAt(u, symbol: heapProfileBuildIdSymbol)
+	let at = definedAt(u, symbol: ir.rtSymbol(ir.Rt.rtHeapProfilePath))
+	if at != target.sum(id, b: heapProfileBuildIdBelow) then panic("the path is not heapProfileBuildIdBelow above the build id")
+	var zeros = ByteArray.create(0)
+	target.pushZeros(zeros, n: heapProfileBuildIdBelow)
+	if not holdsAt(u, at: id, bytes: zeros) then panic("the build id's word is not laid down as zeros for the link")
+	if not holdsAt(u, at: at, bytes: systemPath(path, system: ast.TargetSystem.windows)) then panic("the path is not the one Windows' open takes")
+	let plain = startUnitOf(windows, coverage: Option.none, heapProfile: Option.none)
+	if dataSymbolAt(plain, symbol: heapProfileBuildIdSymbol).isSome() or dataSymbolAt(plain, symbol: ir.rtSymbol(ir.Rt.rtHeapProfilePath)).isSome() then panic("a plain build has the heap profile's data")
+end
+
+test 'the path of a coverage build follows the last counter of its image'
+	let linux = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux)
+	var runs = CoverageRunList.create(0)
+	runs.push(CoverageRun.make("main.counts", count: 3))
+	let path = "/p/a.mxcov"
+	let u = startUnitOf(linux, coverage: Option.some(CoverageImage.make(runs, path: path.clone())), heapProfile: Option.none)
+	let image = definedAt(u, symbol: coverageImageSymbol)
+	let at = definedAt(u, symbol: coveragePathSymbol)
+	if at != target.sum(image, b: mxdbg.covCounterOffset(3)) then panic("the path does not follow the last counter")
+	if not holdsAt(u, at: at, bytes: systemPath(path, system: ast.TargetSystem.linux)) then panic("the path is not the one Linux's open takes")
+end

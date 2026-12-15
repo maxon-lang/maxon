@@ -296,6 +296,12 @@ As in Go, the process exits as soon as `main` returns, so `main` ends its servic
 
 `HeapStats` reads the counts at run time. The runtime's own records, which the program never allocated (a message's record, a timer, a socket), are left out.
 
+### Profiling the heap
+
+`--heap-profile` builds an executable that samples the boxes it allocates, as Go's memory profile does, and writes the profile to `<executable>.mxheap` beside it at every end of the program: a return from `main` or `Process.exit` writes it completed, and a panic or a fault writes it aborted, with its figures as they were when the program died. A sampled box is charged to its bucket, the stack of calls that allocated it and the size it asked for, and each bucket holds the boxes and bytes it allocated, those in use at the peak (the moment the sampled bytes in use were highest) and those in use at the end. The profile keeps its own memory, never the program's, so `HeapStats` reads what a build without it reads; a build without `--heap-profile` carries no code of it.
+
+`MAXON_HEAP_PROFILE_RATE` sets the mean of the bytes allocated between two samples, read once before `main`: a decimal from 1 to 1073741824, 524288 (512 KiB, Go's `MemProfileRate`) where it is unset or empty. At 1 every box is sampled and the figures are exact. Any other value ends the program before `main` with a message naming it and exit code 1.
+
 ### What is not provided
 
 There is no per-allocation trace: the debug stream carries the log family, and the scheduler's in a build given `--async-trace`. `--poison-freed` fills every box a program frees with `0x3F`, so that a read after a free shows in what it reads (CLI_REFERENCE.md), and `maxon spec-test` builds every case with it. Ownership makes the faults these catch compile-time errors: a use after a move is `E3102`, and a borrow that outlives its lender is `E3186`.

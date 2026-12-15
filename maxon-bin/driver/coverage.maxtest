@@ -30,7 +30,7 @@ function covTestReport(points Array with CovTestPoint) returns CovReport
 		refused(reason) gives panic("the sidecar was refused: {reason}")
 	end 'parsed'
 	var image = mxdbg.mxcovHeader(points.count())
-	mxdbg.stampMxcovBuildId(image, at: 0, buildId: covTestBuildId.toByteArray())
+	mxdbg.stampBuildId(image, at: mxdbg.MxcovOffBuildId, buildId: covTestBuildId.toByteArray())
 	while image.count() < mxdbg.covCounterOffset(points.count()) 'counters'
 		image.push(0)
 	end 'counters'
@@ -78,26 +78,38 @@ let foldedArmsProgram = "public typealias Small = int(0 to 1000)\n\nenum Mode\n\
 
 let foldedLiveArms = 6 as Count
 
-// builtSidecar is the sidecar of source built for the host, with coverage where asked, in a directory of its own named for of.
+// builtSidecar is the sidecar of source built for target, with coverage where asked, in a directory of its own named for of.
 function builtSidecar(source String, of String, coverage bool, target ast.Target) returns mxdbg.MxdbgReader
 	var made = TestDirectory.make("sidecar-rows", of: of)
+	let reader = sidecarBuildIn(made, source: source, of: of, target: target, coverage: coverage, switches: ast.RuntimeSwitches.none())
+	made.ended()
+	return reader
+end 'builtSidecar'
+
+// sidecarExe is the executable of the program named of built in made for target.
+function sidecarExe(made TestDirectory, of String, target ast.Target) returns String
+	return FilePath.joinedSpelling(made.path, name: "{of}{executableExtension(target)}")
+end 'sidecarExe'
+
+// sidecarBuildIn builds source, the program named of, in made for target (sidecarExe), with coverage where asked and on a
+// runtime given switches, and reads its sidecar.
+function sidecarBuildIn(made TestDirectory, source String, of String, target ast.Target, coverage bool, consumes switches ast.RuntimeSwitches) returns mxdbg.MxdbgReader
 	var options = testOptions(made.process.options(project.findHome()))
 	options.debugInfo = true
 	options.coverage = coverage
+	options.runtimeSwitches = switches
 	options.target = target.clone()
 	var errs = diag.ErrorList.create(0)
 	let shared = SharedRuntime.prepare(options, staging: ast.StringList.create(0), errs: errs)
 	if errs.count() > 0 then panic("the runtime does not compile for the sidecar of {of}: {joinErrors(errs)}")
-	let exe = FilePath.joinedSpelling(made.path, name: "{of}{executableExtension(target)}")
+	let exe = sidecarExe(made, of: of, target: target)
 	_ = compileSourceWith(shared, path: "{of}.maxon", text: source, output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("{of} does not compile: {joinErrors(errs)}")
-	let reader = match consumes loadSidecar(exe) 'loaded'
+	return match consumes loadSidecar(exe) 'loaded'
 		loaded(r, _) gives r
-		refused(reason) gives panic("the sidecar was refused: {reason}")
+		refused(reason) gives panic("the sidecar of {of} was refused: {reason}")
 	end 'loaded'
-	made.ended()
-	return reader
-end 'builtSidecar'
+end 'sidecarBuildIn'
 
 // probeProgram leads conditions with a closure and with a lookup, in the block and the single-line forms, and makes functions
 // at expressions: a closure that gives a spawn and one that gives a closure. Both arms of each of its four ifs keep their

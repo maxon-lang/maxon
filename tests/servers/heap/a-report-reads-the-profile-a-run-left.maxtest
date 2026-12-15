@@ -1,0 +1,24 @@
+// `heap report` reads a profile a run already wrote, the executable's own or one `--data=` names, and runs nothing: its report of
+// one view is the run's.
+
+let MovedProfileName = "moved.mxheap"
+
+test 'heap report reads the profile the run left, at its own path or at the one --data= names'
+	let staged = profiledFixture("heap-report", fixture: PopulationFixtureName)
+	let ran = try exactRun(staged, view: AllocatedViewName, options: [FoldedFlag], subject: "the population fixture")
+	try Expect.isFalse(foldedLeafLines(ran.stdout, allocator: GatherFunctionName).isEmpty(), message: "the run's folded stacks name no `{GatherFunctionName}`, so the report has nothing to be compared on. It printed:{harness.LineFeed}{ran.stdout}")
+	let reportOptions = [NoFloorFlag, "{ViewFlagPrefix}{AllocatedViewName}", FoldedFlag]
+	let reported = runHeap(staged, verb: HeapReportVerb, options: reportOptions)
+	try expectExit(reported, expected: CompletedExitCode, subject: "the profile the run left")
+	try Expect.equal(reported.stdout, expected: ran.stdout, message: "`{HeapRunLabel} {HeapReportVerb}` of the profile the run left differs from the run's own report.")
+	let written = besideExecutable(staged, suffix: HeapProfileSuffix)
+	let moved = staged.join(MovedProfileName)
+	try File.writeBinary(moved, content: harness.fileBytes(written)) otherwise panic("heap tests: the gate could not run — could not write {moved.path}.")
+	try File.delete(written) otherwise panic("heap tests: the gate could not run — could not remove {written.path}.")
+	var dataOptions = reportOptions.clone()
+	dataOptions.push("{DataFlagPrefix}{moved.path}")
+	let fromData = runHeap(staged, verb: HeapReportVerb, options: dataOptions)
+	try expectExit(fromData, expected: CompletedExitCode, subject: "the profile {DataFlagPrefix} names")
+	try Expect.equal(fromData.stdout, expected: ran.stdout, message: "`{HeapRunLabel} {HeapReportVerb} {DataFlagPrefix}` of the moved profile differs from the run's own report.")
+	harness.discardStagedDir(staged)
+end 'heap report reads the profile the run left, at its own path or at the one --data= names'

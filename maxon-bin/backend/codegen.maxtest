@@ -1285,3 +1285,95 @@ test 'a call into the system writes sp, fp then pc to the record whose sp is 0, 
 	requireRecordCode(x64RecordCode(systemRecordCall(ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows))), where: "of an x64 call of the system")
 	requireRecordCode(arm64RecordCode(systemRecordCall(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))), where: "of an arm64 call of the system")
 end 'a call into the system writes sp, fp then pc to the record whose sp is 0, and clears pc then sp after it'
+
+// leafCode is the code, on a target, of a leaf that gives the address of its frame record (__Raw.framePointer) where readsFrame
+// says so, and else a constant.
+function leafCode(machine ast.Target, readsFrame bool) returns ByteArray
+	var p = ir.irProject()
+	p.target = machine.clone()
+	let decl = addFunction(p, name: "leaf", errTy: ast.noType)
+	var b = ir.FnBuilder.new(decl, name: "leaf", paramCount: 0)
+	var value as ir.Reg
+	if readsFrame 'frame'
+		value = b.reg()
+		b.emit(ir.newFramePointer(value))
+	end 'frame' else 'constant'
+		value = b.constant(7)
+	end 'constant'
+	b.finish(ir.newRet(value))
+	return unitOf(p, f: b.f).asm.code.clone()
+end 'leafCode'
+
+// holdsBytes is whether piece is a run of code's bytes.
+function holdsBytes(code ByteArray, piece ByteArray) returns bool
+	if piece.count() > code.count() then return false
+	for at in 0 to code.count() - piece.count() 'starts'
+		var same = true
+		for i in 0 upto piece.count() 'bytes'
+			if codeByte(code, at: target.sum(at, b: i)) != piece.get(i) as Count 'differs'
+				same = false
+				break 'bytes'
+			end 'differs'
+		end 'bytes'
+		if same then return true
+	end 'starts'
+	return false
+end 'holdsBytes'
+
+// x64MovesFromFramePointer is whether code moves rbp into a general register other than rsp and rbp.
+function x64MovesFromFramePointer(code ByteArray) returns bool
+	for r in 0 upto target.x64FirstVector as Count 'registers'
+		let dest = target.x64RegisterOf(regNumOfCount(r))
+		if dest == target.X64Register.rsp or dest == target.X64Register.rbp then continue 'registers'
+		var move = ByteArray.create(0)
+		encodeMovRegReg(move, dest: dest, src: target.X64Register.rbp)
+		if holdsBytes(code, piece: move) then return true
+	end 'registers'
+	return false
+end 'x64MovesFromFramePointer'
+
+// arm64MovesFromFramePointer is whether code moves x29 into a general register, whichever: the bits of a word above its
+// destination field are the mov's.
+function arm64MovesFromFramePointer(code ByteArray) returns bool
+	var move = ByteArray.create(0)
+	encodeArm64MovRegReg(move, dest: target.Arm64Register.x0, src: arm64FramePointer)
+	let wanted = arm64WordAt(move, i: 0) shr arm64BaseShift
+	for i in 0 upto code.count() / arm64InstrBytes 'words'
+		if (arm64WordAt(code, i: i) shr arm64BaseShift) == wanted then return true
+	end 'words'
+	return false
+end 'arm64MovesFromFramePointer'
+
+// x64FrameRecordCode is the push of rbp and its move from rsp that keep a frame record, and arm64FrameRecordCode the move of sp
+// into x29 that ends one.
+function x64FrameRecordCode() returns ByteArray
+	var code = ByteArray.create(0)
+	encodePushReg(code, reg: target.X64Register.rbp)
+	encodeMovRegReg(code, dest: target.X64Register.rbp, src: target.X64Register.rsp)
+	return code
+end 'x64FrameRecordCode'
+
+function arm64FrameRecordCode() returns ByteArray
+	var u = CodeUnit.new()
+	u.asm.arm64Mov(arm64FramePointer, src: target.Arm64Register.sp)
+	return u.asm.code.clone()
+end 'arm64FrameRecordCode'
+
+// A leaf that reads its frame pointer keeps a frame record of its own, which the value is, where a leaf that gives a constant
+// keeps none: a walk of the chain of records from there never starts at its caller's.
+test 'a leaf that reads its frame pointer keeps a frame record and gives it on x64 and arm64'
+	for system in [ast.TargetSystem.windows, ast.TargetSystem.linux] 'x64'
+		let machine = ast.Target.make(ast.TargetArch.x64, system: system)
+		let framed = leafCode(machine, readsFrame: true)
+		if not holdsBytes(framed, piece: x64FrameRecordCode()) then panic("x64 {machine.name()}: a leaf that reads its frame pointer pushes no frame record")
+		if not x64MovesFromFramePointer(framed) then panic("x64 {machine.name()}: a leaf that reads its frame pointer moves no rbp")
+		if holdsBytes(leafCode(machine, readsFrame: false), piece: x64FrameRecordCode()) then panic("x64 {machine.name()}: a leaf of a constant pushes a frame record")
+	end 'x64'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'arm64'
+		let machine = ast.Target.make(ast.TargetArch.arm64, system: system)
+		let framed = leafCode(machine, readsFrame: true)
+		if not holdsBytes(framed, piece: arm64FrameRecordCode()) then panic("arm64 {machine.name()}: a leaf that reads its frame pointer keeps no frame record")
+		if not arm64MovesFromFramePointer(framed) then panic("arm64 {machine.name()}: a leaf that reads its frame pointer moves no x29")
+		if holdsBytes(leafCode(machine, readsFrame: false), piece: arm64FrameRecordCode()) then panic("arm64 {machine.name()}: a leaf of a constant keeps a frame record")
+	end 'arm64'
+end 'a leaf that reads its frame pointer keeps a frame record and gives it on x64 and arm64'

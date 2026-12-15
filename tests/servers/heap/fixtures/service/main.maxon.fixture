@@ -1,0 +1,34 @@
+// The program whose allocations a service's handler makes: fill runs on the service's green thread when main's message reaches it,
+// and main itself allocates nothing.
+
+let filledBoxes = 30
+
+let boxBytes = 200
+
+typealias Boxes = Array with ByteArray
+
+service Filler
+	var filled as Count
+
+	static function create() returns Self
+		return Self{filled: 0}
+	end 'create'
+
+	export function fill(mutates self) returns Count
+		var all = Boxes.create(0)
+		for i in 0 upto filledBoxes 'boxes'
+			all.push(ByteArray.create(boxBytes))
+		end 'boxes'
+		self.filled = all.count()
+		return self.filled
+	end 'fill'
+end 'Filler'
+
+function main() returns ExitCode
+	let filler = spawn Filler.create()
+	let filled = await try filler.fill() otherwise panic("the mailbox has room")
+	filler.handle.shutdown()
+	filler.wait()
+	print("{filled}\n")
+	return 0
+end 'main'

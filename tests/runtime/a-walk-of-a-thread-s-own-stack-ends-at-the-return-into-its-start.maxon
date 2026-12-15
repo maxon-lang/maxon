@@ -1,0 +1,57 @@
+// A thread the runtime starts runs off any green thread on its own stack, which a walk of its frame records (runningFrames, the
+// heap profile's) bounds by the word its start writes (contextStackRootOffset): rt.threadStart's own record on Windows and for a
+// macOS worker, whose return is into the system, and on Linux the top of the stack startThread maps. Either way the walk keeps
+// the return into workerMain, which called the thread's code, and the one into rt.threadStart, which called workerMain, and
+// nothing past it: a stack whose bound nothing wrote is no stack of the thread's, and the walk ends the program.
+//> frames 2
+//> into workerMain 1
+//> into the thread's start 1
+
+// The record the thread reports in: whether it is done, how many records its walk found, and the room the walk writes the
+// return addresses to.
+let walkDoneOffset = 0 as Count
+
+let walkFoundOffset = 8 as Count
+
+let walkRoomOffset = 16 as Count
+
+// walkMostFrames is more than the thread's stack holds, so a walk that went past the start would show it.
+let walkMostFrames = 8 as Count
+
+let walkPending = 0 as Count
+
+let walkDone = 1 as Count
+
+function main() returns ExitCode
+	let record = keep(__Raw.wrappingAdd(walkRoomOffset, right: frameWordsBytes(walkMostFrames)))
+	__Raw.storeWord(record, offset: walkDoneOffset, value: walkPending)
+	let context = newContext()
+	// A thread whose code is its own reads no scheduler, so the word carries the record it reports in.
+	__Raw.storeWord(context, offset: contextSchedulerOffset, value: record)
+	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("walkOwnStack"))
+	startThread(context)
+	while __Raw.loadAcquire(record, offset: walkDoneOffset) == walkPending 'wait'
+		__Raw.spinPause()
+	end 'wait'
+	let found = __Raw.loadWord(record, offset: walkFoundOffset)
+	print("frames {found}\n")
+	report("into workerMain", ok: __Raw.loadWord(record, offset: walkRoomOffset) > __Raw.codeAddress("workerMain"))
+	report("into the thread's start", ok: __Raw.loadWord(record, offset: __Raw.wrappingAdd(walkRoomOffset, right: wordBytes)) > __Raw.threadStartAddress())
+	return 0
+end 'main'
+
+// walkOwnStack is the thread's code: it walks its stack from its own frame record.
+function walkOwnStack(context Count)
+	let record = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let found = runningFrames(__Raw.framePointer(), into: __Raw.wrappingAdd(record, right: walkRoomOffset), most: walkMostFrames)
+	__Raw.storeWord(record, offset: walkFoundOffset, value: found)
+	__Raw.storeRelease(record, offset: walkDoneOffset, value: walkDone)
+end 'walkOwnStack'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} 1\n")
+	end 'ok' else 'wrong'
+		print("{name} 0\n")
+	end 'wrong'
+end 'report'

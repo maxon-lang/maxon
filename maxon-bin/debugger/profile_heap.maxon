@@ -1,0 +1,144 @@
+// The report of a heap profile: the buckets of a `.mxheap` file, each scaled from its samples to the allocations they stand for,
+// named from the program's sidecar, trimmed of the allocator's own frames and charged to the one report that `profile run` writes
+// (profile_report.maxon).
+
+// HeapSample is a figure of a heap profile: how many boxes, and the bytes they asked for.
+export type HeapSample
+	export var objects as Count
+	export var bytes as Count
+
+	export static function make(objects Count, bytes Count) returns HeapSample
+		return HeapSample{objects: objects, bytes: bytes}
+	end 'make'
+end 'HeapSample'
+
+// scaleHeapSample is the boxes and bytes that the samples of one stack stand for when the heap was sampled once for each `rate`
+// bytes on average, Go's scaleHeapSample (runtime/pprof/protomem.go): a box of the mean size is sampled with probability
+// 1 - e^(-size/rate), so each sample stands for the reciprocal of that many boxes. A rate of 1 samples every allocation and
+// scales nothing. It is pure: the figures it gives are estimates above rate 1, never exact ones.
+export function scaleHeapSample(objects Count, bytes Count, rate Count) returns HeapSample
+	if objects == 0 or bytes == 0 then return HeapSample.make(0, bytes: 0)
+	if rate <= exactHeapRate then return HeapSample.make(objects, bytes: bytes)
+	let meanSize = (bytes as FullRangeFloat) / (objects as FullRangeFloat)
+	let scale = 1.0 / (1.0 - Math.exp(-meanSize / (rate as FullRangeFloat)))
+	return HeapSample.make(scaledFigure(objects, by: scale), bytes: scaledFigure(bytes, by: scale))
+end 'scaleHeapSample'
+
+function scaledFigure(figure Count, by FullRangeFloat) returns Count
+	return try trunc((figure as FullRangeFloat) * by) as Count otherwise panic("heap profile: a scaled figure past a count")
+end 'scaledFigure'
+
+// viewSampleOf is the boxes of the bucket that the view counts, as the sampler counted them.
+function viewSampleOf(bucket mxdbg.MxheapBucket, view HeapView) returns HeapSample
+	return match view 'view'
+		peak gives HeapSample.make(bucket.peakObjects, bytes: bucket.peakBytes)
+		allocated gives HeapSample.make(bucket.allocatedObjects, bytes: bucket.allocatedBytes)
+		exit gives HeapSample.make(bucket.exitObjects, bytes: bucket.exitBytes)
+	end 'view'
+end 'viewSampleOf'
+
+// heapStackFrames is the stack of a bucket, outermost frame first, without the frames at its leaf that are the runtime's own:
+// pprof hides the leading `runtime.` frames by name where Maxon has no symbols at run time, so the code that grew an array is
+// charged and not the allocator. A stack of nothing but the runtime's frames is kept whole. Inlined bodies are frames of their
+// own, so an allocator copied into a function leaves that function in the stack.
+function heapStackFrames(reader mxdbg.MxdbgReader, callers mxdbg.MxheapFrames) returns ProfileFrames
+	var frames = namedReturns(reader, callers: callers)
+	var kept = frames.count()
+	while kept > 0 and table.itemAt(frames, at: table.predecessor(kept)).runtime 'leaf'
+		kept = table.predecessor(kept)
+	end 'leaf'
+	if kept > 0 then frames.truncate(kept)
+	return frames
+end 'heapStackFrames'
+
+// stackKey tells the stacks of two buckets that trim to one apart from every other: their frames' names, outermost first, and
+// whether the walk stopped short of the outermost.
+function stackKey(frames ProfileFrames, truncated bool) returns String
+	var key = ByteArray.create(0)
+	key.append("{truncated}".toByteArray())
+	for frame in frames 'frames'
+		key.append(pathSeparator.toByteArray())
+		key.append(frame.name.toByteArray())
+	end 'frames'
+	return String.from(key)
+end 'stackKey'
+
+// HeapStack is the figures of the buckets that trim to one stack.
+type HeapStack
+	var frames as ProfileFrames
+	var truncated as bool
+	var objects as Count
+	var bytes as Count
+
+	static function make(consumes frames ProfileFrames, truncated bool, sample HeapSample) returns HeapStack
+		return HeapStack{frames: frames, truncated: truncated, objects: sample.objects, bytes: sample.bytes}
+	end 'make'
+end 'HeapStack'
+
+typealias HeapStackRows = Array with HeapStack
+
+// HeapStacks is the stacks of a profile in the order the file's buckets first reached them. Allocated, in-use, peak and exit
+// figures are all sums, so charging the merged stack is exact.
+type HeapStacks
+	var rowOf as table.StringMap with Count
+	var rows as HeapStackRows
+
+	static function new() returns HeapStacks
+		return HeapStacks{rowOf: table.StringMap.new(), rows: HeapStackRows.create(0)}
+	end 'new'
+
+	function add(mutates self, consumes frames ProfileFrames, truncated bool, sample HeapSample)
+		let key = stackKey(frames, truncated: truncated)
+		var slot as Count
+		if rowOf.find(key, slot: slot) 'merged'
+			let at = rowOf.valueAt(slot)
+			var row = table.itemAt(rows, at: at).clone()
+			row.objects = sum(row.objects, plus: sample.objects)
+			row.bytes = sum(row.bytes, plus: sample.bytes)
+			table.setItemAt(rows, at: at, value: row)
+		end 'merged' else 'first'
+			rowOf.insert(key.clone(), value: rows.count())
+			rows.push(HeapStack.make(frames, truncated: truncated, sample: sample))
+		end 'first'
+	end 'add'
+end 'HeapStacks'
+
+// heapStackFault is why a bucket of the data cannot be named from the sidecar, none where every frame of every bucket is a return
+// address into a function of the debug info: the frames of a file of another build, or a damaged one, would otherwise name other
+// code.
+export function heapStackFault(reader mxdbg.MxdbgReader, data mxdbg.MxheapData) returns Option with String
+	for b in 0 upto data.buckets.count() 'buckets'
+		for address in table.itemAt(data.buckets, at: b).frames 'frames'
+			if address == 0 or not reader.functionAt(table.predecessor(address)).isSome() 'unplaced'
+				return Option.some("bucket {b} names the code offset {address}, which no function of the debug info returns to")
+			end 'unplaced'
+		end 'frames'
+	end 'buckets'
+	return Option.none
+end 'heapStackFault'
+
+// heapReportOf is the report of the data, which heapStackFault has held to the sidecar, for the view: each bucket's figures of
+// the view scaled by the data's rate (a bucket with none is no row), named, trimmed and merged, and charged in bytes with the
+// objects beside them. exitCode is the program's, where this run watched it. Only the `allocated` view is checked against the
+// bytes the heap itself counted: the other views count boxes that were live at an instant, which it does not.
+export function heapReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxheapData, view HeapView, executable String, exitCode Option with Count, minPercent ProfileShare) returns ProfileReport
+	var stacks = HeapStacks.new()
+	for bucket in data.buckets 'buckets'
+		let held = viewSampleOf(bucket, view: view)
+		let sample = scaleHeapSample(held.objects, bytes: held.bytes, rate: data.rate)
+		if sample.bytes == 0 then continue 'buckets'
+		stacks.add(heapStackFrames(reader, callers: bucket.frames), truncated: bucket.truncated, sample: sample)
+	end 'buckets'
+	var accumulator = ProfileAccumulator.heap()
+	for at in 0 upto stacks.rows.count() 'stacks'
+		let row = table.itemAt(stacks.rows, at: at)
+		var values = ProfileCounts.create(0)
+		values.push(row.bytes)
+		values.push(row.objects)
+		accumulator.add(ChargedStack.make(row.frames.clone(), values: values, identity: at, truncated: row.truncated))
+	end 'stacks'
+	var selfCheck = Option.none as Option with Count
+	if view == HeapView.allocated then selfCheck = Option.some(data.bytes)
+	let run = ProfileRun.make(executable.clone(), exitCode: exitCode.clone(), completed: data.status == mxdbg.MxheapStatus.completed, kind: heapRunKind(view, rate: data.rate, selfCheck: selfCheck), minPercent: minPercent)
+	return accumulator.finish(run)
+end 'heapReportOf'

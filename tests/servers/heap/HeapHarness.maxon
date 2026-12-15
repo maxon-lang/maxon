@@ -1,0 +1,220 @@
+// The shared half of the heap profile cases: staging a fixture built with `--heap-profile`, running `maxon heap run` or
+// `heap report` at it, and reading the report back.
+//
+// At rate 1 every allocation is sampled and nothing is scaled, so a case asserts what the fixture decides: which function
+// allocated in which view, and the report's bytes against the heap's own count. Above rate 1 every figure is an estimate drawn
+// at random, so a case asserts the report's shape and never a figure.
+//
+// Every free function and constant of this directory shares one namespace: what a case alone uses is declared in its file, and
+// what two cases use is declared here.
+
+public let HeapFixturesDirName = "tests/servers/heap/fixtures"
+
+let PopulationFixtureName = "population"
+
+let ServiceFixtureName = "service"
+
+let PanicsFixtureName = "panics"
+
+let HeapCommandWord = "heap"
+
+let HeapRunVerb = "run"
+
+let HeapReportVerb = "report"
+
+let HeapProfileBuildFlag = "--heap-profile"
+
+let EveryBoxRateFlag = "--rate=1"
+
+let ViewFlagPrefix = "--view="
+
+let PeakViewName = "peak"
+
+let AllocatedViewName = "allocated"
+
+let ExitViewName = "exit"
+
+let JsonFlag = "--json"
+
+let FoldedFlag = "--folded"
+
+let DataFlagPrefix = "--data="
+
+// Every run reports every row: which rows matter is the case's question.
+let NoFloorFlag = "--min-percent=0"
+
+let HeapProfileSuffix = ".mxheap"
+
+let DebugInfoSuffix = ".mxdbg"
+
+let HeapProfileRateVariable = "MAXON_HEAP_PROFILE_RATE"
+
+// The functions of the fixtures that allocate, as the report names a function of the program's root module, and how many boxes
+// of their own each makes: the boxes are the fewest objects its row holds, since the array that holds them grows too.
+let GatherFunctionName = "export::gather"
+
+let GatheredBoxes = 50
+
+let KeepFunctionName = "export::keep"
+
+let KeptBoxes = 10
+
+let FillFunctionName = "export::Filler.fill"
+
+let FilledBoxes = 30
+
+let HotFunctionsHeader = "=== hot functions (self bytes) ==="
+
+let SectionHeaderMarker = "==="
+
+let PercentSuffix = "%"
+
+let ExactRateLine = "rate: 1 (every allocation is sampled, so the figures are exact)"
+
+let SelfCheckEqualPrefix = "self-check: equal"
+
+let PartialPrefix = "PARTIAL:"
+
+let FoldedFrameSeparator = ";"
+
+let FoldedCountSeparator = " "
+
+// A row of a table is `<share>% <bytes> <objects> <name>`.
+let ShareField = 0
+
+let ObjectsField = 2
+
+let NameFirstField = 3
+
+let HeapRunLabel = "maxon heap"
+
+// A command that reported answers 0; a refusal, or a report of a run that ended before its exit door, answers 1; a command line
+// it refuses answers 2.
+let CompletedExitCode = 0
+
+let RefusedExitCode = 1
+
+let CommandLineRefusedExitCode = 2
+
+typealias PrintedNumber = int(0 to u64.max)
+
+// profiledFixture stages the fixture under a directory named for the case and builds it there with --heap-profile, and is the
+// staged directory.
+function profiledFixture(caseLabel String, fixture String) returns FilePath
+	let staged = harness.stagedFixtureTree(HeapFixturesDirName, caseLabel: caseLabel, fixture: fixture)
+	_ = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: fixture, extraArguments: [HeapProfileBuildFlag])
+	return staged
+end 'profiledFixture'
+
+// besideExecutable is the file a build or a run of the program staged keeps beside its executable, by its suffix.
+function besideExecutable(staged FilePath, suffix String) returns FilePath
+	let executable = harness.builtExecutable(staged)
+	return try FilePath.from("{executable.path}{suffix}") otherwise panic("heap tests: the gate could not run — {executable.path}{suffix} is no path.")
+end 'besideExecutable'
+
+// heapArguments is `heap <verb> <options> <exe>`: the options come first, since every word after the executable is the program's.
+function heapArguments(verb String, executable FilePath, options StringArray) returns StringArray
+	var arguments = [HeapCommandWord, verb.clone()]
+	for option in options 'eachOption'
+		arguments.push(option.clone())
+	end 'eachOption'
+	arguments.push("{executable.path}")
+	return arguments
+end 'heapArguments'
+
+// runHeap is `heap <verb> <options> <exe>` on the program built in staged.
+function runHeap(staged FilePath, verb String, options StringArray) returns MxCollectedOutput
+	return harness.spawnCompiler(heapArguments(verb, executable: harness.builtExecutable(staged), options: options), staged: staged, what: "`{HeapRunLabel} {verb}`")
+end 'runHeap'
+
+// expectExit holds a run of the command to an exit code.
+function expectExit(run MxCollectedOutput, expected ExitInt, subject String) throws TestFailure
+	try Expect.equal(run.exitCode(), expected: expected, message: "`{HeapRunLabel}` on {subject} answered {run.exitCode()}, not {expected}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+end 'expectExit'
+
+// exactRun is `heap run` at rate 1 in the view, with no floor, in the format the options name, held to have reported.
+function exactRun(staged FilePath, view String, options StringArray, subject String) returns MxCollectedOutput throws TestFailure
+	var all = [EveryBoxRateFlag, NoFloorFlag, "{ViewFlagPrefix}{view}"]
+	for option in options 'eachOption'
+		all.push(option.clone())
+	end 'eachOption'
+	let run = runHeap(staged, verb: HeapRunVerb, options: all)
+	try expectExit(run, expected: CompletedExitCode, subject: subject)
+	return run
+end 'exactRun'
+
+// expectLine holds a report to carry a line that starts with the prefix.
+function expectLine(report String, prefix String, because String) throws TestFailure
+	for line in harness.outputLines(report) 'eachLine'
+		if line.startsWith(prefix) then return
+	end 'eachLine'
+	try Expect.fail("the report carries no line that starts '{prefix}'. {because} It printed:{harness.LineFeed}{report}")
+end 'expectLine'
+
+// selfObjectsOf is the objects the hot functions' row of the function holds, allocated in its own code, or 0 where no stack of the
+// view holds the allocator.
+function selfObjectsOf(report String, allocator String) returns PrintedNumber
+	var inSection = false
+	for line in harness.outputLines(report) 'eachLine'
+		if line == HotFunctionsHeader 'theHeader'
+			inSection = true
+			continue
+		end 'theHeader'
+		if not inSection then continue
+		if line.startsWith(SectionHeaderMarker) then break
+		let tokens = harness.whitespaceTokens(line)
+		let share = try tokens.get(ShareField) otherwise continue
+		if not share.endsWith(PercentSuffix) or rowNameOf(tokens) != allocator then continue
+		return wholeDecimalValue((try tokens.get(ObjectsField) otherwise panic("heap tests: the row '{line}' has a share and no objects")).clone(), what: "the objects of '{line}'")
+	end 'eachLine'
+	if not inSection then panic("heap tests: the gate could not run — the report carries no '{HotFunctionsHeader}' section:{harness.LineFeed}{report}")
+	return 0
+end 'selfObjectsOf'
+
+// rowNameOf is a row's name: everything past its objects, runs of blanks folded to one space.
+function rowNameOf(tokens StringArray) returns String
+	var name = ""
+	for (position, token) in tokens.enumerated() 'eachToken'
+		if position < NameFirstField then continue
+		name = token.clone() if name.isEmpty() else "{name}{harness.Space}{token}"
+	end 'eachToken'
+	return name
+end 'rowNameOf'
+
+function wholeDecimalValue(token String, what String) returns PrintedNumber
+	let value = try int.fromString(token) otherwise panic("heap tests: the gate could not run — {what} is '{token}', which is no whole decimal number.")
+	return try value as PrintedNumber otherwise panic("heap tests: the gate could not run — {what} is '{token}', which is below zero.")
+end 'wholeDecimalValue'
+
+// expectAllocatedBy holds a report's view to charge at least the boxes to the function's own code.
+function expectAllocatedBy(report String, allocator String, boxes Count, view String) throws TestFailure
+	let objects = selfObjectsOf(report, allocator: allocator)
+	try Expect.atLeast(objects as Count, than: boxes, message: "the {view} view charges {objects} objects to `{allocator}`, which makes {boxes} boxes of its own there. It printed:{harness.LineFeed}{report}")
+end 'expectAllocatedBy'
+
+// expectNotHeld holds a report's view to charge nothing to the allocator: none of its boxes is in the view.
+function expectNotHeld(report String, allocator String, view String, because String) throws TestFailure
+	let objects = selfObjectsOf(report, allocator: allocator)
+	try Expect.equal(objects as Count, expected: 0, message: "the {view} view charges {objects} objects to `{allocator}`. {because} It printed:{harness.LineFeed}{report}")
+end 'expectNotHeld'
+
+// foldedLeafLines are the lines of a `--folded` report whose path ends at the allocator.
+function foldedLeafLines(report String, allocator String) returns StringArray
+	var found = StringArray.create(0)
+	for line in harness.outputLines(report) 'eachLine'
+		let path = foldedPathOf(harness.whitespaceTokens(line))
+		if path == allocator or path.endsWith("{FoldedFrameSeparator}{allocator}") then found.push(line.clone())
+	end 'eachLine'
+	return found
+end 'foldedLeafLines'
+
+// foldedPathOf is one `--folded` line's path: every word before its bytes, the last, since a frame's name may hold a space.
+function foldedPathOf(tokens StringArray) returns String
+	var path = ""
+	let bytesPosition = try tokens.count() - 1 otherwise return path
+	for (position, token) in tokens.enumerated() 'eachToken'
+		if position == bytesPosition then break
+		path = token.clone() if path.isEmpty() else "{path}{FoldedCountSeparator}{token}"
+	end 'eachToken'
+	return path
+end 'foldedPathOf'

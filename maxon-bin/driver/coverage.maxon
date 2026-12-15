@@ -73,8 +73,8 @@ function coverageRequestOf(args StringArray) returns CoverageParse
 			programWords = true
 		end 'mark' else if word == commandline.jsonFlag 'json'
 			request.json = true
-		end 'json' else if hasPrefix(word, prefix: commandline.coverageDataFlagPrefix) 'data'
-			request.data = afterPrefix(word, prefix: commandline.coverageDataFlagPrefix).clone()
+		end 'json' else if hasPrefix(word, prefix: commandline.dataFlagPrefix) 'data'
+			request.data = afterPrefix(word, prefix: commandline.dataFlagPrefix).clone()
 		end 'data' else if hasPrefix(word, prefix: commandline.testTimeoutFlagPrefix) 'timeout'
 			let ms = positiveFlagValue(afterPrefix(word, prefix: commandline.testTimeoutFlagPrefix))
 			if ms == 0 then return CoverageParse.refused(refusedTestOptionValue(word, command: commandline.coverageCommandName))
@@ -95,7 +95,7 @@ function coverageRequestOf(args StringArray) returns CoverageParse
 	// The program writes the path baked into it at build time, so a run told to read elsewhere would report on a file
 	// nothing wrote.
 	if request.verb == commandline.coverageRunVerb and request.data != "" 'runData'
-		return refusedCoverageLine("'{commandline.coverageDataFlagPrefix}' names where to read counters, so it belongs to '{commandline.coverageReportVerb}': '{commandline.coverageRunVerb}' reports on the file the program itself just wrote")
+		return refusedCoverageLine("'{commandline.dataFlagPrefix}' names where to read counters, so it belongs to '{commandline.coverageReportVerb}': '{commandline.coverageRunVerb}' reports on the file the program itself just wrote")
 	end 'runData'
 	if request.verb == commandline.coverageReportVerb and request.deadlineStated 'reportDeadline'
 		return refusedCoverageLine("'{commandline.testTimeoutFlagPrefix}' bounds a run, so it belongs to '{commandline.coverageRunVerb}': '{commandline.coverageReportVerb}' launches nothing to wait for")
@@ -104,8 +104,7 @@ function coverageRequestOf(args StringArray) returns CoverageParse
 end 'coverageRequestOf'
 
 function refusedCoverageLine(problem String) returns CoverageParse
-	printError("coverage: {problem}\n{commandline.usageBlock(commandline.coverageCommandName)}")
-	return CoverageParse.refused(commandline.refusedExitCodeOf(commandline.coverageCommandName))
+	return CoverageParse.refused(refusedCommandLine(commandline.coverageCommandName, problem: problem))
 end 'refusedCoverageLine'
 
 function refuseCoverage(reason String) returns ExitCode
@@ -113,28 +112,15 @@ function refuseCoverage(reason String) returns ExitCode
 	return coverageFailureExit
 end 'refuseCoverage'
 
-// runAndReport deletes the counters of an earlier run, which a run whose dump never happened would otherwise be reported
-// from, runs the program through the test runner's launcher, and reports on what it wrote.
+// runAndReport runs the program through the test runner's launcher, which deletes the counters of an earlier run first, and
+// reports on what it wrote.
 function runAndReport(request CoverageRequest) returns ExitCode
 	let dataPath = request.dataPath()
-	let data = try FilePath.from(dataPath) otherwise return refuseCoverage("'{dataPath}' is not a path")
-	if File.exists(data.clone()) 'stale'
-		try File.delete(data) otherwise return refuseCoverage("cannot remove the earlier {dataPath}")
-	end 'stale'
-	let exe = request.exe.clone() if project.isAbsolutePath(request.exe) else FilePath.joinedSpelling(Directory.currentPath().path, name: request.exe)
-	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: request.arguments, input: StandardInput.text(""), deadlineMs: request.deadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
-		ran(out) gives reportOfRun(request, out: out, dataPath: dataPath)
-		leftRunning(_, running) gives refuseCoverage("{request.exe}: {leftRunningReport(programReportSubject, entries: running)}")
-		cannotStart(reason) gives refuseCoverage("could not run {request.exe}: {reason}")
-		timedOut(report) gives refuseCoverage("{request.exe}: {report}. It wrote no counters: raise the deadline with {commandline.testTimeoutFlagPrefix}<ms> and run again")
+	return match consumes runForReport(request.exe, dataPath: dataPath, directory: inheritedDirectory, environment: StringArray.create(0), arguments: request.arguments, deadlineMs: request.deadlineMs, wrote: "counters") 'run'
+		ran(code) gives printCoverageReport(request.exe, dataPath: dataPath, target: Option.some(code), json: request.json)
+		refused(reason) gives refuseCoverage(reason)
 	end 'run'
 end 'runAndReport'
-
-function reportOfRun(request CoverageRequest, out ProgramOutput, dataPath String) returns ExitCode
-	printError(out.stdout)
-	printError(out.stderr)
-	return printCoverageReport(request.exe, dataPath: dataPath, target: Option.some(programExitCode(out)), json: request.json)
-end 'reportOfRun'
 
 enum CovLineState
 	covered

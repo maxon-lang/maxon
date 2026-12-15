@@ -1,0 +1,102 @@
+// heapProfileOf is a profile of a build of buildId with two buckets: one of two frames, and a truncated one of three.
+function heapProfileOf(consumes buildId ByteArray) returns MxheapData
+	var buckets = MxheapBuckets.create(0)
+	var shallow = MxheapBucket.make(24, truncated: false, frames: [0x40, 0x1234] as MxheapFrames)
+	shallow.allocatedObjects = 5
+	shallow.allocatedBytes = 120
+	shallow.peakObjects = 3
+	shallow.peakBytes = 72
+	shallow.exitObjects = 1
+	shallow.exitBytes = 24
+	buckets.push(shallow)
+	var deep = MxheapBucket.make(4096, truncated: true, frames: [0x10, 0x20, 0xFFFFFFFF0] as MxheapFrames)
+	deep.allocatedObjects = 1
+	deep.allocatedBytes = 4096
+	buckets.push(deep)
+	return MxheapData.make(buildId, status: MxheapStatus.aborted, rate: 524288, allocations: 9, frees: 7, bytes: 4300, buckets: buckets)
+end 'heapProfileOf'
+
+function mxheapOf(image ByteArray) returns MxheapData
+	return try MxheapData.parse(image, layout: MxheapLayout.own()) otherwise (e) 'refused'
+		panic("the .mxheap file was refused: {e.text()}")
+	end 'refused'
+end 'mxheapOf'
+
+// requireRefusal holds the reader to refusing image, a damage of what, with the text says.
+function requireRefusal(image ByteArray, says String, what String)
+	let data = try MxheapData.parse(image, layout: MxheapLayout.own()) otherwise (e) 'refused'
+		if e.text() != says then panic("{what}: {e.text()}")
+		return
+	end 'refused'
+	panic("{what}: a .mxheap file the reader cannot vouch for was read, with {data.buckets.count()} buckets")
+end 'requireRefusal'
+
+// requirePatchRefused holds the reader to refusing good with the word at offset made value, a damage of what, with the text
+// says.
+function requirePatchRefused(good ByteArray, offset Count, value Count, says String, what String)
+	var patched = good.clone()
+	patchQword(patched, offset: offset, value: value)
+	requireRefusal(patched, says: says, what: what)
+end 'requirePatchRefused'
+
+// sameBucket is whether two buckets hold the same key and figures.
+function sameBucket(a MxheapBucket, b MxheapBucket) returns bool
+	if a.size != b.size or a.truncated != b.truncated or a.frames.count() != b.frames.count() then return false
+	for i in 0 upto a.frames.count() 'frames'
+		if a.frames.get(i) != b.frames.get(i) then return false
+	end 'frames'
+	return a.allocatedObjects == b.allocatedObjects and a.allocatedBytes == b.allocatedBytes and a.peakObjects == b.peakObjects and a.peakBytes == b.peakBytes and a.exitObjects == b.exitObjects and a.exitBytes == b.exitBytes
+end 'sameBucket'
+
+test 'a heap profile round-trips from the image the runtime writes to the reader'
+	let written = heapProfileOf(buildIdOf(3))
+	let read = mxheapOf(written.image(MxheapLayout.own()))
+	if not sameBytes(read.buildId, other: buildIdOf(3)) then panic("the build id")
+	if read.status != MxheapStatus.aborted or read.rate != 524288 then panic("the status or the rate")
+	if read.allocations != 9 or read.frees != 7 or read.bytes != 4300 then panic("the heap's totals")
+	if read.buckets.count() != 2 then panic("the bucket count")
+	for i in 0 upto 2 'buckets'
+		if not sameBucket(read.buckets.get(i), b: written.buckets.get(i)) then panic("bucket {i}")
+	end 'buckets'
+end
+
+test 'a heap profile is joined only to the sidecar of the build that wrote it'
+	var w = writerOfMain()
+	for f in contractFigures() 'figures'
+		w.addLayoutFigure(f.name, figure: f.figure)
+	end 'figures'
+	let r = readerOf(w.build(buildIdOf(3), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"))
+	let layout = match consumes MxheapLayout.read(r) 'layout'
+		some(l) gives l
+		none gives panic("a sidecar with the contract has no .mxheap layout")
+	end 'layout'
+	let read = try MxheapData.parse(heapProfileOf(buildIdOf(3)).image(layout), layout: layout) otherwise (e) 'refused'
+		panic("the .mxheap file was refused by its sidecar's layout: {e.text()}")
+	end 'refused'
+	if not read.isOf(r) then panic("the profile is not joined to its own build")
+	if heapProfileOf(buildIdOf(4)).isOf(r) then panic("a profile of another build is joined")
+	var plain = writerOfMain()
+	let bare = readerOf(plain.build(buildIdOf(3), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"))
+	if MxheapLayout.read(bare).isSome() then panic("a sidecar without the contract gave a layout")
+end
+
+test 'a damaged heap profile is refused whole'
+	let layout = MxheapLayout.own()
+	let good = heapProfileOf(buildIdOf(3)).image(layout)
+	var magic = good.clone()
+	try magic.set(0, value: 0) otherwise panic("magic: index out of range")
+	requireRefusal(magic, says: "not a .mxheap file (bad magic)", what: "a bad magic")
+	var short = good.clone()
+	_ = try short.pop() otherwise panic("short: empty")
+	requireRefusal(short, says: "{MxheapDataExtension} is truncated: its records need {good.count()} bytes, file has {short.count()}", what: "a cut file")
+	requirePatchRefused(good, offset: layout.statusAt, value: 7, says: ".mxheap holds the status 7, which is no run's end", what: "an unknown status")
+	requirePatchRefused(good, offset: sumOf(layout.headerBytes, b: layout.depthAt), value: sumOf(layout.mostFrames, b: 1), says: ".mxheap bucket 0 holds {sumOf(layout.mostFrames, b: 1)} frames, more than a stack keeps", what: "a bucket too deep")
+	var long = good.clone()
+	long.push(0)
+	requireRefusal(long, says: ".mxheap holds {long.count()} bytes, past the {good.count()} its records take", what: "trailing bytes")
+	requirePatchRefused(good, offset: layout.versionAt, value: 99, says: ".mxheap format version 99 is not the build's", what: "another version")
+end
+
+test 'the heap profile of an executable is beside it'
+	if mxheapPathOf("bin/prog.exe") != "bin/prog.exe.mxheap" then panic("the .mxheap path")
+end

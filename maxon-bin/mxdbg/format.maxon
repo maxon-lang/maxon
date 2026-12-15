@@ -531,12 +531,34 @@ function patchDword(mutates buf ByteArray, offset Count, value MxdbgIndex)
 	end 'bytes'
 end 'patchDword'
 
-// patchBuildId writes a build id, the first bytes of a digest read as a big-endian word, as the little-endian word at offset.
-function patchBuildId(mutates buf ByteArray, offset Count, buildId ByteArray)
+// stampBuildId writes a build id, the first bytes of a digest read as a big-endian word, as the little-endian word at at: the
+// sidecar's, a .mxcov file's and a .mxheap file's, and the start unit's data that the exit door copies a file's from.
+export function stampBuildId(mutates buf ByteArray, at Count, buildId ByteArray)
 	for i in 0 upto buildId.count() 'buildId'
-		try buf.set(sumOf(offset, b: i), value: try buildId.get(try buildId.count() - 1 - i otherwise panic("mxdbg: a build id byte before the first")) otherwise panic("buildId: index out of range")) otherwise panic("buf: index out of range")
+		try buf.set(sumOf(at, b: i), value: try buildId.get(try buildId.count() - 1 - i otherwise panic("mxdbg: a build id byte before the first")) otherwise panic("buildId: index out of range")) otherwise panic("buf: index out of range")
 	end 'buildId'
-end 'patchBuildId'
+end 'stampBuildId'
+
+// readBuildId is the build id that stampBuildId wrote at offset, its bytes in the digest's order; the caller has seen that buf
+// holds them.
+function readBuildId(buf ByteArray, offset Count) returns ByteArray
+	var id = ByteArray.create(0)
+	for i in 0 upto BuildIdBytes 'bytes'
+		id.push(try buf.get(sumOf(offset, b: BuildIdBytes - 1 - i)) otherwise panic("buf: index out of range"))
+	end 'bytes'
+	return id
+end 'readBuildId'
+
+// sameBytes is whether two byte arrays hold the same bytes.
+function sameBytes(bytes ByteArray, other ByteArray) returns bool
+	if bytes.count() != other.count() then return false
+	for i in 0 upto bytes.count() 'bytes'
+		if bytes.get(i) != other.get(i) then return false
+	end 'bytes'
+	return true
+end 'sameBytes'
+
+let BuildIdBytes = 8 as Count
 
 function readDword(buf ByteArray, offset Count) returns MxdbgIndex
 	var v = 0 as Count
@@ -554,6 +576,12 @@ function readQword(buf ByteArray, offset Count) returns Count
 	let high = readDword(buf, offset: sumOf(offset, b: dwordBytes)) as Count
 	return (high shl wordBits) or low
 end 'readQword'
+
+// patchQword writes value as the little-endian 64-bit word at offset, which buf already holds.
+function patchQword(mutates buf ByteArray, offset Count, value Count)
+	patchDword(buf, offset: offset, value: mxdbgWord(value and lowWordMask))
+	patchDword(buf, offset: sumOf(offset, b: dwordBytes), value: mxdbgWord(value shr wordBits))
+end 'patchQword'
 
 // mxdbgFigureWord is the word a signed figure is stored as, and mxdbgSignedWord the figure a word holds.
 let MxdbgWordModulus = 4294967296 as Count

@@ -100,6 +100,7 @@ function emitStartRoutines(mutates u CodeUnit, target ast.Target, calls EntryCal
 		rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtReportBoundsTests))
 	end 'bounds'
 	emitCoverage(u, target: target, coverage: calls.coverage)
+	emitHeapProfileData(u, platform: target, path: calls.heapProfile)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMainGreen))
 	emitMainGreen(u, a: a, calls: calls)
@@ -114,12 +115,9 @@ function emitStartRoutines(mutates u CodeUnit, target ast.Target, calls EntryCal
 	u.defineCode(mainAloneSymbol)
 	let mains = u.asm.newLabel()
 	enterStartStub(u, a: a)
-	// A program with no scheduler is exec'd as a Linux run's reaper where it starts a run, and as WSL's launcher wherever the WSL
-	// runner runs it, so the start of both comes first here as it does in runMainGreen.
-	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtReaperAtStart))
-	// A build given --hash-env makes the hash state before main, as runMainGreen does (rt.hashAtStart, which the link
-	// makes nothing, rt.unbracketed, in any other build and where nothing else reaches the hash state).
-	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtHashAtStart))
+	// The starts runMainGreen makes before main are the runtime's (rt.aloneAtStart), not the stub's: the lowering settles a
+	// build's switches (the heap profile's start) only in calls it lowers.
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtAloneAtStart))
 	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtMainGreen))
 	rLoadSymbol(u, a: a, dst: rWork, symbol: ir.rtSymbol(ir.Rt.rtExitSet))
 	rTest(u, a: a, left: rWork, right: rWork)
@@ -241,8 +239,12 @@ type CoverageImage
 				runs.push(CoverageRun.make(ast.coverageSymbol(p.moduleAt(m).path, owner: owner.name), count: owner.count))
 			end 'owners'
 		end 'modules'
-		return CoverageImage{runs: runs, path: mxdbg.mxcovPathOf(project.absolutePath(out))}
+		return CoverageImage.make(runs, path: mxdbg.mxcovPathOf(project.absolutePath(out)))
 	end 'of'
+
+	static function make(consumes runs CoverageRunList, consumes path String) returns CoverageImage
+		return CoverageImage{runs: runs, path: path}
+	end 'make'
 
 	function points() returns Count
 		var n = 0 as Count
@@ -263,7 +265,7 @@ end 'emitCoverage'
 
 // emitCoverageImage lays out the image in one piece of the data, whose zeroed counters the increments of each owner reach by
 // its symbol, and the status of a run that never reaches the exit door says it was aborted; the link stamps the code's build id
-// in it (stampCoverageImage). rt.dumpCoverageAtExit, which the link puts in place of the exit door's rt.coverageAtExit, passes
+// in it (stampBuildIds). rt.dumpCoverageAtExit, which the link puts in place of the exit door's rt.coverageAtExit, passes
 // the image and its path to rt.dumpCoverage with the status it was given.
 function emitCoverageImage(mutates u CodeUnit, platform ast.Target, image CoverageImage)
 	let points = image.points()
@@ -278,14 +280,35 @@ function emitCoverageImage(mutates u CodeUnit, platform ast.Target, image Covera
 	for _ in 0 upto points 'counters'
 		target.pushU64(u.data.bytes, v: 0)
 	end 'counters'
-	u.defineDataAt(coveragePathSymbol, offset: target.sum(head, b: mxdbg.covCounterOffset(points)))
-	u.data.bytes.append(systemPath(image.path, system: platform.system))
+	emitSidecarPath(u, symbol: coveragePathSymbol, path: image.path, system: platform.system)
 	let a = platform.arch
 	beginLeafRoutine(u, a: a, symbol: ir.dumpCoverageAtExitSymbol)
 	rAddress(u, a: a, dst: rArgWord, symbol: coverageImageSymbol)
 	rAddress(u, a: a, dst: rArgThird, symbol: coveragePathSymbol)
 	rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtDumpCoverage))
 end 'emitCoverageImage'
+
+// heapProfileBuildIdSymbol is the build id of the code in the start unit's data of a build given --heap-profile, which the link
+// stamps (stampBuildIds), heapProfileBuildIdBelow under rt.heapProfilePath, the path of the .mxheap file that the exit door
+// writes (__Raw.heapProfilePathAddress).
+let heapProfileBuildIdSymbol = "rt.heapProfileBuildId"
+
+// emitHeapProfileData lays out, in a build given --heap-profile, the build id's word, which the link stamps, and the path of
+// the .mxheap file after it; any other build has neither.
+function emitHeapProfileData(mutates u CodeUnit, platform ast.Target, path Option with String)
+	if not path.isSome() then return
+	let head = u.data.startPiece(false)
+	u.defineDataAt(heapProfileBuildIdSymbol, offset: head)
+	target.pushZeros(u.data.bytes, n: heapProfileBuildIdBelow)
+	emitSidecarPath(u, symbol: ir.rtSymbol(ir.Rt.rtHeapProfilePath), path: path.clone().unwrap(), system: platform.system)
+end 'emitHeapProfileData'
+
+// emitSidecarPath lays out, where the data ends and under symbol, the path of a file that the exit door of a build writes
+// beside its executable, as the system's open takes it.
+function emitSidecarPath(mutates u CodeUnit, symbol String, path String, system ast.TargetSystem)
+	u.defineDataAt(symbol, offset: u.data.bytes.count())
+	u.data.bytes.append(systemPath(path, system: system))
+end 'emitSidecarPath'
 
 // systemPath is a path as the system's open takes it: NUL-terminated UTF-16LE on Windows, NUL-terminated UTF-8 elsewhere.
 function systemPath(path String, system ast.TargetSystem) returns ByteArray

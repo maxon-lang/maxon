@@ -216,8 +216,8 @@ let contextSchedulerOffset = 0 as Count
 // contextAllNextOffset is where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows.
 let contextAllNextOffset = 8 as Count
 
-// contextParkEventOffset is a word of a thread's context that holds nothing: free.
-let contextParkEventOffset = 16 as Count
+// contextStackRootOffset is where a thread's context holds the bound every frame record of the thread's own stack lies wholly below, above which a walk of its frames reads nothing (contextStackGuardOffset is the one below): on Windows and for a macOS worker the frame record of the thread's start, whose return is into the system and which the walk does not keep, on Linux and for the macOS main thread the top of the stack the entry moved the main thread to, and for a Linux worker the top word of its stack, which holds its context. The entry writes the main thread's, and a worker's start, or on Linux the runtime's startThread, the worker's, and 0 is a stack whose bound nothing wrote.
+let contextStackRootOffset = 16 as Count
 
 // contextHeapOffset is where a thread's context holds the address of its heap's record, 0 until the thread's first alloc makes it.
 let contextHeapOffset = 24 as Count
@@ -1458,6 +1458,18 @@ let heapFreesOffset = 2128 as Count
 // heapAllocBytesOffset is where a heap's record holds how many bytes the boxes its thread allocated asked for, which HeapStats reads.
 let heapAllocBytesOffset = 2136 as Count
 
+// heapProfileOffset is where a heap's record holds, in a build given --heap-profile, the address of the process's heap profile (runtime/heapprofile.maxon), 0 until its thread's first allocation after the profile's start finds it.
+let heapProfileOffset = 2144 as Count
+
+// heapProfileCountdownOffset is where a heap's record holds, in a build given --heap-profile, how many more bytes its thread allocates before the next box the profile samples (Go's mcache.nextSample).
+let heapProfileCountdownOffset = 2152 as Count
+
+// heapProfileRandomOffset is where a heap's record holds, in a build given --heap-profile, the state of the random numbers its thread draws the gaps between samples from (Go's m.cheaprand).
+let heapProfileRandomOffset = 2160 as Count
+
+// heapProfileStackOffset is where a heap's record holds, in a build given --heap-profile, the room its thread walks a sampled box's stack into (Go's m.profStack), of the runtime's own memory.
+let heapProfileStackOffset = 2168 as Count
+
 // heapRemoteOffset is where a heap's record holds the list of the boxes that other threads freed, linked through their first words, 128 bytes from the words its own thread writes, since other threads write it: a cache line of its own, and of Apple's cores'.
 let heapRemoteOffset = 2176 as Count
 
@@ -1479,8 +1491,89 @@ let heapLargeSlotsOffset = 2336 as Count
 // heapRecordBytes is the size of a heap's record.
 let heapRecordBytes = 2592 as Count
 
-// heapAlignBytes is the alignment of a heap's record, above every key.
-let heapAlignBytes = 512 as Count
+// heapAlignBytes is the alignment of a heap's record, above every key and the bit between them and the record's address that marks a box the heap profile sampled.
+let heapAlignBytes = 1024 as Count
+
+// mxheapMagic is the first word of a .mxheap file, the bytes MXHP and four zeros.
+let mxheapMagic = 1346918477 as Count
+
+// mxheapVersion is the version of what a .mxheap file's fields mean, which a reader refuses when it is not its own.
+let mxheapVersion = 1 as Count
+
+// mxheapMagicOffset is where a .mxheap file holds mxheapMagic.
+let mxheapMagicOffset = 0 as Count
+
+// mxheapVersionOffset is where a .mxheap file holds mxheapVersion.
+let mxheapVersionOffset = 8 as Count
+
+// mxheapBuildIdOffset is where a .mxheap file holds the build id of the code that wrote it, the word the link stamps heapProfileBuildIdBelow under rt.heapProfilePath, as it is there.
+let mxheapBuildIdOffset = 16 as Count
+
+// mxheapStatusOffset is where a .mxheap file holds how the run ended: mxheapStatusCompleted or mxheapStatusAborted.
+let mxheapStatusOffset = 24 as Count
+
+// mxheapRateOffset is where a .mxheap file holds the mean of the bytes between samples the run sampled at, 1 where every allocation is sampled.
+let mxheapRateOffset = 32 as Count
+
+// mxheapAllocationsOffset is where a .mxheap file holds how many boxes the process allocated, HeapStats.process().allocations at the exit door.
+let mxheapAllocationsOffset = 40 as Count
+
+// mxheapFreesOffset is where a .mxheap file holds how many boxes the process freed, HeapStats.process().frees at the exit door.
+let mxheapFreesOffset = 48 as Count
+
+// mxheapBytesOffset is where a .mxheap file holds how many bytes the boxes the process allocated asked for, HeapStats.process().bytes at the exit door.
+let mxheapBytesOffset = 56 as Count
+
+// mxheapBucketCountOffset is where a .mxheap file holds how many bucket records follow its header.
+let mxheapBucketCountOffset = 64 as Count
+
+// mxheapHeaderBytes is the size of a .mxheap file's header, where its first bucket record starts.
+let mxheapHeaderBytes = 72 as Count
+
+// mxheapStatusCompleted is the status of a run that reached the exit door by main's return or Process.exit.
+let mxheapStatusCompleted = 1 as Count
+
+// mxheapStatusAborted is the status of a run that ended by a panic or a fault, whose figures stop where it died.
+let mxheapStatusAborted = 2 as Count
+
+// mxheapBucketDepthOffset is where a bucket record holds how many frames follow its fixed words, at most mxheapMostFrames.
+let mxheapBucketDepthOffset = 0 as Count
+
+// mxheapBucketFlagsOffset is where a bucket record holds its flags: mxheapBucketTruncated.
+let mxheapBucketFlagsOffset = 8 as Count
+
+// mxheapBucketSizeOffset is where a bucket record holds the size in bytes that each of its boxes asked for, a part of the bucket's key with its stack.
+let mxheapBucketSizeOffset = 16 as Count
+
+// mxheapBucketAllocatedObjectsOffset is where a bucket record holds how many of its sampled boxes were allocated.
+let mxheapBucketAllocatedObjectsOffset = 24 as Count
+
+// mxheapBucketAllocatedBytesOffset is where a bucket record holds how many bytes its sampled boxes that were allocated asked for.
+let mxheapBucketAllocatedBytesOffset = 32 as Count
+
+// mxheapBucketPeakObjectsOffset is where a bucket record holds how many of its sampled boxes were in use at the peak, the moment the sampled bytes in use were highest.
+let mxheapBucketPeakObjectsOffset = 40 as Count
+
+// mxheapBucketPeakBytesOffset is where a bucket record holds how many bytes its sampled boxes in use at the peak asked for.
+let mxheapBucketPeakBytesOffset = 48 as Count
+
+// mxheapBucketExitObjectsOffset is where a bucket record holds how many of its sampled boxes were in use at the exit door.
+let mxheapBucketExitObjectsOffset = 56 as Count
+
+// mxheapBucketExitBytesOffset is where a bucket record holds how many bytes its sampled boxes in use at the exit door asked for.
+let mxheapBucketExitBytesOffset = 64 as Count
+
+// mxheapBucketFramesOffset is where a bucket record's frames start: a word each, the leaf's first, each a return address less the start of the program's code (rt.codeStart), the offset the sidecar's lines name.
+let mxheapBucketFramesOffset = 72 as Count
+
+// mxheapBucketTruncated is the flag of a bucket whose stack was deeper than mxheapMostFrames, which holds only the innermost of its frames.
+let mxheapBucketTruncated = 1 as Count
+
+// mxheapMostFrames is the most frames a bucket's stack keeps, Go's profstackdepth.
+let mxheapMostFrames = 128 as Count
+
+// heapProfileBuildIdBelow is how far below the path at rt.heapProfilePath the start unit of a build given --heap-profile holds the build id of the code, which the link stamps there and the exit door copies to mxheapBuildIdOffset.
+let heapProfileBuildIdBelow = 8 as Count
 
 // arenaNextOffset is where an arena's header holds the next arena of the page heap, 0 after the last.
 let arenaNextOffset = 0 as Count

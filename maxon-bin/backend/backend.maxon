@@ -28,16 +28,17 @@ end 'buildProgram'
 // that many programs, at once, can be linked with the same ones.
 export function linkProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, mapsSymbols bool) returns Linked
 	if p.coverage then panic("backend: a coverage build is linked by compileProgram, which names the file of its counts")
-	return linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), coverage: Option.none, mapsSymbols: mapsSymbols)
+	if p.switches.profilesHeap then panic("backend: a build given --heap-profile is linked by compileProgram, which names its .mxheap file")
+	return linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), coverage: Option.none, heapProfile: Option.none, mapsSymbols: mapsSymbols)
 end 'linkProgram'
 
 // linkStamped is linkProgram of an image stamped with stamp, which lays out coverage's .mxcov image when there is one.
-function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, stamp ImageStamp, consumes coverage Option with CoverageImage, mapsSymbols bool) returns Linked
+function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, stamp ImageStamp, consumes coverage Option with CoverageImage, consumes heapProfile Option with String, mapsSymbols bool) returns Linked
 	var ms = ast.lendProject(p)
 	let symbol = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: entry)
 	var stub = UnitList.create(0)
 	let covers = coverage.isSome()
-	stub.push(emitRuntime(EntryCalls.make(symbol, reportsBoundsTests: options.countsBoundsTests, coverage: coverage), options: options, target: p.target))
+	stub.push(emitRuntime(EntryCalls.make(symbol, reportsBoundsTests: options.countsBoundsTests, coverage: coverage, heapProfile: heapProfile), options: options, target: p.target))
 	var units = LinkUnits.make(share(ready), own: stub)
 	units.add(modules)
 	let routines = emitTypeRoutines(p, ms: ms, units: units)
@@ -53,7 +54,9 @@ end 'linkStamped'
 export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, delivery ast.Delivery, version project.CountList, log Logger) returns LinkFacts
 	var coverage = Option.none as Option with CoverageImage
 	if p.coverage then coverage = Option.some(CoverageImage.of(p, out: delivery.executable))
-	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(delivery.executable, version: version), coverage: coverage, mapsSymbols: delivery.symbolMap.isSome())
+	var heapProfile = Option.none as Option with String
+	if p.switches.profilesHeap then heapProfile = Option.some(mxdbg.mxheapPathOf(project.absolutePath(delivery.executable)))
+	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(delivery.executable, version: version), coverage: coverage, heapProfile: heapProfile, mapsSymbols: delivery.symbolMap.isSome())
 	stampBuildId(linked.image.file)
 	var sidecar = Option.none as Option with ByteArray
 	if delivery.sidecar.isSome() then sidecar = Option.some(sidecarBytes(p, lines: linked.lines))

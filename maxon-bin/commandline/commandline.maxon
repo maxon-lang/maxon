@@ -48,6 +48,8 @@ export let fmtCommandName = "fmt"
 
 export let fuzzCommandName = "fuzz"
 
+export let heapCommandName = "heap"
+
 export let initCommandName = "init"
 
 export let interpCommandName = "interp"
@@ -185,6 +187,10 @@ export let coverageRunVerb = "run"
 
 export let coverageReportVerb = "report"
 
+export let heapRunVerb = "run"
+
+export let heapReportVerb = "report"
+
 export let profileRunVerb = "run"
 
 typealias CommandEntries = Array with CommandEntry
@@ -207,6 +213,7 @@ function commandEntries() returns CommandEntries
 	entries.push(CommandEntry.make(fixCommandName, arguments: "<path>...", summary: "Apply the fix that each diagnostic names, to a fixpoint.", detail: "It fixes a `.maxon` file, a `.maxtest` file of tests (checked with the source of the project it is in, and the only file changed), a project, or the maxon blocks of the tests of spec files.", forTheCompiler: true, buildCache: BuildCache.taken, least: 1, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(fmtCommandName, arguments: "<file|directory>...", summary: "Re-print Maxon sources in canonical layout, IN PLACE.", detail: "A DIRECTORY is walked for `.maxon`, `.maxtest`, `.maxproj` and `.maxtasks` files, and the Maxon code of `.md` files is laid out too, but for the blocks of a spec case, which are left as written. A file named that is none of those is refused.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(fuzzCommandName, arguments: "", summary: "Write random programs, check them and run them under the interpreter.", detail: "A program is a pure function of its seed, so a failure is reproduced by its seed alone.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), verbs: Verbs.without, refused: refusedExitCode))
+	entries.push(CommandEntry.make(heapCommandName, arguments: "<{heapRunVerb}|{heapReportVerb}> <exe> [-- <args>...]", summary: "Run a program built with `{heapProfileFlag}` and report which stacks allocated its heap, or report from a run that already happened.", detail: "`run <exe> [<args>...]` deletes `<exe>.mxheap`, runs the program with its arguments, the words after the executable (after `--` where one starts with `-`), its standard output and standard error on this command's standard error and `{heapProfileRateVariable}` set to the rate, then reports; `report <exe>` reports from the profile an earlier run wrote. Standard output is the report alone, in the form of `{programName} {profileCommandName} {profileRunVerb}`: the hot functions by self bytes, the call tree and the stacks, naming the functions as the debugger's backtrace does, each with its objects beside its bytes. A stack leads with the first frame that is not the runtime's own, so the code that grew an array is charged and not the allocator (a stack of the runtime's frames alone is kept whole); with `{jsonFlag}` one JSON document, and with `{foldedFlag}` the collapsed stacks, `frame;frame <bytes>`.{p}`{heapViewFlagPrefix}` says which boxes the report counts. At rate 1 every allocation is sampled and the figures are exact; above it each sampled stack is scaled to the allocations it stands for, as Go's heap profile does, and the report says its figures are estimated. The `{heapAllocatedViewName}` view ends the header with a check of the profile against the bytes the heap itself counted.{p}The executable's sidecar and its profile must be of one build: a sidecar missing or of another build, an executable built without `{heapProfileFlag}`, no profile, and a profile that is unreadable or of another build are each refused.{p}Exit 0 the program reached its exit door; 1 a panic or a fault ended it (the profile stops there, and the report is marked PARTIAL), the program outran its deadline, or the report is refused; 2 the command line is refused.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 2, most: MostWords.unlimited, verbs: Verbs.required([heapRunVerb, heapReportVerb]), refused: answeringRefusedExitCode))
 	entries.push(CommandEntry.make(helpCommandName, arguments: "[<command>]", summary: "Print this reference: every command's options, or one command's.", detail: "`{programName}` with no arguments prints the short list instead.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(initCommandName, arguments: "[<directory>]", summary: "Scaffold a new project: `<directory>.maxproj` and `main.maxon`.", detail: "With no directory it initializes the working directory, and with one it creates that directory. The project is named after the directory: its `.maxproj` file takes that name, and its one target builds `.maxon/<name>`.{p}It never overwrites: if the directory already holds a `.maxproj` file or a `main.maxon`, NOTHING is written and the existing path is named.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(interpCommandName, arguments: "<file|directory>", summary: "Run a program under the tracking interpreter.", detail: "It runs frozen values, services and their messages, and reports a violation of the memory model.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 1, most: MostWords.atMost(1), verbs: Verbs.without, refused: refusedExitCode))
@@ -238,14 +245,23 @@ type OptionEntry
 	var listed as bool
 	var emptyValue as EmptyValue
 	var separated as bool
+	var needsSidecar as bool
 
 	static function make(spelling String, value String, description String, commands Words) returns OptionEntry
-		return OptionEntry{spelling: spelling.clone(), value: value.clone(), description: description.clone(), commands: commands.clone(), listed: true, emptyValue: EmptyValue.refused, separated: false}
+		return OptionEntry{spelling: spelling.clone(), value: value.clone(), description: description.clone(), commands: commands.clone(), listed: true, emptyValue: EmptyValue.refused, separated: false, needsSidecar: false}
 	end 'make'
 
 	static function unlisted(spelling String, commands Words) returns OptionEntry
-		return OptionEntry{spelling: spelling.clone(), value: "", description: "", commands: commands.clone(), listed: false, emptyValue: EmptyValue.refused, separated: false}
+		return OptionEntry{spelling: spelling.clone(), value: "", description: "", commands: commands.clone(), listed: false, emptyValue: EmptyValue.refused, separated: false, needsSidecar: false}
 	end 'unlisted'
+
+	// needingSidecar is the entry whose option builds an executable that a report reads the debug-info sidecar of, so that a build
+	// with it and without the sidecar is refused (sidecarFlagIn).
+	function needingSidecar() returns OptionEntry
+		var entry = self.clone()
+		entry.needsSidecar = true
+		return entry
+	end 'needingSidecar'
 
 	function label() returns String
 		return "{spelling}{value}"
@@ -323,17 +339,24 @@ function optionEntries(targets String) returns OptionEntries
 	entries.push(OptionEntry.make(noDebugInfoFlag, value: "", description: "Do NOT write the <output>.mxdbg debug-info sidecar, which the debugger reads and a build, run or test writes by default. The executable is byte-identical either way.", commands: [buildCommandName, runCommandName, testCommandName]))
 	entries.push(OptionEntry.make(rebuildFlag, value: "", description: "Compile even where the build record finds the output up to date, and write a new record. The modules still come from the build cache.", commands: [buildCommandName]))
 	entries.push(OptionEntry.make(logFlag, value: "[<category>:]<level>", description: "Write the compiler's log lines of the category, or of every category, from the level up, on stderr; repeatable, a later one winning where they meet. The levels are trace, debug, info, warn and error, and the one category is build, whose info line names why a build compiles. Every category is at warn by default.", commands: [buildCommandName]))
-	entries.push(OptionEntry.make(coverageFlag, value: "", description: "Build an executable that counts the statements and branch arms of the program's own modules it runs, and writes the counts to <output>.mxcov when it exits. It needs the debug-info sidecar.", commands: [buildCommandName]))
+	entries.push(OptionEntry.make(coverageFlag, value: "", description: "Build an executable that counts the statements and branch arms of the program's own modules it runs, and writes the counts to <output>.mxcov when it exits. It needs the debug-info sidecar.", commands: [buildCommandName]).needingSidecar())
+	entries.push(OptionEntry.make(heapProfileFlag, value: "", description: "Build an executable that samples the boxes its heap allocates, each with the stack that allocated it, and writes the profile to <output>.mxheap when it exits, which `{programName} {heapCommandName}` reads. It samples once for each {heapProfileRateVariable} bytes allocated on average (default {defaultHeapProfileRate}; 1 samples every allocation). It needs the debug-info sidecar.", commands: [buildCommandName]).needingSidecar())
 	entries.push(OptionEntry.make(jsonFlag, value: "", description: "Print the coverage report as one JSON document on stdout.", commands: [coverageCommandName]))
 	entries.push(OptionEntry.make(testTimeoutFlagPrefix, value: "<ms>", description: "With `run`, end the program and refuse once it runs longer than <ms> milliseconds (default {defaultTestTimeoutMs}).", commands: [coverageCommandName]))
-	entries.push(OptionEntry.make(coverageDataFlagPrefix, value: "<file>", description: "With `report`, read the counters from <file> in place of <exe>.mxcov.", commands: [coverageCommandName]))
+	entries.push(OptionEntry.make(dataFlagPrefix, value: "<file>", description: "With `report`, read the counters from <file> in place of <exe>.mxcov.", commands: [coverageCommandName]))
 	entries.push(OptionEntry.make(testTimeoutFlagPrefix, value: "<ms>", description: "End the program and report PARTIAL once it has run longer than <ms> milliseconds from its start (default {defaultProfileTimeoutMs}).", commands: [profileCommandName]))
-	entries.push(OptionEntry.make(envPrefix, value: "<NAME=VALUE>", description: "Set the environment variable NAME to VALUE for the program, on top of this command's own environment. Repeatable; a later one of the same name wins. `NAME` may not be empty, nor `MAXON_DEBUGSTREAM`.", commands: [profileCommandName]))
-	entries.push(OptionEntry.make(cwdPrefix, value: "<dir>", description: "Start the program in the directory <dir>, which must exist, instead of this command's own working directory. The executable and its sidecar are found from this command's own.", commands: [profileCommandName]))
-	entries.push(OptionEntry.make(jsonFlag, value: "", description: "Print the report as one JSON document on stdout, every row of it, in place of the text. It is refused with {foldedFlag}.", commands: [profileCommandName]))
+	entries.push(OptionEntry.make(envPrefix, value: "<NAME=VALUE>", description: "Set the environment variable NAME to VALUE for the program, on top of this command's own environment. Repeatable; a later one of the same name wins. `NAME` may not be empty, nor `MAXON_DEBUGSTREAM`.", commands: [heapCommandName, profileCommandName]))
+	entries.push(OptionEntry.make(cwdPrefix, value: "<dir>", description: "Start the program in the directory <dir>, which must exist, instead of this command's own working directory. The executable and its sidecar are found from this command's own.", commands: [heapCommandName, profileCommandName]))
+	entries.push(OptionEntry.make(jsonFlag, value: "", description: "Print the report as one JSON document on stdout, every row of it, in place of the text. It is refused with {foldedFlag}.", commands: [heapCommandName, profileCommandName]))
 	entries.push(OptionEntry.make(foldedFlag, value: "", description: "Print the collapsed stacks, one a line as `frame;frame;frame <samples>` from the outermost frame, in place of the text, every stack of it. It is refused with {jsonFlag}.", commands: [profileCommandName]))
 	entries.push(OptionEntry.make(rateFlagPrefix, value: "<hz>", description: "Charge a thread a sample for each 1/<hz> second of CPU time it uses, a whole number from {fewestProfileRateHz} to {mostProfileRateHz} (default {defaultProfileRateHz}); a rate outside it is refused. The report states the rate the run achieved beside it.", commands: [profileCommandName]))
 	entries.push(OptionEntry.make(minPercentFlagPrefix, value: "<share>", description: "Fold the rows of the text report below this percentage of the samples into a count of rows not shown, a number from 0 up to but not 100 (default {defaultProfileMinPercent}).", commands: [profileCommandName]))
+	entries.push(OptionEntry.make(testTimeoutFlagPrefix, value: "<ms>", description: "With `run`, end the program and refuse once it runs longer than <ms> milliseconds (default {defaultProfileTimeoutMs}): it wrote no profile.", commands: [heapCommandName]))
+	entries.push(OptionEntry.make(rateFlagPrefix, value: "<bytes>", description: "With `run`, sample the heap once for each <bytes> bytes allocated on average, a whole number from {fewestHeapProfileRate} to {mostHeapProfileRate} (default {defaultHeapProfileRate}); a rate outside it is refused. At 1 every allocation is sampled and the figures are exact; above it they are estimates, scaled from the samples.", commands: [heapCommandName]))
+	entries.push(OptionEntry.make(heapViewFlagPrefix, value: "<{heapPeakViewName}|{heapAllocatedViewName}|{heapExitViewName}>", description: "Which boxes the report counts: `{heapPeakViewName}`, those in use when the sampled heap held the most bytes (default); `{heapAllocatedViewName}`, every box allocated, freed or not; `{heapExitViewName}`, those still in use at the exit door.", commands: [heapCommandName]))
+	entries.push(OptionEntry.make(dataFlagPrefix, value: "<file>", description: "With `report`, read the profile from <file> in place of <exe>.mxheap.", commands: [heapCommandName]))
+	entries.push(OptionEntry.make(foldedFlag, value: "", description: "Print the collapsed stacks, one a line as `frame;frame;frame <bytes>` from the outermost frame, in place of the text, every stack of it. It is refused with {jsonFlag}.", commands: [heapCommandName]))
+	entries.push(OptionEntry.make(minPercentFlagPrefix, value: "<share>", description: "Fold the rows of the text report below this percentage of the bytes into a count of rows not shown, a number from 0 up to but not 100 (default {defaultProfileMinPercent}).", commands: [heapCommandName]))
 	entries.push(OptionEntry.make(verifyIrFlag, value: "", description: "Check the IR of every function against the verifier's rules before code is made, and its register allocation against its invariants, and stop at the first function that breaks one (development only).", commands: verified))
 	entries.push(OptionEntry.make(timingsFlag, value: "", description: "Print the time of each stage of the compile and of the slowest modules on stderr.", commands: [buildCommandName, checkCommandName, executeCommandName, runCommandName, lintCommandName]))
 	entries.push(OptionEntry.make(metricsFlag, value: "<file>", description: "Write what each compile took to <file>, as tab-separated rows: its wall and task time, heap activity, stages, phases, modules and counts. A build compiles even where its output is up to date.", commands: [buildCommandName, checkCommandName, executeCommandName, runCommandName]))
@@ -472,6 +495,18 @@ export function takersOf(arg String) returns Array with String
 	return takers
 end 'takersOf'
 
+// sidecarFlagIn is the first of the options that need the debug-info sidecar (OptionEntry.needingSidecar), in the order the command
+// line gave them, and none where it gave none.
+export function sidecarFlagIn(seen Array with String) returns Option with String
+	let entries = optionEntries("")
+	for arg in seen 'options'
+		for entry in entries 'entries'
+			if entry.needsSidecar and entry.admits(arg) then return Option.some(arg.clone())
+		end 'entries'
+	end 'options'
+	return Option.none
+end 'sidecarFlagIn'
+
 // hasEmptyValue is whether the option takes a value and is given one that names nothing where the command line refuses that
 // (EmptyValue): an option that takes a value takes one that is not empty, as maxon's, and a list of patterns one that names a
 // pattern. Only the entries the command takes judge it, since one spelling is a different option under another command.
@@ -493,7 +528,7 @@ end 'refusedExitCodeOf'
 // readsEveryWord is whether every word after the command is the command's, where for the others the words after the first
 // are a program's: an empty word among them is the program's to judge.
 function readsEveryWord(command String) returns bool
-	return command != executeCommandName and command != runCommandName and command != debugCommandName and command != monitorCommandName and command != coverageCommandName and command != profileCommandName
+	return command != executeCommandName and command != runCommandName and command != debugCommandName and command != monitorCommandName and command != coverageCommandName and command != heapCommandName and command != profileCommandName
 end 'readsEveryWord'
 
 // programRunners are the words of the commands whose words after the command's, or after programArgumentsMark, are a program's,

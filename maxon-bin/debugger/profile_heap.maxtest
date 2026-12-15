@@ -1,0 +1,166 @@
+// The code of the sidecar the heap tests name frames in: the runtime's allocator and its array growth, then a function of the
+// program that grows an array and the program's main, each 16 bytes of code that a return address a few bytes in belongs to.
+let heapAllocatorReturn = 5 as Count
+
+let heapGrowthReturn = 21 as Count
+
+let heapGrowerReturn = 37 as Count
+
+let heapMainReturn = 53 as Count
+
+let heapFirstUnplaced = 64 as Count
+
+function heapSidecar() returns mxdbg.MxdbgReader
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFunction("runtime::alloc", displayName: "alloc", origin: mxdbg.MxdbgOrigin.runtime, codeStart: 0, codeEnd: 16, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addFunction("runtime::arrayGrow", displayName: "arrayGrow", origin: mxdbg.MxdbgOrigin.runtime, codeStart: 16, codeEnd: 32, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addFunction("app::grower", displayName: "grower", origin: mxdbg.MxdbgOrigin.authored, codeStart: 32, codeEnd: 48, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addFunction("app::main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 48, codeEnd: 64, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	return match consumes mxdbg.MxdbgReader.parse(w.build("heap-test".toByteArray(), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")) 'parsed'
+		read(r) gives r
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'parsed'
+end 'heapSidecar'
+
+// heapBucket is a bucket of the stack callers, the innermost return address first, that allocated the figures of each view.
+function heapBucket(callers Array with Count, allocated HeapSample, peak HeapSample, exit HeapSample) returns mxdbg.MxheapBucket
+	var bucket = mxdbg.MxheapBucket.make(allocated.bytes, truncated: false, frames: callers.clone())
+	bucket.allocatedObjects = allocated.objects
+	bucket.allocatedBytes = allocated.bytes
+	bucket.peakObjects = peak.objects
+	bucket.peakBytes = peak.bytes
+	bucket.exitObjects = exit.objects
+	bucket.exitBytes = exit.bytes
+	return bucket
+end 'heapBucket'
+
+// allocatedBucket is a bucket whose boxes were allocated and are neither held at the peak nor at the exit.
+function allocatedBucket(callers Array with Count, objects Count, bytes Count) returns mxdbg.MxheapBucket
+	return heapBucket(callers, allocated: sampleOf(objects, bytes: bytes), peak: sampleOf(0, bytes: 0), exit: sampleOf(0, bytes: 0))
+end 'allocatedBucket'
+
+// exactReport is the report of a completed run that sampled every allocation.
+function exactReport(consumes buckets mxdbg.MxheapBuckets, view HeapView) returns ProfileReport
+	return heapTestReport(buckets, view: view, rate: 1, status: mxdbg.MxheapStatus.completed)
+end 'exactReport'
+
+// allocatedReportOf is the exact report of the allocated view of one stack.
+function allocatedReportOf(callers Array with Count, objects Count, bytes Count) returns ProfileReport
+	var buckets = mxdbg.MxheapBuckets.create(0)
+	buckets.push(allocatedBucket(callers, objects: objects, bytes: bytes))
+	return exactReport(buckets, view: HeapView.allocated)
+end 'allocatedReportOf'
+
+function sampleOf(objects Count, bytes Count) returns HeapSample
+	return HeapSample.make(objects, bytes: bytes)
+end 'sampleOf'
+
+function heapDataOf(consumes buckets mxdbg.MxheapBuckets, rate Count, status mxdbg.MxheapStatus) returns mxdbg.MxheapData
+	return mxdbg.MxheapData.make("heap-test".toByteArray(), status: status, rate: rate, allocations: 99, frees: 7, bytes: 12345, buckets: buckets)
+end 'heapDataOf'
+
+function heapTestReport(consumes buckets mxdbg.MxheapBuckets, view HeapView, rate Count, status mxdbg.MxheapStatus) returns ProfileReport
+	let data = heapDataOf(buckets, rate: rate, status: status)
+	return heapReportOf(heapSidecar(), data: data, view: view, executable: "app.exe", exitCode: Option.none, minPercent: 0.0)
+end 'heapTestReport'
+
+test 'scaleHeapSample scales a stack by the reciprocal of the chance its mean box was sampled, as Go does'
+	expectScaled(1, bytes: 512, rate: 524288, expectedObjects: 1024, expectedBytes: 524544)
+	expectScaled(4, bytes: 4096, rate: 524288, expectedObjects: 2050, expectedBytes: 2099200)
+	expectScaled(10, bytes: 640, rate: 4096, expectedObjects: 645, expectedBytes: 41280)
+	expectScaled(3, bytes: 3000, rate: 1000, expectedObjects: 4, expectedBytes: 4745)
+	expectScaled(1, bytes: 1048576, rate: 524288, expectedObjects: 1, expectedBytes: 1212696)
+	expectScaled(7, bytes: 7168, rate: 512, expectedObjects: 8, expectedBytes: 8289)
+end 'scaleHeapSample scales a stack by the reciprocal of the chance its mean box was sampled, as Go does'
+
+test 'scaleHeapSample scales nothing at rate 1 and gives nothing for a stack with no boxes or no bytes'
+	expectScaled(3, bytes: 300, rate: 1, expectedObjects: 3, expectedBytes: 300)
+	expectScaled(0, bytes: 300, rate: 524288, expectedObjects: 0, expectedBytes: 0)
+	expectScaled(3, bytes: 0, rate: 524288, expectedObjects: 0, expectedBytes: 0)
+	expectScaled(0, bytes: 0, rate: 1, expectedObjects: 0, expectedBytes: 0)
+end 'scaleHeapSample scales nothing at rate 1 and gives nothing for a stack with no boxes or no bytes'
+
+function expectScaled(objects Count, bytes Count, rate Count, expectedObjects Count, expectedBytes Count)
+	let got = scaleHeapSample(objects, bytes: bytes, rate: rate)
+	if got.objects != expectedObjects or got.bytes != expectedBytes then panic("scaleHeapSample({objects}, {bytes}, {rate}) is {got.objects} boxes and {got.bytes} bytes, not {expectedObjects} and {expectedBytes}")
+end 'expectScaled'
+
+test 'a stack leads with the first frame that is not the runtime, so the code that grew an array is charged and not the allocator'
+	let report = allocatedReportOf([heapAllocatorReturn, heapGrowthReturn, heapGrowerReturn, heapMainReturn], objects: 4, bytes: 4096)
+	expectText("the allocator's and the growth's frames are left off", got: report.folded(), want: "main;grower 4096\n")
+	expectNotIn("the allocator", text: report.folded(), part: "alloc")
+end 'a stack leads with the first frame that is not the runtime, so the code that grew an array is charged and not the allocator'
+
+test 'a stack of nothing but the runtime is kept whole and counted in the runtime share'
+	let report = allocatedReportOf([heapAllocatorReturn, heapGrowthReturn], objects: 2, bytes: 64)
+	expectText("the whole stack", got: report.folded(), want: "arrayGrow;alloc 64\n")
+	expectIn("the runtime's share", text: report.text(), part: "runtime: 64 bytes (100.0%)")
+end 'a stack of nothing but the runtime is kept whole and counted in the runtime share'
+
+test 'buckets that trim to one stack are one sampled stack with their figures summed'
+	var buckets = mxdbg.MxheapBuckets.create(0)
+	buckets.push(allocatedBucket([heapAllocatorReturn, heapGrowerReturn, heapMainReturn], objects: 2, bytes: 128))
+	buckets.push(allocatedBucket([heapGrowthReturn, heapGrowerReturn, heapMainReturn], objects: 1, bytes: 64))
+	buckets.push(allocatedBucket([heapAllocatorReturn, heapMainReturn], objects: 1, bytes: 32))
+	let report = exactReport(buckets, view: HeapView.allocated)
+	expectIn("the merged stack", text: report.text(), part: "total: 224 bytes, 4 objects from 2 sampled stacks\n")
+	expectText("two stacks", got: report.folded(), want: "main 32\nmain;grower 192\n")
+end 'buckets that trim to one stack are one sampled stack with their figures summed'
+
+test 'a view counts the figures of its own boxes, and a bucket with none in it is no row'
+	var buckets = mxdbg.MxheapBuckets.create(0)
+	buckets.push(heapBucket([heapAllocatorReturn, heapGrowerReturn, heapMainReturn], allocated: sampleOf(5, bytes: 500), peak: sampleOf(3, bytes: 300), exit: sampleOf(0, bytes: 0)))
+	buckets.push(heapBucket([heapAllocatorReturn, heapMainReturn], allocated: sampleOf(2, bytes: 20), peak: sampleOf(2, bytes: 20), exit: sampleOf(1, bytes: 10)))
+	let allocated = exactReport(buckets.clone(), view: HeapView.allocated)
+	let peak = exactReport(buckets.clone(), view: HeapView.peak)
+	let exit = exactReport(buckets.clone(), view: HeapView.exit)
+	expectText("the allocated view", got: allocated.folded(), want: "main 20\nmain;grower 500\n")
+	expectText("the peak view", got: peak.folded(), want: "main 20\nmain;grower 300\n")
+	expectText("the exit view", got: exit.folded(), want: "main 10\n")
+	expectIn("the exit view's total", text: exit.text(), part: "total: 10 bytes, 1 objects from 1 sampled stacks\n")
+end 'a view counts the figures of its own boxes, and a bucket with none in it is no row'
+
+test 'only the allocated view is checked against the bytes the heap counted'
+	var buckets = mxdbg.MxheapBuckets.create(0)
+	buckets.push(heapBucket([heapAllocatorReturn, heapMainReturn], allocated: sampleOf(2, bytes: 20), peak: sampleOf(2, bytes: 20), exit: sampleOf(1, bytes: 10)))
+	expectIn("the allocated view", text: exactReport(buckets.clone(), view: HeapView.allocated).text(), part: "self-check: DIFFERS, the profile holds 20 bytes allocated and the heap counted 12345\n")
+	expectNotIn("the peak view", text: exactReport(buckets.clone(), view: HeapView.peak).text(), part: "self-check")
+	expectNotIn("the exit view", text: exactReport(buckets.clone(), view: HeapView.exit).text(), part: "self-check")
+end 'only the allocated view is checked against the bytes the heap counted'
+
+test 'a report above rate 1 charges the scaled figures and says they are estimated, and a report at rate 1 charges the sampled ones'
+	var buckets = mxdbg.MxheapBuckets.create(0)
+	buckets.push(allocatedBucket([heapAllocatorReturn, heapGrowerReturn, heapMainReturn], objects: 3, bytes: 3000))
+	let scaled = scaleHeapSample(3, bytes: 3000, rate: 1000)
+	let estimated = heapTestReport(buckets.clone(), view: HeapView.allocated, rate: 1000, status: mxdbg.MxheapStatus.completed)
+	expectIn("the scaled total", text: estimated.text(), part: "total: {scaled.bytes} bytes, {scaled.objects} objects from 1 sampled stacks\n")
+	expectIn("the marker", text: estimated.text(), part: "ESTIMATED")
+	let exact = exactReport(buckets.clone(), view: HeapView.allocated)
+	expectIn("the sampled total", text: exact.text(), part: "total: 3000 bytes, 3 objects from 1 sampled stacks\n")
+	expectNotIn("no marker", text: exact.text(), part: "ESTIMATED")
+end 'a report above rate 1 charges the scaled figures and says they are estimated, and a report at rate 1 charges the sampled ones'
+
+test 'a run that ended by a panic is partial and a truncated stack is counted'
+	var buckets = mxdbg.MxheapBuckets.create(0)
+	var cut = allocatedBucket([heapAllocatorReturn, heapGrowerReturn, heapMainReturn], objects: 1, bytes: 16)
+	cut.truncated = true
+	buckets.push(cut)
+	let report = heapTestReport(buckets, view: HeapView.allocated, rate: 1, status: mxdbg.MxheapStatus.aborted)
+	expectIn("a partial run", text: report.text(), part: "PARTIAL: the program ended by a panic or a fault before its exit door")
+	expectIn("a truncated stack", text: report.text(), part: "stacks: 1 truncated, 0 unreadable")
+end 'a run that ended by a panic is partial and a truncated stack is counted'
+
+test 'a stack of the data is refused unless every frame is a return address into a function of the sidecar'
+	let reader = heapSidecar()
+	var held = mxdbg.MxheapBuckets.create(0)
+	held.push(allocatedBucket([heapAllocatorReturn, heapGrowerReturn, heapMainReturn], objects: 1, bytes: 16))
+	if heapStackFault(reader, data: heapDataOf(held, rate: 1, status: mxdbg.MxheapStatus.completed)).isSome() then panic("a stack of placed return addresses is refused")
+	var beyond = mxdbg.MxheapBuckets.create(0)
+	beyond.push(allocatedBucket([heapAllocatorReturn, heapFirstUnplaced + 1], objects: 1, bytes: 16))
+	let fault = heapStackFault(reader, data: heapDataOf(beyond, rate: 1, status: mxdbg.MxheapStatus.completed))
+	if not fault.isSome() then panic("a return address past the code is not refused")
+	table.assertEqStr(fault.unwrap(), expected: "bucket 0 names the code offset 65, which no function of the debug info returns to", label: "the fault")
+	var zero = mxdbg.MxheapBuckets.create(0)
+	zero.push(allocatedBucket([0], objects: 1, bytes: 16))
+	if not heapStackFault(reader, data: heapDataOf(zero, rate: 1, status: mxdbg.MxheapStatus.completed)).isSome() then panic("the return address 0 is not refused")
+end 'a stack of the data is refused unless every frame is a return address into a function of the sidecar'

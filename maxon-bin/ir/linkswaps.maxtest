@@ -1,0 +1,39 @@
+// heapProfileHooks are the heap profile's runtime hooks, each the empty form a plain build copies as nothing, and
+// heapProfileForms what a build given --heap-profile calls in each one's place, in the same order.
+let heapProfileHooks = [Rt.rtHeapProfileAlloc, Rt.rtHeapProfileFree, Rt.rtHeapProfileAtStart, Rt.rtHeapProfileAtExit]
+
+let heapProfileForms = [Rt.rtHeapProfileSampleAlloc, Rt.rtHeapProfileSampleFree, Rt.rtHeapProfileReadRate, Rt.rtHeapProfileWriteFile]
+
+// swapsOfHeapProfile is how many of swaps replace a hook of the heap profile.
+function swapsOfHeapProfile(swaps LinkSwapList) returns Count
+	var found = 0 as Count
+	for swap in swaps 'swaps'
+		for hook in heapProfileHooks 'hooks'
+			if swap.replaced == hook then found = table.successor(found)
+		end 'hooks'
+	end 'swaps'
+	return found
+end 'swapsOfHeapProfile'
+
+// A build without --heap-profile settles none of the heap profile's hooks, and one given it settles all four, each as its
+// profiled form, whatever other switch is set beside it.
+test 'a plain build settles no heap profile hook and a profiled build settles the four'
+	var switches = ast.RuntimeSwitches.none()
+	switches.preemptsFast = true
+	switches.poisonsFreed = true
+	switches.tracesAsync = true
+	let plain = settledSwaps(switches)
+	if swapsOfHeapProfile(plain) != 0 then panic("a build without --heap-profile settles {swapsOfHeapProfile(plain)} heap profile hooks")
+	switches.profilesHeap = true
+	let profiled = settledSwaps(switches)
+	if profiled.count() != plain.count() + heapProfileHooks.count() then panic("--heap-profile settles {profiled.count()} swaps where the other switches settle {plain.count()}: not {heapProfileHooks.count()} more")
+	for i in 0 upto heapProfileHooks.count() 'hooks'
+		var settled = false
+		for swap in profiled 'swaps'
+			if swap.replaced != heapProfileHooks.get(i) then continue 'swaps'
+			table.assertEqStr(swap.alone, expected: rtSymbol(heapProfileForms.get(i)), label: "the form of {rtSymbol(heapProfileHooks.get(i))}")
+			settled = true
+		end 'swaps'
+		if not settled then panic("--heap-profile does not settle {rtSymbol(heapProfileHooks.get(i))}")
+	end 'hooks'
+end 'a plain build settles no heap profile hook and a profiled build settles the four'

@@ -180,7 +180,7 @@ const	jobHeaderBytes	32	words	runtime	-	the size of a parallel loop's job before
 # from the seed that compiles the runtime on.
 const	contextSchedulerOffset	0	words	runtime backend debugger	-	where a thread's context holds the address of the scheduler's record, 0 on the main thread until the first behaviour or green thread is made.
 const	contextAllNextOffset	1	words	runtime	-	where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows.
-const	contextParkEventOffset	2	words	runtime	-	a word of a thread's context that holds nothing: free.
+const	contextStackRootOffset	2	words	runtime backend	-	where a thread's context holds the bound every frame record of the thread's own stack lies wholly below, above which a walk of its frames reads nothing (contextStackGuardOffset is the one below): on Windows and for a macOS worker the frame record of the thread's start, whose return is into the system and which the walk does not keep, on Linux and for the macOS main thread the top of the stack the entry moved the main thread to, and for a Linux worker the top word of its stack, which holds its context. The entry writes the main thread's, and a worker's start, or on Linux the runtime's startThread, the worker's, and 0 is a stack whose bound nothing wrote.
 const	contextHeapOffset	3	words	runtime	-	where a thread's context holds the address of its heap's record, 0 until the thread's first alloc makes it.
 const	contextRandomOffset	4	words	runtime	-	where a thread's context holds the state of its random numbers, which pick the processor it steals from first.
 const	contextProcOffset	5	words	runtime	-	where a thread's context holds the address of the processor (Go's P) whose queues it runs, 0 while it has none; in a blocking call the processor it left (Go's m.oldp).
@@ -776,6 +776,10 @@ const	heapBatchOwnerOffset	264	words	runtime	-	where a heap's record holds the h
 const	heapAllocsOffset	265	words	runtime	-	where a heap's record holds how many boxes its thread allocated, which HeapStats reads.
 const	heapFreesOffset	266	words	runtime	-	where a heap's record holds how many boxes its thread freed, which HeapStats reads.
 const	heapAllocBytesOffset	267	words	runtime	-	where a heap's record holds how many bytes the boxes its thread allocated asked for, which HeapStats reads.
+const	heapProfileOffset	268	words	runtime	-	where a heap's record holds, in a build given --heap-profile, the address of the process's heap profile (runtime/heapprofile.maxon), 0 until its thread's first allocation after the profile's start finds it.
+const	heapProfileCountdownOffset	269	words	runtime	-	where a heap's record holds, in a build given --heap-profile, how many more bytes its thread allocates before the next box the profile samples (Go's mcache.nextSample).
+const	heapProfileRandomOffset	270	words	runtime	-	where a heap's record holds, in a build given --heap-profile, the state of the random numbers its thread draws the gaps between samples from (Go's m.cheaprand).
+const	heapProfileStackOffset	271	words	runtime	-	where a heap's record holds, in a build given --heap-profile, the room its thread walks a sampled box's stack into (Go's m.profStack), of the runtime's own memory.
 const	heapRemoteOffset	272	words	runtime	-	where a heap's record holds the list of the boxes that other threads freed, linked through their first words, 128 bytes from the words its own thread writes, since other threads write it: a cache line of its own, and of Apple's cores'.
 const	heapLargeKeptOffset	288	words	runtime	-	where a heap's record holds how many bytes of the large blocks that its thread freed it keeps for large boxes to come.
 const	heapLargeVictimOffset	289	words	runtime	-	where a heap's record holds the offset of the slot of its kept large blocks that it gives back next when it needs room, round the slots.
@@ -783,7 +787,38 @@ const	heapPagesOffset	290	words	runtime	-	where a heap's record holds the proces
 const	heapScratchOffset	291	words	runtime	-	where a heap's record holds the scratch byte array its thread keeps (runtime/scratch.maxon), or 0 while it keeps none: a word of the OS thread, which a green thread's take moves out.
 const	heapLargeSlotsOffset	292	words	runtime	-	where a heap's record holds its kept large blocks, a block's address or 0 a word each, to the end of the record.
 const	heapRecordBytes	324	words	runtime	-	the size of a heap's record.
-const	heapAlignBytes	512	plain	runtime	-	the alignment of a heap's record, above every key.
+const	heapAlignBytes	1024	plain	runtime	-	the alignment of a heap's record, above every key and the bit between them and the record's address that marks a box the heap profile sampled.
+
+# The .mxheap file that a build given --heap-profile writes at its exit door, every field a little-endian word, which
+# `maxon heap report` reads by the figures of the program's own sidecar (maxon-bin/mxdbg/mxheap.maxon): a header, then
+# mxheapBucketCountOffset records of the buckets one after another, each its fixed words and then its frames.
+const	mxheapMagic	0x5048584D	plain	runtime debugger	-	the first word of a .mxheap file, the bytes MXHP and four zeros.
+const	mxheapVersion	1	plain	runtime debugger	-	the version of what a .mxheap file's fields mean, which a reader refuses when it is not its own.
+const	mxheapMagicOffset	0	words	runtime debugger	-	where a .mxheap file holds mxheapMagic.
+const	mxheapVersionOffset	1	words	runtime debugger	-	where a .mxheap file holds mxheapVersion.
+const	mxheapBuildIdOffset	2	words	runtime debugger	-	where a .mxheap file holds the build id of the code that wrote it, the word the link stamps heapProfileBuildIdBelow under rt.heapProfilePath, as it is there.
+const	mxheapStatusOffset	3	words	runtime debugger	-	where a .mxheap file holds how the run ended: mxheapStatusCompleted or mxheapStatusAborted.
+const	mxheapRateOffset	4	words	runtime debugger	-	where a .mxheap file holds the mean of the bytes between samples the run sampled at, 1 where every allocation is sampled.
+const	mxheapAllocationsOffset	5	words	runtime debugger	-	where a .mxheap file holds how many boxes the process allocated, HeapStats.process().allocations at the exit door.
+const	mxheapFreesOffset	6	words	runtime debugger	-	where a .mxheap file holds how many boxes the process freed, HeapStats.process().frees at the exit door.
+const	mxheapBytesOffset	7	words	runtime debugger	-	where a .mxheap file holds how many bytes the boxes the process allocated asked for, HeapStats.process().bytes at the exit door.
+const	mxheapBucketCountOffset	8	words	runtime debugger	-	where a .mxheap file holds how many bucket records follow its header.
+const	mxheapHeaderBytes	9	words	runtime debugger	-	the size of a .mxheap file's header, where its first bucket record starts.
+const	mxheapStatusCompleted	1	plain	runtime debugger	-	the status of a run that reached the exit door by main's return or Process.exit.
+const	mxheapStatusAborted	2	plain	runtime debugger	-	the status of a run that ended by a panic or a fault, whose figures stop where it died.
+const	mxheapBucketDepthOffset	0	words	runtime debugger	-	where a bucket record holds how many frames follow its fixed words, at most mxheapMostFrames.
+const	mxheapBucketFlagsOffset	1	words	runtime debugger	-	where a bucket record holds its flags: mxheapBucketTruncated.
+const	mxheapBucketSizeOffset	2	words	runtime debugger	-	where a bucket record holds the size in bytes that each of its boxes asked for, a part of the bucket's key with its stack.
+const	mxheapBucketAllocatedObjectsOffset	3	words	runtime debugger	-	where a bucket record holds how many of its sampled boxes were allocated.
+const	mxheapBucketAllocatedBytesOffset	4	words	runtime debugger	-	where a bucket record holds how many bytes its sampled boxes that were allocated asked for.
+const	mxheapBucketPeakObjectsOffset	5	words	runtime debugger	-	where a bucket record holds how many of its sampled boxes were in use at the peak, the moment the sampled bytes in use were highest.
+const	mxheapBucketPeakBytesOffset	6	words	runtime debugger	-	where a bucket record holds how many bytes its sampled boxes in use at the peak asked for.
+const	mxheapBucketExitObjectsOffset	7	words	runtime debugger	-	where a bucket record holds how many of its sampled boxes were in use at the exit door.
+const	mxheapBucketExitBytesOffset	8	words	runtime debugger	-	where a bucket record holds how many bytes its sampled boxes in use at the exit door asked for.
+const	mxheapBucketFramesOffset	9	words	runtime debugger	-	where a bucket record's frames start: a word each, the leaf's first, each a return address less the start of the program's code (rt.codeStart), the offset the sidecar's lines name.
+const	mxheapBucketTruncated	1	plain	runtime debugger	-	the flag of a bucket whose stack was deeper than mxheapMostFrames, which holds only the innermost of its frames.
+const	mxheapMostFrames	128	plain	runtime debugger	-	the most frames a bucket's stack keeps, Go's profstackdepth.
+const	heapProfileBuildIdBelow	1	words	runtime backend	-	how far below the path at rt.heapProfilePath the start unit of a build given --heap-profile holds the build id of the code, which the link stamps there and the exit door copies to mxheapBuildIdOffset.
 
 # An arena of the page heap (runtime/pages.maxon): address space reserved at once, whose first pages hold this header and
 # its five bitmaps. The page heap's own words are in the header of its first arena, which every other arena leaves unused.

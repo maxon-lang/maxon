@@ -1,0 +1,34 @@
+// `--json` and `--folded` are the report of the text tables in a tool's format: each view names the functions whose boxes it
+// holds and no other, the JSON saying the view and that rate 1 estimated nothing, and the folded lines ending at the function
+// that allocated.
+
+let JsonViewKey = "\"view\":"
+
+let JsonExactRate = "\"rate\":1,\"estimated\":false"
+
+let JsonNameKey = "\"name\":"
+
+// expectViewFormats runs the population fixture's view as JSON and as folded stacks, and holds each to name the held functions
+// and none of the others.
+function expectViewFormats(staged FilePath, view String, held StringArray, unheld StringArray) throws TestFailure
+	let json = (try exactRun(staged, view: view, options: [JsonFlag], subject: "the population fixture as JSON")).stdout.clone()
+	try Expect.contains(json, needle: "{JsonViewKey}\"{view}\"", message: "the JSON of the {view} view does not name its view. It printed:{harness.LineFeed}{json}")
+	try Expect.contains(json, needle: JsonExactRate, message: "the JSON of a run at rate 1 does not say its figures are exact. It printed:{harness.LineFeed}{json}")
+	let folded = (try exactRun(staged, view: view, options: [FoldedFlag], subject: "the population fixture as folded stacks")).stdout.clone()
+	for allocator in held 'eachHeld'
+		try Expect.contains(json, needle: "{JsonNameKey}\"{allocator}\"", message: "the JSON of the {view} view does not name `{allocator}`, whose boxes the view holds. It printed:{harness.LineFeed}{json}")
+		try Expect.isFalse(foldedLeafLines(folded, allocator: allocator).isEmpty(), message: "no folded stack of the {view} view ends at `{allocator}`, whose boxes the view holds. It printed:{harness.LineFeed}{folded}")
+	end 'eachHeld'
+	for allocator in unheld 'eachUnheld'
+		try Expect.isFalse(json.contains("{JsonNameKey}\"{allocator}\""), message: "the JSON of the {view} view names `{allocator}`, none of whose boxes the view holds. It printed:{harness.LineFeed}{json}")
+		try Expect.isTrue(foldedLeafLines(folded, allocator: allocator).isEmpty(), message: "a folded stack of the {view} view ends at `{allocator}`, none of whose boxes the view holds. It printed:{harness.LineFeed}{folded}")
+	end 'eachUnheld'
+end 'expectViewFormats'
+
+test 'json and folded reports name the functions each view holds, and no other'
+	let staged = profiledFixture("heap-json-and-folded", fixture: PopulationFixtureName)
+	try expectViewFormats(staged, view: AllocatedViewName, held: [GatherFunctionName, KeepFunctionName], unheld: StringArray.create(0))
+	try expectViewFormats(staged, view: PeakViewName, held: [GatherFunctionName], unheld: [KeepFunctionName])
+	try expectViewFormats(staged, view: ExitViewName, held: [KeepFunctionName], unheld: [GatherFunctionName])
+	harness.discardStagedDir(staged)
+end 'json and folded reports name the functions each view holds, and no other'

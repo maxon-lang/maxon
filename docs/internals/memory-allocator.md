@@ -15,10 +15,12 @@ allocator code.
    `pageShift = 13`), reserving 64 MiB arenas (`arenaPages = 8192`) from the OS. Protected by a single
    `lock` (`pagesLockOffset`). Supports whole-page allocation (`pageAlloc`), freeing (`pageFree`), and
    in-place extension (`pageExtend`).
-2. **Per-thread heap (`runtime/heap.maxon`).** Each OS thread owns a 512-byte-aligned heap record
-   (`heapAlignBytes = 512`, `heapRecordBytes = 2592`) reachable from `contextHeapOffset`. Every allocated
-   box begins with an 8-byte header (`boxHeaderBytes = 8`) packing `heapRecordAddress | classKey`
-   (`heapLargeKey = 504` for large runs).
+2. **Per-thread heap (`runtime/heap.maxon`).** Each OS thread owns a 1024-byte-aligned heap record
+   (`heapAlignBytes = 1024`, `heapRecordBytes = 2592`) reachable from `contextHeapOffset`. Every allocated
+   box begins with an 8-byte header (`boxHeaderBytes = 8`) packing `heapRecordAddress | sampledBit | classKey`:
+   the key in the low 9 bits (`heapKeyMask = 0x1FF`, `heapLargeKey = 504` for large runs), the heap profile's
+   mark above it (`heapSampledBit = 0x200`), and the record's address above both (`heapRecordMask`), which is
+   why the record is aligned to 1024 bytes.
 
 Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc`), `allocUnzeroed`,
 `allocUncounted`, `free`, and `freeUncounted`.
@@ -69,6 +71,35 @@ OS page release returns zeroed pages on all three hosts: Windows `VirtualFree(ME
   zeroes only the dirty slice `[zeroFrom, zeroTo)` on `pageAlloc`.
 - Bulk byte and word fills in the runtime live in `fillBytes` and `fillWords` (`runtime/arrays.maxon`),
   written in Maxon over 16-byte `__Raw.vectorStore` loops.
+
+## The heap profile's hooks
+
+Every counted door calls a hook of the heap profile (`runtime/heapprofile.maxon`): `alloc` and `allocUnzeroed`
+at each return (`heapProfileAlloc`), `free` after the poison and before the box goes on any list
+(`heapProfileFree`), and `grownBox` as a free and an allocation of the box it grows in place, or an allocation
+of the box it moves to. The hooks are empty; a build given `--heap-profile` lowers each call of one to its
+profiled form (`ir.heapProfileSwaps`), so no other build carries a branch of the profile.
+
+- **Sampling.** Each heap counts its thread's bytes down to the next sample (`heapProfileCountdownOffset`,
+  Go's `nextSample`), drawn from an exponential of mean `MAXON_HEAP_PROFILE_RATE` (Go's `fastexprand`, over
+  the heap's own random state, `heapProfileRandomOffset`, Go's `cheaprand`); the countdown's test is copied
+  into the door, and only a box past it calls `heapProfileSample`. A heap joins the process's profile, which
+  the main thread's heap holds (`heapProfileOffset`), at its thread's first sample.
+- **Buckets.** A sampled box's stack is walked along its frame records (`runningFrames`, the walk the dump
+  takes too) into the heap's room (`heapProfileStackOffset`, Go's `m.profStack`), at most 128 frames, bounded
+  by the stack that holds the sampler's own record: the running green thread's, or else the thread's own, from
+  its guard up to its root (`contextStackRootOffset`), below which lies every record it keeps: the last names
+  the return into the runtime's start of the thread, and none the system's code that started that. It is
+  charged to its bucket under the profile's one lock (Go's `mProf_Malloc`). Buckets are carved from 64 KiB
+  blocks of `keep`'s memory and found by a fixed table of chains; the box is marked with `heapSampledBit`
+  and put in an open-addressed table keyed by its address, so that its free, on any thread, finds its bucket
+  (Go's `mProf_Free` and its `setprofilebucket` special). None of this memory is the program's heap.
+- **Peak.** The profile keeps the sampled bytes in use and their highest value. A new peak records the
+  profile's clock, and a bucket's first change after it saves its figures in use as its figures at the peak,
+  so the peak costs O(1) a change.
+- **The file.** The exit door writes the `.mxheap` file (`heapProfileWriteFile`) from a room kept at the start,
+  with no allocation and no lock, since it runs on a fault's signal stack and where a stopped green thread has
+  `asyncPreemptStackBytes` of stack left.
 
 ## Counters and leak checking
 

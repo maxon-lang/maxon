@@ -1,0 +1,245 @@
+// The `.mxheap` file that a build given --heap-profile writes at its exit door (the runtime's heap profile): a header of the
+// run, then a record of each bucket of sampled boxes, every field a little-endian word. Its layout is rows of the ABI table that
+// go to the runtime and to every sidecar, so a reader takes it from the sidecar of the build that wrote the file (MxheapLayout)
+// and reads a file of any compiler's build by that build's own layout.
+
+// MxheapDataExtension is appended to the executable's path with its extension still on: foo.exe -> foo.exe.mxheap.
+let MxheapDataExtension = ".mxheap"
+
+// mxheapPathOf is the path of the heap profile of the executable at path.
+export function mxheapPathOf(path String) returns String
+	return "{path}{MxheapDataExtension}"
+end 'mxheapPathOf'
+
+// MxheapLayout is the layout of a .mxheap file, each figure the one of its name in a sidecar's contract.
+export type MxheapLayout
+	var magic as Count
+	var version as Count
+	var magicAt as Count
+	var versionAt as Count
+	var buildIdAt as Count
+	var statusAt as Count
+	var rateAt as Count
+	var allocationsAt as Count
+	var freesAt as Count
+	var bytesAt as Count
+	var bucketCountAt as Count
+	var headerBytes as Count
+	var completed as Count
+	var aborted as Count
+	var depthAt as Count
+	var flagsAt as Count
+	var sizeAt as Count
+	var allocatedObjectsAt as Count
+	var allocatedBytesAt as Count
+	var peakObjectsAt as Count
+	var peakBytesAt as Count
+	var exitObjectsAt as Count
+	var exitBytesAt as Count
+	var framesAt as Count
+	var truncated as Count
+	var mostFrames as Count
+
+	// read is the layout of the files of the build whose sidecar reader reads, none for a sidecar that lacks a figure of it.
+	export static function read(reader MxdbgReader) returns Option with MxheapLayout
+		var figures = MxdbgContractFigures.create(0)
+		for i in 0 upto reader.figureCount() 'figures'
+			figures.push(MxdbgContractFigure.make(reader.nameOf(reader.figures, i: i), figure: reader.figureAt(reader.figures, i: i, field: MxdbgLayoutFigure)))
+		end 'figures'
+		return MxheapLayout.of(figures)
+	end 'read'
+
+	// own is the layout of the files of a build by this compiler.
+	export static function own() returns MxheapLayout
+		return match consumes MxheapLayout.of(contractFigures()) 'layout'
+			some(layout) gives layout
+			none gives panic("mxheap: the contract lacks a figure of the .mxheap layout")
+		end 'layout'
+	end 'own'
+
+	static function of(consumes figures MxdbgContractFigures) returns Option with MxheapLayout
+		var f = FigureLookup.make(figures)
+		let layout = MxheapLayout{magic: f.take(MxheapMagicFigureName), version: f.take(MxheapVersionFigureName), magicAt: f.take(MxheapMagicOffsetFigureName), versionAt: f.take(MxheapVersionOffsetFigureName), buildIdAt: f.take(MxheapBuildIdOffsetFigureName), statusAt: f.take(MxheapStatusOffsetFigureName), rateAt: f.take(MxheapRateOffsetFigureName), allocationsAt: f.take(MxheapAllocationsOffsetFigureName), freesAt: f.take(MxheapFreesOffsetFigureName), bytesAt: f.take(MxheapBytesOffsetFigureName), bucketCountAt: f.take(MxheapBucketCountOffsetFigureName), headerBytes: f.take(MxheapHeaderBytesFigureName), completed: f.take(MxheapStatusCompletedFigureName), aborted: f.take(MxheapStatusAbortedFigureName), depthAt: f.take(MxheapBucketDepthOffsetFigureName), flagsAt: f.take(MxheapBucketFlagsOffsetFigureName), sizeAt: f.take(MxheapBucketSizeOffsetFigureName), allocatedObjectsAt: f.take(MxheapBucketAllocatedObjectsOffsetFigureName), allocatedBytesAt: f.take(MxheapBucketAllocatedBytesOffsetFigureName), peakObjectsAt: f.take(MxheapBucketPeakObjectsOffsetFigureName), peakBytesAt: f.take(MxheapBucketPeakBytesOffsetFigureName), exitObjectsAt: f.take(MxheapBucketExitObjectsOffsetFigureName), exitBytesAt: f.take(MxheapBucketExitBytesOffsetFigureName), framesAt: f.take(MxheapBucketFramesOffsetFigureName), truncated: f.take(MxheapBucketTruncatedFigureName), mostFrames: f.take(MxheapMostFramesFigureName)}
+		if f.lacks then return Option.none
+		return Option.some(layout)
+	end 'of'
+end 'MxheapLayout'
+
+// MxheapWordBytes is the size of every field of a .mxheap file.
+let MxheapWordBytes = 8 as Count
+
+// FigureLookup takes figures of a contract by name, noting the first name it lacks.
+type FigureLookup
+	var figures as MxdbgContractFigures
+	var lacks as bool
+
+	static function make(consumes figures MxdbgContractFigures) returns FigureLookup
+		return FigureLookup{figures: figures, lacks: false}
+	end 'make'
+
+	// take is the figure of the name, which counts something and is not below 0.
+	function take(mutates self, name String) returns Count
+		for figure in figures 'figures'
+			if figure.name != name then continue 'figures'
+			if figure.figure >= 0 then return figure.figure as Count
+			break 'figures'
+		end 'figures'
+		lacks = true
+		return 0
+	end 'take'
+end 'FigureLookup'
+
+// MxheapStatus is how the run that wrote a .mxheap file ended.
+export enum MxheapStatus
+	// completed is a run that reached the exit door by main's return or Process.exit.
+	completed
+	// aborted is a run that ended by a panic or a fault, whose figures stop where it died.
+	aborted
+end 'MxheapStatus'
+
+export typealias MxheapFrames = Array with Count
+
+// MxheapBucket is a bucket's raw figures, unscaled by the rate: the size each of its boxes asked for, its stack of return
+// addresses as offsets of the program's code, the leaf's first, and the boxes and bytes allocated, in use at the peak and in use
+// at the exit door. A truncated bucket's stack is the innermost of a deeper one's.
+export type MxheapBucket
+	export var size as Count
+	export var truncated as bool
+	export var frames as MxheapFrames
+	export var allocatedObjects as Count
+	export var allocatedBytes as Count
+	export var peakObjects as Count
+	export var peakBytes as Count
+	export var exitObjects as Count
+	export var exitBytes as Count
+
+	export static function make(size Count, truncated bool, consumes frames MxheapFrames) returns MxheapBucket
+		return MxheapBucket{size: size, truncated: truncated, frames: frames, allocatedObjects: 0, allocatedBytes: 0, peakObjects: 0, peakBytes: 0, exitObjects: 0, exitBytes: 0}
+	end 'make'
+end 'MxheapBucket'
+
+export typealias MxheapBuckets = Array with MxheapBucket
+
+// MxheapReadError is why a .mxheap file was refused: a file this reader cannot vouch for is never partly trusted, since
+// figures read at the wrong place charge real stacks with other stacks' bytes.
+export union MxheapReadError implements Error
+	notHeapProfile
+	unsupportedVersion(version Count)
+	truncated(need Count, held Count)
+	unknownStatus(word Count)
+	tooDeep(bucket Count, depth Count)
+	trailing(used Count, held Count)
+
+	export function text() returns String
+		return match self 'reason'
+			notHeapProfile gives "not a {MxheapDataExtension} file (bad magic)"
+			unsupportedVersion(version) gives "{MxheapDataExtension} format version {version} is not the build's"
+			truncated(need, held) gives "{MxheapDataExtension} is truncated: its records need {need} bytes, file has {held}"
+			unknownStatus(word) gives "{MxheapDataExtension} holds the status {word}, which is no run's end"
+			tooDeep(bucket, depth) gives "{MxheapDataExtension} bucket {bucket} holds {depth} frames, more than a stack keeps"
+			trailing(used, held) gives "{MxheapDataExtension} holds {held} bytes, past the {used} its records take"
+		end 'reason'
+	end 'text'
+end 'MxheapReadError'
+
+// MxheapData is a .mxheap file: the build id of the code that wrote it, in the digest's order, how the run ended, the mean of
+// the bytes between samples, the heap's own counts of the process at the exit door, and the buckets.
+export type MxheapData
+	export var buildId as ByteArray
+	export var status as MxheapStatus
+	export var rate as Count
+	export var allocations as Count
+	export var frees as Count
+	export var bytes as Count
+	export var buckets as MxheapBuckets
+
+	export static function make(consumes buildId ByteArray, status MxheapStatus, rate Count, allocations Count, frees Count, bytes Count, consumes buckets MxheapBuckets) returns MxheapData
+		return MxheapData{buildId: buildId, status: status, rate: rate, allocations: allocations, frees: frees, bytes: bytes, buckets: buckets}
+	end 'make'
+
+	export static function parse(image ByteArray, layout MxheapLayout) returns MxheapData throws MxheapReadError
+		if image.count() < layout.headerBytes or readQword(image, offset: layout.magicAt) != layout.magic then throw MxheapReadError.notHeapProfile
+		let version = readQword(image, offset: layout.versionAt)
+		if version != layout.version then throw MxheapReadError.unsupportedVersion(version)
+		let word = readQword(image, offset: layout.statusAt)
+		var status = MxheapStatus.completed
+		if word == layout.aborted 'aborted'
+			status = MxheapStatus.aborted
+		end 'aborted' else if word != layout.completed 'unknown'
+			throw MxheapReadError.unknownStatus(word)
+		end 'unknown'
+		var buckets = MxheapBuckets.create(0)
+		var at = layout.headerBytes
+		for index in 0 upto readQword(image, offset: layout.bucketCountAt) 'buckets'
+			let fixed = sumOf(at, b: layout.framesAt)
+			if fixed > image.count() then throw MxheapReadError.truncated(fixed, held: image.count())
+			let depth = readQword(image, offset: sumOf(at, b: layout.depthAt))
+			if depth > layout.mostFrames then throw MxheapReadError.tooDeep(index, depth: depth)
+			let finish = sumOf(at, b: frameOffset(layout, index: depth))
+			if finish > image.count() then throw MxheapReadError.truncated(finish, held: image.count())
+			buckets.push(bucketAt(image, at: at, depth: depth, layout: layout))
+			at = finish
+		end 'buckets'
+		if at != image.count() then throw MxheapReadError.trailing(at, held: image.count())
+		return MxheapData{buildId: readBuildId(image, offset: layout.buildIdAt), status: status, rate: readQword(image, offset: layout.rateAt), allocations: readQword(image, offset: layout.allocationsAt), frees: readQword(image, offset: layout.freesAt), bytes: readQword(image, offset: layout.bytesAt), buckets: buckets}
+	end 'parse'
+
+	// image is the file the runtime of a build of the layout writes of the run.
+	export function image(layout MxheapLayout) returns ByteArray
+		var out = ByteArray.create(0)
+		writeZeros(out, n: layout.headerBytes)
+		patchQword(out, offset: layout.magicAt, value: layout.magic)
+		patchQword(out, offset: layout.versionAt, value: layout.version)
+		stampBuildId(out, at: layout.buildIdAt, buildId: buildId)
+		patchQword(out, offset: layout.statusAt, value: layout.aborted if status == MxheapStatus.aborted else layout.completed)
+		patchQword(out, offset: layout.rateAt, value: rate)
+		patchQword(out, offset: layout.allocationsAt, value: allocations)
+		patchQword(out, offset: layout.freesAt, value: frees)
+		patchQword(out, offset: layout.bytesAt, value: bytes)
+		patchQword(out, offset: layout.bucketCountAt, value: buckets.count())
+		for bucket in buckets 'buckets'
+			let at = out.count()
+			writeZeros(out, n: frameOffset(layout, index: bucket.frames.count()))
+			patchQword(out, offset: sumOf(at, b: layout.depthAt), value: bucket.frames.count())
+			patchQword(out, offset: sumOf(at, b: layout.flagsAt), value: layout.truncated if bucket.truncated else 0)
+			patchQword(out, offset: sumOf(at, b: layout.sizeAt), value: bucket.size)
+			patchQword(out, offset: sumOf(at, b: layout.allocatedObjectsAt), value: bucket.allocatedObjects)
+			patchQword(out, offset: sumOf(at, b: layout.allocatedBytesAt), value: bucket.allocatedBytes)
+			patchQword(out, offset: sumOf(at, b: layout.peakObjectsAt), value: bucket.peakObjects)
+			patchQword(out, offset: sumOf(at, b: layout.peakBytesAt), value: bucket.peakBytes)
+			patchQword(out, offset: sumOf(at, b: layout.exitObjectsAt), value: bucket.exitObjects)
+			patchQword(out, offset: sumOf(at, b: layout.exitBytesAt), value: bucket.exitBytes)
+			for i in 0 upto bucket.frames.count() 'frames'
+				patchQword(out, offset: sumOf(at, b: frameOffset(layout, index: i)), value: bucket.frames.get(i))
+			end 'frames'
+		end 'buckets'
+		return out
+	end 'image'
+
+	// isOf is whether the profile is of the build whose sidecar reader reads: the same code's build id.
+	export function isOf(reader MxdbgReader) returns bool
+		return reader.buildIdMatches(buildId)
+	end 'isOf'
+end 'MxheapData'
+
+// bucketAt is the bucket whose record of depth frames starts at at, which the image holds whole.
+function bucketAt(image ByteArray, at Count, depth Count, layout MxheapLayout) returns MxheapBucket
+	var frames = MxheapFrames.create(0)
+	for i in 0 upto depth 'frames'
+		frames.push(readQword(image, offset: sumOf(at, b: frameOffset(layout, index: i))))
+	end 'frames'
+	let flags = readQword(image, offset: sumOf(at, b: layout.flagsAt))
+	var bucket = MxheapBucket.make(readQword(image, offset: sumOf(at, b: layout.sizeAt)), truncated: (flags and layout.truncated) != 0, frames: frames)
+	bucket.allocatedObjects = readQword(image, offset: sumOf(at, b: layout.allocatedObjectsAt))
+	bucket.allocatedBytes = readQword(image, offset: sumOf(at, b: layout.allocatedBytesAt))
+	bucket.peakObjects = readQword(image, offset: sumOf(at, b: layout.peakObjectsAt))
+	bucket.peakBytes = readQword(image, offset: sumOf(at, b: layout.peakBytesAt))
+	bucket.exitObjects = readQword(image, offset: sumOf(at, b: layout.exitObjectsAt))
+	bucket.exitBytes = readQword(image, offset: sumOf(at, b: layout.exitBytesAt))
+	return bucket
+end 'bucketAt'
+
+// frameOffset is where a bucket record holds its frame of the index, and a record of index frames ends.
+function frameOffset(layout MxheapLayout, index Count) returns Count
+	return sumOf(layout.framesAt, b: try index * MxheapWordBytes otherwise panic("mxheap: a frame past memory"))
+end 'frameOffset'

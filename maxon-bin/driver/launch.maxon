@@ -285,6 +285,43 @@ function runExecutable(exe String, runner TargetRunner, directory String, enviro
 	end 'started'
 end 'runExecutable'
 
+// refusedCommandLine prints the refusal of a command line of command, with the command's usage, and is the exit code it refuses with.
+function refusedCommandLine(command String, problem String) returns ExitCode
+	printError("{command}: {problem}\n{commandline.usageBlock(command)}")
+	return commandline.refusedExitCodeOf(command)
+end 'refusedCommandLine'
+
+// ReportedRun is how a run that a report is made from ended: the program's exit code, or why the run is refused.
+union ReportedRun
+	ran(exitCode ExitCode)
+	refused(reason String)
+end 'ReportedRun'
+
+// runForReport is the run `coverage run` and `heap run` report from: the program at exe, which dataPath names the output of, run
+// in directory with the assignments of environment, its arguments and no input, for no longer than deadlineMs, its standard
+// output and standard error forwarded to this command's standard error. What an earlier run left at dataPath is deleted first,
+// which a run whose exit door never wrote would otherwise be reported from. wrote names what a run that outran its deadline
+// did not write.
+function runForReport(exe String, dataPath String, directory String, environment StringArray, arguments StringArray, deadlineMs Count, wrote String) returns ReportedRun
+	let data = try FilePath.from(dataPath) otherwise return ReportedRun.refused("'{dataPath}' is not a path")
+	if File.exists(data.clone()) 'stale'
+		try File.delete(data) otherwise return ReportedRun.refused("cannot remove the earlier {dataPath}")
+	end 'stale'
+	let launched = exe.clone() if project.isAbsolutePath(exe) else FilePath.joinedSpelling(Directory.currentPath().path, name: exe)
+	return match consumes runExecutable(launched, runner: TargetRunner.native, directory: directory, environment: environment, arguments: arguments, input: StandardInput.text(""), deadlineMs: deadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
+		ran(out) gives forwardedRun(out)
+		leftRunning(_, running) gives ReportedRun.refused("{exe}: {leftRunningReport(programReportSubject, entries: running)}")
+		cannotStart(reason) gives ReportedRun.refused("could not run {exe}: {reason}")
+		timedOut(report) gives ReportedRun.refused("{exe}: {report}. It wrote no {wrote}: raise the deadline with {commandline.testTimeoutFlagPrefix}<ms> and run again")
+	end 'run'
+end 'runForReport'
+
+function forwardedRun(out ProgramOutput) returns ReportedRun
+	printError(out.stdout)
+	printError(out.stderr)
+	return ReportedRun.ran(programExitCode(out))
+end 'forwardedRun'
+
 // StartedRun is how a program that startedRun started ended: by itself, with left the processes that the end of its tree at its
 // exit ended, a `<pid> <name>` each, and why that end did not end every one; before it ran, with why; or past its deadline, which
 // ended its tree, survivors what a tree that the end did not wholly end adds to the report.

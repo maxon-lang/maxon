@@ -72,3 +72,36 @@ test 'isCalledFromLoop finds a loop up to maxLoopCallerDepth levels of callers a
 	if not isCalledFromLoop(o, f: fns.get(2), ownFns: fns) then panic("f2: not hot from a loop of its caller")
 	if isCalledFromLoop(o, f: fns.get(3), ownFns: fns) then panic("the looping function: hot with no function calling it")
 end 'isCalledFromLoop finds a loop up to maxLoopCallerDepth levels of callers above a function'
+
+// frameLeaf is a leaf that gives the value of one instruction of op, which takes no operand.
+function frameLeaf(op ir.Opcode) returns ir.IrFunction
+	var b = ir.FnBuilder.new(1 as ast.FuncID, name: "leaf", paramCount: 0)
+	let value = b.reg()
+	if op == ir.Opcode.opFramePointer 'frame'
+		b.emit(ir.newFramePointer(value))
+	end 'frame' else if op == ir.Opcode.opCalleeStackDepth 'depth'
+		b.emit(ir.newCalleeStackDepth(value))
+	end 'depth' else if op == ir.Opcode.opThreadContext 'context'
+		b.emit(ir.newThreadContext(value))
+	end 'context' else 'other'
+		panic("frameLeaf: no leaf of {ir.opcodeName(op)}")
+	end 'other'
+	b.finish(ir.newRet(value))
+	return b.f
+end 'frameLeaf'
+
+// leafMeasured is whether measure takes frameLeaf(op) as a function a copy may be made of.
+function leafMeasured(op ir.Opcode) returns bool
+	var hot as Count
+	var cold as Count
+	var calls as bool
+	return measure(frameLeaf(op), hot: hot, cold: cold, calls: calls)
+end 'leafMeasured'
+
+// A function whose code means its own frame, its frame record or the depth of the stack its calls take, is never copied into a
+// caller, whose frame the copy would mean, however small it is; a leaf as small that reads the thread's context is.
+test 'a leaf that reads its frame pointer or its calls stack depth is never copied, and one of the thread context is'
+	if leafMeasured(ir.Opcode.opFramePointer) then panic("a leaf of its frame pointer is measured as a copy")
+	if leafMeasured(ir.Opcode.opCalleeStackDepth) then panic("a leaf of its calls' stack depth is measured as a copy")
+	if not leafMeasured(ir.Opcode.opThreadContext) then panic("a leaf of the thread context is refused a copy")
+end 'a leaf that reads its frame pointer or its calls stack depth is never copied, and one of the thread context is'

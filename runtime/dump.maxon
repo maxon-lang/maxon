@@ -400,7 +400,7 @@ function stackReadLow(g Count, stack Count) returns Count
 	#if os(Windows)
 		return __Raw.loadWord(__Raw.wrappingAdd(g, right: greenSwitchOffset), offset: switchStackLimitOffset)
 	#else
-		return __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
+		return pooledStackFloor(stack)
 	#endif
 end 'stackReadLow'
 
@@ -408,24 +408,86 @@ end 'stackReadLow'
 // and x30) alike.
 let frameRecordBytes = 16 as Count
 
+// noFrameRecord is where a chain of frame records ends: the ABI's caller of the deepest frame (emitDeepestFrame).
+let noFrameRecord = 0 as Count
+
+// frameReturnOffset is where a frame record holds the return address into the code of the function that made it.
+let frameReturnOffset = wordBytes
+
+// wordBytesShift is the shift of a count of words to their bytes.
+let wordBytesShift = 3 as Count
+
+// frameWordsBytes is the bytes of a number of words: the return addresses of a walk, a bucket's frames.
+function frameWordsBytes(words Count) returns Count
+	return shiftedUp(words, bits: wordBytesShift)
+end 'frameWordsBytes'
+
+// frameRecordWithin is whether a frame record at frame lies whole inside the stack between low and high, word-aligned. A high
+// below one record's room, as the 0 of a stack whose bound nothing wrote, holds none.
+function frameRecordWithin(frame Count, low Count, high Count) returns bool
+	if high < frameRecordBytes then return false
+	return frame >= low and frame <= __Raw.wrappingSub(high, right: frameRecordBytes) and (frame and wordAlignMask) == 0
+end 'frameRecordWithin'
+
+// nextFrameRecord is the record of the caller of the frame record at frame, inside the stack between low and high, or
+// noFrameRecord where the chain ends there: at a caller outside the stack, unaligned, or not above frame. It is the one step of
+// every walk of a stack, the dump's and the heap profile's.
+function nextFrameRecord(frame Count, low Count, high Count) returns Count
+	let caller = __Raw.loadWord(frame, offset: 0)
+	if caller <= frame or not frameRecordWithin(caller, low: low, high: high) then return noFrameRecord
+	return caller
+end 'nextFrameRecord'
+
 // dumpFrames writes a frame of the code at pc, then of each caller the chain of frame records from fp names, while each record is
 // inside the stack between low and high and above the one before, at most tracebackMostFrames.
 function dumpFrames(line Count, low Count, high Count, pc Count, fp Count)
 	dumpFrame(line, pc: pc)
-	var frame = fp
+	var frame = fp if frameRecordWithin(fp, low: low, high: high) else noFrameRecord
 	var written = 1 as Count
-	while frame >= low and frame <= __Raw.wrappingSub(high, right: frameRecordBytes) and (frame and wordAlignMask) == 0 'frames'
+	while frame != noFrameRecord 'frames'
 		if written == tracebackMostFrames 'elided'
 			dumpLine(line, length: dumpText(line, at: 0, text: "  ...more frames"))
 			return
 		end 'elided'
-		dumpFrame(line, pc: __Raw.loadWord(frame, offset: wordBytes))
-		let caller = __Raw.loadWord(frame, offset: 0)
-		if caller <= frame then return
-		frame = caller
+		dumpFrame(line, pc: __Raw.loadWord(frame, offset: frameReturnOffset))
+		frame = nextFrameRecord(frame, low: low, high: high)
 		written = __Raw.wrappingAdd(written, right: 1)
 	end 'frames'
 end 'dumpFrames'
+
+// runningFrames writes the return address of each record of the chain from fp, a frame record of the running thread's code,
+// innermost first, to the words from into, at most most of them, and gives how many records the chain holds, counting at most
+// one past most, which says the stack was deeper. The chain is bounded by the stack that holds fp: the running green thread's,
+// from its reserve's floor (pooledStackFloor, not stackReadLow: on Windows its switch record holds the committed limit of its
+// last switch, which its stack has since grown past, and the walk reads only above fp, which is live), and else the thread's own,
+// from its guard (contextStackGuardOffset) up to its root (contextStackRootOffset), which is where the main thread runs main in a
+// program with no scheduler. Every record the chain keeps lies wholly below the root, so its last names the return into the
+// runtime code that started the thread and none names the system's code that started that. A record in neither stack is a
+// broken stack, a fatal error.
+function runningFrames(fp Count, into Count, most Count) returns Count
+	let context = __Raw.threadContext()
+	var low = __Raw.loadWord(context, offset: contextStackGuardOffset)
+	var high = __Raw.loadWord(context, offset: contextStackRootOffset)
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g != noGreen 'green'
+		let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
+		let greenLow = pooledStackFloor(stack)
+		let greenHigh = __Raw.loadWord(stack, offset: pooledStackHighOffset)
+		if frameRecordWithin(fp, low: greenLow, high: greenHigh) 'held'
+			low = greenLow
+			high = greenHigh
+		end 'held'
+	end 'green'
+	if not frameRecordWithin(fp, low: low, high: high) then runtimeFatal("a frame record outside the running thread's stacks")
+	var frame = fp
+	var found = 0 as Count
+	while frame != noFrameRecord and found <= most 'frames'
+		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: __Raw.loadWord(frame, offset: frameReturnOffset))
+		found = __Raw.wrappingAdd(found, right: 1)
+		frame = nextFrameRecord(frame, low: low, high: high)
+	end 'frames'
+	return found
+end 'runningFrames'
 
 function dumpFrame(line Count, pc Count)
 	dumpLine(line, length: dumpHex(line, at: dumpText(line, at: 0, text: "  at "), n: pc))

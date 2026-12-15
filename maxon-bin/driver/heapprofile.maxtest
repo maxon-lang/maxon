@@ -1,0 +1,203 @@
+// cellsSource allocates boxes in growCells, a function that calls itself and so stays a call, never copied into its caller: the
+// stack of each of its boxes names it.
+let cellsSource = "type Cell\n\texport var value as Count\n\n\tstatic function make(value Count) returns Self\n\t\treturn Self\{value: value\}\n\tend 'make'\nend 'Cell'\n\ntypealias Cells = Array with Cell\n\nfunction growCells(n Count, mutates cells Cells)\n\tif n == 0 then return\n\tcells.push(Cell.make(n))\n\tgrowCells(n - 1, cells: cells)\nend 'growCells'\n\n"
+
+// aloneMain runs with no scheduler: it spawns nothing.
+let aloneMain = "function main() returns ExitCode\n\tvar cells = Cells.create(0)\n\tgrowCells(200, cells: cells)\n\tprint(\"\{cells.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// scheduledMain spawns a service, so that main runs as a green thread and the service's thread allocates on a heap of its own.
+let scheduledMain = "service Counter\n\tvar n as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function get() returns Count\n\t\treturn self.n\n\tend 'get'\nend 'Counter'\n\nfunction main() returns ExitCode\n\tlet c = spawn Counter.create()\n\tvar cells = Cells.create(0)\n\tgrowCells(200, cells: cells)\n\tc.handle.shutdown()\n\tc.wait()\n\tprint(\"\{cells.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// abortedMain panics with its cells in use.
+let abortedMain = "function main() returns ExitCode\n\tvar cells = Cells.create(0)\n\tgrowCells(200, cells: cells)\n\tprint(\"\{cells.count()\}\\n\")\n\tpanic(\"the cells are left\")\nend 'main'\n"
+
+let cellsPrinted = "200\n"
+
+let heapProfiledName = "heap-profiled"
+
+let allocatingFunction = "growCells"
+
+// everyBoxRate is the rate at which the runtime samples every box, so that the profile's figures are exact.
+let everyBoxRate = 1 as Count
+
+// panicExitCode is the exit code of a program that panics.
+let panicExitCode = 2 as ExitCode
+
+let moduleQualifier = "::"
+
+// HeapProfiled is a build of a program in its directory: the executable and the reader of its sidecar.
+type HeapProfiled
+	var exe as String
+	var reader as mxdbg.MxdbgReader
+
+	static function make(consumes exe String, consumes reader mxdbg.MxdbgReader) returns Self
+		return Self{exe: exe, reader: reader}
+	end 'make'
+end 'HeapProfiled'
+
+// heapProfiledBuild builds source in made for target, given --heap-profile where profiles says, with its sidecar.
+function heapProfiledBuild(made TestDirectory, source String, profiles bool, target ast.Target) returns HeapProfiled
+	var switches = ast.RuntimeSwitches.none()
+	switches.profilesHeap = profiles
+	let reader = sidecarBuildIn(made, source: source, of: heapProfiledName, target: target, coverage: false, switches: switches)
+	return HeapProfiled.make(sidecarExe(made, of: heapProfiledName, target: target), reader: reader)
+end 'heapProfiledBuild'
+
+// heapProfiledRun runs the build at rate 1, which must print printed and end with exit code.
+function heapProfiledRun(exe String, code ExitCode, printed String)
+	var environment = StringArray.create(0)
+	environment.push("{commandline.heapProfileRateVariable}{assignedValueSeparator}{everyBoxRate}")
+	let out = match consumes runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
+		ran(out) gives out
+		leftRunning(out, _) gives panic("heap profile: the program left a process running: {out.stdout}")
+		cannotStart(reason) gives panic("heap profile: the program did not start: {reason}")
+		timedOut(report) gives panic("heap profile: the program timed out: {report}")
+	end 'run'
+	if programExitCode(out) != code or out.stdout != printed then panic("heap profile: the program ends with exit {programExitCode(out)}, not {code}: {out.stdout}{out.stderr}")
+end 'heapProfiledRun'
+
+// heapProfileOf is the .mxheap file the run of exe wrote, read by the layout of the build's sidecar.
+function heapProfileOf(exe String, reader mxdbg.MxdbgReader) returns mxdbg.MxheapData
+	let file = mxdbg.mxheapPathOf(exe)
+	let path = try FilePath.from(file) otherwise panic("heap profile: {file} is not a path")
+	if not File.exists(path.clone()) then panic("heap profile: the run wrote no {file}")
+	let image = try File.readBinary(path) otherwise panic("heap profile: cannot read {file}")
+	let layout = match consumes mxdbg.MxheapLayout.read(reader) 'layout'
+		some(l) gives l
+		none gives panic("heap profile: the sidecar holds no .mxheap layout")
+	end 'layout'
+	return try mxdbg.MxheapData.parse(image, layout: layout) otherwise (e) 'refused'
+		panic("heap profile: {file} is refused: {e.text()}")
+	end 'refused'
+end 'heapProfileOf'
+
+// framesName is whether a frame of bucket, as the report names them, is the program's function named name: a function the
+// inliner copied into its caller is a frame of its own there, as `heap report` shows it.
+function framesName(reader mxdbg.MxdbgReader, bucket mxdbg.MxheapBucket, name String) returns bool
+	for frame in debugger.namedReturns(reader, callers: bucket.frames) 'frames'
+		if frame.name.endsWith("{moduleQualifier}{name}") then return true
+	end 'frames'
+	return false
+end 'framesName'
+
+// requireEveryBox builds and runs main with cellsSource given --heap-profile at rate 1, which must end with exit code, and
+// holds its .mxheap to the run: of the build, of status, every box the heap counted allocated and freed in some bucket, and the
+// cells on stacks that name growCells.
+function requireEveryBox(of String, main String, code ExitCode, status mxdbg.MxheapStatus)
+	var made = TestDirectory.make("heap-profile", of: of)
+	let built = heapProfiledBuild(made, source: "{cellsSource}{main}", profiles: true, target: hostTarget())
+	heapProfiledRun(built.exe, code: code, printed: cellsPrinted)
+	let data = heapProfileOf(built.exe, reader: built.reader)
+	made.ended()
+	if not data.isOf(built.reader) then panic("heap profile: the .mxheap of {of} is not of the build that wrote it")
+	if data.status != status then panic("heap profile: the run of {of} has another status")
+	if data.rate != everyBoxRate then panic("heap profile: the rate of {of} is {data.rate}, where the run was given {everyBoxRate}")
+	var allocated = 0 as Count
+	var freed = 0 as Count
+	var named = 0 as Count
+	for bucket in data.buckets 'buckets'
+		if bucket.exitObjects > bucket.allocatedObjects or bucket.peakObjects > bucket.allocatedObjects then panic("heap profile: a bucket of {of} holds more boxes in use than it allocated")
+		allocated = try allocated + bucket.allocatedObjects otherwise panic("heap profile: the boxes past a word")
+		freed = try freed + (bucket.allocatedObjects - bucket.exitObjects) otherwise panic("heap profile: the boxes past a word")
+		if framesName(built.reader, bucket: bucket, name: allocatingFunction) then named = table.successor(named)
+	end 'buckets'
+	if allocated != data.allocations then panic("heap profile: the buckets of {of} allocated {allocated} boxes at rate 1, the heap counts {data.allocations}")
+	if freed != data.frees then panic("heap profile: the buckets of {of} freed {freed} boxes at rate 1, the heap counts {data.frees}")
+	if named == 0 then panic("heap profile: no bucket's stack of {of} names {allocatingFunction}, which allocated the cells")
+end 'requireEveryBox'
+
+test 'a build given --heap-profile writes a .mxheap of every box at rate 1, each bucket on the stack of the function that allocated it'
+	requireEveryBox("alone", main: aloneMain, code: 0, status: mxdbg.MxheapStatus.completed)
+end 'a build given --heap-profile writes a .mxheap of every box at rate 1, each bucket on the stack of the function that allocated it'
+
+test 'a heap profile walks the stacks of green threads and joins every thread that allocates'
+	requireEveryBox("scheduled", main: scheduledMain, code: 0, status: mxdbg.MxheapStatus.completed)
+end 'a heap profile walks the stacks of green threads and joins every thread that allocates'
+
+test 'a run that panics writes its heap profile, aborted'
+	requireEveryBox("aborted", main: abortedMain, code: panicExitCode, status: mxdbg.MxheapStatus.aborted)
+end 'a run that panics writes its heap profile, aborted'
+
+test 'a build without --heap-profile writes no .mxheap'
+	var made = TestDirectory.make("heap-profile", of: "plain")
+	let built = heapProfiledBuild(made, source: "{cellsSource}{aloneMain}", profiles: false, target: hostTarget())
+	heapProfiledRun(built.exe, code: 0, printed: cellsPrinted)
+	let file = mxdbg.mxheapPathOf(built.exe)
+	let written = File.exists(try FilePath.from(file) otherwise panic("heap profile: {file} is not a path"))
+	made.ended()
+	if written then panic("heap profile: a build without --heap-profile wrote {file}")
+end 'a build without --heap-profile writes no .mxheap'
+
+let gatheredBoxes = 50 as Count
+
+// gatherSource makes gatheredBoxes boxes of one size in one loop of gather, so every one is taken on one stack, and pushes them
+// into an array whose growth makes boxes of other sizes there.
+function gatherSource() returns String
+	return "typealias Boxes = Array with ByteArray\n\nfunction gather() returns Count\n\tvar all = Boxes.create(0)\n\tfor i in 0 upto {gatheredBoxes} 'boxes'\n\t\tall.push(ByteArray.create(200))\n\tend 'boxes'\n\treturn all.count()\nend 'gather'\n\nfunction main() returns ExitCode\n\tprint(\"\{gather()\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'gatherSource'
+
+function gatherPrinted() returns String
+	return "{gatheredBoxes}\n"
+end 'gatherPrinted'
+
+let gatheringFunction = "gather"
+
+test 'the boxes of one size that one site of a function makes are one bucket of as many objects at rate 1'
+	var made = TestDirectory.make("heap-profile", of: "bucket")
+	let built = heapProfiledBuild(made, source: gatherSource(), profiles: true, target: hostTarget())
+	heapProfiledRun(built.exe, code: 0, printed: gatherPrinted())
+	let data = heapProfileOf(built.exe, reader: built.reader)
+	made.ended()
+	var whole = 0 as Count
+	for bucket in data.buckets 'buckets'
+		if not framesName(built.reader, bucket: bucket, name: gatheringFunction) then continue 'buckets'
+		if bucket.allocatedObjects == gatheredBoxes then whole = table.successor(whole)
+		if bucket.allocatedObjects > gatheredBoxes then panic("heap profile: a bucket of gather holds {bucket.allocatedObjects} objects, more than the {gatheredBoxes} boxes of its one size")
+	end 'buckets'
+	if whole != 1 then panic("heap profile: {whole} buckets of gather hold its {gatheredBoxes} boxes of one size, where one does")
+end 'the boxes of one size that one site of a function makes are one bucket of as many objects at rate 1'
+
+let heapProbeSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// heapDoorHooks are the counted doors of the heap and the call of the profile each makes in a build given --heap-profile: an
+// allocation's hook counts the bytes down to the next sample in place, as Go's mallocgc does, and calls the sample past it.
+let heapDoorHooks = [["alloc", "heapProfileSample"], ["allocUnzeroed", "heapProfileSample"], ["free", "heapProfileSampleFree"]]
+
+// heapProfileForms are the runtime's functions of the profile as the IR's calls name them, which a build without --heap-profile
+// calls nowhere.
+let heapProfileForms = ["heapProfileSample", "heapProfileSampleAlloc", "heapProfileSampleFree", "heapProfileReadRate", "heapProfileWriteFile"]
+
+test 'a build without --heap-profile carries no call of the profile at its heap doors, and one given it samples at each'
+	var plainSwitches = ast.RuntimeSwitches.none()
+	var plain = TestDirectory.make("heap-profile", of: "uncalled")
+	let unprofiled = switchedProbe(plain, name: "heap-probe", source: heapProbeSource, switches: plainSwitches, what: "heap profile")
+	plain.ended()
+	var switches = ast.RuntimeSwitches.none()
+	switches.profilesHeap = true
+	var called = TestDirectory.make("heap-profile", of: "called")
+	let profiled = switchedProbe(called, name: "heap-probe", source: heapProbeSource, switches: switches, what: "heap profile")
+	called.ended()
+	for pair in heapDoorHooks 'doors'
+		let door = pair.get(0)
+		for symbol in heapProfileForms 'forms'
+			if doorCalls(unprofiled.generated.irText, door: door, symbol: symbol) > 0 then panic("heap profile: {door} of a build without --heap-profile calls {symbol}")
+		end 'forms'
+		if doorCalls(profiled.generated.irText, door: door, symbol: pair.get(1)) == 0 then panic("heap profile: {door} of a build given --heap-profile does not call {pair.get(1)}")
+	end 'doors'
+end 'a build without --heap-profile carries no call of the profile at its heap doors, and one given it samples at each'
+
+// Every build links rt.mainAlone, whose start calls rt.aloneAtStart, beside rt.mainRun, and only a program that spawns links a
+// stop of a green thread, whose stack the link holds to asyncPreemptStackBytes: scheduledMain holds both on each target.
+test 'a build given --heap-profile compiles and links for every other target, its sidecar holding the .mxheap layout'
+	let host = hostTarget()
+	for target in ast.knownTargets() 'targets'
+		if target.name() == host.name() then continue 'targets'
+		var made = TestDirectory.make("heap-profile", of: "targets")
+		let built = heapProfiledBuild(made, source: "{cellsSource}{scheduledMain}", profiles: true, target: target)
+		made.ended()
+		match consumes mxdbg.MxheapLayout.read(built.reader) 'layout'
+			some(_) then continue 'targets'
+			none then panic("heap profile: the sidecar of a build for {target.name()} holds no .mxheap layout")
+		end 'layout'
+	end 'targets'
+end 'a build given --heap-profile compiles and links for every other target, its sidecar holding the .mxheap layout'

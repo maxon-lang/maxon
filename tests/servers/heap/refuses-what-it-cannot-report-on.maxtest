@@ -1,0 +1,102 @@
+// What `heap` refuses, each with 1 and a reason on stderr and no report: an executable without its sidecar, one built without
+// --heap-profile, a profile that is not one (its magic spoiled), one with bytes past its records, one another build wrote; a command
+// line with a rate out of range answers 2. A profiled program given an unreadable rate ends before main, with 1.
+
+let SpoiledMagicByte = 0
+
+let TrailingBytes = 8
+
+let NoSidecarReason = "no debug info"
+
+let NotProfiledReason = "was not built with --heap-profile"
+
+let BadMagicReason = "bad magic"
+
+let TrailingReason = "past the"
+
+let OtherBuildReason = "a different build"
+
+let UnreadableRate = "0"
+
+let OutOfRangeRateFlag = "--rate=0"
+
+// expectRefused holds a command to refuse with 1, printing no report and naming the reason.
+function expectRefused(run MxCollectedOutput, reason String, subject String) throws TestFailure
+	try expectExit(run, expected: RefusedExitCode, subject: subject)
+	try Expect.isEmpty(run.stdout, message: "`{HeapRunLabel}` refused {subject} and printed a report:{harness.LineFeed}{run.stdout}")
+	try Expect.contains(run.stderr, needle: reason, message: "`{HeapRunLabel}` refused {subject} without saying '{reason}'. It wrote to stderr: {run.stderr}")
+end 'expectRefused'
+
+// ranProfile is the bytes of the profile a run of the program staged writes at rate 1.
+function ranProfile(staged FilePath) returns ByteArray
+	let ran = runHeap(staged, verb: HeapRunVerb, options: [EveryBoxRateFlag])
+	if ran.exitCode() != CompletedExitCode then panic("heap tests: the gate could not run — the population fixture's run answered {ran.exitCode()}: {ran.stderr}")
+	return harness.fileBytes(besideExecutable(staged, suffix: HeapProfileSuffix))
+end 'ranProfile'
+
+function writeProfile(staged FilePath, bytes ByteArray)
+	let profile = besideExecutable(staged, suffix: HeapProfileSuffix)
+	try File.writeBinary(profile, content: bytes) otherwise panic("heap tests: the gate could not run — could not write {profile.path}.")
+end 'writeProfile'
+
+test 'heap refuses an executable whose sidecar is gone, before it runs anything'
+	let staged = profiledFixture("heap-refuses-no-sidecar", fixture: PopulationFixtureName)
+	let sidecar = besideExecutable(staged, suffix: DebugInfoSuffix)
+	try File.delete(sidecar) otherwise panic("heap tests: the gate could not run — could not remove {sidecar.path}.")
+	try expectRefused(runHeap(staged, verb: HeapRunVerb, options: [EveryBoxRateFlag]), reason: NoSidecarReason, subject: "an executable with no sidecar")
+	try Expect.isFalse(File.exists(besideExecutable(staged, suffix: HeapProfileSuffix)), message: "`{HeapRunLabel} {HeapRunVerb}` refused an executable with no sidecar and still ran it: it wrote a profile.")
+	harness.discardStagedDir(staged)
+end 'heap refuses an executable whose sidecar is gone, before it runs anything'
+
+test 'heap refuses an executable built without --heap-profile, run or report'
+	let staged = harness.stagedFixtureTree(HeapFixturesDirName, caseLabel: "heap-refuses-plain", fixture: PopulationFixtureName)
+	_ = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: PopulationFixtureName)
+	try expectRefused(runHeap(staged, verb: HeapRunVerb, options: [EveryBoxRateFlag]), reason: NotProfiledReason, subject: "a plain build's run")
+	try expectRefused(runHeap(staged, verb: HeapReportVerb, options: StringArray.create(0)), reason: NotProfiledReason, subject: "a plain build's report")
+	harness.discardStagedDir(staged)
+end 'heap refuses an executable built without --heap-profile, run or report'
+
+test 'heap report refuses a profile whose magic is spoiled, and one with bytes past its records'
+	let staged = profiledFixture("heap-refuses-damaged", fixture: PopulationFixtureName)
+	let written = ranProfile(staged)
+	var spoiled = written.clone()
+	try spoiled.set(SpoiledMagicByte, value: 0) otherwise panic("heap tests: the gate could not run — the profile holds no magic.")
+	writeProfile(staged, bytes: spoiled)
+	try expectRefused(runHeap(staged, verb: HeapReportVerb, options: StringArray.create(0)), reason: BadMagicReason, subject: "a profile whose magic is spoiled")
+	var trailing = written.clone()
+	for _ in 0 upto TrailingBytes 'pad'
+		trailing.push(0)
+	end 'pad'
+	writeProfile(staged, bytes: trailing)
+	try expectRefused(runHeap(staged, verb: HeapReportVerb, options: StringArray.create(0)), reason: TrailingReason, subject: "a profile with bytes past its records")
+	harness.discardStagedDir(staged)
+end 'heap report refuses a profile whose magic is spoiled, and one with bytes past its records'
+
+test 'heap report refuses a profile another build wrote'
+	let staged = profiledFixture("heap-refuses-other-build", fixture: PopulationFixtureName)
+	let other = profiledFixture("heap-refuses-other-build-panics", fixture: PanicsFixtureName)
+	let otherRun = runHeap(other, verb: HeapRunVerb, options: [EveryBoxRateFlag])
+	if otherRun.exitCode() != RefusedExitCode then panic("heap tests: the gate could not run — the panicking fixture's run answered {otherRun.exitCode()}: {otherRun.stderr}")
+	let otherProfile = besideExecutable(other, suffix: HeapProfileSuffix)
+	try expectRefused(runHeap(staged, verb: HeapReportVerb, options: ["{DataFlagPrefix}{otherProfile.path}"]), reason: OtherBuildReason, subject: "the profile of another build")
+	harness.discardStagedDir(other)
+	harness.discardStagedDir(staged)
+end 'heap report refuses a profile another build wrote'
+
+test 'a rate out of range is a command line heap refuses with 2'
+	let staged = profiledFixture("heap-refuses-rate", fixture: PopulationFixtureName)
+	let run = runHeap(staged, verb: HeapRunVerb, options: [OutOfRangeRateFlag])
+	try expectExit(run, expected: CommandLineRefusedExitCode, subject: "{OutOfRangeRateFlag}")
+	try Expect.isFalse(File.exists(besideExecutable(staged, suffix: HeapProfileSuffix)), message: "`{HeapRunLabel} {HeapRunVerb} {OutOfRangeRateFlag}` was refused and still ran the program: it wrote a profile.")
+	harness.discardStagedDir(staged)
+end 'a rate out of range is a command line heap refuses with 2'
+
+test 'a profiled program given an unreadable rate ends before main with 1, naming the variable'
+	let staged = profiledFixture("heap-refuses-variable", fixture: PopulationFixtureName)
+	let environment = Environment.inheritUpdating([HeapProfileRateVariable: UnreadableRate])
+	let ran = harness.spawnIn(Executable.path(harness.builtExecutable(staged)), arguments: StringArray.create(0), staged: staged, what: "the profiled program given {HeapProfileRateVariable}={UnreadableRate}", environment: environment)
+	try Expect.equal(ran.exitCode(), expected: RefusedExitCode, message: "the profiled program given {HeapProfileRateVariable}={UnreadableRate} answered {ran.exitCode()}. It printed:{harness.LineFeed}{ran.stdout}{harness.LineFeed}— and wrote to stderr: {ran.stderr}")
+	try Expect.isEmpty(ran.stdout, message: "the profiled program given {HeapProfileRateVariable}={UnreadableRate} ran its main: it printed {ran.stdout}")
+	try Expect.startsWith(ran.stderr, needle: "{HeapProfileRateVariable}={UnreadableRate} ", message: "the profiled program given {HeapProfileRateVariable}={UnreadableRate} did not name the variable and its value. It wrote to stderr: {ran.stderr}")
+	harness.discardStagedDir(staged)
+end 'a profiled program given an unreadable rate ends before main with 1, naming the variable'

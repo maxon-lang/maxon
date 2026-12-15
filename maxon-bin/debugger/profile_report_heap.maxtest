@@ -1,0 +1,111 @@
+function figures(bytes Count, objects Count) returns ProfileCounts
+	var values = ProfileCounts.create(0)
+	values.push(bytes)
+	values.push(objects)
+	return values
+end 'figures'
+
+function bucket(path String, bytes Count, objects Count, identity Count) returns ChargedStack
+	return ChargedStack.make(framesOf(path, runtimeFrom: path.byteLength()), values: figures(bytes, objects: objects), identity: identity, truncated: false)
+end 'bucket'
+
+function heapSet() returns ProfileAccumulator
+	var acc = ProfileAccumulator.heap()
+	acc.add(bucket("main build alloc", bytes: 4096, objects: 4, identity: 1))
+	acc.add(bucket("main build grow", bytes: 1024, objects: 1, identity: 2))
+	acc.add(bucket("main other", bytes: 512, objects: 8, identity: 3))
+	acc.add(ChargedStack.make(framesOf("rt.start rt.alloc", runtimeFrom: 0), values: figures(256, objects: 2), identity: 4, truncated: false))
+	return acc
+end 'heapSet'
+
+function heapRun(view HeapView, rate Count, selfCheck Option with Count, completed bool) returns ProfileRun
+	return ProfileRun.make("app.exe", exitCode: Option.some(0 as Count), completed: completed, kind: heapRunKind(view, rate: rate, selfCheck: selfCheck.clone()), minPercent: 0.0)
+end 'heapRun'
+
+function exactRun(view HeapView) returns ProfileRun
+	return heapRun(view, rate: 1, selfCheck: Option.none, completed: true)
+end 'exactRun'
+
+function heapReport(view HeapView, rate Count, selfCheck Option with Count) returns ProfileReport
+	return heapSet().finish(heapRun(view, rate: rate, selfCheck: selfCheck, completed: true))
+end 'heapReport'
+
+function expectIn(what String, text String, part String)
+	if not text.contains(part) then panic("profile report: {what}: the report does not hold {part}\n{text}")
+end 'expectIn'
+
+function expectNotIn(what String, text String, part String)
+	if text.contains(part) then panic("profile report: {what}: the report holds {part}\n{text}")
+end 'expectNotIn'
+
+let heapPeakHeader = "heap profile: app.exe\ntarget exit code: 0\nview: peak (the boxes live when the sampled heap held the most bytes)\nrate: 1 (every allocation is sampled, so the figures are exact)\ntotal: 5888 bytes, 15 objects from 4 sampled stacks\nunsymbolized: 0 bytes (0.0%)\nruntime: 256 bytes (4.3%) allocated by the runtime's own code, whose rows the tables list\nstacks: 0 truncated, 0 unreadable\n"
+
+test 'a heap report weighs its rows by bytes and carries the objects beside them'
+	let report = heapSet().finish(exactRun(HeapView.peak))
+	let text = report.text()
+	if not text.startsWith(heapPeakHeader) then panic("profile report: the heap header is not as it should be:\n{text}")
+	expectIn("the hot functions rank by bytes beside their objects", text: text, part: "\n=== hot functions (self bytes) ===\n share    bytes  objects\n 69.6%     4096        4  alloc\n 17.4%     1024        1  grow\n  8.7%      512        8  other\n  4.3%      256        2  rt.alloc\n  0.0%        0        0  build\n  0.0%        0        0  main\n  0.0%        0        0  rt.start\n  (0 functions below 0% not shown)\n")
+	expectIn("the call tree sums the bytes and the objects of a subtree", text: text, part: "\n=== call tree ===\n share    bytes  objects\n 95.7%     5632       13  main\n 87.0%     5120        5    build\n 69.6%     4096        4      alloc\n")
+	expectText("the collapsed stacks", got: report.folded(), want: "main;build;alloc 4096\nmain;build;grow 1024\nmain;other 512\nrt.start;rt.alloc 256\n")
+end 'a heap report weighs its rows by bytes and carries the objects beside them'
+
+test 'the json document of a heap report has a key for the bytes and one for the objects of every row'
+	let json = heapReport(HeapView.allocated, rate: 1, selfCheck: Option.none).json()
+	let header = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"view\":\"allocated\",\"rate\":1,\"estimated\":false,\"bytes\":5888,\"objects\":15,\"captures\":4,\"bytesUnsymbolized\":0,\"bytesInRuntime\":256,\"stacksUnreadable\":0,\"stacksTruncated\":0,\"columns\":[\{\"name\":\"bytes\",\"unit\":\"bytes\"\},\{\"name\":\"objects\",\"unit\":\"count\"\}],\"functions\":["
+	if not json.startsWith(header) then panic("profile report: the heap json does not start with its header:\n{json}")
+	expectIn("a function", text: json, part: "\{\"name\":\"alloc\",\"selfBytes\":4096,\"totalBytes\":4096,\"selfObjects\":4,\"totalObjects\":4\}")
+	expectIn("a node", text: json, part: "\{\"path\":\"main;build;alloc\",\"function\":\"alloc\",\"bytes\":4096,\"selfBytes\":4096,\"objects\":4,\"selfObjects\":4\}")
+	expectIn("a stack", text: json, part: "\{\"root\":\"main\",\"bytes\":4096,\"objects\":4\}")
+	expectNotIn("a heap report is never sparse", text: json, part: "sparse")
+end 'the json document of a heap report has a key for the bytes and one for the objects of every row'
+
+test 'a heap report names its view'
+	expectIn("peak", text: heapReport(HeapView.peak, rate: 1, selfCheck: Option.none).text(), part: "view: peak (the boxes live when the sampled heap held the most bytes)\n")
+	expectIn("allocated", text: heapReport(HeapView.allocated, rate: 1, selfCheck: Option.none).text(), part: "view: allocated (every box allocated, whether freed or not)\n")
+	expectIn("exit", text: heapReport(HeapView.exit, rate: 1, selfCheck: Option.none).text(), part: "view: exit (the boxes still live at the exit door)\n")
+	expectIn("exit in the json", text: heapReport(HeapView.exit, rate: 1, selfCheck: Option.none).json(), part: "\"view\":\"exit\",")
+end 'a heap report names its view'
+
+test 'a heap report is marked estimated above rate 1 and exact at it'
+	let exact = heapReport(HeapView.peak, rate: 1, selfCheck: Option.none)
+	expectNotIn("rate 1 is exact", text: exact.text(), part: "ESTIMATED")
+	expectIn("rate 1 in the json", text: exact.json(), part: "\"rate\":1,\"estimated\":false,")
+	let sampled = heapReport(HeapView.peak, rate: 524288, selfCheck: Option.none)
+	expectIn("a rate above 1 is estimated", text: sampled.text(), part: "rate: 524288 bytes between samples on average (ESTIMATED: each sampled stack is scaled to the allocations it stands for)\n")
+	expectIn("a rate above 1 in the json", text: sampled.json(), part: "\"rate\":524288,\"estimated\":true,")
+	expectIn("rate 2 is the least that is estimated", text: heapReport(HeapView.peak, rate: 2, selfCheck: Option.none).json(), part: "\"rate\":2,\"estimated\":true,")
+end 'a heap report is marked estimated above rate 1 and exact at it'
+
+test 'the allocated view ends with a self-check against the heap that reads equal at rate 1'
+	let equal = heapReport(HeapView.allocated, rate: 1, selfCheck: Option.some(5888 as Count))
+	expectIn("equal", text: equal.text(), part: "total: 5888 bytes, 15 objects from 4 sampled stacks\nself-check: equal, the heap counted 5888 bytes allocated\n")
+	expectIn("equal in the json", text: equal.json(), part: "\"selfCheck\":\{\"profiled\":5888,\"counted\":5888,\"equal\":true\},")
+	let differs = heapReport(HeapView.allocated, rate: 1, selfCheck: Option.some(6000 as Count))
+	expectIn("differs", text: differs.text(), part: "self-check: DIFFERS, the profile holds 5888 bytes allocated and the heap counted 6000\n")
+	expectIn("differs in the json", text: differs.json(), part: "\"equal\":false")
+	let estimated = heapReport(HeapView.allocated, rate: 4096, selfCheck: Option.some(5888 as Count))
+	expectIn("an estimate", text: estimated.text(), part: "self-check: the profile estimates 5888 bytes allocated, the heap counted 5888\n")
+	expectNotIn("a view with nothing to compare", text: heapReport(HeapView.peak, rate: 1, selfCheck: Option.none).text(), part: "self-check")
+end 'the allocated view ends with a self-check against the heap that reads equal at rate 1'
+
+test 'a heap report of a program that ended by a panic is partial, and a few stacks are no cause for a warning'
+	let report = heapSet().finish(heapRun(HeapView.peak, rate: 1, selfCheck: Option.none, completed: false))
+	expectIn("a cut off run", text: report.text(), part: "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the heap up to there\n")
+	expectNotIn("a heap report is not a sampled one", text: report.text(), part: "TOO FEW SAMPLES")
+	expectIn("a cut off run in the json", text: report.json(), part: "\"runCompleted\":false")
+end 'a heap report of a program that ended by a panic is partial, and a few stacks are no cause for a warning'
+
+test 'a heap stack kept whole is listed in the tables though every frame is the runtime'
+	expectIn("a heap stack of the runtime", text: heapReport(HeapView.peak, rate: 1, selfCheck: Option.none).json(), part: "\"name\":\"rt.alloc\",\"selfBytes\":256")
+	var cpu = ProfileAccumulator.cpu()
+	cpu.add(ChargedStack.make(framesOf("rt.start rt.alloc", runtimeFrom: 0), values: weighted(3), identity: 1, truncated: false))
+	expectNotIn("a CPU sample in the runtime", text: cpu.finish(runOf(true, minPercent: 0.0 as ProfileShare)).json(), part: "rt.alloc")
+end 'a heap stack kept whole is listed in the tables though every frame is the runtime'
+
+test 'a heap stack of bytes and no objects is a capture of its own'
+	var acc = ProfileAccumulator.heap()
+	acc.add(bucket("main", bytes: 1, objects: 0, identity: 1))
+	let report = acc.finish(exactRun(HeapView.peak))
+	table.assertEqStr("{report.captures}", expected: "1", label: "the captures")
+	expectIn("the totals of one capture", text: report.text(), part: "total: 1 bytes, 0 objects from 1 sampled stacks\n")
+end 'a heap stack of bytes and no objects is a capture of its own'

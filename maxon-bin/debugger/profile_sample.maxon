@@ -79,7 +79,7 @@ type ThreadCharges
 	var accumulator as ProfileAccumulator
 
 	static function new(period ProfilePeriodNanos) returns ThreadCharges
-		return ThreadCharges{period: period, threads: ProfiledThreads.create(0), accumulator: ProfileAccumulator.new()}
+		return ThreadCharges{period: period, threads: ProfiledThreads.create(0), accumulator: ProfileAccumulator.cpu()}
 	end 'new'
 
 	// refresh keeps the ledger of every thread the sampler still lists, and opens one at its first reading for a thread it lists
@@ -130,8 +130,8 @@ type ThreadCharges
 	function charged(mutates self, consumes stack HeldStack, thread Count, owed OwedSamples) returns bool
 		match consumes stack 'stack'
 			gone then return false
-			unreadable then accumulator.add(ChargedStack.unreadableStack(chargeOf(owed), identity: thread))
-			walked(frames, identity, truncated) then accumulator.add(ChargedStack.make(frames, samples: chargeOf(owed), identity: identity, truncated: truncated))
+			unreadable then accumulator.add(ChargedStack.unreadableStack(samplesOf(owed), identity: thread))
+			walked(frames, identity, truncated) then accumulator.add(ChargedStack.make(frames, values: samplesOf(owed), identity: identity, truncated: truncated))
 		end 'stack'
 		return true
 	end 'charged'
@@ -141,21 +141,36 @@ function openedLedger(baseline ThreadCpuNanos, period ProfilePeriodNanos) return
 	return try ChargeLedger.opened(baseline, period: period) otherwise panic("profile: the system gave no random bytes for a thread's first phase")
 end 'openedLedger'
 
-function chargeOf(owed OwedSamples) returns ProfileCharge
-	return try owed as ProfileCharge otherwise panic("profile: a capture charged no sample")
-end 'chargeOf'
+// samplesOf is the charge of a CPU capture: the samples its thread owed, in the one column of a CPU profile.
+function samplesOf(owed OwedSamples) returns ProfileCounts
+	let charge = try owed as ProfileCharge otherwise panic("profile: a capture charged no sample")
+	var values = ProfileCounts.create(0)
+	values.push(charge as Count)
+	return values
+end 'samplesOf'
 
 // namedStack is the stack a walk of a held thread found, outermost frame first. A walk that found no frame of the program is
 // named by where the thread stood: in the image's code where no function is, or outside it. A whole walk ends at the frame that
 // started its stack, whose stack pointer is that stack's while it lives, so it tells a green thread's stack from the others of
 // its machine; a truncated walk's stack is known by its thread.
 function namedStack(reader mxdbg.MxdbgReader, textBase Count, textBytes Count, pc Count, physical PhysicalFrames, thread Count) returns HeldStack
-	var frames = ProfileFrames.create(0)
 	if physical.count() == 0 'unwalked'
+		var unwalked = ProfileFrames.create(0)
 		let inText = pc >= textBase and minus(pc, by: textBase) < textBytes
-		frames.push(ProfileFrame.unnamedText() if inText else ProfileFrame.outsideText())
-		return HeldStack.walked(frames, identity: thread, truncated: false)
+		unwalked.push(ProfileFrame.unnamedText() if inText else ProfileFrame.outsideText())
+		return HeldStack.walked(unwalked, identity: thread, truncated: false)
 	end 'unwalked'
+	let frames = namedLogicalFrames(reader, textBase: textBase, physical: physical)
+	let truncated = physical.count() >= mostFrames
+	let identity = thread if truncated else table.itemAt(physical, at: table.predecessor(physical.count())).sp
+	return HeldStack.walked(frames, identity: identity, truncated: truncated)
+end 'namedStack'
+
+// namedLogicalFrames is the logical frames of a walk of at least one physical frame, outermost first, each as the debugger's backtrace
+// names it and whether its code is the runtime's. A frame that is not `top` is read at its call, the byte before its return
+// address.
+function namedLogicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames) returns ProfileFrames
+	var frames = ProfileFrames.create(0)
 	let logical = logicalWalk(reader, textBase: textBase, physical: physical, hidden: 0)
 	var at = logical.count()
 	while at > 0 'outermostFirst'
@@ -163,10 +178,24 @@ function namedStack(reader mxdbg.MxdbgReader, textBase Count, textBytes Count, p
 		let frame = table.itemAt(logical, at: at)
 		frames.push(ProfileFrame.of(frame.frame.functionName.clone(), runtime: isRuntimeFrame(reader, frame: frame, frameAt: lookupOffset(table.itemAt(physical, at: frame.physical), textBase: textBase))))
 	end 'outermostFirst'
-	let truncated = physical.count() >= mostFrames
-	let identity = thread if truncated else table.itemAt(physical, at: table.predecessor(physical.count())).sp
-	return HeldStack.walked(frames, identity: identity, truncated: truncated)
-end 'namedStack'
+	return frames
+end 'namedLogicalFrames'
+
+// namedReturns is the frames of a stack of return addresses, as namedLogicalFrames names them: callers are offsets of the program's
+// code, the innermost call's first, which a heap profile keeps; a stack of none is the one frame of code that no function
+// covers.
+export function namedReturns(reader mxdbg.MxdbgReader, callers mxdbg.MxheapFrames) returns ProfileFrames
+	if callers.isEmpty() 'none'
+		var unnamed = ProfileFrames.create(0)
+		unnamed.push(ProfileFrame.unnamedText())
+		return unnamed
+	end 'none'
+	var physical = PhysicalFrames.create(0)
+	for address in callers 'callers'
+		physical.push(PhysicalFrame.make(address, sp: 0, fp: 0, link: Option.none, top: false))
+	end 'callers'
+	return namedLogicalFrames(reader, textBase: 0, physical: physical)
+end 'namedReturns'
 
 // isRuntimeFrame is whether a frame runs the runtime's code: an inlined body by its site, a function by its own record.
 function isRuntimeFrame(reader mxdbg.MxdbgReader, frame LogicalFrame, frameAt Count) returns bool
