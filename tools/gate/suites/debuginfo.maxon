@@ -1952,7 +1952,7 @@ function firstInstructionSession(suite Suite, exe String, start Count) throws sy
 	let atStart = startsLine([stopped("breakpoint", owner: "down"), "\"offset\":\"{hexText(start)}\","])
 	steps.push(SessionStep.make("run", event: atStart.clone()))
 	steps.push(frameSelected(1, owner: "main", file: "down.maxon", line: 9))
-	steps.push(pastTheLastFrame(suite.host.target, programFrames: 2))
+	steps.push(pastTheLastFrame(2))
 	steps.push(SessionStep.make("continue", event: atStart.clone()))
 	steps.push(frameSelected(1, owner: "down", file: "down.maxon", line: 5))
 	steps.push(frameSelected(2, owner: "main", file: "down.maxon", line: 9))
@@ -1962,26 +1962,21 @@ end 'firstInstructionSession'
 // endedPastTheLastFrame runs a session of steps, then `frame` one past its backtrace of programFrames of the program's own
 // and its refusal, then the program to its end.
 function endedPastTheLastFrame(suite Suite, exe String, mutates steps SessionSteps, programFrames Count) throws sys.Failure
-	steps.push(pastTheLastFrame(suite.host.target, programFrames: programFrames))
+	steps.push(pastTheLastFrame(programFrames))
 	steps.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	try batchEvents(suite, session: exe, steps: steps)
 end 'endedPastTheLastFrame'
 
-// pastTheLastFrame is `frame` of the number one past a backtrace of programFrames of the program's own on target, and its
-// refusal.
-function pastTheLastFrame(target String, programFrames Count) returns SessionStep
-	let count = try programFrames + runtimeFramesBelowMain(target) otherwise panic("gate: a backtrace past memory")
+// pastTheLastFrame is `frame` of the number one past a backtrace of programFrames of the program's own, and its refusal.
+function pastTheLastFrame(programFrames Count) returns SessionStep
+	let count = try programFrames + runtimeFramesBelowMain otherwise panic("gate: a backtrace past memory")
 	return refusedWith("frame {count}", message: "'frame {count}' is refused: the backtrace has {count} frames, numbered from 0")
 end 'pastTheLastFrame'
 
-// runtimeFramesBelowMain is how many of the runtime's frames a backtrace shows below main in a program with no scheduler.
-// arm64's hand-written functions each build a frame record the sidecar describes, so the walk goes on through rt.mainGreen
-// and rt.mainAlone to rt.entry; x64's build none, so the walk ends at rt.mainGreen, which main returns into.
-function runtimeFramesBelowMain(target String) returns Count
-	if target.startsWith("x64-") then return 1
-	if target.startsWith("arm64-") then return 3
-	panic("gate: no runtime frames are known for {target}")
-end 'runtimeFramesBelowMain'
+// runtimeFramesBelowMain is how many of the runtime's frames a backtrace shows below main in a program with no scheduler, on
+// every target: every walk ends at its entry (FrameWalk.frames), and the start stubs each build a frame record, so the walk
+// goes on through rt.mainGreen and rt.mainAlone to rt.entry.
+let runtimeFramesBelowMain = 3 as Count
 
 // leafSessions hold the backtrace of a stop inside a leaf's pushes, while a breakpoint stands on its first byte, to its
 // caller: the unwind counts the pushes the compiler wrote, not the int3 over the first.
