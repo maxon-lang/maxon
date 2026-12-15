@@ -935,6 +935,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 675cf70d | Windows console I/O goes through one slot funnel per direction, and a console is read and written as UTF-8 whatever its code page | 267350 | 4811 | 4831 | 4796 | 12088292 | 1101.6 | 1150.1 | eric-pc x64-windows |  | 2926 | 77716 |
 | 2026-12-15 | 02b04ae0 | fmt lays out driver files, the gate checks every driver file the repository ships, and maxon.maxtasks compiles | 267364 | 4751 | 4866 | 4790 | 12088292 | 1103.1 | 1153.4 | eric-pc x64-windows |  | 3001 | 77716 |
 | 2026-12-15 | f4de5f24 | Layout is what fmt writes: the compiler's strict layout path is deleted | 267118 | 4983 | 4714 | 4668 | 12077924 | 1100.8 | 1147.1 | eric-pc x64-windows |  | 2996 | 77716 |
+| 2026-12-15 | 61436d82 | A wake that finds no processor idle asks for a spinning thread, and a thread that idles its processor answers it | 267118 | 4842 | 4716 | 4757 | 12078180 | 1102.2 | 1149.2 | eric-pc x64-windows |  | 2929 | 77751 |
 
 ## Growth with the size of a program
 
@@ -1027,6 +1028,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 675cf70d | eric-pc x64-windows | 6 | 61764682 | 10173.9 | 10234 | 1081.9 | 1.999 | 2.20 | 1.88 | — | 155027264 | 2.000 |
 | 2026-12-15 | 02b04ae0 | eric-pc x64-windows | 6 | 61764682 | 10173.9 | 10234 | 1081.5 | 1.999 | 2.19 | 1.87 | — | 155027264 | 2.000 |
 | 2026-12-15 | f4de5f24 | eric-pc x64-windows | 6 | 61052998 | 10015.8 | 10093 | 1083.7 | 1.999 | 2.16 | 1.88 | — | 154478991 | 2.000 |
+| 2026-12-15 | 61436d82 | eric-pc x64-windows | 6 | 61058109 | 10016.5 | 10187 | 1078.0 | 1.999 | 2.17 | 1.86 | — | 154479002 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
