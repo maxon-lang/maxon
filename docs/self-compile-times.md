@@ -937,6 +937,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | f4de5f24 | Layout is what fmt writes: the compiler's strict layout path is deleted | 267118 | 4983 | 4714 | 4668 | 12077924 | 1100.8 | 1147.1 | eric-pc x64-windows |  | 2996 | 77716 |
 | 2026-12-15 | 61436d82 | A wake that finds no processor idle asks for a spinning thread, and a thread that idles its processor answers it | 267118 | 4842 | 4716 | 4757 | 12078180 | 1102.2 | 1149.2 | eric-pc x64-windows |  | 2929 | 77751 |
 | 2026-12-15 | 8038ef0d | build --heap-profile samples the heap, and maxon heap run/report renders its .mxheap | 268407 | 4265 | 4289 | 4100 | 12143204 | 1122.7 | 1171.3 | desky x64-windows |  | 2527 | 78400 |
+| 2026-12-15 | b0206aa0 | A sample held outside the program's code is charged to the program code that called it | 268483 | 4032 | 3997 | 4034 | 12147620 | 1121.7 | 1170.6 | desky x64-windows |  | 2249 | 78401 |
 
 ## Growth with the size of a program
 
@@ -1031,6 +1032,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | f4de5f24 | eric-pc x64-windows | 6 | 61052998 | 10015.8 | 10093 | 1083.7 | 1.999 | 2.16 | 1.88 | — | 154478991 | 2.000 |
 | 2026-12-15 | 61436d82 | eric-pc x64-windows | 6 | 61058109 | 10016.5 | 10187 | 1078.0 | 1.999 | 2.17 | 1.86 | — | 154479002 | 2.000 |
 | 2026-12-15 | 8038ef0d | desky x64-windows | 6 | 61192895 | 10023.7 | 7875 | 1082.7 | 1.999 | 1.34 | 1.66 | — | 154472411 | 2.000 |
+| 2026-12-15 | b0206aa0 | desky x64-windows | 6 | 61192934 | 10023.7 | 8140 | 1082.4 | 1.999 | 2.18 | 1.91 | — | 154472411 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
