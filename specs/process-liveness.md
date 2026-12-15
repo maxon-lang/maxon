@@ -148,8 +148,12 @@ end 'main'
 3
 ```
 
-<!-- test: process-liveness.a-reaped-child-opens-no-process -->
+<!-- test: process-liveness.a-reaped-childs-handle-has-ended -->
+The handle is opened while the run holds the child unreaped, so its id is still the child's; once the run has let the child
+go, the id may be another process's, and the handle still asks about the child.
 ```maxon
+let ChildEndsWithinMs = 30000
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -163,15 +167,27 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("exit 0")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 2
-	if result.pid == 0 'noId'
-		return 4
-	end 'noId'
-	let handle = try Process.open(result.pid) otherwise (e) 'none'
-		if e != ProcessError.notFound then return 6
-		return 3
-	end 'none'
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 2
+	let pid = try child.processId() otherwise return 4
+	let handle = try Process.open(pid) otherwise panic("the child {pid}, which nothing has reaped, could not be opened")
+	let code = try child.wait() otherwise 'unwaited'
+		handle.close()
+		return 6
+	end 'unwaited'
+	child.release()
+	let waited = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
+	let ended = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
 	handle.close()
+	if code != 0 'failed'
+		return 8
+	end 'failed'
+	let waitEnded = match waited 'waited'
+		ended(_) gives true
+		stillRunning gives false
+	end 'waited'
+	if waitEnded and ended 'ended'
+		return 3
+	end 'ended'
 	return 5
 end 'main'
 ```
@@ -180,6 +196,50 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-running-child-has-not-ended-until-it-does -->
+The child reads its standard input until the program closes it, so it runs when the handle is opened, and it ends only after.
+```maxon
+let ChildEndsWithinMs = 30000
+
+function main() returns ExitCode
+	#if os(Windows)
+		let exe = Executable.name("findstr")
+		var argv = StringArray.create(0)
+		argv.push("x")
+	#else
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let argv = StringArray.create(0)
+	#endif
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 2
+	let pid = try child.processId() otherwise return 4
+	let handle = try Process.open(pid) otherwise panic("the child {pid}, which nothing has reaped, could not be opened")
+	let runningAtStart = not (try handle.hasEnded() otherwise panic("the end of the child could not be asked"))
+	child.closeStdin()
+	let waited = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
+	let endedAfter = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
+	handle.close()
+	_ = try child.wait() otherwise 0
+	child.release()
+	let waitEnded = match waited 'waited'
+		ended(_) gives true
+		stillRunning gives false
+	end 'waited'
+	if not waitEnded or not endedAfter 'neverEnded'
+		return 5
+	end 'neverEnded'
+	if runningAtStart 'running'
+		return 3
+	end 'running'
+	return 4
+end 'main'
+```
+```exitcode
+3
+```
+
+<!-- test: process-liveness.a-detached-child-reads-ended-once-it-ends -->
+A detached child is one this program does not hold: its id is its own only while it runs. It runs far longer than the
+program may, so the open finds it running; the program ends it, and its handle reads it ended, whether or not the
+child has been reaped yet.
 ```maxon
 let ChildEndsWithinMs = 30000
 
@@ -187,15 +247,16 @@ function main() returns ExitCode
 	#if os(Windows)
 		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
-		config.arguments.push("3")
+		config.arguments.push("120")
 		config.arguments.push("127.0.0.1")
 	#else
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
-		config.arguments.push("2")
+		config.arguments.push("120")
 	#endif
 	let pid = try config.runDetached() otherwise return 2
 	let handle = try Process.open(pid) otherwise panic("the child {pid} had ended before it could be opened")
 	let runningAtStart = not (try handle.hasEnded() otherwise panic("the end of the child could not be asked"))
+	try handle.kill() otherwise panic("the child could not be ended")
 	let waited = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
 	let endedAfter = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
 	handle.close()
@@ -214,48 +275,6 @@ end 'main'
 ```
 ```exitcode
 3
-```
-
-<!-- test: process-liveness.a-detached-child-that-ended-reads-ended-though-unreaped -->
-A detached child is one nobody waits for, so under POSIX it stays an unreaped zombie after it ends. It reads as ended all the same: the id still names an entry in the process table, and the handle asks about the process. A child that had ended and let go of its id before the open is `notFound`, which is an end as well.
-```maxon
-let ChildEndsWithinMs = 30000
-
-function endsWithin(pid Pid) returns bool
-	let handle = try Process.open(pid) otherwise (e) 'unopened'
-		if e != ProcessError.notFound then panic("the child {pid} could not be opened")
-		return true
-	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child failed")
-	let ended = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
-	handle.close()
-	return ended and match found 'found'
-		ended(_) gives true
-		stillRunning gives false
-	end 'found'
-end 'endsWithin'
-
-function main() returns ExitCode
-	#if os(Windows)
-		var config = Configuration.create(Executable.name("cmd"))
-		config.arguments.push("/c")
-		config.arguments.push("exit")
-		config.arguments.push("0")
-	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
-		config.arguments.push("-c")
-		config.arguments.push("exit 0")
-	#endif
-	let pid = try config.runDetached() otherwise return 2
-	print("ended={endsWithin(pid)}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-ended=true
 ```
 
 <!-- test: process-liveness.a-program-alias-named-like-the-runtimes-parameter-changes-nothing -->
