@@ -251,6 +251,29 @@ test 'the spec cases are the spec files the change touches alone'
 	if cases != "abs.md" then panic("the spec cases are \"{cases}\"")
 end 'the spec cases are the spec files the change touches alone'
 
+// What a spec-test run reads, skips and refuses is pinned by the server tests of the command alone, which no build or chain runs.
+test 'a source of the spec runner selects the server tests of the spec-test command, run as their project'
+	let selection = try Selection.of(changedOf("maxon-bin/driver/spec.maxon maxon-bin/driver/specread.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	let selected = selection.testFiles.joined(separator: ", ")
+	if not selection.testFiles.contains("tests/servers/cli/spec-test-refuses-a-spec-its-strict-read-does-not-accept.maxtest") then panic("the spec runner selected {selected}")
+	var seen = StringArray.create(0)
+	for file in selection.testFiles 'files'
+		if not file.startsWith("tests/servers/cli/spec-test-") or file.endsWith(suites.manualTestFileSuffix) then panic("the spec runner selected {file}")
+		if seen.contains(file) then panic("the spec runner selected {file} twice")
+		seen.push(file.clone())
+	end 'files'
+	let runs = try suites.testFileRuns(selection.testFiles, declaring: selection.testFiles) otherwise (error) 'refused'
+		panic("the runs were refused: {error.text()}")
+	end 'refused'
+	var ran = StringArray.create(0)
+	for args in runs 'runs'
+		ran.push(args.joined(separator: " "))
+	end 'runs'
+	let got = ran.joined(separator: "; ")
+	if ran.count() != 1 or not got.startsWith("test tests/servers --filter=") then panic("the spec runner's cases ran \"{got}\"")
+	expectCases("maxon-bin/driver/test.maxon maxon-bin/driver/skips.tsv maxon-bin/driver/spec.maxtest", host: "x64-windows", want: "test maxon-bin/driver/spec.maxtest")
+end 'a source of the spec runner selects the server tests of the spec-test command, run as their project'
+
 // A row of the list added, removed or rescoped selects its spec file; the rows that did not change select nothing.
 test 'the changed rows of the list of passes select their spec files'
 	let before = "abs.md: abs.float\nabs.md: abs.rt-float\nbits.md: bits.and\nbytes.md: bytes.len @x64-windows\n"

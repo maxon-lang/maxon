@@ -1,7 +1,8 @@
 // The change's own cases: every changed path is classified by one closed table (PathKind), and the focused gate's case steps run
 // what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). A case is a file
 // the diff itself changes: nothing is inferred from a source file's text, and a change of the compiler, its runtime or its library
-// selects no case, as the build and the chain hold it on the host and CI's lanes hold it everywhere else.
+// selects no case, as the build and the chain hold it on the host and CI's lanes hold it everywhere else, but for a source of the
+// spec runner (PathKind.specRunner).
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
@@ -20,6 +21,12 @@ let fixExtension = ".fix"
 let fixedExtension = ".fixed"
 
 let libraryDirectory = "stdlib/"
+
+let specRunnerPrefix = "maxon-bin/driver/spec"
+
+let specRunnerTestsDirectory = "tests/servers/cli"
+
+let specRunnerTestsPrefix = "spec-test-"
 
 // PathKind is what a changed path is to the focused gate. A path is of the first kind whose row holds it, in the order of the
 // members.
@@ -43,6 +50,9 @@ export enum PathKind
 	// specFile is a spec file, a deleted one included, whose rows a recording run then drops.
 	specFile
 	gateSource
+	// specRunner is a source of the spec runner, which decides what a spec-test run reads, skips and refuses: it selects the server
+	// tests of the command (addSpecRunnerTests), which the build and the chain never run and the compiler's own tests do not hold.
+	specRunner
 	// noCase is a deleted case of any other kind, and any other path: the compiler's, the runtime's and the library's sources
 	// among them.
 	noCase
@@ -78,6 +88,7 @@ export function classify(path String) returns PathKind
 	let specName = try path.cutPrefix(specsPrefix) otherwise ""
 	if specName.endsWith(specExtension) and not specName.contains("/") then return PathKind.specFile
 	if path.startsWith(gateDirectory) then return PathKind.gateSource
+	if path.startsWith(specRunnerPrefix) and path.endsWith(programExtension) then return PathKind.specRunner
 	return PathKind.noCase
 end 'classify'
 
@@ -173,6 +184,7 @@ export type Selection
 			testFile then once(testFiles, path: path)
 			specFile then once(specFiles, path: try path.cutPrefix(specsPrefix) otherwise panic("gate: a spec file starts with its directory"))
 			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
+			specRunner then try self.addSpecRunnerTests()
 			libraryTest or
 			gateSource or
 			noCase then return
@@ -194,6 +206,13 @@ export type Selection
 		end 'elsewhere'
 		once(corpus, path: unit)
 	end 'addProgram'
+
+	// addSpecRunnerTests adds the server tests of the spec-test command, in the order of their names, but a manual one.
+	function addSpecRunnerTests(mutates self) throws sys.Failure
+		for name in try sys.sortedNames(specRunnerTestsDirectory) 'names'
+			if name.startsWith(specRunnerTestsPrefix) and name.endsWith(suites.testFileExtension) and not name.endsWith(suites.manualTestFileSuffix) then once(testFiles, path: "{specRunnerTestsDirectory}/{name}")
+		end 'names'
+	end 'addSpecRunnerTests'
 
 	// lines are the cases, each its kind and its path.
 	export function lines() returns StringArray

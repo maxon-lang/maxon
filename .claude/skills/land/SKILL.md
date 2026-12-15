@@ -147,7 +147,8 @@ change to what no later run can fix forward, and runs the change's own cases; ev
 **Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`), `single-line ifs`, the five case steps
 below and the chain (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor:
 C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3. A case is a file the diff itself
-changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case.
+changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case, but
+a source of the spec runner (below).
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
 
@@ -160,6 +161,7 @@ changes: nothing is inferred from a source file's text, and a source of the comp
 | any other `tests/**/*.maxon` but a file of a project of its own, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources and the record of the focused gates (`tools/gate/check/record.maxon`) |
+| `maxon-bin/driver/spec*.maxon`, the spec runner, which decides what a spec-test run reads, skips and refuses | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`, one `test tests/servers --filter=...`) |
 | a deleted case of any other kind; any other path | no case |
 
 `corpus cases` is one `corpus <cases> --verify-ir` on the host (split where its paths would pass a command line's length on Windows) and
@@ -198,7 +200,7 @@ none for a disjoint rebase, so the steps that always run and no other.
 **Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the changed cases, both spec steps (the
 whole run under the interpreter, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks
 compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module the
-change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`), `generators' tests` but for a
+change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner), `generators' tests` but for a
 generator change, the converter, the fuzz, bench and nightly runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`,
 the cache, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every cross and other-target lane: the compiles of the corpus and of the other units of every
 target for each other target, and the corpus of each other target but a changed case the host skips. A change whose break only those
