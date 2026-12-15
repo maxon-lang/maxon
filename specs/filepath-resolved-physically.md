@@ -35,7 +35,7 @@ function main() returns ExitCode
 	try File.writeText(inner.join("f.txt"), content: "x") otherwise return 2
 	let shell = try FilePath.from("/bin/sh") otherwise return 3
 	let script = "cd '{base}' && rm -f link nested && ln -s real link && ln -s link/inner nested"
-	let made = try MxSubprocess.run(MxExecutable.path(shell.clone()), arguments: ["-c", script]) otherwise return 4
+	let made = try MxSubprocess.run(Executable.path(shell.clone()), arguments: ["-c", script]) otherwise return 4
 	if not made.succeeded() 'noLinks'
 		return 5
 	end 'noLinks'
@@ -49,7 +49,7 @@ function main() returns ExitCode
 	print("{viaNested.equals(file)}\n")
 	print("{viaDotDot.equals(file)}\n")
 	print("{aLinkItself.equals(root.join("real"))}\n")
-	let cleaned = try MxSubprocess.run(MxExecutable.path(shell), arguments: ["-c", "rm -rf '{base}'"]) otherwise return 11
+	let cleaned = try MxSubprocess.run(Executable.path(shell), arguments: ["-c", "rm -rf '{base}'"]) otherwise return 11
 	if not cleaned.succeeded() 'notCleaned'
 		return 12
 	end 'notCleaned'
@@ -82,7 +82,7 @@ function main() returns ExitCode
 	if Directory.exists(link) 'stale'
 		try Directory.delete(link) otherwise return 3
 	end 'stale'
-	let made = try MxSubprocess.run(MxExecutable.name("cmd"), arguments: ["/c", "mklink", "/J", "{link}", "{base.join("real")}"]) otherwise (e) 'notRun'
+	let made = try MxSubprocess.run(Executable.name("cmd"), arguments: ["/c", "mklink", "/J", "{link}", "{base.join("real")}"]) otherwise (e) 'notRun'
 		print("mklink was not run: {e.displayReason()}\n")
 		return 4
 	end 'notRun'

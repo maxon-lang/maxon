@@ -245,7 +245,7 @@ service Runner
 	end 'create'
 
 	export function child() returns Integer
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit")
@@ -626,10 +626,10 @@ function spawnTimedChild() returns StreamingSubprocess throws MxSubprocessError
 		argv.push("-n")
 		argv.push("3")
 		argv.push("127.0.0.1")
-		return try StreamingSubprocess.spawn(MxExecutable.name("ping"), arguments: argv)
+		return try StreamingSubprocess.spawn(Executable.name("ping"), arguments: argv)
 	#else
 		argv.push("2")
-		return try StreamingSubprocess.spawn(MxExecutable.path(FilePath from "/bin/sleep"), arguments: argv)
+		return try StreamingSubprocess.spawn(Executable.path(FilePath from "/bin/sleep"), arguments: argv)
 	#endif
 end 'spawnTimedChild'
 
@@ -689,10 +689,10 @@ function spawnTimedChild() returns StreamingSubprocess throws MxSubprocessError
 		argv.push("-n")
 		argv.push("3")
 		argv.push("127.0.0.1")
-		return try StreamingSubprocess.spawn(MxExecutable.name("ping"), arguments: argv)
+		return try StreamingSubprocess.spawn(Executable.name("ping"), arguments: argv)
 	#else
 		argv.push("2")
-		return try StreamingSubprocess.spawn(MxExecutable.path(FilePath from "/bin/sleep"), arguments: argv)
+		return try StreamingSubprocess.spawn(Executable.path(FilePath from "/bin/sleep"), arguments: argv)
 	#endif
 end 'spawnTimedChild'
 

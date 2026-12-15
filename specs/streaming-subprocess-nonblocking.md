@@ -79,7 +79,7 @@ function gatedChildArguments() returns StringArray
 end 'gatedChildArguments'
 
 function main() returns ExitCode
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
 	let before = describePoll(child.pollExit())
 	try child.writeStdinLine("go") otherwise return 5
 	let code = try child.wait() otherwise return 4
@@ -128,7 +128,7 @@ function gatedChildArguments() returns StringArray
 end 'gatedChildArguments'
 
 function main() returns ExitCode
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
 	var runningSeen = 0 as PollTally
 	var exitedSeen = -1 as SeenCode
 	var polls = 0 as PollTally
@@ -221,7 +221,7 @@ function gatedChildArguments() returns StringArray
 end 'gatedChildArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
+	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
 	let reader = try child.takeStdout() otherwise return 4
 	// TODO: 'service' is a keyword in minimaxon and cannot be used as a name; rename it
 	let service = spawn LineService.create(reader)
@@ -318,7 +318,7 @@ function partialThenRestArguments() returns StringArray
 end 'partialThenRestArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: partialThenRestArguments()) otherwise return 3
+	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: partialThenRestArguments()) otherwise return 3
 	let announcements = try child.takeStderr() otherwise return 4
 	_ = try announcements.readLine() otherwise return 5
 	let reader = try child.takeStdout() otherwise return 6
@@ -369,7 +369,7 @@ function bothStreamsArguments() returns StringArray
 end 'bothStreamsArguments'
 
 function main() returns ExitCode
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: bothStreamsArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: bothStreamsArguments()) otherwise return 3
 	var out = try child.takeStdout() otherwise return 4
 	var err = try child.takeStderr() otherwise return 5
 	let outLine = shown(try out.readLine() otherwise return 6)
@@ -429,7 +429,7 @@ function echoChildArguments() returns StringArray
 end 'echoChildArguments'
 
 function main() returns ExitCode
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: echoChildArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: echoChildArguments()) otherwise return 3
 	var out = try child.takeStdout() otherwise return 4
 	var err = try child.takeStderr() otherwise return 5
 	let line = shown(try out.readLine() otherwise return 6)
@@ -482,7 +482,7 @@ function blankBetweenArguments() returns StringArray
 end 'blankBetweenArguments'
 
 function main() returns ExitCode
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: blankBetweenArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: blankBetweenArguments()) otherwise return 3
 	var reader = try child.takeStdout() otherwise return 4
 	let first = shown(try reader.readLine() otherwise return 5)
 	let blank = shown(try reader.readLine() otherwise return 6)
@@ -543,7 +543,7 @@ function drained(mutates reader ChildOutputReader, marker String) returns String
 end 'drained'
 
 function main() returns ExitCode
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: linesArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: linesArguments()) otherwise return 3
 	let openAtStart = not child.streamHasEnded(StdioStream.stdout) and not child.streamHasEnded(StdioStream.stderr)
 	var out = try child.takeStdout() otherwise return 4
 	var err = try child.takeStderr() otherwise return 5
@@ -594,7 +594,7 @@ function drained(mutates reader ChildOutputReader, marker String) returns String
 end 'drained'
 
 function main() returns ExitCode
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("sh"), arguments: linesArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(Executable.name("sh"), arguments: linesArguments()) otherwise return 3
 	let openAtStart = not child.streamHasEnded(StdioStream.stdout) and not child.streamHasEnded(StdioStream.stderr)
 	var out = try child.takeStdout() otherwise return 4
 	var err = try child.takeStderr() otherwise return 5

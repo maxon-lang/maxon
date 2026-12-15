@@ -24,18 +24,8 @@ end 'rewriteTypeNames'
 // libraryBesideBuiltins are the types of maxon's Subprocess library that minimaxon also builds in. The library declares each
 // as its own, so that a program can name either: the library's is written with besideBuiltinPrefix until the built-ins go,
 // and a spec test's program that runs a child through the library names them so.
-function isLibraryBesideBuiltin(name String) returns bool
-	return name == "CollectedOutput" or name == "Executable" or name == "Subprocess" or name == "SubprocessError" or name == "WaitDeadline"
-end 'isLibraryBesideBuiltin'
-
 function libraryBesideBuiltins() returns StringArray
-	var names = StringArray.create(0)
-	names.push("CollectedOutput")
-	names.push("Executable")
-	names.push("Subprocess")
-	names.push("SubprocessError")
-	names.push("WaitDeadline")
-	return names
+	return ["CollectedOutput", "Subprocess", "SubprocessError", "WaitDeadline"]
 end 'libraryBesideBuiltins'
 
 // besideBuiltinPrefix starts the name of a type of libraryBesideBuiltins that the library declares.
@@ -107,13 +97,11 @@ function fillsBuffersWithBytes(src String) returns bool
 end 'fillsBuffersWithBytes'
 
 // typeKeptByCall is the type of libraryBesideBuiltins that the arguments of the call whose parenthesis is at open keep as the
-// compiler's, since the call is of a built-in that takes it: removeTree and removeContents take the built-in WaitDeadline,
-// runWithInput the built-in Executable.
+// compiler's, since the call is of a built-in that takes it: removeTree and removeContents take the built-in WaitDeadline.
 function typeKeptByCall(toks Tokens, open Count) returns String throws NotTheForm
 	if open == 0 then throw NotTheForm.none
 	let callee = textAt(toks, at: open - 1)
 	if callee == "removeTree" or callee == "removeContents" then return "WaitDeadline"
-	if callee == "runWithInput" then return "Executable"
 	throw NotTheForm.none
 end 'typeKeptByCall'
 
@@ -220,7 +208,7 @@ function renameProgramBesideBuiltins(mutates lines SourceLines, own StringArray)
 			if t.kind == TokKind.string and t.text.contains("\{") 'string'
 				let renamed = besideBuiltinsInText(t.text, own: own)
 				if renamed != t.text then setLineText(lines, line: i, at: k as Count, text: renamed)
-			end 'string' else if isBareIdentAt(code, at: k) and isLibraryBesideBuiltin(t.text) and not own.contains(t.text) and not keptBuiltin(code, k: k as Count) and not bindsKept(kept, line: i, typeName: t.text) 'ident'
+			end 'string' else if isBareIdentAt(code, at: k) and libraryBesideBuiltins().contains(t.text) and not own.contains(t.text) and not keptBuiltin(code, k: k as Count) and not bindsKept(kept, line: i, typeName: t.text) 'ident'
 				setLineText(lines, line: i, at: k as Count, text: "{besideBuiltinPrefix}{t.text}")
 			end 'ident'
 		end 'tokens'
@@ -234,7 +222,7 @@ function besideBuiltinsInText(literal String, own StringArray) returns String
 	var at = 0 as Count
 	for span in ByteSpan.interpolatedWords(literal) 'spans'
 		let word = literal.sliceBytes(span.start, endPos: span.finish)
-		if isLibraryBesideBuiltin(word) and not own.contains(word) and (span.start == 0 or literal.byteAt(span.start - 1) != dotByte) 'rename'
+		if libraryBesideBuiltins().contains(word) and not own.contains(word) and (span.start == 0 or literal.byteAt(span.start - 1) != dotByte) 'rename'
 			out.append(literal.sliceBytes(at, endPos: span.start).toByteArray())
 			out.append(besideBuiltinPrefix.toByteArray())
 			at = span.start

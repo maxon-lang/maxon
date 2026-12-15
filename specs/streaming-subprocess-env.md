@@ -48,7 +48,7 @@ function main() returns ExitCode
 	argv.push("echo")
 	argv.push("%MAXON_STREAM_ENV_PROBE%")
 	let childEnvironment = Environment.inheritUpdating(["MAXON_STREAM_ENV_PROBE": "seen"])
-	var child = try StreamingSubprocess.spawnWithEnvironment(MxExecutable.name("cmd"), arguments: argv, workingDirectory: WorkingDirectory.inherit, environment: childEnvironment) otherwise return 4
+	var child = try StreamingSubprocess.spawnWithEnvironment(Executable.name("cmd"), arguments: argv, workingDirectory: WorkingDirectory.inherit, environment: childEnvironment) otherwise return 4
 	var output = try child.takeStdout() otherwise return 5
 	let read = try output.readLine() otherwise return 5
 	let echoed = match read 'read'

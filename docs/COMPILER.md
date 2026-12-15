@@ -1109,9 +1109,9 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `envEntryName`, `envEntryValue`, `envNameKey`) and its constants. Its `endDescendants` passes its report to
   `__Builtins.processEndDescendants` as `report.managed`, where maxon's file writes `report.managed.toCString()`.
   `Subprocess.maxon` has every name of maxon's file that minimaxon can have, or has it built in (`RunProcessError`, the
-  error of `__Builtins.runProcess`, is the compiler's own), and its `Pid`, which maxon's file declares, is built in, as `Process.id()` gives one. The five types that the compiler also builds in
-  are written with the prefix `Mx` in the file (`MxSubprocess`, `MxExecutable`, `MxCollectedOutput`, `MxSubprocessError`,
-  `MxWaitDeadline`), a field and parameters of maxon's file that are named `stream` are `which` (a module's name is not read
+  error of `__Builtins.runProcess`, is the compiler's own), and its `Pid`, which maxon's file declares, is built in, as `Process.id()` gives one. Its `Executable` is the one there is, and
+  the four types that the compiler also builds in are written with the prefix `Mx` in the file (`MxSubprocess`,
+  `MxCollectedOutput`, `MxSubprocessError`, `MxWaitDeadline`), a field and parameters of maxon's file that are named `stream` are `which` (a module's name is not read
   past a name of that spelling), its `for (iter, argument) in arguments.withIterator()` is `for (iter, argument) in
   arguments.enumerated()`, its `path.toString().cstr()` is `path.path.cstr()`, and the declarations that the conversion
   made `export` (`StreamingHandle`, `BlockedPasses`, `StdinWatch`, `ChildOutput`'s and `ChildInput`'s members, `queueStdin`,
@@ -1156,10 +1156,10 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   and the library's own `managedPages.maxon` and `managedHandle.maxon` beside it, which minimaxon declares where maxon's
   compiler does; its `DebuggeeError` and `DebugDisposition` are the built-in ones the compiler's debugger uses, and
   `Sampler.maxon` is maxon's sampler (`SampledProcess`, `SampleTimer`), over the same rows and, on Linux, `MachinePin`. Both are
-  edited by hand from then on; the rule that kept `Debuggee.launch`'s `Executable` the compiler's went with them.
-  What the spec conversion still uses of what the graduated files needed: the five
+  edited by hand from then on.
+  What the spec conversion still uses of what the graduated files needed: the four
   types written with `Mx` where a program runs a child through the library (`libraryBesideBuiltins`, `besideBuiltinPrefix`,
-  `libraryOnlySubprocessTypes`), `WaitDeadlineMs` as a `Count` (`typeNamesHere`), maxon's `withIterator()` loop as
+  `libraryOnlySubprocessTypeNames`), `WaitDeadlineMs` as a `Count` (`typeNameHere`), maxon's `withIterator()` loop as
   `enumerated()` (`rewriteWithIterator`), a spawned type as a `service` (`spawnedTypeAfter`), a buffer of bytes and the label of a
   `readAppending` argument where a program names `__ManagedFile` or `__ManagedSocket`, or declares a field of the bare buffer
   and fills one with bytes (`toByteArray()`, `bytes()`, `__ManagedDirectory`, a create of the element size 1) (`rewriteFileBuffers`;
@@ -3923,7 +3923,7 @@ runtime each implement the entries. The element is always visible in the call:
   loop carries, and a caller that tests it branches from the loop's exit.
 - A slot key is a word, never 0. An entry that returns one returns 0 for none, where the operation fails.
 - **The OS entries** (`rt.os.*`) take and give Strings and arrays, never a record or a union: lowering takes the String out of a
-  `FilePath` or an `Executable` and makes the `FilePath`s and the `CollectedOutput` from what the entry gives, so no entry knows
+  `FilePath` and makes the `FilePath`s and the `CollectedOutput` from what the entry gives, so no entry knows
   the layout of a record. An entry that can fail takes last the address of a word, a slot of the caller's, which it sets to the
   case plus 1 of the operation's error or to 0, and lowering branches on it as on the error of a throwing call. The runtime
   tells a failure from the system's error under it (not found, access denied, busy, already exists, or another), and each
@@ -4381,7 +4381,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   which are the host file system's. Those are not on the interpreter's clock, so a modified time compared with
   `WallClock.nowUnixSeconds()` compares the host's calendar with the model's, which starts at a fixed second.
 - **What it does not run.** An operation the interpreter has no model of stops the run with a message that names it and says to
-  mark the program `// native-only`, and never gives a result: `Directory.delete`, `Subprocess.runWithInput`, the process's
+  mark the program `// native-only`, and never gives a result: `Directory.delete`, `__Builtins.runWithInput`, the process's
   environment entries, a change of the process's priority, the debug port, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and **file
   streams** other than the one that a program makes and writes: the rows of an open file that the library's `__ManagedFile` is written over (`__Builtins.fileOpenRead`,
   `fileOpenWrite`, `fileOpenWriteExecutable`, `fileReadAppending` and `fileSync`, `maxon-bin/interp/handles.maxon`), and so the library's

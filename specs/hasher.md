@@ -369,7 +369,7 @@ end 'child'
 function spawnChild(me FilePath) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": ""])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -466,7 +466,7 @@ end 'bestTier'
 function runUnder(me FilePath, tier String, seedHex String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": tier.clone(), "SEED": seedHex.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -540,7 +540,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": "fast"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -581,7 +581,7 @@ end 'child'
 function spawnPinned(me FilePath, seed String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -633,7 +633,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -1113,7 +1113,7 @@ end 'hostRuns'
 function runUnder(me FilePath, tier String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": tier.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -1223,7 +1223,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": "software"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -1482,7 +1482,7 @@ end 'child'
 function spawnPinned(me FilePath) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123456789abcdef"])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -1546,7 +1546,7 @@ end 'hostRunsAes'
 function runUnder(me FilePath, tier String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123456789abcdef", "MAXON_HASH_TIER": tier.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -1607,7 +1607,7 @@ end 'child'
 function spawnPinned(me FilePath, seed String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -1681,7 +1681,7 @@ function spawnUnder(me FilePath, mode String, seed String) returns MxCollectedOu
 	var argv = StringArray.create(0)
 	argv.push("child")
 	argv.push(mode.clone())
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")

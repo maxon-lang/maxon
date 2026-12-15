@@ -303,7 +303,7 @@ end 'StartedRun'
 // Linux program and its tree, which the Windows run's own process, wsl.exe, reaches neither of.
 function startedRun(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, token String, runEnd Option with RunEnd.handle) returns StartedRun
 	let exePath = try FilePath.from(exe) otherwise return StartedRun.unstarted("{exe} is not a path")
-	let start = RunStart.make(runnerExecutable(runner, exe: exePath), launch: runnerLaunch(runner, exe: exe, arguments: arguments, token: token), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner)), deadlineMs: deadlineMs, runner: runner, token: token)
+	let start = RunStart.make(exePath, launch: runnerLaunch(runner, exe: exe, arguments: arguments, token: token), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner)), deadlineMs: deadlineMs, runner: runner, token: token)
 	return match input 'input'
 		text(bytes) gives collectedRun(start, text: bytes, runEnd: runEnd)
 		fedAfter(anchor, fedLine) gives fedRun(start, anchor: anchor, fedLine: fedLine, runEnd: runEnd)
@@ -328,7 +328,11 @@ end 'requireUnasked'
 
 // RunStart is what startedRun starts, whatever the program's standard input.
 type RunStart
-	var executable as MxExecutable
+	#if bootstrap(true)
+		var executable as MxExecutable
+	#else
+		var executable as Executable
+	#endif
 	var launch as RunnerLaunch
 	var directory as WorkingDirectory
 	var environment as Environment
@@ -336,7 +340,12 @@ type RunStart
 	var runner as TargetRunner
 	var token as String
 
-	static function make(consumes executable MxExecutable, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, token String) returns RunStart
+	// make starts the executable at exe through runner: the executable itself, or the runner that runs it.
+	static function make(exe FilePath, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, token String) returns RunStart
+		let executable = match runner 'runner'
+			native gives commandline.executableAt(exe)
+			wsl gives Wsl.executable()
+		end 'runner'
 		return RunStart{executable: executable, launch: launch, directory: directory, environment: environment, deadlineMs: deadlineMs, runner: runner.clone(), token: token.clone()}
 	end 'make'
 end 'RunStart'

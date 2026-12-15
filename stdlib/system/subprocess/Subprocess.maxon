@@ -150,10 +150,10 @@ enum ResultStatusKind
 end 'ResultStatusKind'
 
 // =============================================================================
-// MxExecutable
+// Executable
 // =============================================================================
 
-/// Error raised by `MxExecutable.resolve()` for a name that is not a well-formed path. A missing
+/// Error raised by `Executable.resolve()` for a name that is not a well-formed path. A missing
 /// executable is not this error: the spawn reports it as `MxSubprocessError.executableNotFound`.
 public enum ExecutableError implements Error
 	notFound
@@ -162,7 +162,7 @@ end 'ExecutableError'
 /// What to run. Either a name (`"git"`, searched for on the host when the
 /// child is spawned) or an explicit `FilePath`, which when relative is
 /// relative to the child's working directory.
-public union MxExecutable
+public union Executable
 	name(value String)
 	path(value FilePath)
 
@@ -191,7 +191,7 @@ public union MxExecutable
 			path(p) gives p.path.clone()
 		end 'd'
 	end 'displayName'
-end 'MxExecutable'
+end 'Executable'
 
 /// Where the child starts: `inherit` is the parent's working directory, `at(path)` is `path`,
 /// relative to the parent's. An empty `path` fails the spawn with `MxSubprocessError.spawnFailed`.
@@ -262,7 +262,7 @@ type SpawnOperands
 	export let environment as SpawnEnvironment
 	export let workingDirectory as WorkingDirectory
 
-	static function prepare(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment) returns SpawnOperands throws MxSubprocessError
+	static function prepare(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment) returns SpawnOperands throws MxSubprocessError
 		try requireNulFreeSpawn(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment)
 		let exePath = try resolveExecutablePath(executable, workingDirectory: workingDirectory)
 		return SpawnOperands{executablePath: exePath.clone(), argv: buildArgvBlob(exePath, args: arguments), argc: arguments.count() + 1, environment: try spawnEnvironmentFor(environment), workingDirectory: workingDirectory.clone()}
@@ -697,10 +697,10 @@ end 'RunEndBinding'
 /// it could not: no dump is then asked and no end is complete, and the run's `endTree` is `survived`. `Wsl.maxonRun` makes the
 /// route with the arguments of its launch.
 public type LauncherRoute
-	public let executable as MxExecutable
+	public let executable as Executable
 	public let arguments as StringArray
 
-	public static function create(executable MxExecutable, arguments StringArray) returns LauncherRoute
+	public static function create(executable Executable, arguments StringArray) returns LauncherRoute
 		return LauncherRoute{executable: executable.clone(), arguments: arguments.clone()}
 	end 'create'
 end 'LauncherRoute'
@@ -728,7 +728,7 @@ end 'RouteOperands'
 /// because Maxon mutating methods can't return `Self` without forcing a
 /// per-setter struct copy.
 public type Configuration
-	public var executable as MxExecutable
+	public var executable as Executable
 	public var arguments as StringArray
 	public var workingDirectory as WorkingDirectory
 	public var environment as Environment
@@ -759,7 +759,7 @@ public type Configuration
 
 	/// Build a Configuration with sensible defaults: empty argv, the given working directory, inherited
 	/// env, no stdin, both output streams collected up to 16 MiB, no timeout.
-	public static function create(executable MxExecutable, workingDirectory WorkingDirectory = WorkingDirectory.inherit) returns Configuration
+	public static function create(executable Executable, workingDirectory WorkingDirectory = WorkingDirectory.inherit) returns Configuration
 		return Configuration{executable: executable.clone(), arguments: StringArray.create(0), workingDirectory: workingDirectory.clone(), environment: Environment.inherit, standardInput: InputSource.none, standardOutput: OutputDestination.collect(defaultCaptureLimit), standardError: OutputDestination.collect(defaultCaptureLimit), deadline: MxWaitDeadline.none, dumpGrace: MxWaitDeadline.none, platformOptions: PlatformOptions.defaults()}
 	end 'create'
 
@@ -791,7 +791,7 @@ end 'Configuration'
 
 public type MxSubprocess
 	/// Run `executable arguments...` and collect output.
-	public static function run(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none) returns MxCollectedOutput throws MxSubprocessError
+	public static function run(executable Executable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none) returns MxCollectedOutput throws MxSubprocessError
 		var c = Configuration.create(executable, workingDirectory: workingDirectory)
 		c.arguments = arguments.clone()
 		c.deadline = deadline.clone()
@@ -862,6 +862,25 @@ public type MxSubprocess
 	end 'runDetachedConfiguration'
 end 'MxSubprocess'
 
+/// The built-in record's runs: each collects what the child writes to standard output and error, and throws the
+/// `SubprocessError` enum.
+extension Subprocess
+	/// Run `executable arguments...` in this process's working directory, and wait for it.
+	public static function run(executable Executable, arguments StringArray) returns CollectedOutput throws SubprocessError
+		return try __Builtins.subprocessRun(executable.displayName(), arguments)
+	end 'run'
+
+	/// `run`, terminating a child still running when `deadline` passes, and then throwing `timeout`.
+	public static function runWithDeadline(executable Executable, arguments StringArray, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
+		return try __Builtins.subprocessRunWithDeadline(executable.displayName(), arguments, deadline)
+	end 'runWithDeadline'
+
+	/// `runWithDeadline`, with the child started in `directory`, relative to this process's working directory.
+	public static function runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
+		return try __Builtins.subprocessRunInDirectory(executable.displayName(), arguments, directory.path, deadline)
+	end 'runInDirectory'
+end 'Subprocess'
+
 // =============================================================================
 // Internal helpers — argv blob, executable resolution, runtime triple plumbing
 // =============================================================================
@@ -895,15 +914,15 @@ public type StdioRuntimeTriple
 	end 'create'
 end 'StdioRuntimeTriple'
 
-/// Resolve `MxExecutable.name(n)` to a launchable path, and `MxExecutable.path(p)` to the path the child runs.
-function resolveExecutablePath(executable MxExecutable, workingDirectory WorkingDirectory) returns String throws MxSubprocessError
+/// Resolve `Executable.name(n)` to a launchable path, and `Executable.path(p)` to the path the child runs.
+function resolveExecutablePath(executable Executable, workingDirectory WorkingDirectory) returns String throws MxSubprocessError
 	return match executable 'r'
 		name(n) gives try resolveByName(n, workingDirectory: workingDirectory)
 		path(p) gives launchPathInWorkingDirectory(p, workingDirectory: workingDirectory)
 	end 'r'
 end 'resolveExecutablePath'
 
-// ⭐ **A RELATIVE `MxExecutable.path` IS RELATIVE TO THE CHILD'S `workingDirectory` ON EVERY OS, BY
+// ⭐ **A RELATIVE `Executable.path` IS RELATIVE TO THE CHILD'S `workingDirectory` ON EVERY OS, BY
 // CONSTRUCTION.** Whether the OS reads a launch path before or after the child enters its directory differs
 // between hosts — `CreateProcessW` and macOS 15's `posix_spawn` read it first, `execve` after — so the launch
 // path is made ABSOLUTE here and reads the same either way. The directory is anchored to the parent's own
@@ -917,7 +936,7 @@ function launchPathInWorkingDirectory(executablePath FilePath, workingDirectory 
 	end 'directory'
 end 'launchPathInWorkingDirectory'
 
-// A name carrying a directory is anchored to the child's working directory, as `MxExecutable.path`
+// A name carrying a directory is anchored to the child's working directory, as `Executable.path`
 // is, and looked for there alone. ⚠ This test and `SubprocessRuntime.emitSubpWindowsNameRules`'s
 // must agree on which names carry a directory: the walk tries such a name only as given, so one
 // this side leaves unanchored resolves against the parent's working directory.
@@ -977,7 +996,7 @@ function requireNulFree(text String, operand String) throws MxSubprocessError
 	end 'eachByte'
 end 'requireNulFree'
 
-function requireNulFreeSpawn(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment) throws MxSubprocessError
+function requireNulFreeSpawn(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment) throws MxSubprocessError
 	match executable 'program'
 		name(n) then try requireNulFree(n, operand: "the program name")
 		path(p) then try requireNulFree(p.path, operand: "the program path")
@@ -1298,7 +1317,7 @@ end 'StdinWatch'
 /// child — e.g. a worker pool that handles many jobs over its lifetime.
 ///
 /// Lifecycle:
-///   let child = try StreamingSubprocess.spawn(MxExecutable.path(p), arguments: argv)
+///   let child = try StreamingSubprocess.spawn(Executable.path(p), arguments: argv)
 ///   let output = try child.takeStdout()
 ///   try child.writeStdinLine("JOB:1")
 ///   let line = try output.readLine()
@@ -1329,12 +1348,12 @@ public type StreamingSubprocess is noncopyable
 	/// Spawn `executable arguments...` with stdin/stdout/stderr as pipes the
 	/// caller drives. Working directory defaults to the parent's cwd; pass
 	/// `spawnWithCwd` if you need to set it.
-	public static function spawn(executable MxExecutable, arguments StringArray) returns StreamingSubprocess throws MxSubprocessError
+	public static function spawn(executable Executable, arguments StringArray) returns StreamingSubprocess throws MxSubprocessError
 		return try Self.spawnWithCwd(executable, arguments: arguments, workingDirectory: WorkingDirectory.inherit)
 	end 'spawn'
 
 	/// Same as `spawn` with an explicit working directory.
-	public static function spawnWithCwd(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory) returns StreamingSubprocess throws MxSubprocessError
+	public static function spawnWithCwd(executable Executable, arguments StringArray, workingDirectory WorkingDirectory) returns StreamingSubprocess throws MxSubprocessError
 		return try Self.spawnWithEnvironment(executable, arguments: arguments, workingDirectory: workingDirectory, environment: Environment.inherit)
 	end 'spawnWithCwd'
 
@@ -1346,7 +1365,7 @@ public type StreamingSubprocess is noncopyable
 	/// already being watched. `Environment` answers all three arms — `inherit`, `inheritUpdating` and
 	/// `custom` — and `spawnEnvironmentFor` turns any of them into the (block, source) pair the spawn
 	/// contract takes, exactly as the attached spawn does.
-	public static function spawnWithEnvironment(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment) returns StreamingSubprocess throws MxSubprocessError
+	public static function spawnWithEnvironment(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment) returns StreamingSubprocess throws MxSubprocessError
 		return try Self.spawnTraceable(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment, traced: false)
 	end 'spawnWithEnvironment'
 
@@ -1359,7 +1378,7 @@ public type StreamingSubprocess is noncopyable
 	/// write to an input that is not one throws `ioFailed`. The options work on every host. `endsTreeAtExit` ends the child's whole
 	/// process tree the moment a `wait`, a `poll` or `release` sees the child exit, as `Configuration.endsTreeAtExit` does, and
 	/// `exitTreeEnd` answers what it ended.
-	public static function spawnTraceable(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false) returns StreamingSubprocess throws MxSubprocessError
+	public static function spawnTraceable(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false) returns StreamingSubprocess throws MxSubprocessError
 		let operands = try SpawnOperands.prepare(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment)
 		// Streaming spawns never detach: the parent has to keep the pipes open.
 		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError, endsTreeAtExit: endsTreeAtExit)

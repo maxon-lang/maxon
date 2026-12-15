@@ -2401,17 +2401,18 @@ end 'main'
 `Configuration` gives full control; `StreamingSubprocess` keeps the child's pipes open for line-by-line
 conversation. A spawn from a green thread parks that green thread, so others keep running.
 
-The library's five types of this page carry the prefix `Mx` (`MxSubprocess`, `MxExecutable`, `MxWaitDeadline`,
-`MxCollectedOutput` and `MxSubprocessError`), because the compiler builds in types of its own named `Subprocess`,
-`Executable`, `WaitDeadline`, `CollectedOutput` and `SubprocessError`, which take no `Configuration`, `workingDirectory:` or
-`deadline:`. A program that runs a child names the `Mx` types, except where a call takes a built-in: `Directory.removeTree` and
-`Directory.removeContents` take the built-in `WaitDeadline`.
+The library's four types of this page carry the prefix `Mx` (`MxSubprocess`, `MxWaitDeadline`, `MxCollectedOutput` and
+`MxSubprocessError`), because the compiler builds in types of its own named `Subprocess`, `WaitDeadline`, `CollectedOutput` and
+`SubprocessError`, which take no `Configuration`, `workingDirectory:` or `deadline:`. A program that runs a child names the `Mx`
+types, except where a call takes a built-in: `Directory.removeTree` and `Directory.removeContents` take the built-in
+`WaitDeadline`. [Executable](#executable) is the library's alone, and the built-in `Subprocess.run`, `runWithDeadline` and
+`runInDirectory` take it too.
 
 ```maxon
 function main() returns ExitCode
 	var args = StringArray.create(0)
 	args.push("--version")
-	let result = try MxSubprocess.run(MxExecutable.name("git"), arguments: args) otherwise (e) 'failed'
+	let result = try MxSubprocess.run(Executable.name("git"), arguments: args) otherwise (e) 'failed'
 		print("could not run git: {e.displayReason()}\n")
 		return 1
 	end 'failed'
@@ -2434,7 +2435,7 @@ once it has exited, so the dump of a Linux program that runs under WSL, where th
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `MxSubprocess.run(executable MxExecutable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none)` | `MxCollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([MxWaitDeadline](#mxwaitdeadline)). |
+| `MxSubprocess.run(executable Executable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none)` | `MxCollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([MxWaitDeadline](#mxwaitdeadline)). |
 | `MxSubprocess.runConfiguration(config Configuration)` | `MxCollectedOutput` | Run a configuration; `config.run()` calls this. |
 | `MxSubprocess.runDetachedConfiguration(config Configuration)` | `Pid` | Start detached; `config.runDetached()` calls this. |
 
@@ -2456,13 +2457,13 @@ that passes kills the child's whole process tree and throws `timeout`, or `treeN
 be fully ended ([MxSubprocessError](#mxsubprocesserror)). `Directory.removeTree` and `Directory.removeContents` take
 one as `waitForBusy`, the time they wait for an entry another process holds ([Directory](#directory)).
 
-### MxExecutable
+### Executable
 
 ```maxon
-union MxExecutable
+union Executable
 	name(value String)
 	path(value FilePath)
-end 'MxExecutable'
+end 'Executable'
 ```
 
 `name` is searched for when the child is spawned; `path` is used as given. A relative `path` is relative
@@ -2492,7 +2493,7 @@ names, and starts in the Windows working directory as WSL translates it.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Wsl.executable()` | `MxExecutable` | `wsl.exe`, by name. |
+| `Wsl.executable()` | `Executable` | `wsl.exe`, by name. |
 | `Wsl.maxonRun(program, arguments:, token:, endsTreeAtExit:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The program starts as its runtime's launcher (`runtime/README.md`, `linux_reaper.maxon`), which starts it again as the program and ends as it ends. WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them: with `endsTreeAtExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with `token`, which `Wsl.leftRunning` takes out. `token` names the launch, in the launcher's arguments, so that the route finds the launcher of one run: a `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended` or `survived` for the Linux tree. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. Throws `WslError.noDrive` for a path with no drive. |
 | `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | The standard error of a program that `maxonRun` ran with `endsTreeAtExit: true` and `token`, split: `stderr` is every byte the program wrote, and `left` (a `DescendantProcessArray`) each process the launcher ended, its id and its name. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token, and may follow output the program wrote on that line; a frame with another token, or none, is the program's own output and stays. |
 | `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Only a Maxon program can be its own launcher, so this program is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
@@ -2540,7 +2541,7 @@ assign the fields you need, then run it.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `executable` | `MxExecutable` | as given |
+| `executable` | `Executable` | as given |
 | `arguments` | `StringArray` | empty |
 | `workingDirectory` | [`WorkingDirectory`](#workingdirectory) | `inherit` |
 | `environment` | `Environment` | `inherit` |
@@ -2948,7 +2949,7 @@ ends its streams and the reads parked on them.
 function main() returns ExitCode
 	var args = StringArray.create(0)
 	args.push("--version")
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("git"), arguments: args) otherwise (e) 'spawn'
+	var child = try StreamingSubprocess.spawn(Executable.name("git"), arguments: args) otherwise (e) 'spawn'
 		print("{e.displayReason()}\n")
 		return 1
 	end 'spawn'

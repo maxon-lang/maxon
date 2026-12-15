@@ -38,7 +38,7 @@ compiles and runs — so it excludes the four native lanes.
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ```maxon
 function main() returns ExitCode
-	let exe = MxExecutable.name("cmd")
+	let exe = Executable.name("cmd")
 	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("echo")

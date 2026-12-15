@@ -335,6 +335,8 @@ release's version as its heading when the release is cut.
   has ended or the promise is cancelled before it started, where the parameter of a function refused it (`E2015`).
   Fix: pass `x.clone()` where the promise leaves the scope of the local or the local changes before the await, and bind what a
   view borrows to a local first.
+- `MxExecutable` is `Executable`.
+  Fix: write `Executable`.
 
 ### Fixed
 

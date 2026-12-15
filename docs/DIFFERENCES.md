@@ -2352,17 +2352,18 @@
   the quoting of `Subprocess.run` and of the debug port's launch too (`tests/runtime/arguments-round-trip-through-a-child.maxon`).
 - **maxon's Subprocess is the library's `MxSubprocess`, beside the built-in `Subprocess`.** `stdlib/system/subprocess` is maxon's
   `Subprocess.maxon` converted over the subprocess rows and graduated since (`stdlib/files.txt`), with `helpers/file/osErrorCodes.maxon`, and gives
-  `MxSubprocess` (`run`, `runConfiguration`), `Configuration` (`create`, `run`) with `MxExecutable`, `WorkingDirectory`,
+  `MxSubprocess` (`run`, `runConfiguration`), `Configuration` (`create`, `run`) with `Executable`, `WorkingDirectory`,
   `Environment` (`inherit`, `inheritUpdating`, `custom`), `InputSource`, `OutputDestination`, `MxWaitDeadline`,
   `PlatformOptions`, `MxCollectedOutput` with its `TerminationStatus` (`exited` or `signalled`, the signal's number), `Pid` and the
-  `MxSubprocessError` union that carries the output and the codes, as maxon's does. The five types that the compiler also builds in
-  (`Subprocess`, `Executable`, `CollectedOutput`, `SubprocessError`, `WaitDeadline`) are written with the prefix `Mx` where the
+  `MxSubprocessError` union that carries the output and the codes, as maxon's does. `Executable` is the library's alone, and the
+  built-in `Subprocess.run`, `runWithDeadline` and `runInDirectory` and `Debuggee.launch` take it. The four types that the compiler
+  also builds in (`Subprocess`, `CollectedOutput`, `SubprocessError`, `WaitDeadline`) are written with the prefix `Mx` where the
   library declares them (and where the spec conversion names them: `libraryBesideBuiltins` of the converter), so that a program and the compiler's own source go on using
   the built-ins until they are retired; the built-ins take no `Configuration`, `workingDirectory:` or `deadline:` of maxon's, and
   throw an enum. A spec test whose program runs a child (it names `Subprocess`, `Configuration` or another type only the library
-  has) names the library's types (`MxSubprocess`, `MxExecutable`, and so on), unless it calls a built-in that takes the built-in
-  `Executable` (`Debuggee.launch`, `runWithInput`) or `WaitDeadline` (`Directory.removeTree` and `removeContents`, waiting), and then
-  the arguments of that call alone keep the built-ins, and the library's own calls beside it name the library's types.
+  has) names the library's types (`MxSubprocess`, `MxWaitDeadline`, and so on), unless it calls a built-in that takes the built-in
+  `WaitDeadline` (`Directory.removeTree` and `removeContents`, waiting), and then the arguments of that call alone keep the
+  built-in, and the library's own calls beside it name the library's types.
   `__Builtins.runProcess` is maxon's: a whole command line, which Windows hands to `CreateProcessW` as it stands, with no shell (a line
   that names no program is the start that fails, `spawnFailed`, and `cmd /c exit 3` runs the shell by naming it; Windows reads the
   line's program itself, so a program path over 260 characters fails there, and a longer program is run with `Subprocess.run`), and the other systems

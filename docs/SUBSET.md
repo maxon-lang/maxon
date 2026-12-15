@@ -2387,7 +2387,10 @@ The OS functions are maxon's stdlib, names, labels, results and errors, declared
 records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program calls them as maxon's does. The functions of
 `File` and `Directory` that take or give a path, and `Process.executablePath()`, are the library's (`stdlib/system/file`,
 `directory` and `process`), each over a `__Builtins` row that takes and gives the path's text as a String (`fileReadText`,
-`directoryList`, `processExecutablePath` and the rest):
+`directoryList`, `processExecutablePath` and the rest), and so are `Subprocess.run`, `runWithDeadline` and `runInDirectory`
+(`stdlib/system/subprocess`) and `Debuggee.launch` (`stdlib/system/debuggee`), over rows that take the text of the
+`Executable` (`subprocessRun`, `subprocessRunWithDeadline`, `subprocessRunInDirectory` and `debuggeeLaunch`, whose
+`instead` names the library's form, `E3185` elsewhere):
 
 | Call | Gives | Throws |
 |---|---|---|
@@ -2524,8 +2527,9 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   case a failure is comes from the Win32 error, as maxon's runtime tells them: not found (2, 3), access denied (5),
   busy (32), already exists (80, and 145 for a directory that is not empty), and the operation's catch-all for any other. Cases that nothing here fails with are
   kept so that a `match` is the one maxon needs. Each of the five `File` errors has maxon's `failure()`, which answers a `FileFailure` (`notFound`, `accessDenied`, `alreadyExists`, `busy`, `failed`; `partialFileLeft` is `failed`) whichever operation failed: the library's `stdlib/system/file`, converted from maxon's `File.maxon`, extends the built-in enums, as `stdlib/system/directory` extends `Directory`, and declares `FileFailure`; `FileSize` and `Timestamp` are built in, since `FileInfo`'s fields have them (`Timestamp`'s conformances, order and text form are `stdlib/core/Timestamp.maxon`, and its constructors and conversions to and from the clocks' counts `stdlib/system/clock`).
-- **`Subprocess.run`** takes an `Executable`, maxon's union: `Executable.name(n)`, searched for as Windows searches the
-  first word of a command line, or `Executable.path(p)`. Each argument is quoted as the C runtime's
+- **`Subprocess.run`** takes an `Executable`, the library's union (`stdlib/system/subprocess`), as maxon's is: `Executable.name(n)`,
+  searched for as Windows searches the first word of a command line, or `Executable.path(p)`, whose text (`displayName()`)
+  is what the row is given. Each argument is quoted as the C runtime's
   `CommandLineToArgvW` splits it back: one that is empty or has a space, a tab or a quote is quoted, as maxon's runtime
   decides it, and a quote is escaped with a backslash after doubling the backslashes before it (`runtime/commandline.maxon`). The child's standard output and error are pipes,
   which the run drains in turn without waiting on either, so a child that fills one cannot block; its standard input is

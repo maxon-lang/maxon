@@ -171,11 +171,11 @@ enum Door
 	streamingWithEnvironment
 end 'Door'
 
-function shell() returns MxExecutable
+function shell() returns Executable
 	#if os(Windows)
-		return MxExecutable.name("cmd")
+		return Executable.name("cmd")
 	#else
-		return MxExecutable.name("sh")
+		return Executable.name("sh")
 	#endif
 end 'shell'
 
@@ -196,7 +196,7 @@ function childRuns() returns bool
 end 'childRuns'
 
 function executableMissing() returns bool
-	_ = try MxSubprocess.run(MxExecutable.path(Directory.currentPath().join("maxon-spec-no-such-executable-xyzzy")), arguments: StringArray.create(0)) otherwise return true
+	_ = try MxSubprocess.run(Executable.path(Directory.currentPath().join("maxon-spec-no-such-executable-xyzzy")), arguments: StringArray.create(0)) otherwise return true
 	return false
 end 'executableMissing'
 

@@ -1161,7 +1161,7 @@ function appendToken(out ByteArray, token String)
 end 'appendToken'
 
 function isZombie(pid Pid) returns bool
-	let ps = MxExecutable.path(try FilePath.from("/bin/ps") otherwise panic("/bin/ps is a valid path"))
+	let ps = Executable.path(try FilePath.from("/bin/ps") otherwise panic("/bin/ps is a valid path"))
 	let argv = StringArray.create(0)
 	argv.push("-o")
 	argv.push("stat=")
@@ -2710,7 +2710,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("more")
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: argv) otherwise return 3
 	var out = try child.takeStdout() otherwise return 4
 	var err = try child.takeStderr() otherwise return 5
 	try child.writeStdinLine("abc") otherwise return 6
@@ -3020,7 +3020,7 @@ arm64-macOS the harness reports it COMPILED but NOT RUN, which is still the whol
 panic would make impossible.
 ```maxon
 function main() returns ExitCode
-	var config = Configuration.create(MxExecutable.name("/bin/sh"))
+	var config = Configuration.create(Executable.name("/bin/sh"))
 	config.arguments = ["-c", "printf ok"]
 	config.workingDirectory = WorkingDirectory.inherit
 	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
@@ -3043,7 +3043,7 @@ execute. Between them the stdlib's `Configuration` + `runConfiguration` path —
 `specs` exercises — is covered on both lanes the `subprocess` facility serves.
 ```maxon
 function main() returns ExitCode
-	var config = Configuration.create(MxExecutable.name("cmd"))
+	var config = Configuration.create(Executable.name("cmd"))
 	config.arguments = ["/c", "echo ok"]
 	config.workingDirectory = WorkingDirectory.inherit
 	let r = try MxSubprocess.runConfiguration(config) otherwise return 2

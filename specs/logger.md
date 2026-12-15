@@ -48,7 +48,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let argv = StringArray.create(0)
 	argv.push("child")
-	let config = Configuration.create(MxExecutable.path(me))
+	let config = Configuration.create(Executable.path(me))
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 3
 	if not run.succeeded() 'childFailed'
@@ -694,7 +694,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let argv = StringArray.create(0)
 	argv.push("child")
-	let config = Configuration.create(MxExecutable.path(me))
+	let config = Configuration.create(Executable.path(me))
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 3
 	if run.exitCode() != 5 'wrongExit'
@@ -749,7 +749,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let argv = StringArray.create(0)
 	argv.push("child")
-	let config = Configuration.create(MxExecutable.path(me))
+	let config = Configuration.create(Executable.path(me))
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 3
 	let expected = [" level=INFO msg=one", " level=INFO msg=two", " level=INFO msg=three", " level=ERROR msg=boom"]

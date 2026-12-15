@@ -56,7 +56,7 @@ function main() returns ExitCode
 		print("one\n\nthree\r\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -87,7 +87,7 @@ function main() returns ExitCode
 		printError("abcdefghij")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -133,7 +133,7 @@ function main() returns ExitCode
 		print("xxxxxxxxxxxxxxxxxxxx\nshort\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -288,7 +288,7 @@ function main() returns ExitCode
 		print("first\nabcdefghij\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -338,7 +338,7 @@ function main() returns ExitCode
 		print("unread\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -368,8 +368,8 @@ at once and the program must end, rather than wait for the grandchild to let go 
 grandchild itself before it returns, because a descendant a case leaves running fails it.
 ```maxon
 #if os(Windows)
-	function holderExecutable() returns MxExecutable
-		return MxExecutable.name("cmd")
+	function holderExecutable() returns Executable
+		return Executable.name("cmd")
 	end 'holderExecutable'
 
 	function holderArguments() returns StringArray
@@ -387,8 +387,8 @@ grandchild itself before it returns, because a descendant a case leaves running 
 		return argv
 	end 'holderArguments'
 #else
-	function holderExecutable() returns MxExecutable
-		return MxExecutable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
+	function holderExecutable() returns Executable
+		return Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
 	end 'holderExecutable'
 
 	function holderArguments() returns StringArray
@@ -443,13 +443,13 @@ anchor settles it as spent, nothing is written, and the program goes on.
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -493,7 +493,7 @@ function main() returns ExitCode
 		builder = "{builder}x"
 		filled = filled + 1
 	end 'fill'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: 200, tailCapMs: 1000, anchor: "ready", feed: builder) otherwise return 3
 	match outcome 'outcome'
 		ran(report) then print(report.stdout)
@@ -527,7 +527,7 @@ function main() returns ExitCode
 		print("late\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var builder = ""
@@ -627,7 +627,7 @@ function main() returns ExitCode
 		sleep(60000)
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let argv = StringArray.create(0)
 	argv.push("emit")
 	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -668,7 +668,7 @@ function main() returns ExitCode
 		print("one\n\nthree\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -711,7 +711,7 @@ function main() returns ExitCode
 		print("abcdefgé12\nend\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3

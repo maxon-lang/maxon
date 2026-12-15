@@ -14,6 +14,8 @@ cd "$(dirname "$0")/.."
 exe=
 builder=
 builder_env=
+# builder_flags gives a build by the seed --bootstrap (docs/COMPILER.md, "Use"), and a build by another compiler nothing.
+builder_flags=
 seed_target=
 # library holds the runtime/ and stdlib/ that the builder compiles against; empty, it is the tree.
 library=
@@ -34,6 +36,7 @@ if [ -n "$seed_target" ]; then
 	fi
 	# The seed runs with the build cache off: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
 	builder_env=MAXON_RUN_CACHE_ROOT=off
+	builder_flags=--bootstrap
 elif [ "${1:-}" = suites ]; then
 	for arg in "$@"; do
 		case "$arg" in
@@ -101,7 +104,7 @@ if [ -z "$under_gate" ]; then
 		if [ ! -x "$gate" ] || [ "$kept_content" != "$built" ]; then
 			rm -f "$stamp"
 			build_status=0
-			env $builder_env "$builder" build tools/gate --no-debug-info --output="$gate" || build_status=$?
+			env $builder_env "$builder" build tools/gate --no-debug-info $builder_flags --output="$gate" || build_status=$?
 			if [ "$build_status" -ne 0 ]; then
 				seed_tag=$(bash tools/scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none
 				[ -n "$seed_tag" ] || seed_tag=none

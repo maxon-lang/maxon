@@ -130,13 +130,13 @@ and answers `E3074`, which no skip counts, so the case is pinned on the other la
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit")
 		argv.push("0")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 20)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 20)
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("exit 0")

@@ -106,7 +106,7 @@ function main() returns ExitCode
 	argv.push("-NoProfile")
 	argv.push("-Command")
 	argv.push("$PID")
-	var child = try StreamingSubprocess.spawn(MxExecutable.name("powershell"), arguments: argv) otherwise return 2
+	var child = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: argv) otherwise return 2
 	var output = try child.takeStdout() otherwise return 4
 	let read = try output.readLine() otherwise return 4
 	let printed = match read 'read'
@@ -133,13 +133,13 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit")
 		argv.push("0")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("exit 0")
@@ -166,12 +166,12 @@ let ChildPollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
 		config.arguments.push("3")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("2")
 	#endif
 	let pid = try config.runDetached() otherwise return 2
@@ -203,12 +203,12 @@ let ChildPollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("cmd"))
+		var config = Configuration.create(Executable.name("cmd"))
 		config.arguments.push("/c")
 		config.arguments.push("exit")
 		config.arguments.push("0")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
 		config.arguments.push("-c")
 		config.arguments.push("exit 0")
 	#endif

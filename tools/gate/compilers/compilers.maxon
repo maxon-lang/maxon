@@ -192,6 +192,10 @@ end 'seedRecordOf'
 // stdlib.crypto.chacha::chaChaBlock broke one that no run could show).
 export let verifyIrFlag = "--verify-ir"
 
+// bootstrapFlag is given to every build by a seed and to no other, so that bootstrap(true) holds where the seed compiles against its
+// release's library: where that library and the tree's differ in something the source uses, the source spells the seed's under it.
+export let bootstrapFlag = "--bootstrap"
+
 // cacheOffIn is a copy of env in which the compiler neither reads nor writes its build cache.
 export function cacheOffIn(env EnvMap) returns EnvMap
 	var off = env.clone()
@@ -253,8 +257,8 @@ export type Builder
 		sys.remove(compilerStampPath())
 		let compiler = compilerPath()
 		let c1 = named("c1")
-		try self.buildSelfWith(try seedFor("."), path: c1, env: cacheOffEnvironment())
-		try self.buildSelfWith(c1, path: compiler, env: sys.noEnvironment())
+		try self.buildBySeed(try seedFor("."), path: c1)
+		try sys.execute("", env: sys.noEnvironment(), name: c1, args: try self.selfBuildArgs(c1, path: compiler, extra: StringArray.create(0)))
 		sys.remove(c1)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
 		let after = try self.compilerStamp()
@@ -293,13 +297,17 @@ export type Builder
 		return try buildArgs(compiler, path: path, args: args)
 	end 'selfBuildArgs'
 
-	// buildSelfWith has the compiler build maxon-bin/ to the executable at path, in env. The seed is given cacheOffEnvironment: it
-	// is frozen at an older commit, so its cache keys can miss a change that a later compiler's cover, and a shared cache could
-	// restore a state that does not belong to the compile. A compiler built from the tree takes the cache.
-	export function buildSelfWith(compiler String, path String, env EnvMap) throws sys.Failure
-		let args = try self.selfBuildArgs(compiler, path: path, extra: StringArray.create(0))
-		try sys.execute("", env: env, name: compiler, args: args)
-	end 'buildSelfWith'
+	// seedBuildArgs are selfBuildArgs for a build of maxon-bin/ by the seed.
+	export function seedBuildArgs(seed String, path String) returns StringArray throws sys.Failure
+		return try self.selfBuildArgs(seed, path: path, extra: [bootstrapFlag])
+	end 'seedBuildArgs'
+
+	// buildBySeed has the seed build maxon-bin/ to the executable at path, in cacheOffEnvironment: it is frozen at an older commit,
+	// so its cache keys can miss a change that a later compiler's cover, and a shared cache could restore a state that does not
+	// belong to the compile. A compiler built from the tree takes the cache.
+	function buildBySeed(seed String, path String) throws sys.Failure
+		try sys.execute("", env: cacheOffEnvironment(), name: seed, args: try self.seedBuildArgs(seed, path: path))
+	end 'buildBySeed'
 end 'Builder'
 
 // hashEnvFlag is given to every build of the compiler itself, the owner's ruling that the compiler is built with the flag, so

@@ -41,12 +41,12 @@ let PollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("30")
 	#endif
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
@@ -103,7 +103,7 @@ function runShell(script String, exePath FilePath) returns ExitCode
 	argv.push("-c")
 	argv.push(script.clone())
 	argv.push("{exePath}")
-	let result = try MxSubprocess.run(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
 	return result.status.code() as ExitCode
 end 'runShell'
 
@@ -118,7 +118,7 @@ function main() returns ExitCode
 	if copied != 0 'copyFailed'
 		return 4
 	end 'copyFailed'
-	var config = Configuration.create(MxExecutable.path(try FilePath.from("./{CopyName}") otherwise return 5))
+	var config = Configuration.create(Executable.path(try FilePath.from("./{CopyName}") otherwise return 5))
 	config.arguments.push(ChildMode)
 	let pid = try config.runDetached() otherwise return 6
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
@@ -150,13 +150,13 @@ armed=0 removed=0 named=true onlyOne=true ended=true
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit")
 		argv.push("0")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("exit 0")
@@ -186,7 +186,7 @@ function main() returns ExitCode
 	let flag = try FilePath.from(FlagName) otherwise return 2
 	try File.writeText(flag, content: "go") otherwise return 3
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("cmd"))
+		var config = Configuration.create(Executable.name("cmd"))
 		config.arguments.push("/c")
 		config.arguments.push("del")
 		config.arguments.push(FlagName)
@@ -197,7 +197,7 @@ function main() returns ExitCode
 		config.arguments.push("127.0.0.1")
 		config.arguments.push(">nul")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 4))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 4))
 		config.arguments.push("-c")
 		config.arguments.push("rm -f {FlagName}; sleep 30")
 	#endif
@@ -236,12 +236,12 @@ let PollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("cmd"))
+		var config = Configuration.create(Executable.name("cmd"))
 		config.arguments.push("/c")
 		config.arguments.push("exit")
 		config.arguments.push("0")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
 		config.arguments.push("-c")
 		config.arguments.push("exit 0")
 	#endif
@@ -280,12 +280,12 @@ let SleeperLabel = "sleeper="
 
 function detachSleeper() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("30")
 	#endif
 	let pid = try config.runDetached() otherwise return 3
@@ -301,7 +301,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("child")
 	let me = try Process.executablePath() otherwise return 2
-	let child = try MxSubprocess.run(MxExecutable.path(me), arguments: argv) otherwise return 3
+	let child = try MxSubprocess.run(Executable.path(me), arguments: argv) otherwise return 3
 	let text = child.stdout.trim().replace(SleeperLabel, with: "")
 	let pid = try int.fromString(text) otherwise return 4
 	let alive = Process.isAlive(try pid as Pid otherwise panic("out of range"))
@@ -368,12 +368,12 @@ let OrphanerMode = "orphaner"
 
 function startSleeper() returns Pid
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is a valid path")))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is a valid path")))
 		config.arguments.push("30")
 	#endif
 	return try config.runDetached() otherwise panic("the sleeper did not start")
@@ -389,7 +389,7 @@ function runAsProbe() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push(OrphanerMode)
-	let orphaner = try MxSubprocess.run(MxExecutable.path(me), arguments: argv) otherwise return 3
+	let orphaner = try MxSubprocess.run(Executable.path(me), arguments: argv) otherwise return 3
 	let orphan = try int.fromString(orphaner.stdout.trim().replace(SleeperLabel, with: "")) otherwise return 4
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var listedDirect = false
@@ -432,7 +432,7 @@ function main() returns ExitCode
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: UntrackedValue)
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments.push(ProbeMode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let probe = try config.run() otherwise return 3
@@ -476,12 +476,12 @@ typealias PidArray = Array with Pid
 
 function detachSleeper() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("30")
 	#endif
 	let pid = try config.runDetached() otherwise return 3
@@ -523,7 +523,7 @@ function main() returns ExitCode
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments.push("child")
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
@@ -598,7 +598,7 @@ function argumentsFor(mode String) returns StringArray
 end 'argumentsFor'
 
 // startSleeper is the child: it starts a sleeper, prints its id, lets go of it, and ends by a panic or by Process.exit.
-function startSleeper(me MxExecutable, panics bool) returns ExitCode
+function startSleeper(me Executable, panics bool) returns ExitCode
 	var sleeper = try StreamingSubprocess.spawn(me.clone(), arguments: argumentsFor(SleeperMode)) otherwise return 2
 	let pid = try sleeper.processId() otherwise return 3
 	sleeper.release()
@@ -631,7 +631,7 @@ function endedWithin(pid Pid) returns bool
 	return not Process.isAlive(pid)
 end 'endedWithin'
 
-function armedRun(me MxExecutable, mode String) returns String
+function armedRun(me Executable, mode String) returns String
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
 	var config = Configuration.create(me.clone())
@@ -643,7 +643,7 @@ function armedRun(me MxExecutable, mode String) returns String
 end 'armedRun'
 
 function main() returns ExitCode
-	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	if mode == SleeperMode 'sleeper'
 		sleep(SleeperLifeMs)
@@ -682,12 +682,12 @@ let FramePrefix = "@@maxon-spec@@!"
 
 function waitForShortChild() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
 		config.arguments.push("2")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("1")
 	#endif
 	let pid = try config.runDetached() otherwise return 3
@@ -708,7 +708,7 @@ function main() returns ExitCode
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments.push("child")
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
@@ -752,12 +752,12 @@ typealias PidArray = Array with Pid
 
 function detachSleeper() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(MxExecutable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("30")
 	#endif
 	let pid = try config.runDetached() otherwise return 3
@@ -782,7 +782,7 @@ end 'framedPids'
 
 function runAsChild() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments.push(GrandchildMode)
 	let grandchild = try config.run() otherwise return 3
 	print("{grandchild.stdout.trim()}\n")
@@ -799,7 +799,7 @@ function main() returns ExitCode
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments.push(ChildMode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
@@ -862,7 +862,7 @@ function main() returns ExitCode
 	var missed = 0 as Count
 	var lap = 0 as Count
 	while lap < Laps 'laps'
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
 		config.arguments.push("-c")
 		config.arguments.push("sleep 60; true")
 		_ = try config.runDetached() otherwise return 3

@@ -1,4 +1,4 @@
-// payloadField is the index, in the payload of a case of Executable, WaitDeadline or FileCreatedTime, of the one field it has.
+// payloadField is the index, in the payload of a case of WaitDeadline or FileCreatedTime, of the one field it has.
 export let payloadField = 0 as Count
 
 // maxProcsVariable is the environment variable the runtime reads its worker count from, runtime/sched.maxon's `MAXON_MAX_PROCS`:
@@ -329,8 +329,7 @@ end 'lowerSubprocessRunWithDeadline'
 
 function lowerSubprocessRunInDirectory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let millis = deadlineMs(l, p: p, ms: ms, deadline: argAt(args, index: 3))
-	let directory = boxField(l, box: argAt(args, index: 2), field: ast.filePathPathField, kind: IrKind.kindString)
-	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: directory, input: noReg, deadlineMs: millis)
+	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: argAt(args, index: 2), input: noReg, deadlineMs: millis)
 end 'lowerSubprocessRunInDirectory'
 
 function lowerSubprocessRunWithInput(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -358,8 +357,8 @@ function deadlineMs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	return load(l, slot: millis)
 end 'deadlineMs'
 
-// runSubprocess runs the child that the call's first argument, the Executable, and second, the arguments, name, and makes the
-// CollectedOutput of what the entry stored and returned. A run in a directory, which is noReg for the caller's working
+// runSubprocess runs the child that the call's first argument, the executable's text, and second, the arguments, name, and
+// makes the CollectedOutput of what the entry stored and returned. A run in a directory, which is noReg for the caller's working
 // directory, uses rt.os.runIn; a run with input, which is noReg for none, gives the child the input as its standard input by
 // rt.os.runInput. No run has both.
 function runSubprocess(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, directory Reg, input Reg, deadlineMs Reg) returns Reg
@@ -367,9 +366,8 @@ function runSubprocess(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let stdout = l.b.f.newSlot(IrKind.kindString)
 	let stderr = l.b.f.newSlot(IrKind.kindString)
 	let dst = newReg(l, kind: IrKind.kindScalar)
-	let exe = executableText(l, p: p, ms: ms, exe: argAt(args, index: 0))
 	var all = RegList.create(0)
-	all.push(exe)
+	all.push(argAt(args, index: 0))
 	all.push(argAt(args, index: 1))
 	var symbol = Rt.rtOsRun
 	if directory != noReg 'directory'
@@ -393,24 +391,6 @@ function runSubprocess(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	try fields.set(ast.collectedOutputCodeField, value: code) otherwise panic("fields: index out of range")
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
 end 'runSubprocess'
-
-// executableText is the String an Executable names, a name or a path's, lent for as long as the Executable is.
-function executableText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, exe Reg) returns Reg
-	let text = l.b.f.newSlot(IrKind.kindString)
-	let path = l.b.newBlock()
-	let name = l.b.newBlock()
-	let join = l.b.newBlock()
-	let filePath = payloadWhen(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe, caseIndex: ast.executablePath, kind: IrKind.kindManaged, holds: path, other: name)
-	let pathString = boxField(l, box: filePath, field: ast.filePathPathField, kind: IrKind.kindString)
-	emit(l, i: newStoreSlot(text, src: pathString, borrow: true))
-	goTo(l, target: join)
-	l.cur = name
-	let nameString = unionPayload(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe, caseIndex: ast.executableName, index: payloadField, kind: IrKind.kindString)
-	emit(l, i: newStoreSlot(text, src: nameString, borrow: true))
-	goTo(l, target: join)
-	l.cur = join
-	return load(l, slot: text)
-end 'executableText'
 
 function lowerCollectedOutputExitCode(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let offset = fieldAt(l, p: p, ms: ms, owner: exprType(p, module: l.module, node: c.receiver), index: ast.collectedOutputCodeField)
@@ -488,13 +468,6 @@ function schedCounterOf(field Count) returns Count
 	end 'pushes'
 	panic("ir: SchedulerCounters has a field that no scheduler count reads")
 end 'schedCounterOf'
-
-// The debug port's functions call their entries with their words, byte arrays and the executable's text as they are.
-function lowerDebuggeeLaunch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let exe = executableText(l, p: p, ms: ms, exe: argAt(args, index: 0))
-	let dst = newReg(l, kind: IrKind.kindScalar)
-	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtDebugLaunch, args: argsOf3(exe, b: argAt(args, index: 1), c: argAt(args, index: 2)))
-end 'lowerDebuggeeLaunch'
 
 function lowerDebuggeeContinueEvent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let unhandled = compareWith(l, op: CmpOp.cmpEq, a: argAt(args, index: 2), value: ast.dispositionUnhandled as Word, unsigned: false)

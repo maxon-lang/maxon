@@ -107,7 +107,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_SPEC_ENV_EQ": "a=b"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4

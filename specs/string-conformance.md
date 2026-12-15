@@ -500,7 +500,7 @@ end 'child'
 function spawnChild(me FilePath) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(MxExecutable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": ""])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")

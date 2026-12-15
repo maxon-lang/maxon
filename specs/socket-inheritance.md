@@ -61,7 +61,7 @@ function main() returns ExitCode
 	end 'refused4x27'
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: argv) otherwise 'refused5x31'
+	var child = try StreamingSubprocess.spawn(Executable.path(me), arguments: argv) otherwise 'refused5x31'
 		reader.cancel()
 		try listener.close() otherwise ignore
 		try conn.close() otherwise ignore
@@ -135,7 +135,7 @@ function main() returns ExitCode
 	end 'refused4x34'
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: argv) otherwise 'refused5x38'
+	var child = try StreamingSubprocess.spawn(Executable.path(me), arguments: argv) otherwise 'refused5x38'
 		closer.cancel()
 		try listener.close() otherwise ignore
 		try conn.close() otherwise ignore

@@ -67,13 +67,13 @@ byte-transparency of both capture paths.
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("echo")
 		argv.push("hello")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/echo") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/echo") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("hello")
 	#endif
@@ -105,13 +105,13 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("echo")
 		argv.push("via-path")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/echo") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/echo") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("via-path")
 	#endif
@@ -134,12 +134,12 @@ end 'main'
 function main() returns ExitCode
 	let cwd = Directory.currentPath()
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("cd")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/pwd") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/pwd") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd.clone())) otherwise return 2
@@ -169,9 +169,9 @@ function main() returns ExitCode
 	// least one character — i.e. every non-empty line of stdin. We feed it two
 	// lines and expect both back on stdout.
 	#if os(Windows)
-		var c = Configuration.create(MxExecutable.name("findstr"))
+		var c = Configuration.create(Executable.name("findstr"))
 	#else
-		var c = Configuration.create(MxExecutable.path(try FilePath.from("/usr/bin/grep") otherwise return 2))
+		var c = Configuration.create(Executable.path(try FilePath.from("/usr/bin/grep") otherwise return 2))
 	#endif
 	var argv = StringArray.create(0)
 	argv.push(".")
@@ -219,13 +219,13 @@ end 'textOf'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -282,13 +282,13 @@ end 'shown'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -333,13 +333,13 @@ end 'directWriteRefusal'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -373,13 +373,13 @@ end 'secondQueueRefusal'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -412,13 +412,13 @@ end 'directWriteRefusal'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -462,13 +462,13 @@ end 'textOf'
 
 function echoFromGreenThread() returns StepCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -510,7 +510,7 @@ function main() returns ExitCode
 	// `ping 127.0.0.1 -n 30` (Windows) / `sleep 30` (POSIX) waits ~30 seconds;
 	// we kill it after 200ms.
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("ping")
@@ -518,7 +518,7 @@ function main() returns ExitCode
 		argv.push("-n")
 		argv.push("30")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 1)
+		let exe = Executable.path(try FilePath.from("/bin/sleep") otherwise return 1)
 		var argv = StringArray.create(0)
 		argv.push("30")
 	#endif
@@ -561,7 +561,7 @@ can hand `alpha` back, so a green here is a statement about the payload and abou
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("echo")
@@ -572,7 +572,7 @@ function main() returns ExitCode
 		argv.push("-n")
 		argv.push("30")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 1)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 1)
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("echo alpha; sleep 30")
@@ -655,7 +655,7 @@ function argumentsFor(mode String) returns StringArray
 	return argv
 end 'argumentsFor'
 
-function startGrandchild(me MxExecutable) returns ExitCode
+function startGrandchild(me Executable) returns ExitCode
 	var grandchild = try StreamingSubprocess.spawn(me, arguments: argumentsFor("grandchild")) otherwise return 3
 	let pid = try grandchild.processId() otherwise return 4
 	print("{pid}\n")
@@ -664,7 +664,7 @@ function startGrandchild(me MxExecutable) returns ExitCode
 	return 0
 end 'startGrandchild'
 
-function streamingVerdict(me MxExecutable) returns String throws MxSubprocessError
+function streamingVerdict(me Executable) returns String throws MxSubprocessError
 	var child = try StreamingSubprocess.spawn(me, arguments: argumentsFor("child"))
 	var reader = try child.takeStdout()
 	let line = textOf(try reader.readLine() otherwise panic("the child's stdout is readable"))
@@ -688,7 +688,7 @@ function endedOrLeft(pid Pid) returns bool
 	return false
 end 'endedOrLeft'
 
-function collectedVerdict(me MxExecutable) returns String
+function collectedVerdict(me Executable) returns String
 	var partial = ""
 	var timedOut = false
 	try MxSubprocess.run(me, arguments: argumentsFor("child"), deadline: MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
@@ -710,7 +710,7 @@ function collectedVerdict(me MxExecutable) returns String
 end 'collectedVerdict'
 
 function main() returns ExitCode
-	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
 	let args = CommandLine.args()
 	let mode = try args.get(1) otherwise ""
 	if mode == "grandchild" 'sleeper'
@@ -778,7 +778,7 @@ function argumentsFor(mode String) returns StringArray
 	return argv
 end 'argumentsFor'
 
-function startGrandchild(me MxExecutable) returns ExitCode
+function startGrandchild(me Executable) returns ExitCode
 	var grandchild = try StreamingSubprocess.spawn(me, arguments: argumentsFor("grandchild")) otherwise return 3
 	let pid = try grandchild.processId() otherwise return 4
 	print("{pid}\n")
@@ -804,7 +804,7 @@ function treeEndedCleanly(found TreeEnd) returns bool
 end 'treeEndedCleanly'
 
 function main() returns ExitCode
-	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
 	let args = CommandLine.args()
 	let mode = try args.get(1) otherwise ""
 	if mode == "grandchild" 'sleeper'
@@ -861,7 +861,7 @@ let DeadlineSpanMs = 25
 
 function main() returns ExitCode
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
-	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var timedOut = 0 as Count
 	var leaked = 0 as Count
 	var lap = 0 as Count
@@ -907,7 +907,7 @@ let StartSpanMs = 7
 typealias ChildArray = Array with StreamingSubprocess
 
 function spawnShell(script String) returns StreamingSubprocess throws MxSubprocessError
-	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a path"))
+	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a path"))
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push(script.clone())
@@ -982,7 +982,7 @@ end 'treeEndedCleanly'
 
 function main() returns ExitCode
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
-	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var endedCleanly = 0 as Count
 	var leaked = 0 as Count
 	var lap = 0 as Count
@@ -1030,7 +1030,7 @@ end 'treeEndedCleanly'
 
 function main() returns ExitCode
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
-	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var endedCleanly = 0 as Count
 	var leaked = 0 as Count
 	var lap = 0 as Count
@@ -1085,7 +1085,7 @@ end 'argumentsFor'
 
 function main() returns ExitCode
 	let exePath = try Process.executablePath() otherwise return 2
-	let me = MxExecutable.path(exePath.clone())
+	let me = Executable.path(exePath.clone())
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	if mode == "sleeper" 'sleeper'
 		sleep(SleeperLifeMs)
@@ -1099,7 +1099,7 @@ function main() returns ExitCode
 		return 0
 	end 'member'
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
-	let sh = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 4)
+	let sh = Executable.path(try FilePath.from("/bin/sh") otherwise return 4)
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("\"$0\" member & exit 0")
@@ -1193,7 +1193,7 @@ function argumentsFor(mode String) returns StringArray
 	return argv
 end 'argumentsFor'
 
-function startDetached(me MxExecutable) returns ExitCode
+function startDetached(me Executable) returns ExitCode
 	var config = Configuration.create(me)
 	config.arguments = argumentsFor("detached")
 	let pid = try config.runDetached() otherwise return 3
@@ -1203,7 +1203,7 @@ function startDetached(me MxExecutable) returns ExitCode
 end 'startDetached'
 
 function main() returns ExitCode
-	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
 	let args = CommandLine.args()
 	let mode = try args.get(1) otherwise ""
 	if mode == "detached" 'sleeper'
@@ -1276,7 +1276,7 @@ function argumentsFor(mode String) returns StringArray
 end 'argumentsFor'
 
 // startSleeper is the child: it detaches a sleeper, prints its id and ends, by a panic where it panics.
-function startSleeper(me MxExecutable, panics bool) returns ExitCode
+function startSleeper(me Executable, panics bool) returns ExitCode
 	var config = Configuration.create(me.clone())
 	config.arguments = argumentsFor(sleeperMode)
 	let pid = try config.runDetached() otherwise return 3
@@ -1312,7 +1312,7 @@ function endedOrLeft(pid Pid) returns bool
 	return ended
 end 'endedOrLeft'
 
-function verdict(me MxExecutable, label String, mode String, endsTreeAtExit bool) returns String
+function verdict(me Executable, label String, mode String, endsTreeAtExit bool) returns String
 	var config = Configuration.create(me.clone())
 	config.arguments = argumentsFor(mode)
 	config.endsTreeAtExit = endsTreeAtExit
@@ -1322,7 +1322,7 @@ function verdict(me MxExecutable, label String, mode String, endsTreeAtExit bool
 end 'verdict'
 
 function main() returns ExitCode
-	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	if mode == sleeperMode 'sleeper'
 		sleep(sleeperLifeMs)
@@ -1376,7 +1376,7 @@ end 'argumentsFor'
 
 // startHolder is the child on Windows: it starts a holder that shares its standard output and error, lets go of it, prints its
 // id and ends.
-function startHolder(me MxExecutable) returns ExitCode
+function startHolder(me Executable) returns ExitCode
 	var holder = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(holderMode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
 	let pid = try holder.processId() otherwise return 4
 	holder.release()
@@ -1384,12 +1384,12 @@ function startHolder(me MxExecutable) returns ExitCode
 	return 0
 end 'startHolder'
 
-function heldRun(me MxExecutable) returns Configuration
+function heldRun(me Executable) returns Configuration
 	#if os(Windows)
 		var config = Configuration.create(me.clone())
 		config.arguments = argumentsFor(childMode)
 	#else
-		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is no path")))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is no path")))
 		config.arguments.push("-c")
 		config.arguments.push("sleep 30 & echo $!")
 	#endif
@@ -1426,7 +1426,7 @@ function endedOrLeft(pid Pid) returns bool
 end 'endedOrLeft'
 
 function main() returns ExitCode
-	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	if mode == holderMode 'holder'
 		sleep(holderLifeMs)
@@ -1457,7 +1457,7 @@ let deadlineMs = 1000
 
 let lingeringMode = "lingering"
 
-function lingeringRun(me MxExecutable) returns Configuration
+function lingeringRun(me Executable) returns Configuration
 	var config = Configuration.create(me.clone())
 	config.arguments.push(lingeringMode)
 	config.endsTreeAtExit = true
@@ -1473,7 +1473,7 @@ function timedOut(config Configuration) returns bool
 end 'timedOut'
 
 function main() returns ExitCode
-	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	if mode == lingeringMode 'lingering'
 		sleep(lingerMs)
@@ -1527,11 +1527,11 @@ function argumentsFor(mode String) returns StringArray
 	return argv
 end 'argumentsFor'
 
-function spawned(me MxExecutable, mode String, endsTreeAtExit bool) returns StreamingSubprocess throws MxSubprocessError
+function spawned(me Executable, mode String, endsTreeAtExit bool) returns StreamingSubprocess throws MxSubprocessError
 	return try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(mode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, endsTreeAtExit: endsTreeAtExit)
 end 'spawned'
 
-function startSleeper(me MxExecutable) returns ExitCode
+function startSleeper(me Executable) returns ExitCode
 	var config = Configuration.create(me.clone())
 	config.arguments = argumentsFor(sleeperMode)
 	let pid = try config.runDetached() otherwise return 3
@@ -1580,7 +1580,7 @@ function exited(poll ExitPoll) returns bool
 	end 'seen'
 end 'exited'
 
-function atExit(me MxExecutable) returns String throws MxSubprocessError
+function atExit(me Executable) returns String throws MxSubprocessError
 	var child = try spawned(me, mode: childMode, endsTreeAtExit: true)
 	var reader = try child.takeStdout()
 	let line = textOf(try reader.readLine() otherwise panic("the child's stdout is readable"))
@@ -1591,7 +1591,7 @@ function atExit(me MxExecutable) returns String throws MxSubprocessError
 	return "exit: code {code}, {endText(found, pid: pid)}, the sleeper has ended {endedOrLeft(pid)}"
 end 'atExit'
 
-function afterDeadline(me MxExecutable) returns String throws MxSubprocessError
+function afterDeadline(me Executable) returns String throws MxSubprocessError
 	var child = try spawned(me, mode: lingeringMode, endsTreeAtExit: true)
 	var timedOut = false
 	try child.wait(MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
@@ -1602,7 +1602,7 @@ function afterDeadline(me MxExecutable) returns String throws MxSubprocessError
 	return "deadline: timed out {timedOut}, {endText(found, pid: 0)}"
 end 'afterDeadline'
 
-function afterEndTree(me MxExecutable) returns String throws MxSubprocessError
+function afterEndTree(me Executable) returns String throws MxSubprocessError
 	var child = try spawned(me, mode: lingeringMode, endsTreeAtExit: true)
 	_ = child.endTree()
 	let gone = exited(child.pollExit())
@@ -1611,7 +1611,7 @@ function afterEndTree(me MxExecutable) returns String throws MxSubprocessError
 	return "end: exited {gone}, {endText(found, pid: 0)}"
 end 'afterEndTree'
 
-function unflagged(me MxExecutable) returns String throws MxSubprocessError
+function unflagged(me Executable) returns String throws MxSubprocessError
 	var child = try spawned(me, mode: quickMode, endsTreeAtExit: false)
 	let code = try child.wait()
 	let found = try child.exitTreeEnd()
@@ -1620,7 +1620,7 @@ function unflagged(me MxExecutable) returns String throws MxSubprocessError
 end 'unflagged'
 
 function main() returns ExitCode
-	let me = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	if mode == sleeperMode 'sleeper'
 		sleep(sleeperLifeMs)
@@ -1694,7 +1694,7 @@ end 'argumentsFor'
 
 // startLeftovers is the program: it starts a grandchild and detaches a sleeper, prints their ids, writes a line on its standard
 // error, and ends, or lingers until it is ended.
-function startLeftovers(me MxExecutable, lingers bool) returns ExitCode
+function startLeftovers(me Executable, lingers bool) returns ExitCode
 	var grandchild = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(sleeperMode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
 	let grandchildId = try grandchild.processId() otherwise return 4
 	grandchild.release()
@@ -1749,7 +1749,7 @@ function textOf(read LineOrEnd) returns String
 	end 'read'
 end 'textOf'
 
-function ending(shell MxExecutable, path String) returns String
+function ending(shell Executable, path String) returns String
 	var config = Configuration.create(shell.clone())
 	config.arguments = launchArguments(path, mode: programMode, endsTree: true)
 	let ran = try config.run() otherwise panic("the launcher's run threw")
@@ -1760,7 +1760,7 @@ function ending(shell MxExecutable, path String) returns String
 	return "ending: success {ran.succeeded()}, left {found.left.count()}, the grandchild among them {holds(found.left, pid: grandchild)}, the sleeper among them {holds(found.left, pid: sleeper)}, the rest of the stderr is the program's {found.stderr == saidLine}, ended {endedOrLeft(grandchild)} {endedOrLeft(sleeper)}"
 end 'ending'
 
-function hangup(shell MxExecutable, path String) returns String throws MxSubprocessError
+function hangup(shell Executable, path String) returns String throws MxSubprocessError
 	var launcher = try StreamingSubprocess.spawn(shell.clone(), arguments: launchArguments(path, mode: lingeringMode, endsTree: false))
 	var reader = try launcher.takeStdout()
 	let ids = textOf(try reader.readLine() otherwise panic("the program's stdout is readable")).split(" ")
@@ -1777,7 +1777,7 @@ end 'hangup'
 
 function main() returns ExitCode
 	let path = try Process.executablePath() otherwise return 2
-	let me = MxExecutable.path(path.clone())
+	let me = Executable.path(path.clone())
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	if mode == sleeperMode 'sleeper'
 		sleep(sleeperLifeMs)
@@ -1785,7 +1785,7 @@ function main() returns ExitCode
 	end 'sleeper'
 	if mode == programMode then return startLeftovers(me, lingers: false)
 	if mode == lingeringMode then return startLeftovers(me, lingers: true)
-	let shell = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 6)
+	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise return 6)
 	print("{ending(shell, path: path.toString())}\n")
 	print("{try hangup(shell, path: path.toString()) otherwise return 7}\n")
 	return 0
@@ -1805,7 +1805,7 @@ A detached launch whose executable is a directory is refused by the operating sy
 throws `detachRefused`; a launch the operating system itself refuses never does.
 ```maxon
 function main() returns ExitCode
-	let config = Configuration.create(MxExecutable.path(Directory.currentPath()))
+	let config = Configuration.create(Executable.path(Directory.currentPath()))
 	var verdict = "started"
 	try config.runDetached() otherwise (e) 'refused'
 		verdict = "threw {e.name}"
@@ -1926,13 +1926,13 @@ build compilers that call themselves `dev`.
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit")
 		argv.push("7")
 	#else
-		let exe = MxExecutable.name("sh")
+		let exe = Executable.name("sh")
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("exit 7")
@@ -1960,7 +1960,7 @@ function main() returns ExitCode
 	let probe = try FilePath.from("maxon-cwd-shadow-probe") otherwise return 2
 	try File.writeText(probe, content: "#!/bin/sh\nexit 99\n", mode: FilePermission.executable) otherwise return 3
 	var refused = false
-	try MxSubprocess.run(MxExecutable.name("maxon-cwd-shadow-probe"), arguments: StringArray.create(0)) otherwise (e) 'handler'
+	try MxSubprocess.run(Executable.name("maxon-cwd-shadow-probe"), arguments: StringArray.create(0)) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then refused = true
 			spawnFailed or
@@ -2003,7 +2003,7 @@ function outcomeOf(role String, environment Environment) returns String
 	let me = try Process.executablePath() otherwise panic("the running program has a path")
 	var argv = StringArray.create(0)
 	argv.push(role.clone())
-	var config = Configuration.create(MxExecutable.path(me))
+	var config = Configuration.create(Executable.path(me))
 	config.arguments = argv
 	config.environment = environment.clone()
 	var outcome = ""
@@ -2069,7 +2069,7 @@ Only Windows runs it: `PATHEXT` is that platform's convention, and POSIX tries a
 ```maxon
 function outcomeOf(name String) returns String
 	var outcome = ""
-	if let result = try MxSubprocess.run(MxExecutable.name(name.clone()), arguments: StringArray.create(0)) 'ran'
+	if let result = try MxSubprocess.run(Executable.name(name.clone()), arguments: StringArray.create(0)) 'ran'
 		outcome = "exit {result.exitCode()}"
 	end 'ran' else (e) 'failed'
 		outcome = e.displayReason()
@@ -2094,7 +2094,7 @@ function main() returns ExitCode
 	let inheritedPath = try Process.environmentVariable("PATH") otherwise return 3
 	var overrides = EnvMap.create()
 	overrides.upsert("PATH", value: "{shimDir.path};{inheritedPath}")
-	var config = Configuration.create(MxExecutable.path(try Process.executablePath() otherwise return 4))
+	var config = Configuration.create(Executable.path(try Process.executablePath() otherwise return 4))
 	var argv = StringArray.create(0)
 	argv.push("resolve")
 	config.arguments = argv
@@ -2164,7 +2164,7 @@ function makeDirectory(dir FilePath, made FilePathArray)
 end 'makeDirectory'
 
 function exitOf(name String, workingDirectory WorkingDirectory) returns String
-	let config = Configuration.create(MxExecutable.name(name))
+	let config = Configuration.create(Executable.name(name))
 	config.workingDirectory = workingDirectory
 	var outcome = ""
 	if let result = try config.run() 'ran'
@@ -2246,7 +2246,7 @@ function main() returns ExitCode
 	writeProbe(workingDir, name: "maxon-spec-order-drive", code: 88, placed: placed)
 	writeProbe(elsewhere, name: "maxon-spec-order-drive", code: 99, placed: placed)
 	writeProbe(pathDir, name: "maxon-spec-order-third", code: 33, placed: placed)
-	let config = Configuration.create(MxExecutable.path(me))
+	let config = Configuration.create(Executable.path(me))
 	let argv = StringArray.create(0)
 	argv.push(pathDir.path)
 	config.arguments = argv
@@ -2287,7 +2287,7 @@ the `PATH` walk misses is known not to exist before any spawn. Windows cannot kn
 than a generic `spawnFailed`.
 ```maxon
 function main() returns ExitCode
-	let exe = MxExecutable.name("definitely-not-a-real-binary-xyzzy")
+	let exe = Executable.name("definitely-not-a-real-binary-xyzzy")
 	let argv = StringArray.create(0)
 	var sawNotFound = false
 	try MxSubprocess.run(exe, arguments: argv) otherwise (e) 'handler'
@@ -2325,7 +2325,7 @@ function main() returns ExitCode
 		return 2
 	end 'present'
 	var sawNotFound = false
-	try MxSubprocess.run(MxExecutable.path(missing), arguments: StringArray.create(0)) otherwise (e) 'handler'
+	try MxSubprocess.run(Executable.path(missing), arguments: StringArray.create(0)) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then sawNotFound = true
 			spawnFailed or
@@ -2387,7 +2387,7 @@ function main() returns ExitCode
 	#endif
 	var writer = try FileWriter.open(copy, mode: FilePermission.executable) otherwise panic("the scratch image can be opened for writing")
 	try writer.write(image) otherwise panic("the scratch image can be written")
-	var config = Configuration.create(MxExecutable.path(copy.clone()))
+	var config = Configuration.create(Executable.path(copy.clone()))
 	config.arguments.push("child")
 	config.standardOutput = OutputDestination.discard
 	let verdict = verdictOf(config)
@@ -2446,9 +2446,9 @@ function main() returns ExitCode
 		let tool = appDir.join("maxon-spec-app-dir-tool.exe")
 		let image = try File.readBinary(systemTool) otherwise panic("hostname.exe is readable")
 		try File.writeBinary(tool, content: image) otherwise panic("the application directory is writable")
-		let exe = MxExecutable.name("maxon-spec-app-dir-tool")
+		let exe = Executable.name("maxon-spec-app-dir-tool")
 	#else
-		let exe = MxExecutable.name("sh")
+		let exe = Executable.name("sh")
 	#endif
 	var control = Configuration.create(exe)
 	control.standardOutput = OutputDestination.discard
@@ -2481,7 +2481,7 @@ has already entered it. An `Executable.name` that carries a directory part names
 something to search for, so it is resolved exactly as the same relative `Executable.path` is, and the second
 line answers what the first does.
 ```maxon
-function verdictOf(executable MxExecutable, workingDirectory FilePath) returns String
+function verdictOf(executable Executable, workingDirectory FilePath) returns String
 	var config = Configuration.create(executable)
 	config.workingDirectory = WorkingDirectory.at(workingDirectory.clone())
 	var verdict = "ran"
@@ -2519,8 +2519,8 @@ function dotRelative(name String) returns String
 	#endif
 end 'dotRelative'
 
-function pathTo(name String) returns MxExecutable
-	return MxExecutable.path(try FilePath.from(dotRelative(name)) otherwise panic("a dot-relative file name is a well-formed path"))
+function pathTo(name String) returns Executable
+	return Executable.path(try FilePath.from(dotRelative(name)) otherwise panic("a dot-relative file name is a well-formed path"))
 end 'pathTo'
 
 function main() returns ExitCode
@@ -2539,7 +2539,7 @@ function main() returns ExitCode
 	placeTool(parentDir, name: parentOnly)
 	placeTool(childDir, name: childOnly)
 	print("parent-cwd-only={verdictOf(pathTo(parentOnly), workingDirectory: childDir)} child-cwd-only={verdictOf(pathTo(childOnly), workingDirectory: childDir)} relative-directory={verdictOf(pathTo(childOnly), workingDirectory: relativeChildDir)}\n")
-	print("name parent-cwd-only={verdictOf(MxExecutable.name(dotRelative(parentOnly)), workingDirectory: childDir)} name child-cwd-only={verdictOf(MxExecutable.name(dotRelative(childOnly)), workingDirectory: childDir)} name relative-directory={verdictOf(MxExecutable.name(dotRelative(childOnly)), workingDirectory: relativeChildDir)}\n")
+	print("name parent-cwd-only={verdictOf(Executable.name(dotRelative(parentOnly)), workingDirectory: childDir)} name child-cwd-only={verdictOf(Executable.name(dotRelative(childOnly)), workingDirectory: childDir)} name relative-directory={verdictOf(Executable.name(dotRelative(childOnly)), workingDirectory: relativeChildDir)}\n")
 	try File.delete(parentDir.join(parentOnly)) otherwise panic("the parent-side tool can be removed")
 	try File.delete(childDir.join(childOnly)) otherwise panic("the child-side tool can be removed")
 	try Directory.delete(childDir) otherwise panic("the child directory can be removed")
@@ -2561,12 +2561,12 @@ The executable is one every lane finds, so `executableNotFound` would be a wrong
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit 0")
 	#else
-		let exe = MxExecutable.name("sh")
+		let exe = Executable.name("sh")
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("exit 0")
@@ -2602,9 +2602,9 @@ message names `WorkingDirectory.inherit`, the way to start the child in the pare
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 	#else
-		let exe = MxExecutable.name("sh")
+		let exe = Executable.name("sh")
 	#endif
 	try MxSubprocess.run(exe, arguments: StringArray.create(0), workingDirectory: WorkingDirectory.at(FilePath.empty())) otherwise (e) 'handler'
 		match e 'kind'
@@ -2626,12 +2626,12 @@ spawnFailed names inherit true
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit 42")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("exit 42")
@@ -2664,7 +2664,7 @@ A child that a signal ends is reported as `signalled` with the signal's number, 
 reported only exit codes answers `exited 137` here.
 ```maxon
 function main() returns ExitCode
-	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("kill -9 $$")
@@ -2706,13 +2706,13 @@ end 'describePoll'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit 42")
 		let expected = "exited 42"
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("kill -9 $$")
@@ -2743,12 +2743,12 @@ function main() returns ExitCode
 	// `echo err 1>&2` writes "err" to stderr only (shell redirection works the
 	// same in cmd and sh).
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("echo err 1>&2")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("echo err 1>&2")
@@ -2785,12 +2785,12 @@ function main() returns ExitCode
 	// many iterations because a shell loop of tens of thousands of iterations on a
 	// loaded machine can starve past the run deadline.
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("(for /L %i in (1,1,1100) do @echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789) & echo stdout-tail & (for /L %j in (1,1,1100) do @echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 1>&2) & echo stderr-tail 1>&2")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("i=1; while [ $i -le 1100 ]; do echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789; echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 1>&2; i=$((i+1)); done; echo stdout-tail; echo stderr-tail 1>&2")
@@ -2826,13 +2826,13 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("echo")
 		argv.push("ok")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/echo") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/echo") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("ok")
 	#endif
@@ -2860,13 +2860,13 @@ across the green-thread entry to Win32.
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("echo")
 		argv.push("hello")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/echo") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/echo") otherwise return 2)
 		let argv = StringArray.create(0)
 		argv.push("hello")
 	#endif
@@ -2908,9 +2908,9 @@ typealias SubPArray = Array with SubP
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/echo") otherwise return 7)
+		let exe = Executable.path(try FilePath.from("/bin/echo") otherwise return 7)
 	#endif
 	let count = 4
 	var promises = SubPArray.create(0)
@@ -3001,9 +3001,9 @@ end 'sleepArgs'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 7)
+		let exe = Executable.path(try FilePath.from("/bin/sleep") otherwise return 7)
 	#endif
 	var promises = SubPArray.create(0)
 	let start = Clock.nowMs()
@@ -3089,7 +3089,7 @@ function main() returns ExitCode
 		runChild()
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 3
@@ -3176,7 +3176,7 @@ function main() returns ExitCode
 		runChild()
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -3224,7 +3224,7 @@ function main() returns ExitCode
 		runChild()
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("child")
 	argv.push("a\0b")
@@ -3261,7 +3261,7 @@ function main() returns ExitCode
 		print("child ran\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("child")
 	var value = Configuration.create(exe)
@@ -3308,7 +3308,7 @@ function main() returns ExitCode
 	try Directory.createAll(prefix) otherwise 'setup'
 		return 2
 	end 'setup'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 3)
+	let exe = Executable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
 	argv.push("child")
 	if let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("subprocess-nul-working-directory\0x"))) 'ran'
@@ -3338,7 +3338,7 @@ function main() returns ExitCode
 	end 'childMode'
 	let me = try Process.executablePath() otherwise return 2
 	let folder = try me.parent() otherwise return 3
-	let exe = MxExecutable.path(folder.join("{me.filename()}\0x"))
+	let exe = Executable.path(folder.join("{me.filename()}\0x"))
 	var argv = StringArray.create(0)
 	argv.push("child")
 	if let result = try MxSubprocess.run(exe, arguments: argv) 'ran'
@@ -3378,7 +3378,7 @@ function main() returns ExitCode
 	let prefix = Directory.currentPath().join("subprocess-nul-redirect")
 	let holding = Directory.currentPath().join("subprocess-nul-redirect\0x")
 	try File.writeText(prefix, content: "x") otherwise return 2
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 3)
+	let exe = Executable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
 	argv.push("child")
 	var input = Configuration.create(exe)
@@ -3438,7 +3438,7 @@ function main() returns ExitCode
 		print("{readAllStdin()}\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let argv = StringArray.create(0)
 	argv.push("child")
 	let fed = Configuration.create(exe)
@@ -3486,7 +3486,7 @@ function attempt(label String, config Configuration)
 	end 'refused'
 end 'attempt'
 
-function spawnWithoutDescriptors(exe MxExecutable)
+function spawnWithoutDescriptors(exe Executable)
 	var argv = StringArray.create(0)
 	argv.push("grandchild")
 	var fed = Configuration.create(exe)
@@ -3505,7 +3505,7 @@ end 'spawnWithoutDescriptors'
 function exhaustThenSpawn(me FilePath)
 	let held = try __ManagedFile.openRead(me.path.toByteArray().managed) otherwise 'exhausted'
 		print("exhausted\n")
-		spawnWithoutDescriptors(MxExecutable.path(me.clone()))
+		spawnWithoutDescriptors(Executable.path(me.clone()))
 		return
 	end 'exhausted'
 	exhaustThenSpawn(me)
@@ -3527,7 +3527,7 @@ function main() returns ExitCode
 	argv.push("-c")
 	argv.push("ulimit -n 64; exec \"$0\" child")
 	argv.push(me.path)
-	let result = try MxSubprocess.run(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
 	print(result.stdout)
 	print("child exit {result.exitCode()}\n")
 	return 0
@@ -3560,7 +3560,7 @@ function main() returns ExitCode
 	holderArgv.push("-NoProfile")
 	holderArgv.push("-Command")
 	holderArgv.push("$parent = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $PID)).ParentProcessId; $held = @(); foreach ($letters in 87) \{ foreach ($seq in 0..63) \{ $v = ([int64]$parent -shl 32) -bor $seq; $name = 'mx' + (-join (15..0 | ForEach-Object \{ $n = ($v -shr (4 * $_)) -band 15; [char]($n + $(if ($n -lt 10) \{ 48 \} else \{ $letters \})) \})); try \{ $held += New-Object System.IO.Pipes.NamedPipeServerStream($name, 'InOut', 1) \} catch \{ \} \} \}; [Console]::Out.WriteLine('ready'); [Console]::Out.Flush(); [void][Console]::In.ReadLine()")
-	var holder = try StreamingSubprocess.spawn(MxExecutable.name("powershell"), arguments: holderArgv) otherwise return 2
+	var holder = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: holderArgv) otherwise return 2
 	var reader = try holder.takeStdout() otherwise return 3
 	let read = try reader.readLine() otherwise return 3
 	let announced = match read 'read'
@@ -3571,7 +3571,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("exit")
-	var fed = Configuration.create(MxExecutable.name("cmd"))
+	var fed = Configuration.create(Executable.name("cmd"))
 	fed.arguments = argv
 	fed.standardInput = InputSource.bytes("x")
 	if let result = try fed.run() 'ran'
@@ -3602,7 +3602,7 @@ becomes its standard input. The case runs itself under `/bin/sh` with `<&-`, and
 feeding its stdin, then runs `/bin/cat` with stdin inherited: on the null device `cat` reads end of file at once
 and exits 0 having written nothing to either stream.
 ```maxon
-function spawnWithStdinClosed(exe MxExecutable)
+function spawnWithStdinClosed(exe Executable)
 	var fedArgv = StringArray.create(0)
 	fedArgv.push("fed")
 	var fed = Configuration.create(exe)
@@ -3613,7 +3613,7 @@ function spawnWithStdinClosed(exe MxExecutable)
 	end 'ran' else (e) 'refused'
 		print("fed: refused {e.displayReason()}\n")
 	end 'refused'
-	var inherited = Configuration.create(MxExecutable.path(try FilePath.from("/bin/cat") otherwise panic("/bin/cat is a valid path")))
+	var inherited = Configuration.create(Executable.path(try FilePath.from("/bin/cat") otherwise panic("/bin/cat is a valid path")))
 	inherited.standardInput = InputSource.inherit
 	if let result = try inherited.run() 'catRan'
 		print("inherited: cat exit {result.exitCode()} stdout {result.stdout.byteLength()} bytes stderr {result.stderr.byteLength()} bytes\n")
@@ -3636,14 +3636,14 @@ function main() returns ExitCode
 			print("{received.count()} bytes\n")
 			return 0
 		end 'readFed'
-		spawnWithStdinClosed(MxExecutable.path(me))
+		spawnWithStdinClosed(Executable.path(me))
 		return 0
 	end 'childMode'
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("exec \"$0\" child <&-")
 	argv.push(me.path)
-	let result = try MxSubprocess.run(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
 	print(result.stdout)
 	print("child exit {result.exitCode()}\n")
 	return 0
@@ -3703,7 +3703,7 @@ function main() returns ExitCode
 		printError("child read {received} bytes\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let chunk = block()
 	var payload = ""
 	for _ in 0 upto stdinBlocks 'fill'
@@ -3766,7 +3766,7 @@ service Spawner
 		argv.push("-n")
 		argv.push("3")
 		argv.push("127.0.0.1")
-		var config = Configuration.create(MxExecutable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"))
 		config.arguments = argv
 		for _ in 0 upto rounds 'spawn'
 			let pid = try config.runDetached() otherwise panic("ping starts")
@@ -3808,7 +3808,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("echo hi")
-	var echo = Configuration.create(MxExecutable.name("cmd"))
+	var echo = Configuration.create(Executable.name("cmd"))
 	echo.arguments = argv
 	var slow = 0 as Tally
 	var answered = 0 as Tally
@@ -3876,13 +3876,13 @@ end 'secondTakeIsRefused'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -3928,13 +3928,13 @@ end 'drainOf'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		let argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -3984,13 +3984,13 @@ end 'drainOf'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
 		let argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
 	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4027,7 +4027,7 @@ function main() returns ExitCode
 		print("abcdefghij")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4057,7 +4057,7 @@ function main() returns ExitCode
 		print("abcdef")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4096,7 +4096,7 @@ function main() returns ExitCode
 		print("\nlast\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4135,7 +4135,7 @@ function main() returns ExitCode
 		print("abcdefghij")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4177,7 +4177,7 @@ function main() returns ExitCode
 		printError("alpha\nbeta\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4216,7 +4216,7 @@ function main() returns ExitCode
 		printError("one\n\nthree\r\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4261,7 +4261,7 @@ function main() returns ExitCode
 		printError("alpha\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4311,7 +4311,7 @@ function main() returns ExitCode
 		printError("err-1\nerr-2\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4361,7 +4361,7 @@ function main() returns ExitCode
 		printError("one\ntwo\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let argv = StringArray.create(0)
 	argv.push("emit")
 	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4412,7 +4412,7 @@ function main() returns ExitCode
 		printError("one\ntwo\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let argv = StringArray.create(0)
 	argv.push("emit")
 	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4473,7 +4473,7 @@ function main() returns ExitCode
 		print("alpha\nbeta\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let argv = StringArray.create(0)
 	argv.push("emit")
 	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4520,7 +4520,7 @@ function main() returns ExitCode
 	print("past the limit {deep.toString().byteLength() > 260}\n")
 	try Directory.createAll(deep) otherwise return 6
 	let target = deep.join("out.txt")
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 3)
+	let exe = Executable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
 	argv.push("child")
 	var config = Configuration.create(exe)
@@ -4554,10 +4554,10 @@ running is not known to be gone, and neither would be one whose exit status went
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "set /p line="]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "read line"]
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4583,10 +4583,10 @@ whatever descriptor the closed end used to be.
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "exit 0"]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 0"]
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4625,10 +4625,10 @@ end 'block'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "exit 7"]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 7"]
 	#endif
 	let chunk = block()
@@ -4676,7 +4676,7 @@ function block() returns String
 end 'block'
 
 function main() returns ExitCode
-	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	let argv = StringArray from ["-c", "exec 0<&-; sleep 0.3; exit 3"]
 	let chunk = block()
 	var payload = ""
@@ -4710,10 +4710,10 @@ the run answers the same either way: the child's exit status.
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "exit 5"]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 5"]
 	#endif
 	var config = Configuration.create(exe)
@@ -4754,7 +4754,7 @@ function block() returns String
 end 'block'
 
 function main() returns ExitCode
-	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	let argv = StringArray from ["-c", "echo bye; exit 4"]
 	let chunk = block()
 	var payload = ""
@@ -4786,10 +4786,10 @@ parent is not ended by SIGPIPE, and the child's exit status is still there to be
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "exit 7"]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 7"]
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4826,10 +4826,10 @@ end 'block'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "exit 7"]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 7"]
 	#endif
 	let chunk = block()
@@ -4868,10 +4868,10 @@ end 'refusalOf'
 
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "exit 7"]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 7"]
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4896,7 +4896,7 @@ A child may close its standard input and keep running. Once it has said so, the 
 refused as `ioFailed`; the child is still alive and ends on its own.
 ```maxon
 function main() returns ExitCode
-	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	let argv = StringArray from ["-c", "exec 0<&-; echo closed; sleep 0.3; exit 6"]
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	var out = try child.takeStdout() otherwise return 4
@@ -4928,10 +4928,10 @@ exited, so the pipe has no reader: the push meets the broken pipe, the feed is s
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "exit 7"]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 7"]
 	#endif
 	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -4958,10 +4958,10 @@ The same feed with a line larger than a pipe holds: the first push meets the bro
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-		let exe = MxExecutable.name("cmd")
+		let exe = Executable.name("cmd")
 		let argv = StringArray from ["/c", "exit 7"]
 	#else
-		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 7"]
 	#endif
 	var builder = ""
@@ -5006,7 +5006,7 @@ function main() returns ExitCode
 		builder = "{builder}x"
 		filled = filled + 1
 	end 'fill'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: 200, tailCapMs: 1000, anchor: "ready", feed: builder) otherwise return 3
 	match outcome 'outcome'
 		ran(report) then print(report.stdout)
@@ -5045,7 +5045,7 @@ function main() returns ExitCode
 	argv.push("-c")
 	argv.push("( \"$0\" child; echo \"child=$?\" >&2 ) | head -n 1 >/dev/null")
 	argv.push(me.path)
-	let result = try MxSubprocess.run(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
 	print(result.stderr)
 	return 0
 end 'main'
@@ -5076,7 +5076,7 @@ function main() returns ExitCode
 	argv.push("-c")
 	argv.push("\{ ( \"$0\" child 2>&1 >/dev/null; echo \"child=$?\" >&3 ) | head -n 1 >/dev/null; \} 3>&2")
 	argv.push(me.path)
-	let result = try MxSubprocess.run(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
 	print(result.stderr)
 	return 0
 end 'main'
@@ -5100,7 +5100,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("sh -c 'kill -PIPE $$; echo survived'; echo status=$?")
-	let result = try MxSubprocess.run(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
 	print(result.stdout)
 	return 0
 end 'main'
@@ -5142,7 +5142,7 @@ function main() returns ExitCode
 		printError("error three\n")
 		return 0
 	end 'childMode'
-	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("child")
 	var child = try StreamingSubprocess.spawnTraceable(exe, arguments: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardError: StreamingErrorOutput.ontoOutput) otherwise return 3

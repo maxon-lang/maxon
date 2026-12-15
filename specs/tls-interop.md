@@ -161,10 +161,10 @@ enum InteropError implements Error
 	spawnFailed
 end 'InteropError'
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
@@ -488,10 +488,10 @@ enum InteropError implements Error
 	spawnFailed
 end 'InteropError'
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
@@ -834,10 +834,10 @@ enum InteropError implements Error
 	spawnFailed
 end 'InteropError'
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
@@ -1161,10 +1161,10 @@ enum InteropError implements Error
 	spawnFailed
 end 'InteropError'
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
@@ -1500,10 +1500,10 @@ let abandonedInputMarker = "SSL_write:bad length"
 // second, so a case that gave it input would wait a second a run.
 let greeting = "hello"
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
@@ -1789,10 +1789,10 @@ let abandonedInputMarker = "SSL_write:bad length"
 // second, so a case that gave it input would wait a second a run.
 let greeting = "hello"
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
@@ -2091,10 +2091,10 @@ let abandonedInputMarker = "SSL_write:bad length"
 // second, so a case that gave it input would wait a second a run.
 let greeting = "hello"
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
@@ -2380,10 +2380,10 @@ enum InteropError implements Error
 	timedOut
 end 'InteropError'
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
@@ -2695,10 +2695,10 @@ let abandonedInputMarker = "SSL_write:bad length"
 
 let FileRows = 1500
 
-function opensslExecutable() returns MxExecutable
-	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return MxExecutable.name("openssl")
+function opensslExecutable() returns Executable
+	let configured = try Process.environmentVariable("MAXON_OPENSSL") otherwise return Executable.name("openssl")
 	let path = try FilePath.from(configured) otherwise panic("MAXON_OPENSSL is not a path")
-	return MxExecutable.path(path)
+	return Executable.path(path)
 end 'opensslExecutable'
 
 function pemOf(label String, hex String) returns String
