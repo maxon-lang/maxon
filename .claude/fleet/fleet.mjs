@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STATUS, claimedIssues, assignableIssues, isClassWork, roadmapIssue, unprioritizedIssues } from '../roadmap/items.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
-import { LIVE_HEARTBEAT_MINUTES, SILENT_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, RECORD_KIND, PROVIDER, ACCOUNT_LABEL_LENGTH, accountLabel, budgetInput, planBudget } from './budget.mjs';
+import { LIVE_HEARTBEAT_MINUTES, SILENT_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, RECORD_KIND, PROVIDER, ACCOUNT_LABEL_LENGTH, accountLabel, budgetInput, planBudget, taskOwner } from './budget.mjs';
 import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
 
 endFailuresWithTheirMessage(import.meta.url);
@@ -804,14 +804,14 @@ function publicIssuesOf(task) {
 
 // One task per worker, and no public issue in two open tasks: `others` are the open tasks besides the one being given.
 function requireFreeWorker(to, others) {
-  const held = others.find(issue => ownerOf(issue) === to);
+  const held = others.find(issue => taskOwner(issue.title) === to);
   if (held) fail(`${to} already holds task ${held.number}: one task per worker. Clear it, or close it as not planned, first`);
 }
 
 function requireUnclaimed(numbers, others) {
   for (const number of numbers) {
     const twin = others.find(issue => publicIssuesOf(issue).includes(number));
-    if (twin) fail(`maxon#${number} is already task ${twin.number}'s (${ownerOf(twin)}); no issue is assigned twice`);
+    if (twin) fail(`maxon#${number} is already task ${twin.number}'s (${taskOwner(twin.title)}); no issue is assigned twice`);
   }
 }
 
@@ -820,7 +820,7 @@ function requireAssignable(to, taskNumber) {
   const tasks = openIssues(LABELS.task);
   const task = tasks.find(issue => issue.number === taskNumber);
   if (!task) fail(`task ${taskNumber} is not an open task issue`);
-  if (ownerOf(task) !== to) fail(`task ${taskNumber} is ${ownerOf(task) ?? 'nobody'}'s (its title's prefix), not ${to}'s`);
+  if (taskOwner(task.title) !== to) fail(`task ${taskNumber} is ${taskOwner(task.title) ?? 'nobody'}'s (its title's prefix), not ${to}'s`);
 
   const others = tasks.filter(issue => issue.number !== taskNumber);
   requireFreeWorker(to, others);
@@ -1176,7 +1176,7 @@ function commandStatus() {
 }
 
 function budgetPlan(fleet = readFleet()) {
-  const openTasks = new Set(openIssues(LABELS.task).map(task => String(task.number)));
+  const openTasks = openIssues(LABELS.task).map(task => ({ number: task.number, title: task.title }));
   const { plan, changed } = planBudget(budgetInput({ pick: fleet.pick, names: fleet.names, openTasks, now: nowSeconds() }));
   for (const { account, comment, history } of changed) upsertComment(fleet.issue, comment, RECORD_KIND.history, account, history);
   return plan;
@@ -1262,7 +1262,7 @@ function landTaskCommit(options) {
   const task = get(`repos/${repo()}/issues/${number}`).data;
   if (task.state !== 'open') fail(`task ${number} is not open`);
   if ((options.branch === undefined) === (options.sha === undefined)) fail('give --sha for a commit on main, or --branch for a worker\'s branch to land');
-  const owner = ownerOf(task);
+  const owner = taskOwner(task.title);
 
   const sha = options.branch ? landBranch(options.branch) : requireOnMain(options.sha);
   const fixed = [...git(['log', '-1', '--format=%B', sha]).matchAll(FIXES_PATTERN)].map(match => Number(match[1]));
@@ -1347,11 +1347,6 @@ function waitsOn(issue) {
   return match ? [...match[1].matchAll(/#(\d+)/g)].map(found => Number(found[1])) : [];
 }
 
-function ownerOf(issue) {
-  const colon = issue.title.indexOf(': ');
-  return colon > 0 && !issue.title.slice(0, colon).includes(' ') ? issue.title.slice(0, colon) : null;
-}
-
 function isOpen(number) {
   return get(`repos/${repo()}/issues/${number}`).data.state === 'open';
 }
@@ -1359,7 +1354,7 @@ function isOpen(number) {
 function parkedTasks(closed = null) {
   return openIssues(LABELS.task)
     .filter(issue => waitsOn(issue).length > 0 && (closed === null || waitsOn(issue).includes(closed)))
-    .map(issue => ({ issue, owner: ownerOf(issue), pending: waitsOn(issue).filter(number => number !== closed && isOpen(number)) }));
+    .map(issue => ({ issue, owner: taskOwner(issue.title), pending: waitsOn(issue).filter(number => number !== closed && isOpen(number)) }));
 }
 
 function taskNumbers(numbers) {

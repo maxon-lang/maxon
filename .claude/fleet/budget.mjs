@@ -118,14 +118,27 @@ export function accountLabel(orgId) {
   return createHash('sha256').update(orgId).digest('hex').slice(0, ACCOUNT_LABEL_LENGTH);
 }
 
+// A fleet task issue is titled `<owner>: <goal>`: the owner is the title's first word when a colon closes it.
+export function taskOwner(title) {
+  const colon = title.indexOf(': ');
+  return colon > 0 && !title.slice(0, colon).includes(' ') ? title.slice(0, colon) : null;
+}
+
 // The one reading of the fleet issue's records into `planBudget`'s input: `fleet.mjs budget` and the fleet panel both build it
 // here, so neither can weigh records the other leaves out. `pick(kind)` gives the `{ key, data }` entries of one record kind;
-// `openTasks` the numbers of the open task issues, as strings.
+// `openTasks` the open task issues, each `{ number, title }`.
 export function budgetInput({ pick, names, openTasks, now }) {
   const retired = new Set(pick(RECORD_KIND.retired).map(entry => entry.key));
-  // A heartbeat sent before its task was closed still reads `working`; the task, not the heartbeat, says whether the worker is busy.
+  const open = new Set(openTasks.map(task => String(task.number)));
+  const owned = new Map(openTasks.map(task => [taskOwner(task.title), task.number]).filter(([owner]) => owner !== null));
+  // The open tasks, not the heartbeats, say who is busy: a worker is busy from its ASSIGN, before it next heartbeats, and a
+  // heartbeat sent before its task closed still reads `working`. A paused worker stays paused: the budget stopped it.
   const heartbeats = pick(RECORD_KIND.heartbeat).filter(entry => !retired.has(entry.key)).map(entry => entry.data)
-    .map(data => data.state === STATE.working && data.task !== undefined && !openTasks.has(String(data.task)) ? { ...data, state: STATE.idle } : data);
+    .map(data => {
+      if (data.state === STATE.paused) return data;
+      if (owned.has(data.id)) return { ...data, state: STATE.working, task: owned.get(data.id) };
+      return data.state === STATE.working && data.task !== undefined && !open.has(String(data.task)) ? { ...data, state: STATE.idle } : data;
+    });
   return {
     heartbeats,
     histories: pick(RECORD_KIND.history),
