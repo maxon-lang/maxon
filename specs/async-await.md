@@ -2738,8 +2738,11 @@ end 'main'
 
 <!-- test: async-await.trace-yield -->
 <!-- AsyncTrace -->
-Verify that async I/O operations yield and resume the green thread.
-The trace output is deterministic for single-thread async: spawn, yield at I/O, resume, await with [yield].
+<!-- procs: 1 -->
+<!-- preempt: off -->
+Verify the trace of a green thread that does a file probe while `main` awaits it, in Go's `runtime/trace` names: the
+probe is a blocking system call, which parks nothing, as Go's file I/O does not, so the spawned thread runs to its end
+while `main` is blocked on the await. One processor and no preemption order every line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2758,10 +2761,18 @@ end 'main'
 42
 ```
 ```stderr
-spawn #1
-io_yield #1 [file_exists]
-io_resume #1 [file_exists]
-await #1 [yield]
+ProcStart p=0
+GoCreate g=1 p=0
+GoStart g=1 p=0
+GoCreate g=2 p=0
+GoBlockRecv g=1 p=0
+GoStart g=2 p=0
+GoEnd g=2 p=0
+GoUnblock g=1 p=0
+GoStart g=1 p=0
+GoEnd g=1 p=0
+ProcStop p=0
+ProcStart p=0
 ```
 
 <!-- test: async-await.promise-array -->

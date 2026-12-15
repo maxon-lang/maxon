@@ -3683,8 +3683,9 @@ so a process the program starts, which inherits the variable, stays dark, and so
 `nameId` calls travel in the executable, as maxon's do: the stub's data holds maxon's `MXDS_STRS` table
 (`ir.debugStreamNameBlob`), the empty name of id 0 first, which a reader of the stream finds where the entry's first
 instruction takes its address, never by its magic alone, since a program's own data may hold those bytes. Under the interpreter the
-producer is dark. Only the log family is written: the memory manager's and the scheduler's events are not, so the spec tests
-that read their traces (`MmTrace`, `AsyncTrace`) stay skipped (see "Where it differs from Maxon" in DIFFERENCES.md: there is no
+producer is dark. The log family is written, and the scheduler's by a build given `--async-trace` (`runtime/schedtrace.maxon`, an
+entry of each event that the monitor prints as the trace's line, `<event> g=<id> p=<id>`); the memory manager's events are not, so
+the spec tests that read them (`MmTrace`) stay skipped (see "Where it differs from Maxon" in DIFFERENCES.md: there is no
 per-allocation trace).
 `maxon monitor [--filter=log|mm|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
 the debugger's reader of the stream, which `maxon debug --trace` drains too): it

@@ -170,20 +170,27 @@
 		return failed(got) and (errnoOf(got) == macosEintr or errnoOf(got) == macosEtimedout)
 	end 'waitEndedEarly'
 
-	// takeEvents takes what is ready, waiting up to delay nanoseconds for something when nothing is, into the thread's block,
-	// whose timespec holds the wait, and gives the list of the green threads it readied. An event that came was reset as
-	// it was reported (EV_CLEAR), and readies the waits that readiedModes says; an error is noted in the entry (entryEventTaken).
-	function takeEvents(context Count, delay Count) returns Count
+	// eventsWaited waits up to delay nanoseconds for events when none is ready, takes them into the thread's block, whose timespec
+	// holds the wait, and gives their count, 0 when the wait ended with none, at its timeout or a signal.
+	function eventsWaited(context Count, delay Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		let timeout = eventWaitArgument(context, delay: delay)
 		let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: noChanges, arg3: noKevents, arg4: events, arg5: eventSlots, arg6: timeout))
 		if failed(got) 'failed'
-			if waitEndedEarly(got) then return noGreen
+			if waitEndedEarly(got) then return 0
 			panic("the event queue's wait failed")
 		end 'failed'
+		return got
+	end 'eventsWaited'
+
+	// eventsTaken gives the list of the green threads that the got events in the thread's
+	// block readied. An event that came was reset as
+	// it was reported (EV_CLEAR), and readies the waits that readiedModes says; an error is noted in the entry (entryEventTaken).
+	function eventsTaken(context Count, delay Count, got Count) returns Count
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
-		var event = events
+		var event = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		for i in 0 upto got 'events'
 			let key = __Raw.loadWord(event, offset: macosKeventUdataOffset)
 			if key == eventBreakKey 'break'
@@ -198,7 +205,7 @@
 			event = __Raw.wrappingAdd(event, right: macosKeventBytes)
 		end 'events'
 		return list
-	end 'takeEvents'
+	end 'eventsTaken'
 
 	// eventReapKey is the ident and the key of the reap timer (armReapTimer): no entry's address, and not eventBreakKey.
 	let eventReapKey = 3 as Count

@@ -126,10 +126,9 @@
 		end 'refused'
 	end 'registerEventfd'
 
-	// takeEvents takes what is ready, waiting up to delay nanoseconds for something when nothing is, into the thread's block,
-	// and gives the list of the green threads it readied. A user event's eventfd that was readable is read, so it is not
-	// reported again, and its event is the take's whose read took its count (drainEventfd); a handle's event readies a wait to read, to write, or both, an error or a hang-up both, as Go's netpoll_epoll.go netpoll does; an error and no more is noted in the entry (entryEventTaken).
-	function takeEvents(context Count, delay Count) returns Count
+	// eventsWaited waits up to delay nanoseconds for events when none is ready, takes them into the thread's block and gives their
+	// count, 0 when the wait ended with none, at its timeout or a signal.
+	function eventsWaited(context Count, delay Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		#if arch(arm64)
@@ -138,11 +137,19 @@
 			let got = __Raw.syscall4(linuxSysEpollWait, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: events, arg3: eventSlots, arg4: eventWaitArgument(context, delay: delay))
 		#endif
 		if failed(got) 'failed'
-			if interrupted(got) then return noGreen
+			if interrupted(got) then return 0
 			panic("the event queue's wait failed")
 		end 'failed'
+		return got
+	end 'eventsWaited'
+
+	// eventsTaken gives the list of the green threads that the got events in the thread's
+	// block readied. A user event's eventfd that was readable is read, so it is not
+	// reported again, and its event is the take's whose read took its count (drainEventfd); a handle's event readies a wait to read, to write, or both, an error or a hang-up both, as Go's netpoll_epoll.go netpoll does; an error and no more is noted in the entry (entryEventTaken).
+	function eventsTaken(context Count, delay Count, got Count) returns Count
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
-		var event = events
+		var event = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		for i in 0 upto got 'events'
 			let key = __Raw.loadWord(event, offset: linuxEpollEventDataOffset)
 			if key == eventBreakKey 'break'
@@ -156,7 +163,7 @@
 			event = __Raw.wrappingAdd(event, right: linuxEpollEventBytes)
 		end 'events'
 		return list
-	end 'takeEvents'
+	end 'eventsTaken'
 
 	// drainEventfd reads an eventfd's count to 0, into the thread's block, and says whether it read one. The eventfd is registered
 	// level-triggered, so takes at once may each be told it is readable; only the one whose read takes the count has its event, so

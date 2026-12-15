@@ -70,8 +70,11 @@ end 'main'
 
 <!-- test: async-tcp.trace-connect-error -->
 <!-- AsyncTrace -->
-Verify that a connect to a HOSTNAME parks twice, once to resolve the name and once to dial it, and that
-its failure still reaches `try await`. The dial is to port 1, which nothing listens on, so it is refused
+<!-- procs: 1 -->
+<!-- preempt: off -->
+Verify that a connect to a HOSTNAME parks once, to dial it, and that its failure still reaches `try await`. The
+name is resolved by a blocking system call, which parks nothing, as Go's cgo resolver does not; with preemption off
+the monitor never takes the processor from that call, so no processor's stop or start lands among the lines. The dial is to port 1, which nothing listens on, so it is refused
 without a live host: a port a listener let go is free to any program running beside the case, which may
 answer the dial, but port 1 is below the range of ports every system hands out.
 ```maxon
@@ -91,17 +94,29 @@ end 'main'
 99
 ```
 ```stderr
-spawn #1
-io_yield #1 [net_connect]
-io_resume #1 [net_connect]
-io_yield #1 [net_connect]
-io_resume #1 [net_connect]
-try_await #1 [yield]
+ProcStart p=0
+GoCreate g=1 p=0
+GoStart g=1 p=0
+GoCreate g=2 p=0
+GoBlockRecv g=1 p=0
+GoStart g=2 p=0
+GoBlockNet g=2 p=0
+GoUnblock g=2 p=0
+GoStart g=2 p=0
+GoEnd g=2 p=0
+GoUnblock g=1 p=0
+GoStart g=1 p=0
+GoEnd g=1 p=0
+ProcStop p=0
+ProcStart p=0
 ```
 
 <!-- test: async-tcp.trace-mixed-io -->
 <!-- AsyncTrace -->
-Verify that mixed file and network I/O shows distinct operation names in the trace. The peer is the
+<!-- procs: 1 -->
+<!-- preempt: off -->
+Verify that of mixed file and network I/O only the network parks: the file probe and the closes are blocking system
+calls, which park nothing, as Go's do not, and the dial blocks on the network (`GoBlockNet`). The peer is the
 program's own listener, which never accepts: the kernel completes the handshake into its backlog, so the
 dial parks and succeeds with no live host. Both addresses are literals, which wait on no resolver, so the
 bind does not park and the connect parks once, for the dial.
@@ -125,25 +140,33 @@ end 'main'
 0
 ```
 ```stderr
-spawn #1
-io_yield #1 [file_exists]
-io_resume #1 [file_exists]
-io_yield #1 [net_connect]
-io_resume #1 [net_connect]
-io_yield #1 [net_close]
-io_resume #1 [net_close]
-try_await #1 [yield]
-io_yield #0 [net_close]
-io_resume #0 [net_close]
+ProcStart p=0
+GoCreate g=1 p=0
+GoStart g=1 p=0
+GoCreate g=2 p=0
+GoBlockRecv g=1 p=0
+GoStart g=2 p=0
+GoBlockNet g=2 p=0
+GoUnblock g=2 p=0
+GoStart g=2 p=0
+GoEnd g=2 p=0
+GoUnblock g=1 p=0
+GoStart g=1 p=0
+GoEnd g=1 p=0
+ProcStop p=0
+ProcStart p=0
 ```
 
 <!-- test: async-tcp.trace-send-and-recv -->
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
-Verify that an accept, a send and a receive each park under their own operation name. One thread plays both
+<!-- preempt: off -->
+Verify which of a dial, an accept, a send and a receive park, and that each park is a block on the network
+(`GoBlockNet`) that its readiness ends. One thread plays both
 ends of the connection, one call after another, so every line is ordered by the program text: a second thread
 would add lines that land wherever the poller wakes it. The listener is the program's own, on a literal
-address, so the bind does not park and the dial parks once.
+address, so the bind does not park and the dial parks once; the accept, the send and the receive find the
+handshake and the data there already. The closes are blocking system calls, which park nothing.
 ```maxon
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
@@ -184,20 +207,15 @@ end 'main'
 0
 ```
 ```stderr
-io_yield #1 [net_connect]
-io_resume #1 [net_connect]
-io_yield #1 [net_accept]
-io_resume #1 [net_accept]
-io_yield #1 [net_send]
-io_resume #1 [net_send]
-io_yield #1 [net_recv]
-io_resume #1 [net_recv]
-io_yield #1 [net_close]
-io_resume #1 [net_close]
-io_yield #1 [net_close]
-io_resume #1 [net_close]
-io_yield #1 [net_close]
-io_resume #1 [net_close]
+ProcStart p=0
+GoCreate g=1 p=0
+GoStart g=1 p=0
+GoBlockNet g=1 p=0
+GoUnblock g=1 p=0
+GoStart g=1 p=0
+GoEnd g=1 p=0
+ProcStop p=0
+ProcStart p=0
 ```
 
 <!-- test: async-tcp.echo -->

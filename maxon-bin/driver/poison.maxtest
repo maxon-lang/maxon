@@ -19,16 +19,24 @@ let poisonFillSymbol = "poisonFreedFill"
 // probeCompiled compiles poisonProbeSource as a test of the runtime in made, with the free doors' poison where poisons says,
 // keeping the text of its IR.
 function probeCompiled(made TestDirectory, poisons bool) returns CompiledProgram
-	let file = FilePath.joinedSpelling(made.path, name: "{poisonProbeName}{sourceExtension}")
-	try File.writeText(try FilePath.from(file) otherwise panic("poison: {file} is not a path"), content: poisonProbeSource) otherwise panic("poison: cannot write {file}")
+	var switches = ast.RuntimeSwitches.none()
+	switches.poisonsFreed = poisons
+	return switchedProbe(made, name: poisonProbeName, source: poisonProbeSource, switches: switches, what: "poison")
+end 'probeCompiled'
+
+// switchedProbe compiles source as a test of the runtime named name in made, on a runtime given switches, keeping the text of
+// its IR; a probe that does not compile is a panic of the test that what names.
+function switchedProbe(made TestDirectory, name String, source String, consumes switches ast.RuntimeSwitches, what String) returns CompiledProgram
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("{what}: {file} is not a path"), content: source) otherwise panic("{what}: cannot write {file}")
 	var options = testOptions(made.process.options(project.findHome()))
-	options.runtimeSwitches.poisonsFreed = poisons
+	options.runtimeSwitches = switches
 	options.keepsIrText = true
 	var errs = diag.ErrorList.create(0)
-	let compiled = compileRuntimeTest(file, output: probeExecutable(made), options: options, errs: errs)
-	if errs.count() > 0 then panic("poison: the probe does not compile: {joinErrors(errs)}")
+	let compiled = compileRuntimeTest(file, output: FilePath.joinedSpelling(made.path, name: "{name}{executableExtension(hostTarget())}"), options: options, errs: errs)
+	if errs.count() > 0 then panic("{what}: the probe does not compile: {joinErrors(errs)}")
 	return compiled
-end 'probeCompiled'
+end 'switchedProbe'
 
 function probeExecutable(made TestDirectory) returns String
 	return FilePath.joinedSpelling(made.path, name: "{poisonProbeName}{executableExtension(hostTarget())}")

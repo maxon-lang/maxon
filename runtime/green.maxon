@@ -65,7 +65,9 @@ let stackKeptBytes = 65536 as Count
 // newGreen is a green thread of a kind that runs code, not yet runnable: from the processor's free records, the
 // scheduler's, or a new one. It counts among the live ones until it finishes.
 function newGreen(context Count, code Count, kind Count) returns Count
-	return carvedRecord(context, code: code, kind: kind, numbered: true)
+	let g = carvedRecord(context, code: code, kind: kind, numbered: true)
+	schedTrace(traceGoCreate, subject: g)
+	return g
 end 'newGreen'
 
 // newCell is an awaited cell, a reply's or a stop watch's: a record that runs no code (noGreenCode) and holds no green thread,
@@ -186,6 +188,7 @@ function greenWait(g Count)
 		panic("a green thread that is not awaited is awaited")
 	end 'kind'
 	if __Raw.compareExchange(g, offset: greenWaiterOffset, expected: noGreen, desired: waiter) == noGreen 'wait'
+		schedTraceBlock(traceGoBlockRecv)
 		park(context)
 		if __Raw.loadWord(g, offset: greenWaiterOffset) != greenFinished 'early'
 			panic("a green thread that awaits another was readied before it finished")
@@ -255,6 +258,7 @@ function asyncAwaitAny(array Count) returns Count
 	// A finish that claimed the wake readies this green thread, which the park takes; one found finished while registering
 	// claims it here, unless a finish claimed it first.
 	if not finishedEarly or __Raw.compareExchange(selector, offset: selectorDoneOffset, expected: unset, desired: set) != unset 'wait'
+		schedTraceBlock(traceGoBlockSelect)
 		park(context)
 	end 'wait'
 	for i in 0 upto n 'deregister'
@@ -325,6 +329,8 @@ function markReady(g Count) returns bool
 		let status = __Raw.atomicAdd(g, offset: greenStatusOffset, value: 0)
 		if status == greenWaiting or status == greenIdle 'parked'
 			if __Raw.compareExchange(g, offset: greenStatusOffset, expected: status, desired: greenRunnable) == status 'made'
+				// Go's trace has a created goroutine runnable at GoCreate, so the first ready of a new one is no unblock.
+				if status == greenWaiting then schedTrace(traceGoUnblock, subject: g)
 				return true
 			end 'made'
 		end 'parked' else if status == greenRunning or status == greenRunnable 'unparked'
@@ -360,6 +366,8 @@ end 'park'
 // and what it waits for may be that behaviour's to do.
 function parkGreen(context Count, g Count)
 	if __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenNotified, desired: greenRunning) == greenNotified 'permit'
+		schedTrace(traceGoUnblock, subject: g)
+		schedTrace(traceGoStart, subject: g)
 		return
 	end 'permit'
 	let handed = __Raw.loadWord(g, offset: greenHandedOffset)
@@ -460,6 +468,7 @@ function execute(context Count, entry Count, inherit bool)
 	end 'permit'
 	__Raw.storeWord(g, offset: greenPreemptOffset, value: asked)
 	if __Raw.loadWord(g, offset: greenStackOffset) == noStack then giveStack(context, g: g)
+	schedTrace(traceGoStart, subject: g)
 	__Raw.storeWord(context, offset: contextGreenOffset, value: g)
 	switchStacks(context, from: threadBlockSwitch(context), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
 	__Raw.storeWord(context, offset: contextGreenOffset, value: noGreen)
@@ -470,13 +479,20 @@ function execute(context Count, entry Count, inherit bool)
 	let intent = __Raw.loadWord(context, offset: contextIntentOffset)
 	if intent == intentPark 'park'
 		parked(context, g: g)
-	end 'park' else if intent == intentYield or intent == intentPreempted 'requeue'
+	end 'park' else if intent == intentYield 'yield'
+		schedTrace(traceGoSched, subject: g)
 		requeue(context, g: g)
-	end 'requeue' else if intent == intentNoProc 'noProc'
+	end 'yield' else if intent == intentPreempted 'preempted'
+		schedTrace(traceGoPreempt, subject: g)
+		requeue(context, g: g)
+	end 'preempted' else if intent == intentNoProc 'noProc'
+		schedTrace(traceGoSysBlock, subject: g)
 		requeue(context, g: g)
 		lostWakeHold(scheduler, mark: testRequeueDone, waitFor: 0)
 		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
 	end 'noProc' else if intent == intentFinish 'finish'
+		// Before finished, which may give the record back for another green thread to take.
+		schedTrace(traceGoEnd, subject: g)
 		finished(context, g: g)
 	end 'finish' else 'unknown'
 		panic("a green thread asks its scheduler for what it does not do")
@@ -560,6 +576,7 @@ function parked(context Count, g Count)
 		return
 	end 'waits'
 	__Raw.storeWord(g, offset: greenStatusOffset, value: greenRunnable)
+	schedTrace(traceGoUnblock, subject: g)
 	runqPut(__Raw.loadWord(context, offset: contextProcOffset), g: g, next: true)
 end 'parked'
 

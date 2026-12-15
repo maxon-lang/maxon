@@ -497,6 +497,7 @@ end 'eventTaken'
 // (Scheduler.counters().netpollBlocks, maxon's __np_pd_commit), whose thread is the count's only writer.
 function parkOnEvent(context Count)
 	stepCount(__Raw.loadWord(context, offset: contextProcOffset), offset: procNetpollBlocksOffset)
+	schedTraceBlock(traceGoBlockNet)
 	park(context)
 end 'parkOnEvent'
 
@@ -806,10 +807,8 @@ end 'eventWaitCut'
 // eventWaitArgument is a take's delay in nanoseconds as the timeout argument of the system's wait, the one place a delay
 // reaches it: takeEventsForever is the system's wait with no end, and any other delay is cut to the longest wait the system
 // is given (longestEventWaitNanos, from longestKeventSeconds, longestEpollMillis or longestPortWaitMillis), since each system
-// refuses or misreads a longer timeout. A wait so cut that ends with nothing come takes no event, and its thread looks for
-// work again (findRunnable): it runs the timers that are due and waits anew with the time that is left. On macOS the
-// argument is the thread's block's timespec, which it fills; elsewhere it counts milliseconds, rounded up so that a timer
-// is never woken for early.
+// refuses or misreads a longer timeout; a wait so cut waits again for the time left (takeEvents). On macOS the argument is the
+// thread's block's timespec, which it fills; elsewhere it counts milliseconds (waitMillis).
 function eventWaitArgument(context Count, delay Count) returns Count
 	#if os(macOS)
 		if delay == takeEventsForever then return noTimeout
@@ -820,10 +819,27 @@ function eventWaitArgument(context Count, delay Count) returns Count
 		return timeout
 	#else
 		if delay == takeEventsForever then return eventWaitForeverMillis
-		let cut = eventWaitCut(delay)
-		return __Raw.wrappingAdd(cut, right: nanosPerMilli - 1) / nanosPerMilli
+		return waitMillis(eventWaitCut(delay))
 	#endif
 end 'eventWaitArgument'
+
+// takeEvents takes what has come, waiting up to delay nanoseconds for something when nothing has, and gives the list of the green
+// threads it readied (eventsTaken). A wait for a deadline that the system ends before it with nothing taken waits again for the
+// time left (timeLeft); one that took anything, a break or the wait timer's expiry among them, ends the take.
+function takeEvents(context Count, delay Count) returns Count
+	if delay == takeEventsForever or delay == takeEventsNoWait 'untimed'
+		return eventsTaken(context, delay: delay, got: eventsWaited(context, delay: delay))
+	end 'untimed'
+	let deadline = __Raw.wrappingAdd(nanotime(context), right: delay)
+	var left = timeLeft(context, deadline: deadline)
+	while true 'wait'
+		let got = eventsWaited(context, delay: left)
+		if got != 0 or left == takeEventsNoWait then return eventsTaken(context, delay: left, got: got)
+		left = timeLeft(context, deadline: deadline)
+		if left == takeEventsNoWait then return noGreen
+	end 'wait'
+	panic("a take of the event queue for a deadline left its loop")
+end 'takeEvents'
 
 // eventWaiterDone ends one green thread's or one armed record's count among the event waiters, for a party that is not the
 // take that delivers it: a wait that ended another way, an arm taken back.
@@ -1009,20 +1025,21 @@ end 'tookBreak'
 
 	// eventTimerQueue has the wait timer expire a delay of nanoseconds from now, as Go's netpollQueueTimer does: it cancels the
 	// packet that the timer's last arm left (a packet can be tied to one timer only, and one that is signaled and not taken is
-	// removed), sets the timer and ties it to the port again. It says true where the timer had expired by then, so that the wait
-	// is not made, and false where the wait is to be made: its timeout is all that ends it where the packet is not (a packet the
-	// system could not cancel yet, which a break that came with the timer's expiry leaves, or a call that failed).
-	function eventTimerQueue(scheduler Count, delay Count) returns bool
+	// removed), sets the timer and ties it to the port again. It gives the tie's outcome (waitPacketAssociated): packetSignalled where
+	// the timer had expired by then, so that the wait is not made; packetTied where the packet's completion ends the wait; packetUntied
+	// where only the wait's timeout does (no packet, a packet the system could not cancel yet, which a break that came with the timer's
+	// expiry leaves, a call that failed, or a test that holds testHoldShortWaits).
+	function eventTimerQueue(scheduler Count, delay Count) returns Count
 		let packet = __Raw.loadWord(scheduler, offset: schedWaitPacketOffset)
-		if packet == 0 then return false
+		if packet == 0 or shortWaitsHeld(scheduler) then return packetUntied
 		let cancelled = waitPacketCancelled(scheduler, packet: packet)
-		if cancelled != statusSuccess and cancelled != statusCancelled then return false
+		if cancelled != statusSuccess and cancelled != statusCancelled then return packetUntied
 		let timer = __Raw.loadWord(scheduler, offset: schedWaitTimerOffset)
 		var due = __Raw.wrappingSub(0, right: delay / waitTimerUnitNanos)
 		if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) == 0 'unset'
-			return false
+			return packetUntied
 		end 'unset'
-		return waitPacketAssociated(scheduler, packet: packet, object: timer, key: eventTimerKey) == packetSignalled
+		return waitPacketAssociated(scheduler, packet: packet, object: timer, key: eventTimerKey)
 	end 'eventTimerQueue'
 
 	// The outcomes of a tie of a wait packet to an object (waitPacketAssociated): the system refused it; the packet is tied, and its
@@ -1049,39 +1066,53 @@ end 'tookBreak'
 		return dword(__Raw.callHost2(__Raw.loadWord(scheduler, offset: schedWaitCancelOffset), arg1: packet, arg2: removeSignaledPacket))
 	end 'waitPacketCancelled'
 
-	// takeEvents takes what has completed, waiting up to delay nanoseconds for something when nothing has, into the thread's
-	// block, and gives the list of the green threads it readied. A completion of a handle's operation names the OVERLAPPED
-	// of its mode; a posted packet, a user event's, none.
-	function takeEvents(context Count, delay Count) returns Count
+	// eventsWaited waits up to delay nanoseconds for completions when none has come, takes them into the thread's block and gives
+	// their count, 0 when the wait ended with none. A timed wait whose wait timer's packet is tied to the port has no timeout: the
+	// packet's completion is the deadline, which the system's timeout, counted on the interrupt clock from its last tick, can come
+	// before.
+	function eventsWaited(context Count, delay Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let entries = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		var got = 0 as Count
-		let wait = eventWaitArgument(context, delay: delay)
-		if delay != takeEventsForever and delay != takeEventsNoWait and eventTimerQueue(scheduler, delay: eventWaitCut(delay)) 'expired'
-			return noGreen
-		end 'expired'
+		var wait = eventWaitArgument(context, delay: delay)
+		if delay != takeEventsForever and delay != takeEventsNoWait 'timed'
+			let tie = eventTimerQueue(scheduler, delay: eventWaitCut(delay))
+			if tie == packetSignalled then return 0
+			if tie == packetTied then wait = eventWaitForeverMillis
+		end 'timed'
 		if dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: entries, arg3: eventSlots, arg4: __Raw.addressOf(got), arg5: wait, arg6: notAlertable)) == 0 'none'
-			if dword(__Raw.callImport0("GetLastError")) == waitTimeout then return noGreen
+			if dword(__Raw.callImport0("GetLastError")) == waitTimeout then return 0
 			panic("the event queue's wait failed")
 		end 'none'
+		return dword(got)
+	end 'eventsWaited'
+
+	// eventsTaken gives the list of the green threads that the got completions in the
+	// thread's block readied. A completion of a handle's operation names the OVERLAPPED
+	// of its mode; a posted packet, a user event's, none.
+	function eventsTaken(context Count, delay Count, got Count) returns Count
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
-		var entry = entries
-		for i in 0 upto dword(got) 'entries'
+		var entry = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		for i in 0 upto got 'entries'
 			let key = __Raw.loadWord(entry, offset: windowsEntryKeyOffset)
 			if key == eventBreakKey 'break'
 				tookBreak(scheduler, delay: delay)
 			end 'break' else 'completion'
 				if key == eventPollKey 'poll'
 					list = pollCompleted(__Raw.loadWord(entry, offset: windowsEntryOverlappedOffset), list: list)
-				end 'poll' else 'operation'
-					// The wait timer's expiry ends the wait and names no event: the thread looks at its timers.
-					if key != eventTimerKey then list = eventQueuedForCompletion(scheduler, entry: entry, key: key, list: list)
+				end 'poll' else if key == eventTimerKey 'timer'
+					// The wait timer's expiry ends the wait and names no event: the thread looks at its timers. A take that did not wait
+					// passes it on, as tookBreak passes a break on: the thread that waits in the event queue has no timeout but it.
+					if delay == takeEventsNoWait then breakEventWait(scheduler)
+				end 'timer' else 'operation'
+					list = eventQueuedForCompletion(scheduler, entry: entry, key: key, list: list)
 				end 'operation'
 			end 'completion'
 			entry = __Raw.wrappingAdd(entry, right: windowsEntryBytes)
 		end 'entries'
 		return list
-	end 'takeEvents'
+	end 'eventsTaken'
 
 	// eventQueuedForCompletion is what a completion that the port gave, an OVERLAPPED_ENTRY at an address, with an event entry's key
 	// does: it signals the mode that it completes, and joins the green thread that waits there to the list, which it gives back. A

@@ -1,5 +1,5 @@
-// `maxon monitor`, maxon's Debug/MonitorCommand.maxon: it runs a program with the debug stream on and prints the log family's
-// events as the ring gives them, through the stream's reader (debugger's stream.maxon).
+// `maxon monitor`, maxon's Debug/MonitorCommand.maxon: it runs a program with the debug stream on and prints the events of the
+// families its filter takes as the ring gives them, through the stream's reader (debugger's stream.maxon).
 
 let traceFilterPrefix = "--filter="
 
@@ -10,21 +10,22 @@ let monitorFailedExitCode = 2 as ExitCode
 // How long the monitor waits between drains of a ring it found empty while the program runs.
 let tracePollMs = 5
 
-// monitorCommand is `maxon monitor [--filter=log] <exe> [args...]`: it publishes a segment, runs the program with
-// MAXON_DEBUGSTREAM naming it and its standard streams the monitor's own, prints each event of the log family as the ring gives
-// it, `[+SSSS.mmm] <line>` on standard output, and the summary on standard error once the program has ended, and exits with the
-// program's code. The filter names the family maxon's does; only log is decoded here, so mm and sched print nothing. The
-// program's standard input is input.
+// monitorCommand is `maxon monitor [--filter=log|sched|mm|all] <exe> [args...]`: it publishes a segment, runs the program with
+// MAXON_DEBUGSTREAM naming it and its standard streams the monitor's own, prints each event of the families the filter takes (all
+// of them by default) as the ring gives it, `[+SSSS.mmm] <line>` on standard output, and the summary on standard error once the
+// program has ended, and exits with the program's code. log is a --debugstream build's events and sched an --async-trace build's;
+// mm prints nothing, since no build here writes the memory manager's family. The program's standard input is input.
 function monitorCommand(args StringArray, consumes input InputSource) returns ExitCode
 	var at = 1 as Count
-	var decodes = true
+	var filter = debugger.TraceFilter.all
 	while at < args.count() and args.get(at).startsWith(traceFilterPrefix) 'filters'
 		let family = try args.get(at).cutPrefix(traceFilterPrefix) otherwise panic("monitor: the argument begins with the filter prefix")
-		if family != "log" and family != "mm" and family != "sched" and family != "all" 'unknown'
+		let named = traceFilterNamed(family)
+		if not named.isSome() 'unknown'
 			printError("Unknown --filter value '{family}'.\n{commandline.usageBlock(commandline.monitorCommandName)}")
 			return commandline.refusedExitCodeOf(commandline.monitorCommandName)
 		end 'unknown'
-		decodes = family == "log" or family == "all"
+		filter = named.unwrap()
 		at = at + 1
 	end 'filters'
 	if at >= args.count() 'noExecutable'
@@ -64,11 +65,11 @@ function monitorCommand(args StringArray, consumes input InputSource) returns Ex
 	while not child.isComplete() 'running'
 		var drained = 0 as Count
 		if not fault.isSome() 'drain'
-			let drain = try debugger.drainTrace(segment, names: names, ended: false) otherwise (e) 'refused'
+			let drain = try debugger.drainTrace(segment, names: names, ended: false, filter: filter) otherwise (e) 'refused'
 				fault = Option.some(e)
 				continue 'running'
 			end 'refused'
-			if decodes then printTraceLines(drain.lines)
+			printTraceLines(drain.lines)
 			drained = drain.lines.count()
 		end 'drain'
 		if drained == 0 then sleep(tracePollMs)
@@ -77,7 +78,7 @@ function monitorCommand(args StringArray, consumes input InputSource) returns Ex
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e})\n")
 		return monitorFailedExitCode
 	end 'failed'
-	if not fault.isSome() then fault = endTrace(segment, names: names, decodes: decodes)
+	if not fault.isSome() then fault = endTrace(segment, names: names, filter: filter)
 	match fault 'fault'
 		some(e) then return refusedTrace(e)
 		none then return (ran.exitCode() as Count and 255) as ExitCode
@@ -100,17 +101,26 @@ function refusedTrace(fault debugger.TraceFault) returns ExitCode
 end 'refusedTrace'
 
 // endTrace drains what the program left in the ring once it ended and prints the summary, or gives why it could not.
-function endTrace(mutates segment SharedSegment, names StringArray, decodes bool) returns Option with debugger.TraceFault
-	let last = try debugger.drainTrace(segment, names: names, ended: true) otherwise (e) 'undrained'
+function endTrace(mutates segment SharedSegment, names StringArray, filter debugger.TraceFilter) returns Option with debugger.TraceFault
+	let last = try debugger.drainTrace(segment, names: names, ended: true, filter: filter) otherwise (e) 'undrained'
 		return Option.some(e)
 	end 'undrained'
-	if decodes then printTraceLines(last.lines)
+	printTraceLines(last.lines)
 	let summary = try debugger.traceSummary(segment, abandoned: last.abandoned) otherwise (e) 'unsummed'
 		return Option.some(e)
 	end 'unsummed'
 	if summary.isSome() then printError("{summary.unwrap()}\n")
 	return Option.none
 end 'endTrace'
+
+// traceFilterNamed is the filter a --filter= value names, maxon's families, or none for a value that names none.
+function traceFilterNamed(family String) returns Option with debugger.TraceFilter
+	if family == "log" then return Option.some(debugger.TraceFilter.log)
+	if family == "sched" then return Option.some(debugger.TraceFilter.sched)
+	if family == "mm" then return Option.some(debugger.TraceFilter.mm)
+	if family == "all" then return Option.some(debugger.TraceFilter.all)
+	return Option.none
+end 'traceFilterNamed'
 
 function printTraceLines(lines ast.StringList)
 	for line in lines 'lines'

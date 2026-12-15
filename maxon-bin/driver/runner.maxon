@@ -153,10 +153,12 @@ typealias SpecFiles = Array with SpecFile
 
 // Bench is what every lane of a run of tests reads, frozen: the runtime that every compile shares, the host's runtime
 // that a spec test compiled only, for another target, is compiled on again when it does not compile as it should (none
-// otherwise), the tests, the spec files they are tests of, how the run goes, where the executables are made, and the board.
+// otherwise), the runtime given --async-trace that a spec test marked AsyncTrace is compiled on (none where the run has none),
+// the tests, the spec files they are tests of, how the run goes, where the executables are made, and the board.
 type Bench
 	var shared as SharedRuntime
 	var host as SharedRuntime
+	var traced as SharedRuntime
 	var jobs as Jobs
 	var files as SpecFiles
 	var corpus as CorpusOptions
@@ -165,8 +167,8 @@ type Bench
 	var width as RunWidth
 	var board as Board.handle
 
-	static function make(consumes shared SharedRuntime, consumes host SharedRuntime, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes board Board.handle) returns Bench
-		return Bench{shared: shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width.clone(), board: board}
+	static function make(consumes shared SharedRuntime, consumes host SharedRuntime, consumes traced SharedRuntime, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes board Board.handle) returns Bench
+		return Bench{shared: shared, host: host, traced: traced, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width.clone(), board: board}
 	end 'make'
 end 'Bench'
 
@@ -865,11 +867,12 @@ end 'probedHonours'
 
 // runJobs runs the jobs on the lanes of a parallel loop, files being the spec files they are tests of, and gives the code the
 // process exits with, which the last result the board took in left, once every lane and the board have ended. host is the
-// host's runtime of a compile-only spec run for another target (Bench), and none in any other run.
-function runJobs(consumes shared SharedRuntime, consumes host SharedRuntime, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes tally Tally) returns ExitCode
+// host's runtime of a compile-only spec run for another target (Bench), and none in any other run; traced is the runtime of a
+// spec run's AsyncTrace tests (Bench), and none in any other run.
+function runJobs(consumes shared SharedRuntime, consumes host SharedRuntime, consumes traced SharedRuntime, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes tally Tally) returns ExitCode
 	let board = spawn Board.create(jobs.count(), tally: tally, scratch: scratch.clone())
 	let lanes = width.window
-	let bench = freeze(Bench.make(shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width, board: board.handle))
+	let bench = freeze(Bench.make(shared, host: host, traced: traced, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width, board: board.handle))
 	try board.start(share(bench)) otherwise panic("test: the board ended before the run")
 	parallel _ in 0 upto lanes 'lanes'
 		runLane(bench)
@@ -921,7 +924,7 @@ function stageJob(bench frozen with Bench, index Count) returns Staged
 	let exe = bench.scratch.executableAt(index)
 	return match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
 		corpus(value) gives stageProgram(bench.shared, job: value, index: index, exe: exe, options: bench.corpus)
-		spec(value) gives stageSpecTest(bench.shared, host: bench.host, job: value, file: try bench.files.get(value.file) otherwise panic("files: index out of range"), index: index, exe: exe, options: bench.corpus)
+		spec(value) gives stageSpecTest(bench.shared, host: bench.host, traced: bench.traced, job: value, file: try bench.files.get(value.file) otherwise panic("files: index out of range"), index: index, exe: exe, options: bench.corpus)
 	end 'job'
 end 'stageJob'
 

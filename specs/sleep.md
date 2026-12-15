@@ -148,15 +148,18 @@ score=2
 
 <!-- test: sleep.trace-sleep-yields-the-green-thread -->
 <!-- AsyncTrace -->
-Verify that a `sleep` inside a green thread yields and resumes it, and that the trace names the SLEEP
-rather than an I/O operation.
+<!-- procs: 1 -->
+<!-- preempt: off -->
+Verify that a `sleep` inside a green thread parks and readies it, and that the trace names the SLEEP
+(`GoSleep`) rather than a block on I/O.
 
-This is the pin for the `sleep_yield`/`sleep_resume` tags on a SPAWNED green thread. The only other case
-that names them, `specs/http-client.md`'s `async-trace-interleave`, sleeps on `main` (`#0`), so without
-this one a sleep that parks a spawned thread is emitted by the runtime and asserted by nothing.
+This is the pin for `GoSleep` on a SPAWNED green thread. The only other case that names it,
+`specs/http-client.md`'s `async-trace-interleave`, sleeps on `main` (`g=1`), so without this one a sleep
+that parks a spawned thread is emitted by the runtime and asserted by nothing. While the one processor has
+nothing to run it stops, and the timer's wake starts it again.
 
-The shape is `async-await.trace-yield`'s, one operation over: a spawn, the yield, the resume, and the await
-observing an already-yielded promise.
+The shape is `async-await.trace-yield`'s, one operation over: a spawn, the sleep, the wake, and the await
+the spawned thread's end readies.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -175,8 +178,21 @@ end 'main'
 7
 ```
 ```stderr
-spawn #1
-sleep_yield #1
-sleep_resume #1
-await #1 [yield]
+ProcStart p=0
+GoCreate g=1 p=0
+GoStart g=1 p=0
+GoCreate g=2 p=0
+GoBlockRecv g=1 p=0
+GoStart g=2 p=0
+GoSleep g=2 p=0
+ProcStop p=0
+ProcStart p=0
+GoUnblock g=2 p=0
+GoStart g=2 p=0
+GoEnd g=2 p=0
+GoUnblock g=1 p=0
+GoStart g=1 p=0
+GoEnd g=1 p=0
+ProcStop p=0
+ProcStart p=0
 ```

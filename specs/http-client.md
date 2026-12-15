@@ -1104,12 +1104,14 @@ end 'main'
 
 ### Async HTTP with Concurrent File I/O
 
-Verify that a file probe and an HTTP connect, parked on different kinds of I/O at the same time, resume
-interleaved, and that the request's failure still reaches `try await`.
+Verify the interleaving of a file probe and an HTTP connect on one processor: the probe is a blocking system call,
+which parks nothing, and the connect blocks on the network (`GoBlockNet`), so `main` runs again between the dial and
+its refusal, and the request's failure still reaches `try await`.
 
 <!-- test: http-client.async-trace-interleave -->
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
+<!-- preempt: off -->
 ⭐⭐ **A TRACE CASE AND A LIVE HOST ARE INCOMPATIBLE.** A trace pins an INTERLEAVING, and a live host makes
 that interleaving a function of somebody else's latency. So the target is a port this program binds on
 `127.0.0.1`, at a port the kernel picks, and closes before the dial, so the kernel refuses the connection
@@ -1124,8 +1126,9 @@ that resume and nothing else is running to meet it. `async-tcp.md`'s `trace-send
 receive pairs on one thread, where no other line can arrive between them.
 
 ⚠ **THE `sleep` COMES LAST, BECAUSE NOTHING ORDERS A TIMER AGAINST A POLLER.** `main` sleeps after
-`try await` has returned, with every other thread finished, so its `sleep_yield`/`sleep_resume` pair is
-ordered by `main` alone.
+`try await` has returned, with every other thread finished, so its `GoSleep`, the processor's stop and start
+while nothing runs, and its wake are ordered by `main` alone. No preemption, so the monitor never takes the
+processor from the file probe's system call.
 
 Both addresses are literals, which wait on no resolver, so the bind does not park and the HTTP connect
 parks once, for the dial.
@@ -1164,18 +1167,32 @@ end 'main'
 99
 ```
 ```stderr
-io_yield #0 [net_close]
-io_resume #0 [net_close]
-spawn #1
-spawn #2
-io_yield #1 [file_exists]
-io_yield #2 [net_connect]
-io_resume #1 [file_exists]
-await #1 [yield]
-io_resume #2 [net_connect]
-try_await #2 [yield]
-sleep_yield #0
-sleep_resume #0
+ProcStart p=0
+GoCreate g=1 p=0
+GoStart g=1 p=0
+GoCreate g=2 p=0
+GoCreate g=3 p=0
+GoBlockRecv g=1 p=0
+GoStart g=2 p=0
+GoEnd g=2 p=0
+GoUnblock g=1 p=0
+GoStart g=3 p=0
+GoBlockNet g=3 p=0
+GoStart g=1 p=0
+GoBlockRecv g=1 p=0
+GoUnblock g=3 p=0
+GoStart g=3 p=0
+GoEnd g=3 p=0
+GoUnblock g=1 p=0
+GoStart g=1 p=0
+GoSleep g=1 p=0
+ProcStop p=0
+ProcStart p=0
+GoUnblock g=1 p=0
+GoStart g=1 p=0
+GoEnd g=1 p=0
+ProcStop p=0
+ProcStart p=0
 ```
 
 ### Response Headers

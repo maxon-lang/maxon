@@ -1041,11 +1041,13 @@ function acquireProc(context Count, proc Count)
 	__Raw.storeWord(context, offset: contextProcOffset, value: proc)
 	__Raw.storeRelease(proc, offset: procThreadOffset, value: context)
 	__Raw.storeRelease(proc, offset: procStatusOffset, value: procRunning)
+	schedTrace(traceProcStart, subject: proc)
 end 'acquireProc'
 
 // releaseProc is Go's releasep: the thread gives up its processor, which it gives back.
 function releaseProc(context Count) returns Count
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	schedTrace(traceProcStop, subject: proc)
 	__Raw.storeWord(context, offset: contextProcOffset, value: noProc)
 	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
 	return proc
@@ -1689,13 +1691,11 @@ function notetsleep(record Count, offset Count, nanos Count) returns bool
 		if __Raw.loadAcquire(record, offset: offset) != 0 then return true
 		let time = __Raw.wrappingAdd(semaBlock(context), right: threadBlockClockOffset)
 		let deadline = __Raw.wrappingAdd(nanotime(context), right: nanos)
-		var left = nanos
 		while true 'sleep'
+			let left = timeLeft(context, deadline: deadline)
+			if left == 0 then return false
 			futexWaitFor(__Raw.wrappingAdd(record, right: offset), value: 0, nanos: left, time: time)
 			if __Raw.loadAcquire(record, offset: offset) != 0 then return true
-			let now = nanotime(context)
-			if now >= deadline then return false
-			left = __Raw.wrappingSub(deadline, right: now)
 		end 'sleep'
 		panic("a timed sleep on a note left its loop")
 	#else
@@ -1708,6 +1708,36 @@ function notetsleep(record Count, offset Count, nanos Count) returns bool
 		return true
 	#endif
 end 'notetsleep'
+
+// timeLeft is what a timed wait asks the system for next: the time left until its deadline on nanotime's clock, 0 once it is
+// reached. Every timed wait that the system ends with nothing taken asks again and waits for what it is given, as Go's notetsleep
+// loops: a system's timeout can end before nanotime's deadline, Windows' counted on its interrupt clock from the last tick, and a
+// signal can end one on Linux and macOS. A test that holds testHoldShortWaits is given at most shortWaitNanos, as from a system
+// whose every timeout ends early.
+function timeLeft(context Count, deadline Count) returns Count
+	let now = nanotime(context)
+	if now >= deadline then return 0
+	let left = __Raw.wrappingSub(deadline, right: now)
+	if left > shortWaitNanos and shortWaitsHeld(__Raw.loadWord(context, offset: contextSchedulerOffset)) then return shortWaitNanos
+	return left
+end 'timeLeft'
+
+// waitMillis is a timed wait's time in the milliseconds a system's timeout counts, rounded up so that the wait is never asked to end
+// before its deadline.
+function waitMillis(nanos Count) returns Count
+	return __Raw.wrappingAdd(nanos, right: nanosPerMilli - 1) / nanosPerMilli
+end 'waitMillis'
+
+// testHoldShortWaits is the bit of schedTestHoldsOffset that a test of the runtime sets to have the system end every timed wait early
+// (timeLeft), and on Windows to have the event queue wait with no wait timer (eventTimerQueue), as where the system has none.
+let testHoldShortWaits = 137438953472 as Count
+
+// shortWaitNanos is the longest timed wait the system is asked for while a test holds testHoldShortWaits.
+let shortWaitNanos = 1000000 as Count
+
+function shortWaitsHeld(scheduler Count) returns bool
+	return scheduler != noScheduler and (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldShortWaits) != 0
+end 'shortWaitsHeld'
 
 #if os(Windows) or os(macOS)
 	// noteSleepClaimed is lock_sema.go's start of a sleep on a note: the sleeper's context goes in the key, unless a wake came first,
@@ -1725,7 +1755,7 @@ end 'notetsleep'
 
 #if os(Windows)
 	// semasleepFor is Go's os_windows.go semasleep with a timeout, which says whether it took the count: WaitForMultipleObjects on the
-	// thread's event for a count of milliseconds, at least one, until the time is spent. Its first handle is the event of the dump
+	// thread's event for the time left (timeLeft), until its deadline. Its first handle is the event of the dump
 	// where Go's is its resume event: a sleeper that only another process's ask can wake must answer it, so a wait that ends on it
 	// stores the ask (noteDumpAsked) and ends the sleep as a time spent would.
 	function semasleepFor(block Count, nanos Count) returns bool
@@ -1734,20 +1764,17 @@ end 'notetsleep'
 		let handles = __Raw.frameBuffer(sleepHandlesBytes)
 		__Raw.storeWord(handles, offset: 0, value: __Raw.loadWord(scheduler, offset: schedDumpEventOffset))
 		__Raw.storeWord(handles, offset: wordBytes, value: __Raw.loadWord(block, offset: threadBlockSemaOffset))
-		let start = nanotime(context)
-		var elapsed = 0 as Count
+		let deadline = __Raw.wrappingAdd(nanotime(context), right: nanos)
 		while true 'wait'
-			var millis = __Raw.wrappingSub(nanos, right: elapsed) / nanosPerMilli
-			if millis == 0 then millis = 1
-			let waited = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: millis))
+			let left = timeLeft(context, deadline: deadline)
+			if left == 0 then return false
+			let waited = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitMillis(left)))
 			if waited == semaWaitSignalled then return true
 			if waited == waitObjectSignalled 'dump'
 				noteDumpAsked(scheduler, waited: waited)
 				return false
 			end 'dump'
 			if waited != waitTimeout then lockFatal("semasleep: the wait on a thread's event failed")
-			elapsed = __Raw.wrappingSub(nanotime(context), right: start)
-			if elapsed >= nanos then return false
 		end 'wait'
 		panic("a timed sleep on a thread's event left its loop")
 	end 'semasleepFor'
@@ -1759,10 +1786,10 @@ end 'notetsleep'
 #if os(macOS)
 	// semasleepFor is Go's os_darwin.go semasleep with a timeout, which says whether it took the count: under the block's mutex, the
 	// count taken where there is one, else pthread_cond_timedwait_relative_np for what is left of the time, through the timespec of
-	// the thread's block, until the time is spent.
+	// the thread's block, until its deadline (timeLeft).
 	function semasleepFor(block Count, nanos Count) returns bool
 		let context = __Raw.threadContext()
-		let start = nanotime(context)
+		let deadline = __Raw.wrappingAdd(nanotime(context), right: nanos)
 		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
 		let time = __Raw.wrappingAdd(block, right: threadBlockClockOffset)
 		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
@@ -1771,12 +1798,11 @@ end 'notetsleep'
 				_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
 				return true
 			end 'taken'
-			let spent = __Raw.wrappingSub(nanotime(context), right: start)
-			if spent >= nanos 'spent'
+			let left = timeLeft(context, deadline: deadline)
+			if left == 0 'spent'
 				_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
 				return false
 			end 'spent'
-			let left = __Raw.wrappingSub(nanos, right: spent)
 			__Raw.storeWord(time, offset: 0, value: left / nanosPerSecond)
 			__Raw.storeWord(time, offset: wordBytes, value: left mod nanosPerSecond)
 			_ = __Raw.callImport3("pthread_cond_timedwait_relative_np", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: mutex, arg3: time)

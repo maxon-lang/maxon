@@ -545,6 +545,7 @@ function directiveSkip(directive String, honours RunHonours) returns Option with
 		unsupportedTargets or
 		skipOn or
 		logTrace or
+		asyncTrace or
 		debugInfo or
 		bootstrap or
 		procs or
@@ -553,8 +554,7 @@ function directiveSkip(directive String, honours RunHonours) returns Option with
 		runs or
 		tier or
 		process gives Option.none
-		mmTrace or
-		asyncTrace gives Option.some(perAllocationTraceReason(Markdown.commentKey(directive)))
+		mmTrace gives Option.some(perAllocationTraceReason(Markdown.commentKey(directive)))
 		poisonFreed gives Option.some(emittedCodeReason(poisonFreedDirective))
 		stdin gives Option.some("a stdin line that feeds the program nothing, which ends only at the deadline: {valueOf(directive)}") if valueOf(directive) == stdinHoldValue else Option.none
 		network gives Option.none if honours.includesNetwork else Option.some("reaches a real external host (network: live), which a run includes only with {commandline.networkFlag}")
@@ -687,10 +687,10 @@ function fenceTarget(name String) returns borrowed String
 	return name.sliceBytes(offsetBy(split.unwrap(), by: 1), endPos: name.byteLength())
 end 'fenceTarget'
 
-// perAllocationTraceReason is why a test that pins a trace of maxon's memory manager or scheduler is skipped: the debug stream
-// writes the log family alone here.
+// perAllocationTraceReason is why a test that pins a trace of maxon's memory manager is skipped: the debug stream writes the
+// log family and, in an --async-trace build, the scheduler's, and no build writes the memory manager's.
 function perAllocationTraceReason(what String) returns String
-	return "language difference: maxon's debug stream traces each allocation, free and count step, and each green thread's spawn, await, yield and resume, which minimaxon's does not; --count-allocations and its leak check, and the allocation totals, are what show a box's life (docs/DIFFERENCES.md: There is no per-allocation trace) ({what})"
+	return "language difference: maxon's debug stream traces each allocation, free and count step, which minimaxon's does not; --count-allocations and its leak check, and the allocation totals, are what show a box's life (docs/DIFFERENCES.md: There is no per-allocation trace) ({what})"
 end 'perAllocationTraceReason'
 
 // fenceSkip is why a block of the test keeps this runner from running it, or nothing.
@@ -1594,9 +1594,15 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	let target = corpus.target.clone()
 	let sharesLibrary = options.sharesLibraryFor(jobs.count())
 	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), switches: corpus.runtimeSwitches, given: corpus.base)
+	var traced = SharedRuntime.none(corpus.base.scratches)
+	if tracesAsyncIn(jobs) 'traced'
+		var switches = corpus.runtimeSwitches.clone()
+		switches.tracesAsync = true
+		traced = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), switches: switches, given: corpus.base)
+	end 'traced'
 	corpus.honours = probedHonours(compiling, jobs: jobs, shared: shared)
 	tally.honours = corpus.honours.clone()
-	return runJobs(shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
+	return runJobs(shared, host: host, traced: traced, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
 end 'runSpecs'
 
 // onlyNameFault is why the spec files that the run names (SpecOptions.only) are no files of the directory root, whose spec files
@@ -1648,6 +1654,18 @@ function stagedModulesOf(jobs Jobs) returns ast.StringList
 	end 'jobs'
 	return modules
 end 'stagedModulesOf'
+
+// tracesAsyncIn is whether a spec test of jobs is marked AsyncTrace, which the run compiles on a runtime given --async-trace.
+function tracesAsyncIn(jobs Jobs) returns bool
+	for job in jobs 'jobs'
+		let traces = match job 'job'
+			corpus(_) gives false
+			spec(value) gives carriesDirective(value.test, key: asyncTraceDirective)
+		end 'job'
+		if traces then return true
+	end 'jobs'
+	return false
+end 'tracesAsyncIn'
 
 // loadStagedCases adds to p, a compile that judges the library tier whole (stageDiscovered), a module for each case of its home's
 // spec files that stages it in a module of the library (stagedModule) and that the runner compiles on target expecting no compile
@@ -2005,7 +2023,7 @@ end 'fileStem'
 // stageSpecTest stages the test of job, test index of the run, of the spec file file: it is skipped for a reason of the runner,
 // or compiled to the executable at exe and checked against its result blocks as far as it can be before the executable runs.
 // A run that only compiles stops there (compiledOnly).
-function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, file SpecFile, index Count, exe String, options CorpusOptions) returns Staged
+function stageSpecTest(shared SharedRuntime, host SharedRuntime, traced SharedRuntime, job SpecJob, file SpecFile, index Count, exe String, options CorpusOptions) returns Staged
 	let reason = skipReasonFor(job.test, text: file.text, target: options.target, honours: options.honours)
 	if reason.isSome() then return Staged.done(TestResult.unsupported(reason.unwrap()))
 	if not job.test.hasSource then return Staged.done(TestResult.failed("the test has no maxon block"))
@@ -2013,7 +2031,12 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, fi
 	let sections = splitSections(source)
 	var errs = diag.ErrorList.create(0)
 	let interprets = options.interprets and interpretsAsWritten(job.test)
-	let compiled = compileSpecSource(shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, keepsLowered: interprets, errs: errs)
+	var compiled as CompiledProgram
+	if carriesDirective(job.test, key: asyncTraceDirective) 'traced'
+		compiled = compileSpecSource(traced, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, keepsLowered: interprets, errs: errs)
+	end 'traced' else 'untraced'
+		compiled = compileSpecSource(shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, keepsLowered: interprets, errs: errs)
+	end 'untraced'
 	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, errs: errs, sections: sections)
 	if options.compilesOnly 'compiledOnly'
 		if carriesDirective(job.test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
@@ -2035,10 +2058,11 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, fi
 end 'stageSpecTest'
 
 // interpretsAsWritten is whether the interpreter runs the test as it is written: the interpreter's scheduler has neither a
-// processor count nor a preemption switch, so a test that sets either (environmentOf) is about the native scheduler's, and
-// runs natively only, as does a test with a native line (nativeKey), whose work the interpreter runs too slowly.
+// processor count, a preemption switch nor the trace points of --async-trace, so a test that sets either (environmentOf) or
+// is marked AsyncTrace is about the native scheduler's, and runs natively only, as does a test with a native line
+// (nativeKey), whose work the interpreter runs too slowly.
 function interpretsAsWritten(test SpecTest) returns bool
-	return environmentOf(test).count() == 0 and programArgumentsOf(test).count() == 0 and not stdinAnchorOf(test).isSome() and not test.native and not tracesLog(test)
+	return environmentOf(test).count() == 0 and programArgumentsOf(test).count() == 0 and not stdinAnchorOf(test).isSome() and not test.native and not tracesLog(test) and not carriesDirective(test, key: asyncTraceDirective)
 end 'interpretsAsWritten'
 
 // compiledOnlyFailure is what a spec test that a compile-only run compiled for another target than the host, and that did not
@@ -2267,7 +2291,7 @@ end 'checkTracedRun'
 
 // tracedResult holds a traced run's log-trace block to the events the ring holds once the program has ended.
 function tracedResult(test SpecTest, text String, mutates segment SharedSegment, names StringArray, options CorpusOptions) returns TestResult
-	let drain = try debugger.drainTrace(segment, names: names, ended: true) otherwise (e) 'unread'
+	let drain = try debugger.drainTrace(segment, names: names, ended: true, filter: debugger.TraceFilter.log) otherwise (e) 'unread'
 		return TestResult.failed(e.text())
 	end 'unread'
 	let block = fenceText(test, text: text, base: logTraceFence, target: options.target)

@@ -333,7 +333,7 @@ A directive that takes a value is written with its colon (`<!-- Args: -->` is an
 | `<!-- targets: ... -->` | Retired. The parser refuses it: nothing reads it, so a case carrying it would run everywhere. Spell the lanes that cannot serve the case with `unsupported-targets:` instead |
 | `<!-- MmTrace -->` | maxon's memory-manager trace capture (see [mm-trace blocks](#mm-trace-blocks)). Not provided: this compiler has no per-allocation trace, and a case carrying it is skipped with that reason |
 | `<!-- LogTrace -->` | The same capture mode for the other family of the debug stream — the events the program writes through `__DebugStream` — compared to a ` ```log-trace ` block. A case selects one family, never both |
-| `<!-- AsyncTrace -->` | maxon's `--async-trace` capture of the scheduler's events. Not provided, and skipped like `MmTrace` |
+| `<!-- AsyncTrace -->` | maxon's `--async-trace` capture of the scheduler's events. The case is compiled on a runtime given `--async-trace` and run natively, never under the interpreter; its ` ```stderr ` block pins the trace's lines, in Go's runtime/trace names (DIFFERENCES.md) |
 | `<!-- DebugInfo -->` | Compile this case with debug info on, the way `maxon build` does; every other case compiles with it off |
 | `<!-- Bootstrap -->` | Compile this case as a build by a seed does, with `--bootstrap`: `bootstrap(true)` holds in its conditions and `bootstrap(false)` does not, where every other case has the reverse |
 | `<!-- PoisonFreed -->` | maxon's `--poison-freed` build of a case that pins Target IR. This runner builds every case with `--poison-freed`; a case carrying the marker pins the code of that build, and is skipped as the `TargetIr` pins are |
@@ -409,7 +409,7 @@ program's memory-management events: heap allocations, reference-count transition
 `--debugstream` ring under `maxon monitor --filter=mm`. This compiler has no such events: a value has one owner and its
 drop is emitted where its scope ends, and the debug stream carries the log family alone (see
 [MEMORY_MANAGEMENT.md](MEMORY_MANAGEMENT.md#debugging-memory)). A case that carries the block or the directive is
-skipped, and an `AsyncTrace` case likewise. What a case about memory pins here is its ` ```exitcode `, since an
+skipped. What a case about memory pins here is its ` ```exitcode `, since an
 executable built with `--count-allocations` (the spec tests are built with it) exits with 99 when a box is still
 live after `main`.
 

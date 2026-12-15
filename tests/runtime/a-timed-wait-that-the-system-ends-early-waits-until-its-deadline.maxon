@@ -1,0 +1,30 @@
+// A timed wait that the system ends before its deadline with nothing taken waits again for the time left, as Go's notetsleep loops:
+// neither a timed take of the event queue nor a timed sleep on a note returns before its deadline. The test holds testHoldShortWaits,
+// which has the system end every timed wait after at most a millisecond and, on Windows, the event queue wait with no wait timer, as
+// a system whose timeouts count on a coarser clock than the runtime's would; a wait that returned when the system's ended would
+// return a millisecond or a clock tick into its fifty.
+//> no timed wait returned before its deadline: true
+
+let waitNanos = 50000000 as Count
+
+let takes = 3 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldShortWaits or testHoldNoPreempt)
+	var onTime = true
+	for i in 0 upto takes 'takes'
+		let context = __Raw.threadContext()
+		let deadline = __Raw.wrappingAdd(nanotime(context), right: waitNanos)
+		if takeEvents(context, delay: waitNanos) != noGreen then panic("a take with nothing pending readied a green thread")
+		if nanotime(context) < deadline then onTime = false
+	end 'takes'
+	let note = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(note, offset: 0, value: 0)
+	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: waitNanos)
+	if notetsleep(note, offset: 0, nanos: waitNanos) then panic("a note that nobody wakes was woken")
+	if nanotime(__Raw.threadContext()) < deadline then onTime = false
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("no timed wait returned before its deadline: {onTime}\n")
+	return 0
+end 'main'

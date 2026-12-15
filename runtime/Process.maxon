@@ -256,6 +256,7 @@ function awaitExit()
 	let green = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
 	while true 'exit'
 		if green 'park'
+			schedTraceBlock(traceGoBlock)
 			greenPark()
 		end 'park' else 'sleep'
 			sleepMicros(context, micros: latchSleepMicros)
@@ -4537,16 +4538,20 @@ end 'writeFramedLines'
 	end 'processOpenedToEnd'
 
 	// endedByDeadline waits for the process of a handle to have ended, at most until a deadline (the monotonic clock, in nanoseconds),
-	// and says whether it had. The wait blocks the thread, which a green thread tells the scheduler of; the gate, which ends the
+	// and says whether it had, waiting again for the time left (timeLeft) where the system ends a wait early. The wait blocks the thread, which a green thread tells the scheduler of; the gate, which ends the
 	// process once main has returned, keeps its processor, as it sleeps by the thread's own sleep (descendantPause).
 	function endedByDeadline(process Count, deadline Count, greenThread bool) returns bool
-		var left = 0 as Count
-		let now = monotonicNanos()
-		if now < deadline then left = __Raw.wrappingSub(deadline, right: now) / nanosPerMilli
+		let context = __Raw.threadContext()
 		if greenThread then enterBlocking()
-		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: left))
-		if greenThread then exitBlocking()
-		return waited == waitObjectSignalled
+		while true 'wait'
+			let left = timeLeft(context, deadline: deadline)
+			let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: waitMillis(left)))
+			if waited != waitTimeout or left == 0 'done'
+				if greenThread then exitBlocking()
+				return waited == waitObjectSignalled
+			end 'done'
+		end 'wait'
+		panic("a wait for a process's end left its loop")
 	end 'endedByDeadline'
 
 	// hostDebugAdopt is whether the end of the descendants takes the process of a listed id: it is in the job and runs. Windows has

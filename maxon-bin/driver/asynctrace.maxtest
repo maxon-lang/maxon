@@ -1,0 +1,245 @@
+// asyncTracedSource starts two green threads that each sleep, and awaits both: every kind of event a green thread's life has
+// but a preemption.
+let asyncTracedSource = "typealias Integer = int(i64.min to i64.max)\n\nfunction napper(n Integer) returns Integer\n\tsleep(1)\n\treturn n\nend 'napper'\n\nfunction main() returns ExitCode\n\tlet first = async napper(1)\n\tlet second = async napper(2)\n\tlet one = await first\n\t_ = await second\n\treturn try one as ExitCode otherwise panic(\"out of range\")\nend 'main'\n"
+
+let asyncTracedExitCode = 1 as ExitCode
+
+let asyncTracedName = "async-traced"
+
+// asyncTraceSerial names the segment of the traced run, apart from the monitor's of this process.
+let asyncTraceSerial = 418 as Count
+
+// asyncTraceRequired are the events every run of asyncTracedSource writes, whatever its threads' timing.
+let asyncTraceRequired = ["GoCreate", "GoStart", "GoSleep", "GoUnblock", "GoEnd", "ProcStart"]
+
+// asyncTraceNapperEnds is how many green threads asyncTracedSource starts and awaits, each of which ends.
+let asyncTraceNapperEnds = 2 as Count
+
+let traceGreenPrefix = "g="
+
+let traceProcPrefix = "p="
+
+// The states of a green thread that the trace's order is held to, Go's: GoCreate makes it runnable, and a block or a stop
+// leaves it running no longer.
+enum TracedState
+	runnable
+	running
+	blocked
+	ended
+end 'TracedState'
+
+// nextState is the state the event name leaves a green thread in from from, in Go's order, or none where that order forbids it.
+function nextState(from TracedState, name String) returns Option with TracedState
+	if from == TracedState.runnable and name == "GoStart" then return Option.some(TracedState.running)
+	if from == TracedState.blocked and name == "GoUnblock" then return Option.some(TracedState.runnable)
+	if from != TracedState.running then return Option.none
+	if name == "GoSched" or name == "GoPreempt" or name == "GoSysBlock" then return Option.some(TracedState.runnable)
+	if name == "GoSleep" or name.startsWith("GoBlock") then return Option.some(TracedState.blocked)
+	if name == "GoEnd" then return Option.some(TracedState.ended)
+	return Option.none
+end 'nextState'
+
+// TracedGreen is a green thread of a trace, by the id its lines give, and the state its events so far leave it in.
+type TracedGreen
+	var id as String
+	var state as TracedState
+
+	static function make(consumes id String, state TracedState) returns TracedGreen
+		return TracedGreen{id: id, state: state}
+	end 'make'
+end 'TracedGreen'
+
+typealias TracedGreens = Array with TracedGreen
+
+// TraceOrder follows each green thread of a trace through Go's states and gathers the names of the events seen.
+type TraceOrder
+	var greens as TracedGreens
+	var seen as ast.StringList
+	var ended as Count
+
+	static function make() returns TraceOrder
+		return TraceOrder{greens: TracedGreens.create(0), seen: ast.StringList.create(0), ended: 0}
+	end 'make'
+
+	// step takes the line `<event> g=<id> p=<id>`, or a processor's `<event> p=<id>`, of the sink named sink.
+	function step(mutates self, line String, sink String)
+		let fields = line.split(" ")
+		let name = (try fields.get(0) otherwise panic("async trace: {sink}: a split gives no piece")).clone()
+		if not seen.contains(name) then seen.push(name.clone())
+		if fields.count() == 2 and fields.get(1).startsWith(traceProcPrefix) then return
+		if fields.count() != 3 or not fields.get(2).startsWith(traceProcPrefix) then panic("async trace: {sink}: the line {line} is no event's")
+		let id = (try fields.get(1).cutPrefix(traceGreenPrefix) otherwise panic("async trace: {sink}: the line {line} names no green thread")).clone()
+		for i in 0 upto greens.count() 'known'
+			if greens.get(i).id == id 'found'
+				let next = match consumes nextState(greens.get(i).state, name: name) 'next'
+					some(state) gives state
+					none gives panic("async trace: {sink}: {line} comes out of Go's order")
+				end 'next'
+				if next == TracedState.ended then ended = try ended + 1 otherwise panic("async trace: more ends than lines")
+				greens.set(i, value: TracedGreen.make(id, state: next))
+				return
+			end 'found'
+		end 'known'
+		if name != "GoCreate" then panic("async trace: {sink}: {line} names a green thread before its GoCreate")
+		greens.push(TracedGreen.make(id, state: TracedState.runnable))
+	end 'step'
+end 'TraceOrder'
+
+// checkTraceOrder holds the lines of a trace to Go's order of each green thread's events and to the events every run writes,
+// and gives them sorted.
+function checkTraceOrder(lines StringArray, sink String) returns StringArray
+	var order = TraceOrder.make()
+	for line in lines 'lines'
+		order.step(line, sink: sink)
+	end 'lines'
+	let all = lines.joined(separator: "\n")
+	for required in asyncTraceRequired 'required'
+		if not order.seen.contains(required) then panic("async trace: {sink} has no {required}:\n{all}")
+	end 'required'
+	if order.ended < asyncTraceNapperEnds then panic("async trace: {sink} ends {order.ended} green threads, short of the {asyncTraceNapperEnds} the program awaits:\n{all}")
+	var sorted = lines.clone()
+	sorted.sort()
+	return sorted
+end 'checkTraceOrder'
+
+// unstamped is the lines a drain of the ring gave, each without the stamp `[+SSSS.mmm] ` the monitor prints before it.
+function unstamped(lines ast.StringList) returns StringArray
+	var out = StringArray.create(0)
+	for line in lines 'lines'
+		let cut = try line.findFirst(traceStampEnd) otherwise panic("async trace: the ring's line {line} has no stamp")
+		let after = try cut.bytePos() + traceStampEnd.byteLength() otherwise panic("async trace: a stamp ends past its line")
+		out.push(line.sliceBytes(after, endPos: line.byteLength()).clone())
+	end 'lines'
+	return out
+end 'unstamped'
+
+let traceStampEnd = "] "
+
+// tracedBuild compiles asyncTracedSource in made on a runtime prepared with the trace where traced says, with the map of its
+// code symbols beside it, and gives the executable's path.
+function tracedBuild(made TestDirectory, traced bool) returns String
+	var switches = ast.RuntimeSwitches.none()
+	switches.tracesAsync = traced
+	let shared = runtimePreparedWith(made, switches: switches)
+	let file = FilePath.joinedSpelling(made.path, name: "{asyncTracedName}{sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("async trace: {file} is not a path"), content: asyncTracedSource) otherwise panic("async trace: cannot write {file}")
+	let exe = FilePath.joinedSpelling(made.path, name: "{asyncTracedName}{executableExtension(hostTarget())}")
+	var options = testOptions(shared.blankOptions())
+	options.emitMap = true
+	var errs = diag.ErrorList.create(0)
+	_ = compileProjectWith(shared, path: file, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("async trace: the program does not compile: {joinErrors(errs)}")
+	return exe
+end 'tracedBuild'
+
+// linksSymbol is whether the map of the executable exe, which --emit-map writes beside it, names the runtime's function symbol.
+function linksSymbol(exe String, symbol String) returns bool
+	for line in readText("{exe}{mapExtension}").lines() 'symbols'
+		if line.endsWith("{runtimeSymbolPrefix}{symbol}") then return true
+	end 'symbols'
+	return false
+end 'linksSymbol'
+
+let mapExtension = ".map"
+
+let runtimeSymbolPrefix = " runtime::"
+
+// unswitchedSymbols are functions of the runtime that only a runtime switch calls, which a build without any links none of.
+let unswitchedSymbols = [traceEventWrite, traceBlockWrite, poisonFillSymbol]
+
+// tracedStderr runs the executable exe with the debug stream's segment named segmentName, giving its standard error.
+function tracedStderr(exe String, segmentName String) returns String
+	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: ["{debugger.debugStreamVariable}={segmentName}"], arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
+		ran(out) gives out.stderr.clone() if programExitCode(out) == asyncTracedExitCode else panic("async trace: the program ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+		leftRunning(out, _) gives panic("async trace: the program left a process running: {out.stderr}")
+		cannotStart(reason) gives panic("async trace: the program did not start: {reason}")
+		timedOut(report) gives panic("async trace: the program timed out: {report}")
+	end 'run'
+end 'tracedStderr'
+
+test 'an --async-trace build writes its green threads events in Go order on stderr, and monitor --filter=sched reads the same'
+	var made = TestDirectory.make("async-trace", of: "traced")
+	let name = debugger.traceSegmentName(asyncTraceSerial)
+	var segment = try debugger.publishTraceSegment(name) otherwise panic("async trace: the segment {name} could not be published")
+	let exe = tracedBuild(made, traced: true)
+	let stderr = tracedStderr(exe, segmentName: name)
+	let drain = try debugger.drainTrace(segment, names: StringArray.create(0), ended: true, filter: debugger.TraceFilter.sched) otherwise (e) 'refused'
+		panic("async trace: the ring could not be read: {e.text()}")
+	end 'refused'
+	let linked = linksSymbol(exe, symbol: traceEventWrite)
+	made.ended()
+	if not linked then panic("async trace: a build given --async-trace links no {traceEventWrite}")
+	let written = checkTraceOrder(stderr.lines(), sink: "standard error")
+	let monitored = checkTraceOrder(unstamped(drain.lines), sink: "the ring")
+	table.assertEqStr(monitored.joined(separator: "\n"), expected: written.joined(separator: "\n"), label: "the events of the ring against those of standard error")
+end 'an --async-trace build writes its green threads events in Go order on stderr, and monitor --filter=sched reads the same'
+
+test 'a build without a runtime switch writes no trace and links none of the functions only a switch calls'
+	var plain = TestDirectory.make("async-trace", of: "plain")
+	let exe = tracedBuild(plain, traced: false)
+	let untraced = tracedStderr(exe, segmentName: debugger.traceSegmentName(asyncTraceSerial + 1))
+	var linked = ast.StringList.create(0)
+	for symbol in unswitchedSymbols 'symbols'
+		if linksSymbol(exe, symbol: symbol) then linked.push(symbol.clone())
+	end 'symbols'
+	plain.ended()
+	table.assertEqStr(untraced, expected: "", label: "the standard error of a build without --async-trace")
+	table.assertEqStr(linked.joined(separator: " "), expected: "", label: "the functions of the switches that a build without any links")
+end 'a build without a runtime switch writes no trace and links none of the functions only a switch calls'
+
+// traceSymbols are the runtime's trace points as the IR's calls name them, which a build without --async-trace calls nowhere but in
+// their own bodies, which it does not link.
+let traceSymbols = ["schedTrace", "schedTraceWrite", "schedTraceBlock", "schedTraceBlockWrite"]
+
+// tracedPoints are functions of the scheduler with a trace point of an event, each calling traceEventWrite when traced.
+let tracedPoints = ["execute", "markReady", "newGreen", "acquireProc", "releaseProc"]
+
+// blockedPoints are functions of the runtime with a trace point of a block, each calling traceBlockWrite when traced, or
+// traceEventWrite where the inliner copied traceBlockWrite in.
+let blockedPoints = ["sleepTill", "greenWait", "semAcquire", "parkOnEvent"]
+
+let traceEventWrite = "schedTraceWrite"
+
+let traceBlockWrite = "schedTraceBlockWrite"
+
+let traceProbeSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let traceProbeName = "trace-probe"
+
+// traceProbeIr is the IR text of traceProbeSource compiled as a test of the runtime in made, with the trace where traced says.
+function traceProbeIr(made TestDirectory, traced bool) returns String
+	var switches = ast.RuntimeSwitches.none()
+	switches.tracesAsync = traced
+	let compiled = switchedProbe(made, name: traceProbeName, source: traceProbeSource, switches: switches, what: "async trace")
+	return compiled.generated.irText.clone()
+end 'traceProbeIr'
+
+// pointCalls is how many calls of symbol the IR of the function named point makes.
+function pointCalls(irText String, point String, symbol String) returns Count
+	for f in irFunctionTexts(irText) 'functions'
+		if f.name == point then return countCalls(f.lines, symbol: symbol)
+	end 'functions'
+	panic("async trace: the IR has no function {point}")
+end 'pointCalls'
+
+test 'a build without --async-trace carries no call of a trace point, and one given it calls the writes at each'
+	var plain = TestDirectory.make("async-trace", of: "uncalled")
+	let untraced = traceProbeIr(plain, traced: false)
+	plain.ended()
+	var made = TestDirectory.make("async-trace", of: "called")
+	let traced = traceProbeIr(made, traced: true)
+	made.ended()
+	for f in irFunctionTexts(untraced) 'functions'
+		if traceSymbols.contains(f.name) then continue 'functions'
+		for symbol in traceSymbols 'symbols'
+			if countCalls(f.lines, symbol: symbol) > 0 then panic("async trace: {f.name} of a build without --async-trace calls {symbol}")
+		end 'symbols'
+	end 'functions'
+	for point in tracedPoints 'events'
+		if pointCalls(traced, point: point, symbol: traceEventWrite) == 0 then panic("async trace: {point} of a build given --async-trace does not call {traceEventWrite}")
+	end 'events'
+	for point in blockedPoints 'blocks'
+		let writes = pointCalls(traced, point: point, symbol: traceBlockWrite) + pointCalls(traced, point: point, symbol: traceEventWrite)
+		if writes == 0 then panic("async trace: {point} of a build given --async-trace calls neither {traceBlockWrite} nor {traceEventWrite}")
+	end 'blocks'
+end 'a build without --async-trace carries no call of a trace point, and one given it calls the writes at each'

@@ -1,0 +1,127 @@
+// The scheduler's trace points, --async-trace: an event of Go's runtime/trace for each change of a green thread's state and
+// each processor a thread takes or gives back, named as Go's trace names them (GoCreate, GoStart, GoBlockNet, ProcStart and
+// the rest). A build without the switch calls the empty schedTrace and schedTraceBlock, which the inliner copies into each
+// trace point as nothing; the lowering of a build given it calls schedTraceWrite and schedTraceBlockWrite in their place
+// (ir.asyncTraceSwaps). Each event goes to two sinks: a line on standard error, `<event> g=<id> p=<id>` (`<event> p=<id>` for
+// a processor's), written whole by one write that takes no lock and allocates nothing, since a trace point may hold the
+// scheduler's lock; and, where a monitor attached the debug stream, an entry of the scheduler's family in its ring, which
+// `maxon monitor --filter=sched` prints. The codes are the entry types of that family and are pinned by the monitor's decoder
+// (debugger's traceSchedNames).
+
+let traceGoCreate = 0x20 as Count
+
+let traceGoStart = 0x21 as Count
+
+let traceGoEnd = 0x22 as Count
+
+let traceGoSched = 0x23 as Count
+
+let traceGoPreempt = 0x24 as Count
+
+let traceGoSleep = 0x25 as Count
+
+let traceGoBlock = 0x26 as Count
+
+let traceGoBlockSend = 0x27 as Count
+
+let traceGoBlockRecv = 0x28 as Count
+
+let traceGoBlockSelect = 0x29 as Count
+
+let traceGoBlockSync = 0x2A as Count
+
+let traceGoBlockNet = 0x2B as Count
+
+let traceGoSysBlock = 0x2C as Count
+
+let traceGoUnblock = 0x2D as Count
+
+let traceProcStart = 0x2E as Count
+
+let traceProcStop = 0x2F as Count
+
+// A scheduler entry of the ring: its header, the green thread's or the processor's id, and the id of the processor that wrote it.
+let traceEntryBytes = 24 as Count
+
+let traceEntryOffSubject = 8 as Count
+
+let traceEntryOffProc = 16 as Count
+
+// The longest line: the longest name, two fields of a word's 20 digits and the line feed.
+let traceLineBytes = 64 as Count
+
+let traceGreenField = " g="
+
+let traceProcField = " p="
+
+let traceLineEnd = "\n"
+
+// schedTrace is the trace point of an event of a green thread g, or of a processor (traceProcStart, traceProcStop): nothing in a
+// build without --async-trace.
+function schedTrace(event Count, subject Count)
+end 'schedTrace'
+
+// schedTraceBlock is the trace point of the running green thread's block for a reason, before it parks: nothing in a build
+// without --async-trace. A park that a permit ends at once is traced as its unblock and start (parkGreen), so every block is
+// followed by its unblock.
+function schedTraceBlock(event Count)
+end 'schedTraceBlock'
+
+function schedTraceWrite(event Count, subject Count)
+	let context = __Raw.threadContext()
+	var processor = 0 as Count
+	if context != 0 'scheduled'
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		if proc != noProc then processor = __Raw.loadWord(proc, offset: procIdOffset)
+	end 'scheduled'
+	let ofProc = event == traceProcStart or event == traceProcStop
+	let id = __Raw.loadWord(subject, offset: procIdOffset if ofProc else greenIdOffset)
+	// The monitor stops a processor that its thread holds no longer, so a processor's event names its own.
+	if ofProc then processor = id
+	let line = __Raw.frameBuffer(traceLineBytes)
+	var at = storeNextText(line, offset: 0, text: traceEventName(event))
+	if not ofProc 'green'
+		at = storeNextText(line, offset: at, text: traceGreenField)
+		at = storeNextDecimal(line, offset: at, n: id)
+	end 'green'
+	at = storeNextText(line, offset: at, text: traceProcField)
+	at = storeNextDecimal(line, offset: at, n: processor)
+	at = storeNextText(line, offset: at, text: traceLineEnd)
+	writeHandleBytes(standardError(), data: line, length: at)
+	if context != 0 then traceToStream(event, subject: id, processor: processor)
+end 'schedTraceWrite'
+
+function schedTraceBlockWrite(event Count)
+	schedTraceWrite(event, subject: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset))
+end 'schedTraceBlockWrite'
+
+// traceToStream writes the event into the debug stream's ring where a monitor attached it, as its log entries are written.
+function traceToStream(event Count, subject Count, processor Count)
+	let base = dsBase()
+	if base == dsDark then return
+	let entry = dsReserve(base, eventType: event, size: traceEntryBytes)
+	if entry == dsNoEntry then return
+	__Raw.storeWord(entry, offset: traceEntryOffSubject, value: subject)
+	__Raw.storeWord(entry, offset: traceEntryOffProc, value: processor)
+	dsCommit(entry)
+end 'traceToStream'
+
+function traceEventName(event Count) returns String
+	if event == traceGoCreate then return "GoCreate"
+	if event == traceGoStart then return "GoStart"
+	if event == traceGoEnd then return "GoEnd"
+	if event == traceGoSched then return "GoSched"
+	if event == traceGoPreempt then return "GoPreempt"
+	if event == traceGoSleep then return "GoSleep"
+	if event == traceGoBlock then return "GoBlock"
+	if event == traceGoBlockSend then return "GoBlockSend"
+	if event == traceGoBlockRecv then return "GoBlockRecv"
+	if event == traceGoBlockSelect then return "GoBlockSelect"
+	if event == traceGoBlockSync then return "GoBlockSync"
+	if event == traceGoBlockNet then return "GoBlockNet"
+	if event == traceGoSysBlock then return "GoSysBlock"
+	if event == traceGoUnblock then return "GoUnblock"
+	if event == traceProcStart then return "ProcStart"
+	if event == traceProcStop then return "ProcStop"
+	panic("a scheduler's trace point of no event")
+end 'traceEventName'
