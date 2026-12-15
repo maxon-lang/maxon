@@ -1,0 +1,56 @@
+// The start of a program a profile samples: the debugger's own child, so its output, exit and end are the ones every host
+// has, started by the system the profile runs on.
+
+// ProfileLaunch is the program a profile samples, running, or why it was not started.
+union ProfileLaunch
+	launched(program ProfiledProgram)
+	refused(reason String)
+end 'ProfileLaunch'
+
+// ProfiledProgram is a running program the profile samples: its child, whose pipe the profile takes the output from, and on
+// macOS the attachable copy it runs from.
+type ProfiledProgram
+	var child as ProgramChild
+	// copy is deleted (deleteHeldCopy) once the program has ended; scratches holds it until then.
+	var copy as Option with FilePath
+	var scratches as scratch.Registry.handle
+
+	// launch starts the launch's program, built for the target given, and gives its output as the debugger's events: a
+	// program built for another target is refused before anything starts. macOS creates it suspended, as the debugger does,
+	// takes its task and resumes it, claiming no exception: the profile only reads. Windows and Linux start it untraced,
+	// which is how a program that nothing debugs runs.
+	static function launch(program ProgramLaunch, builtFor String, scratches scratch.Registry.handle) returns ProfileLaunch
+		match consumes targetRefusal(program.executable, builtFor: builtFor) 'target'
+			some(reason) then return ProfileLaunch.refused(reason)
+			none then break
+		end 'target'
+		return match ast.Target.host().system 'system'
+			macos gives ProfiledProgram.launchAttached(program, scratches: scratches)
+			windows or
+			linux gives ProfiledProgram.launchUntraced(program, scratches: scratches)
+		end 'system'
+	end 'launch'
+
+	static function launchAttached(program ProgramLaunch, scratches scratch.Registry.handle) returns ProfileLaunch
+		var attached as AttachedChild
+		match consumes attachedChild(program, output: ProgramOutput.events, ring: Option.none, scratches: scratches) 'start'
+			started(taken) then attached = taken
+			refused(reason) then return ProfileLaunch.refused(reason)
+		end 'start'
+		if not attached.task.resume() 'resumed'
+			attached.abandon(scratches)
+			return ProfileLaunch.refused("the program cannot be started: the system would not resume it")
+		end 'resumed'
+		attached.task.close()
+		return ProfileLaunch.launched(ProfiledProgram{child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone()})
+	end 'launchAttached'
+
+	static function launchUntraced(program ProgramLaunch, scratches scratch.Registry.handle) returns ProfileLaunch
+		var child as ProgramChild
+		match consumes ProgramChild.startProgram(program, output: ProgramOutput.events, ring: Option.none, traced: false) 'start'
+			started(c) then child = c
+			refused(reason) then return ProfileLaunch.refused(reason)
+		end 'start'
+		return ProfileLaunch.launched(ProfiledProgram{child: child, copy: Option.none, scratches: scratches.clone()})
+	end 'launchUntraced'
+end 'ProfiledProgram'

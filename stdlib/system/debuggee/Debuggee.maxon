@@ -10,6 +10,8 @@ public typealias DebuggeeWaitMs = int(0 to 0xFFFFFFFF)
 
 public typealias DebuggeeExitCode = int(i64.min to i64.max)
 
+public typealias Win32ExitCode = int(0 to u32.max)
+
 public typealias DebuggeeFaultCode = int(0 to u32.max)
 
 public typealias DebuggeeSignal = int(0 to 255)
@@ -22,8 +24,8 @@ public typealias Win64GprIndex = int(0 to 15)
 
 public typealias Win64XmmIndex = int(0 to 15)
 
-/// The most bytes one `readMemory` or `writeCode` moves; a longer transfer throws before the target
-/// is touched.
+/// The most bytes one `ProcessTrace.readMemory` or `writeCode` moves, and the window a `DebugPort` moves a longer transfer
+/// through; a longer transfer of a `ProcessTrace` throws before the target is touched.
 let DebugTransferBytes = 512
 
 let Win64ContextFlagsOffset = 0x30
@@ -74,11 +76,13 @@ function wordToBytes(word RegisterWord) returns ByteArray
 	return bytes
 end 'wordToBytes'
 
-function packedWord(content ByteArray, from RegisterOffset) returns RegisterWord
+function packedWord(content ByteArray, from ElementIndex, past ElementIndex) returns RegisterWord
 	var packed = 0 as RegisterWord
 	var lane = 0 as ByteLane
-	while lane < WordBytes and from + (lane as RegisterOffset) < (try content.count() as RegisterOffset otherwise panic("out of range")) 'eachByte'
-		let byte = (try content.get((from + (lane as RegisterOffset)) as ElementIndex) otherwise panic("packedWord: byte {from + (lane as RegisterOffset)} of {content.count()} was bounds-checked by the loop")) as RegisterWord
+	while lane < WordBytes 'eachByte'
+		let at = try from + (lane as ElementIndex) otherwise panic("packedWord: byte {lane} from {from} is past any array")
+		if at >= past then break
+		let byte = (try content.get(at) otherwise panic("packedWord: byte {at} of {content.count()} is below the {past} its caller bounded")) as RegisterWord
 		let weight = (1 as RegisterWord) shl ((lane * BitsPerByte) as BitShift)
 		if lane + 1 == WordBytes and byte >= SignBearingByte 'theWordsSignByte'
 			packed = try packed + (byte - ByteModulus) * weight otherwise panic("out of range")
@@ -146,11 +150,14 @@ export type ScratchPages
 		return taken
 	end 'bytesAt'
 
-	export function fill(offset ScratchOffset, content ByteArray)
-		var index = 0 as ElementIndex
-		while index < content.count() 'eachWord'
-			self.setWord(try offset + (index as ScratchOffset) otherwise panic("out of range"), value: packedWord(content, from: try index as RegisterOffset otherwise panic("out of range")))
-			index = index + WordBytes
+	// fill writes the count bytes of content from `from` at offset, a word at a time, the bytes of the last word past them zero.
+	export function fill(offset ScratchOffset, content ByteArray, from ElementIndex, count ElementIndex)
+		let past = try from + count otherwise panic("ScratchPages.fill: {count} bytes from {from} are past any array")
+		var written = 0 as ElementIndex
+		while written < count 'eachWord'
+			let at = try from + written otherwise panic("ScratchPages.fill: byte {written} from {from} is past any array")
+			self.setWord(try offset + (written as ScratchOffset) otherwise panic("ScratchPages.fill: {count} bytes at {offset} run past the region"), value: packedWord(content, from: at, past: past))
+			written = try written + WordBytes otherwise panic("ScratchPages.fill: a word past {written} is past any array")
 		end 'eachWord'
 	end 'fill'
 end 'ScratchPages'
@@ -197,7 +204,7 @@ public type RegisterBlock
 		for byte in wordToBytes(high) 'eachByte'
 			bytes.push(byte)
 		end 'eachByte'
-		return packedWord(bytes, from: lane as RegisterOffset)
+		return packedWord(bytes, from: lane as ElementIndex, past: bytes.count())
 	end 'wordAtAnyOffset'
 
 	/// Throws `outOfBounds` for an offset that is not a multiple of 8 or is at or past the block's end.
@@ -272,8 +279,8 @@ end 'DebugHandle'
 
 public union DebugPortEvent
 	timedOut
-	processCreated(processId DebuggeeProcessId, thread DebuggeeThreadId, process DebugHandle, threadHandle DebugHandle, imageBase DebuggeeAddress)
-	threadCreated(thread DebuggeeThreadId, threadHandle DebugHandle, startAddress DebuggeeAddress)
+	processCreated(processId DebuggeeProcessId, thread DebuggeeThreadId, process DebugHandle, threadHandle DebugHandle, imageBase DebuggeeAddress, threadBase DebuggeeAddress)
+	threadCreated(thread DebuggeeThreadId, threadHandle DebugHandle, startAddress DebuggeeAddress, threadBase DebuggeeAddress)
 	threadExited(thread DebuggeeThreadId)
 	processExited(thread DebuggeeThreadId, exitCode DebuggeeExitCode)
 	libraryLoaded(thread DebuggeeThreadId)
@@ -295,6 +302,7 @@ enum WindowsDebugVerb
 	closeHandle
 	suspendThread
 	resumeThread
+	terminateProcess
 end 'WindowsDebugVerb'
 
 function windowsDebugCall(verb WindowsDebugVerb, a0 RegisterWord, a1 RegisterWord, a2 RegisterWord, a3 RegisterWord, a4 RegisterWord) returns RegisterWord
@@ -314,6 +322,7 @@ function windowsDebugCall(verb WindowsDebugVerb, a0 RegisterWord, a1 RegisterWor
 			closeHandle then answer = __Builtins.debugCloseHandle(a0) as RegisterWord
 			suspendThread then answer = __Builtins.debugSuspendThread(a0) as RegisterWord
 			resumeThread then answer = __Builtins.debugResumeThread(a0) as RegisterWord
+			terminateProcess then answer = __Builtins.debugTerminateProcess(a0, a1) as RegisterWord
 		end 'verb'
 		return answer
 	#else
@@ -321,7 +330,34 @@ function windowsDebugCall(verb WindowsDebugVerb, a0 RegisterWord, a1 RegisterWor
 	#endif
 end 'windowsDebugCall'
 
+// win64SuspendThread and win64ResumeThread hold a thread and let it go: suspensions count, and each needs its resume. False
+// where the system refuses, as it does for a thread that has ended. A hold of the debugger's or the sampler's is made through
+// its __ManagedHeldThreads, which lets it go at the latest at its drop.
+function win64SuspendThread(thread RegisterWord) returns bool
+	return (windowsDebugCall(WindowsDebugVerb.suspendThread, a0: thread, a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
+end 'win64SuspendThread'
+
+function win64ResumeThread(thread RegisterWord) returns bool
+	return (windowsDebugCall(WindowsDebugVerb.resumeThread, a0: thread, a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
+end 'win64ResumeThread'
+
+// Win64ContextRegisterFile is the families of a CONTEXT that hold a register file: the program counter, the general registers
+// and the xmm registers.
+export let Win64ContextRegisterFile = Win64ContextControl or Win64ContextInteger or Win64ContextFloatingPoint
+
+// win64ContextOf is the CONTEXT of a suspended thread, read through scratch at `at` with its flags word set to `flags`: the
+// families it names, in the low dword. None where the system refuses it.
+export function win64ContextOf(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterBlock
+	scratch.setWord(try (at + Win64ContextFlagsOffset) as ScratchOffset otherwise panic("a CONTEXT past the scratch region"), value: flags)
+	if windowsDebugCall(WindowsDebugVerb.readContext, a0: thread, a1: scratch.addressOf(at), a2: 0, a3: 0, a4: 0) != Win32True then return core.Option.none
+	return core.Option.some(RegisterBlock.readFrom(scratch, at: at, length: Win64ContextBytes))
+end 'win64ContextOf'
+
 let DebugScratchBytes = 0x1000 as ScratchBytes
+
+// A DebugPort's table of held threads names no process: it is opened before any debuggee, and only a Linux table reads its
+// process, to kill it.
+let DebugPortProcessUnknown = 0 as RegisterWord
 
 let ContextSlot = 0 as ScratchOffset
 
@@ -351,6 +387,11 @@ let EventExceptionAddressOffset = 0x20
 
 let EventCreateThreadStartOffset = 0x20
 
+// lpThreadLocalBase, the thread's TEB, in CREATE_PROCESS_DEBUG_INFO and CREATE_THREAD_DEBUG_INFO.
+let EventCreateProcessThreadBaseOffset = 0x38
+
+let EventCreateThreadBaseOffset = 0x18
+
 let EventHeaderSlot = (EventSlot + EventCodeAndPidOffset) as ScratchOffset
 
 let EventThreadSlot = (EventSlot + EventThreadIdOffset) as ScratchOffset
@@ -366,6 +407,10 @@ let EventProcessImageBaseSlot = (EventSlot + EventCreateProcessImageBaseOffset) 
 let EventExceptionAddressSlot = (EventSlot + EventExceptionAddressOffset) as ScratchOffset
 
 let EventThreadStartSlot = (EventSlot + EventCreateThreadStartOffset) as ScratchOffset
+
+let EventProcessThreadBaseSlot = (EventSlot + EventCreateProcessThreadBaseOffset) as ScratchOffset
+
+let EventThreadBaseSlot = (EventSlot + EventCreateThreadBaseOffset) as ScratchOffset
 
 enum TransferSize
 	nothing
@@ -468,23 +513,25 @@ extension Debuggee
 	end 'launch'
 end 'Debuggee'
 
-/// Drives a debuggee through the Win32 debug API, on Windows only. It owns a scratch region that
-/// `close()` releases, and a call that needs the region after `close()` panics.
+/// Drives a debuggee through the Win32 debug API, on Windows only. It owns a scratch region and the table of the threads
+/// `suspend` holds, which `close()` releases and lets go, as the drop does; a call that needs them after `close()` panics.
 public type DebugPort
 	export var scratch as ScratchPages
+	var heldTable as __ManagedHeldThreads
 	var pendingProcessId as RegisterWord
 	var pendingThreadId as RegisterWord
 
 	public static function create() returns DebugPort
 		requireDebugScratchLayoutIsDisjoint()
-		return Self{scratch: ScratchPages.reserve(DebugScratchBytes), pendingProcessId: 0, pendingThreadId: 0}
+		return Self{scratch: ScratchPages.reserve(DebugScratchBytes), heldTable: __ManagedHeldThreads.open(DebugPortProcessUnknown, pin: HeldTableUnpinned), pendingProcessId: 0, pendingThreadId: 0}
 	end 'create'
 
 	public function isReady() returns bool
-		return self.scratch.held()
+		return self.scratch.held() and self.heldTable.opened()
 	end 'isReady'
 
 	public function close(mutates self)
+		self.heldTable.release()
 		self.scratch.release()
 	end 'close'
 
@@ -508,15 +555,18 @@ public type DebugPort
 			let process = DebugHandle.wrapping(self.scratch.word(EventProcessHandleSlot))
 			let threadHandle = DebugHandle.wrapping(self.scratch.word(EventProcessThreadSlot))
 			let imageBase = try self.scratch.word(EventProcessImageBaseSlot) as DebuggeeAddress otherwise panic("out of range")
+			let threadBase = try self.scratch.word(EventProcessThreadBaseSlot) as DebuggeeAddress otherwise panic("out of range")
 			self.closeEventImageFile()
-			return DebugPortEvent.processCreated(try self.pendingProcessId as DebuggeeProcessId otherwise panic("out of range"), thread: thread, process: process, threadHandle: threadHandle, imageBase: imageBase)
+			return DebugPortEvent.processCreated(try self.pendingProcessId as DebuggeeProcessId otherwise panic("out of range"), thread: thread, process: process, threadHandle: threadHandle, imageBase: imageBase, threadBase: threadBase)
 		end 'processArrived'
 		if code == DebugEventCodeLoadDll 'libraryArrived'
 			self.closeEventImageFile()
 			return DebugPortEvent.libraryLoaded(thread)
 		end 'libraryArrived'
 		if code == DebugEventCodeCreateThread 'threadArrived'
-			return DebugPortEvent.threadCreated(thread, threadHandle: DebugHandle.wrapping(self.scratch.word(EventPayloadSlot)), startAddress: try self.scratch.word(EventThreadStartSlot) as DebuggeeAddress otherwise panic("out of range"))
+			let startAddress = try self.scratch.word(EventThreadStartSlot) as DebuggeeAddress otherwise panic("out of range")
+			let threadBase = try self.scratch.word(EventThreadBaseSlot) as DebuggeeAddress otherwise panic("out of range")
+			return DebugPortEvent.threadCreated(thread, threadHandle: DebugHandle.wrapping(self.scratch.word(EventPayloadSlot)), startAddress: startAddress, threadBase: threadBase)
 		end 'threadArrived'
 		if code == DebugEventCodeExitThread then return DebugPortEvent.threadExited(thread)
 		if code == DebugEventCodeExitProcess 'processLeft'
@@ -543,29 +593,29 @@ public type DebugPort
 	end 'continueEvent'
 
 	public function readMemory(process DebugHandle, address DebuggeeAddress, count DebuggeeByteCount) returns ByteArray throws DebuggeeError
-		let wanted = try transferIsWanted(count as TransferByteCount, refusal: DebuggeeError.unreadable)
-		if not wanted then return ByteArray.create(0)
-		self.scratch.setWord(OutWordSlot, value: 0)
-		if windowsDebugCall(WindowsDebugVerb.readMemory, a0: process.word(), a1: try address as RegisterWord otherwise panic("out of range"), a2: self.scratch.addressOf(TransferSlot), a3: count as RegisterWord, a4: self.scratch.addressOf(OutWordSlot)) != Win32True 'notMapped'
-			throw DebuggeeError.unreadable
-		end 'notMapped'
-		if (self.scratch.word(OutWordSlot) and LowDwordMask) < (count as RegisterWord) 'aShortRead'
-			throw DebuggeeError.unreadable
-		end 'aShortRead'
-		return self.scratch.bytesAt(TransferSlot, count: count)
+		var bytes = ByteArray.create(0)
+		let steps = try TransferStep.cut(address, count: count, window: DebugTransferBytes, refusal: DebuggeeError.unreadable)
+		for step in steps 'windows'
+			self.scratch.setWord(OutWordSlot, value: 0)
+			if not self.moved(WindowsDebugVerb.readMemory, process: process, step: step) 'notMapped'
+				throw DebuggeeError.unreadable
+			end 'notMapped'
+			if (self.scratch.word(OutWordSlot) and LowDwordMask) < (step.size as RegisterWord) then throw DebuggeeError.unreadable
+			bytes.append(self.scratch.bytesAt(TransferSlot, count: step.size))
+		end 'windows'
+		return bytes
 	end 'readMemory'
 
 	public function writeCode(process DebugHandle, address DebuggeeAddress, content ByteArray) throws DebuggeeError
-		let count = content.count()
-		let wanted = try transferIsWanted(count as TransferByteCount, refusal: DebuggeeError.unwritable)
-		if not wanted then return
-		self.scratch.fill(TransferSlot, content: content)
+		let count = try content.count() as DebuggeeByteCount otherwise throw DebuggeeError.unwritable
+		if count == 0 then return
+		let steps = try TransferStep.cut(address, count: count, window: DebugTransferBytes, refusal: DebuggeeError.unwritable)
 		self.scratch.setWord(OutWordSlot, value: 0)
 		self.scratch.setWord(SecondOutWordSlot, value: 0)
 		// `.text` is mapped read and execute, so a breakpoint write lifts the page's protection and puts
 		// it back.
 		let lifted = windowsDebugCall(WindowsDebugVerb.protectRegion, a0: process.word(), a1: try address as RegisterWord otherwise panic("out of range"), a2: count as RegisterWord, a3: PageExecuteReadWrite, a4: self.scratch.addressOf(SecondOutWordSlot)) == Win32True
-		let wrote = windowsDebugCall(WindowsDebugVerb.writeMemory, a0: process.word(), a1: try address as RegisterWord otherwise panic("out of range"), a2: self.scratch.addressOf(TransferSlot), a3: count as RegisterWord, a4: self.scratch.addressOf(OutWordSlot)) == Win32True
+		let wrote = self.wroteWindows(process, steps: steps, content: content)
 		if lifted 'protectionWasChanged'
 			_ = windowsDebugCall(WindowsDebugVerb.protectRegion, a0: process.word(), a1: try address as RegisterWord otherwise panic("out of range"), a2: count as RegisterWord, a3: self.scratch.word(SecondOutWordSlot) and LowDwordMask, a4: self.scratch.addressOf(OutWordSlot))
 		end 'protectionWasChanged'
@@ -573,16 +623,29 @@ public type DebugPort
 		if not wrote then throw DebuggeeError.unwritable
 	end 'writeCode'
 
+	// wroteWindows leaves the saved-protection word alone: writeCode puts the protection back from it after the writes.
+	function wroteWindows(process DebugHandle, steps TransferSteps, content ByteArray) returns bool
+		for step in steps 'windows'
+			self.scratch.fill(TransferSlot, content: content, from: step.done as ElementIndex, count: step.size as ElementIndex)
+			if not self.moved(WindowsDebugVerb.writeMemory, process: process, step: step) then return false
+		end 'windows'
+		return true
+	end 'wroteWindows'
+
+	// moved is whether the system took the step's bytes between the process's memory and the transfer window, as the verb
+	// says, with the count it moved in the out word.
+	function moved(verb WindowsDebugVerb, process DebugHandle, step TransferStep) returns bool
+		return windowsDebugCall(verb, a0: process.word(), a1: step.at, a2: self.scratch.addressOf(TransferSlot), a3: step.size as RegisterWord, a4: self.scratch.addressOf(OutWordSlot)) == Win32True
+	end 'moved'
+
 	public function readContext(thread DebugHandle) returns RegisterBlock throws DebuggeeError
 		self.scratch.setWord(ContextSlot, value: 0)
 		// The requested families are the low dword of this word and `MxCsr` is the high one, which is kept
 		// as the host left it because `writeContext` writes the whole record back.
 		let held = self.scratch.word(ContextFlagsSlot)
-		self.scratch.setWord(ContextFlagsSlot, value: (try held - (held and LowDwordMask) otherwise panic("out of range")) or (Win64ContextControl or Win64ContextInteger or Win64ContextFloatingPoint))
-		if windowsDebugCall(WindowsDebugVerb.readContext, a0: thread.word(), a1: self.scratch.addressOf(ContextSlot), a2: 0, a3: 0, a4: 0) != Win32True 'theContextIsUnreadable'
-			throw DebuggeeError.unreadable
-		end 'theContextIsUnreadable'
-		return RegisterBlock.readFrom(self.scratch, at: ContextSlot, length: Win64ContextBytes)
+		let read = win64ContextOf(thread.word(), flags: (try held - (held and LowDwordMask) otherwise panic("out of range")) or Win64ContextRegisterFile, scratch: self.scratch, at: ContextSlot)
+		if not read.isSome() then throw DebuggeeError.unreadable
+		return read.unwrap()
 	end 'readContext'
 
 	public function writeContext(thread DebugHandle, context RegisterBlock) throws DebuggeeError
@@ -594,11 +657,11 @@ public type DebugPort
 	end 'writeContext'
 
 	public function suspend(thread DebugHandle) returns bool
-		return (windowsDebugCall(WindowsDebugVerb.suspendThread, a0: thread.word(), a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
+		return self.heldTable.suspend(thread.word())
 	end 'suspend'
 
 	public function resume(thread DebugHandle) returns bool
-		return (windowsDebugCall(WindowsDebugVerb.resumeThread, a0: thread.word(), a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
+		return self.heldTable.letGo(thread.word())
 	end 'resume'
 
 	public function breakIn(process DebugHandle) returns bool
@@ -608,7 +671,40 @@ public type DebugPort
 	public function detach(processId DebuggeeProcessId) returns bool
 		return windowsDebugCall(WindowsDebugVerb.detachProcess, a0: try processId as RegisterWord otherwise panic("out of range"), a1: 0, a2: 0, a3: 0, a4: 0) == Win32True
 	end 'detach'
+
+	public function terminate(process DebugHandle, exitCode Win32ExitCode) returns bool
+		return windowsDebugCall(WindowsDebugVerb.terminateProcess, a0: process.word(), a1: exitCode as RegisterWord, a2: 0, a3: 0, a4: 0) == Win32True
+	end 'terminate'
 end 'DebugPort'
+
+typealias TransferSteps = Array with TransferStep
+
+// TransferStep is one window of a transfer cut to what a scratch window holds: where it starts in the target, how many bytes
+// of the transfer come before it, and how many it moves.
+type TransferStep
+	export let at as RegisterWord
+	export let done as DebuggeeByteCount
+	export let size as DebuggeeByteCount
+
+	// cut is the steps of the count bytes at address, in order, each of at most `window` bytes. It throws `refusal` before
+	// any step is made where a step's start is no address of the target.
+	static function cut(address DebuggeeAddress, count DebuggeeByteCount, window DebuggeeByteCount, refusal DebuggeeError) returns TransferSteps throws DebuggeeError
+		var steps = TransferSteps.create(0)
+		var done = 0 as DebuggeeByteCount
+		while done < count 'windows'
+			let size = transferWindow(count, done: done, window: window)
+			let start = try address + (done as DebuggeeAddress) otherwise throw refusal
+			steps.push(Self{at: try start as RegisterWord otherwise throw refusal, done: done, size: size})
+			done = try done + size otherwise panic("a transfer moves no more than its count")
+		end 'windows'
+		return steps
+	end 'cut'
+end 'TransferStep'
+
+function transferWindow(count DebuggeeByteCount, done DebuggeeByteCount, window DebuggeeByteCount) returns DebuggeeByteCount
+	let remaining = try (count - done) as DebuggeeByteCount otherwise panic("transferWindow: {done} bytes of a transfer of {count} have moved")
+	return window if remaining > window else remaining
+end 'transferWindow'
 
 enum TraceHostVerb
 	request
@@ -665,22 +761,48 @@ end 'stopProcess'
 
 	let VectorBlockBytes = 528 as ScratchBytes
 
+	// user_fpsimd_state holds v0 to v31 from its first byte.
+	export let TraceVectorZeroOffset = 0
+
 	public let TraceFramePointerOffset = 232
 
 	public let TraceStackPointerOffset = 248
 
 	public let TraceProgramCounterOffset = 256
+
+	// traceGeneralOffsets are where user_pt_regs holds each general register, by its number: x0 to x30, then sp.
+	export function traceGeneralOffsets() returns RegisterWordArray
+		var offsets = RegisterWordArray.create(0)
+		for number in 0 upto TraceGeneralRegisterCount 'registers'
+			offsets.push(number * WordBytes)
+		end 'registers'
+		return offsets
+	end 'traceGeneralOffsets'
+
+	let TraceGeneralRegisterCount = 32
 #else
 	let GeneralBlockBytes = 216 as ScratchBytes
 
 	let VectorBlockBytes = 512 as ScratchBytes
+
+	// user_fpregs_struct, the FXSAVE area, holds xmm0 to xmm15 from byte 160.
+	export let TraceVectorZeroOffset = 160
 
 	public let TraceFramePointerOffset = 32
 
 	public let TraceStackPointerOffset = 152
 
 	public let TraceProgramCounterOffset = 128
+
+	// traceGeneralOffsets are where user_regs_struct holds each general register, by its number: rax, rcx, rdx, rbx, rsp, rbp,
+	// rsi, rdi, then r8 to r15. The struct keeps them in its own order, r15 first.
+	export function traceGeneralOffsets() returns RegisterWordArray
+		return [80, 88, 96, 40, 152, 32, 104, 112, 72, 64, 56, 48, 24, 16, 8, 0]
+	end 'traceGeneralOffsets'
 #endif
+
+// TraceVectorBytes is how far apart the vector block holds two vector registers, each whole.
+export let TraceVectorBytes = 16
 
 let TraceScratchBytes = 0x1000 as ScratchBytes
 
@@ -1029,7 +1151,7 @@ public type ProcessTrace
 			let toAt = try (at + step) as ElementIndex otherwise throw DebuggeeError.outOfBounds
 			try bytes.set(toAt, value: value) otherwise throw DebuggeeError.outOfBounds
 		end 'eachByte'
-		if not ptraceRequest(PtracePokeData, thread: thread, address: aligned, data: packedWord(bytes, from: 0)) then throw DebuggeeError.unwritable
+		if not ptraceRequest(PtracePokeData, thread: thread, address: aligned, data: packedWord(bytes, from: 0, past: bytes.count())) then throw DebuggeeError.unwritable
 	end 'wordOverlaid'
 
 	public function registers(thread DebuggeeThreadId) returns RegisterBlock throws DebuggeeError

@@ -37,9 +37,10 @@ type ProgramChild
 	var trace as TraceCell
 	var ended as bool
 
-	// start starts the executable as the debugger's traced child, with the launch's arguments, in its environment and working
-	// directory, and the debug stream on where a ring is given.
-	static function start(executable FilePath, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing) returns ChildStart
+	// start starts the executable as the debugger's child, with the launch's arguments, in its environment and working
+	// directory, and the debug stream on where a ring is given. A traced child is the debugger's to drive: Windows's debuggee, and
+	// on macOS a task created suspended until its task is taken and resumed.
+	static function start(executable FilePath, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, traced bool) returns ChildStart
 		var directory = WorkingDirectory.inherit
 		if program.workingDirectory.isSome() 'directory'
 			let named = program.workingDirectory.clone().unwrap()
@@ -54,7 +55,7 @@ type ProgramChild
 		segment = Option.none
 		if trace.isFull() then segment = Option.some(trace.held().name.clone())
 		let environment = environmentOf(program, traceSegment: segment)
-		var child = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
+		var child = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: traced, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
 			return ChildStart.refused("the program cannot be started: {e.name}")
 		end 'spawn'
 		let made = try ChildPump.of(child, lineCap: outputLineCap) otherwise (e) 'pumped'
@@ -66,6 +67,12 @@ type ProgramChild
 		pump.fill(made)
 		return ChildStart.started(ProgramChild{child: child, pump: pump, output: OutputSink.new(), trace: trace, ended: false})
 	end 'start'
+
+	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.
+	static function startProgram(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, traced bool) returns ChildStart
+		let path = try FilePath.from(program.executable) otherwise return ChildStart.refused(notAPath(program.executable))
+		return ProgramChild.start(path, program: program, output: output, ring: ring, traced: traced)
+	end 'startProgram'
 
 	function processId() returns Count
 		return (try child.processId() otherwise panic("debugger: a child just spawned has no process id")) as Count

@@ -155,7 +155,6 @@ EC22 rel8 (size only), EC21/EC23 (measured empty by `docs/emitted-code-roadmap.m
   −5.8% on nbody.
 - A before/after across a source change is not an A/B; build the control from the pre-change commit
   with `--ref` and run both arms in one session.
-- `tools/scripts/sample_profile.py` is the other profiler (per-sample, call edges); `maxon profile run` is
-  what the harness uses.
+- `maxon profile run` is the profiler the harness uses.
 - `rsi`/`rdi` are caller-saved in Maxon's ABI and x64 has five callee-saved GPRs: check the ABI before ranking
   a register candidate. Per-instruction samples on slot moves just after a call return are skid.

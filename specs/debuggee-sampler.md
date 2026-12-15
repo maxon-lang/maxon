@@ -20,8 +20,8 @@ word-aligned byte offset:
 - on a Windows CONTEXT, `programCounter()`, `stackPointer()`, `flags()`, `gpr(index)` and `xmmLane(index)` read the
   named register, and `withProgramCounter` and `withFlags` replace it; a block of any other size throws
   `outOfBounds`;
-- a transfer through `readMemory` or `writeCode` moves at most 512 bytes, and a longer one
-  throws `unreadable` or `unwritable` before the target is touched;
+- a transfer through `ProcessTrace`'s `readMemory` or `writeCode` moves at most 512 bytes, and a longer one
+  throws `unreadable` or `unwritable` before the target is touched; a `DebugPort` moves one of any length;
 - an index typed `Win64GprIndex` or `HeapBucketIndex` is range-checked where the value is made, so one past the last
   is a panic at the cast.
 
@@ -460,8 +460,9 @@ Stack trace:
 
 <!-- test: a-sampled-child-yields-its-threads-and-a-stack -->
 <!-- process: own -->
-The program runs itself as a child that waits, opens the child, and lists its threads; a capture of the first
-thread answers the program counter and the stack bytes it copied, and `close` releases the sample.
+The program runs itself as a child that waits, opens the child, and lists its threads; a hold of the first thread
+answers its program counter, the stack at its stack pointer reads while it is held, and `close` resumes it and releases
+the sample.
 ```maxon
 function main() returns ExitCode
 	let arguments = CommandLine.args()
@@ -481,21 +482,26 @@ function main() returns ExitCode
 	let threads = sampled.threads()
 	print("threads {threads.count() > 0}\n")
 	let first = try threads.get(0) otherwise return 5
-	let captured = try sampled.capture(first) otherwise return 6
-	match captured 'result'
+	let outcome = try sampled.hold(first) otherwise return 6
+	match outcome 'result'
 		threadGone then print("gone\n")
 		unreadable then print("unreadable\n")
-		captured(stack) then print("captured {stack.programCounter != 0} {stack.window.byteCount() > 0}\n")
+		held(stopped) then print("held {stopped.registers.programCounter != 0} {stackReads(sampled, held: stopped)}\n")
 	end 'result'
 	sampled.close()
 	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
 	child.release()
 	return 0
 end 'main'
+
+function stackReads(mutates sampled SampledProcess, held HeldThread) returns bool
+	let bytes = try sampled.read(held, address: held.registers.stackPointer(), count: 64) otherwise return false
+	return bytes.isSome()
+end 'stackReads'
 ```
 ```stdout
 threads true
-captured true true
+held true true
 ```
 ```exitcode
 0
@@ -561,8 +567,9 @@ system library listed true
 
 <!-- test: a-stack-window-outlives-a-sampled-process-dropped-without-close -->
 <!-- process: own -->
-A `SampledProcess` dropped without `close` releases its scratch pages, so a `StackWindow` it handed out holds the
-bytes it copied and not the pages: reading a word after the drop answers a word and touches no freed memory.
+A `SampledProcess` dropped without `close` releases its scratch pages, and `read` reads through them, so the bytes it
+answers are a copy the caller holds and not the pages: reading them after the drop answers them and touches no freed
+memory.
 
 ```maxon
 function main() returns ExitCode
@@ -579,40 +586,93 @@ function main() returns ExitCode
 	var readiness = try child.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
-	let captured = captureAndDrop(pid)
-	var status = 0 as ExitCode
-	match captured 'result'
-		threadGone then status = 5
-		unreadable then status = 6
-		captured(stack) then status = readAfterTheDrop(stack.window)
-	end 'result'
+	let bytes = readAndDrop(pid)
 	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
 	child.release()
-	return status
+	if not bytes.isSome() then return 5
+	let read = bytes.unwrap()
+	let first = try read.get(0) otherwise return 4
+	let again = try read.get(0) otherwise return 4
+	print("read after the drop {read.count() == 16 and first == again}\n")
+	return 0
 end 'main'
 
-function captureAndDrop(pid Pid) returns SampleCapture
+function readAndDrop(pid Pid) returns Option with ByteArray
 	var sampled = try SampledProcess.open(pid) otherwise panic("the child is running and traceable")
 	let threads = sampled.threads()
 	let first = try threads.get(0) otherwise panic("a running child has a thread")
-	return try sampled.capture(first) otherwise panic("a stopped thread of the child is capturable")
-end 'captureAndDrop'
-
-function readAfterTheDrop(window StackWindow) returns ExitCode
-	let first = try window.word(0) otherwise return 4
-	let again = try window.word(0) otherwise return 4
-	let straddling = try window.word(1) otherwise return 8
-	let next = try window.word(8) otherwise return 9
-	let topByte = (straddling shr 56) and 0xFF
-	let lowByte = next and 0xFF
-	print("read after the drop {first == again}\n")
-	print("a word at an unaligned offset ends where the next word begins {topByte == lowByte}\n")
-	return 0
-end 'readAfterTheDrop'
+	let outcome = try sampled.hold(first) otherwise panic("a thread of the child is holdable")
+	let held = match outcome 'result'
+		held(stopped) gives stopped.clone()
+		threadGone or
+		unreadable panic("a waiting thread of the child is held with its registers")
+	end 'result'
+	let bytes = try sampled.read(held, address: held.registers.stackPointer(), count: 16) otherwise panic("a held thread's memory is readable")
+	try sampled.resume(held) otherwise panic("a held thread resumes once")
+	return bytes
+end 'readAndDrop'
 ```
 ```stdout
 read after the drop true
-a word at an unaligned offset ends where the next word begins true
+```
+```exitcode
+0
+```
+
+<!-- test: a-sampled-process-dropped-while-it-holds-threads-resumes-them -->
+<!-- process: own -->
+A `SampledProcess` dropped without `resume` or `close` while it holds threads resumes every one of them: the drop lets
+go of what the sampler holds as `close` does. The program runs itself as a child that waits for a line on its standard
+input, holds every thread of the child, and drops the sample; the child then reads the line it is sent and ends within
+the wait's bound, which it could not do with a thread still stopped.
+
+```maxon
+let resumeBoundMs = 5000
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 'asTheChild'
+		print("ready\n")
+		var input = Console.stdin()
+		_ = try input.readLine() otherwise return 9
+		return 0
+	end 'asTheChild'
+	let me = try Process.executablePath() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
+	_ = try readiness.readLine() otherwise return 7
+	let pid = try child.processId() otherwise return 3
+	print("held every thread {holdEveryThreadAndDrop(pid)}\n")
+	try child.writeStdinLine("go") otherwise return 4
+	print("the child ran on {endedOnItsOwn(child)}\n")
+	child.release()
+	return 0
+end 'main'
+
+function holdEveryThreadAndDrop(pid Pid) returns bool
+	var sampled = try SampledProcess.open(pid) otherwise return false
+	let threads = sampled.threads()
+	for thread in threads 'eachThread'
+		let outcome = try sampled.hold(thread) otherwise return false
+		match outcome 'result'
+			held then continue 'eachThread'
+			threadGone or
+			unreadable then return false
+		end 'result'
+	end 'eachThread'
+	return threads.count() > 0
+end 'holdEveryThreadAndDrop'
+
+function endedOnItsOwn(child StreamingSubprocess) returns bool
+	let code = try child.wait(MxWaitDeadline.within(resumeBoundMs)) otherwise return false
+	return code == 0
+end 'endedOnItsOwn'
+```
+```stdout
+held every thread true
+the child ran on true
 ```
 ```exitcode
 0
@@ -880,55 +940,31 @@ depth after the drop 0
 0
 ```
 
-<!-- test: a-process-sampling-its-own-threads-never-suspends-its-caller -->
-<!-- skip: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (docs/DIFFERENCES.md: A discard takes a value something made) -->
+<!-- test: a-process-cannot-hold-its-own-threads -->
 <!-- unsupported-targets: x64-linux, arm64-linux -->
-<!-- procs: 4 -->
-<!-- process: own -->
-The program opens itself on one green thread and hands the sampler to another, which the scheduler runs on a
-different machine while the first keeps its machine busy. The OS thread that captures is not the one that opened,
-and a capture of the thread it is running on is refused with `callingThread`; one that suspended it would never
-return.
+A process may open itself to list its threads and read their CPU, but a hold of one of its own threads throws
+`ownProcess`: the held thread could hold a lock the caller's next step takes. Linux refuses the open itself.
 
 ```maxon
-typealias ExitCode = int(0 to 255)
-
-typealias Round = int(0 to 1000)
-
-let HeldNanos = 200000000
-
-function captureEverything(sampled SampledProcess) returns Round
-	let threads = sampled.threads()
-	var refusals = 0 as Round
-	for thread in threads 'eachThread'
-		if let _ = try sampled.capture(thread) 'sampled'
-			refusals = refusals + 0
-		end 'sampled' else (e) 'refused'
-			if e != SamplerError.callingThread 'unexpected'
-				panic("an own-process capture failed with {e.name}")
-			end 'unexpected'
-			refusals = refusals + 1
-		end 'refused'
-	end 'eachThread'
-	sampled.close()
-	return refusals
-end 'captureEverything'
-
 function main() returns ExitCode
-	let sampled = try SampledProcess.open(Process.id()) otherwise return 1
-	let work = async captureEverything(sampled)
-	let started = Clock.nowNanos()
-	while Clock.elapsedNanos(started) < HeldNanos 'holdTheMachine'
-		// TODO: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (docs/DIFFERENCES.md: A discard takes a value something made)
-		_ = started
-	end 'holdTheMachine'
-	let refusals = await work
-	print("survived {refusals > 0}\n")
-	return 0
+	var sampled = try SampledProcess.open(Process.id()) otherwise return 1
+	let threads = sampled.threads()
+	let first = try threads.get(0) otherwise return 2
+	let outcome = try sampled.hold(first) otherwise (e) 'refused'
+		print("{e.name}\n")
+		sampled.close()
+		return 0
+	end 'refused'
+	sampled.close()
+	return match outcome 'which'
+		threadGone or
+		unreadable gives 3
+		held gives 4
+	end 'which'
 end 'main'
 ```
 ```stdout
-survived true
+ownProcess
 ```
 ```exitcode
 0
@@ -1062,6 +1098,455 @@ end 'main'
 ```
 ```stdout
 ready true
+```
+```exitcode
+0
+```
+
+<!-- test: a-debug-port-dropped-while-it-holds-a-thread-resumes-it -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- process: own -->
+A `DebugPort` dropped without `resume` or `close` while it holds a thread resumes it: the drop lets go of what the port
+holds, as `close` does. The program runs itself as a traced child, suspends the child's first thread at its creation,
+stops debugging the child and drops the port; the child then runs to its exit within the wait's bound, which it could
+not do with its only thread still suspended. `DebugPort` drives the Win32 debug API, which only Windows provides.
+
+```maxon
+let EventBudgetMs = 10000
+
+let resumeBoundMs = 5000
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 then return 0
+	let me = try Process.executablePath() otherwise return 1
+	let directory = try me.parent() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
+	let pid = try child.processId() otherwise return 3
+	let pin = MachinePin.acquire()
+	print("held the first thread {holdTheFirstThreadAndDrop(pid as DebuggeeProcessId)}\n")
+	let ran = endedOnItsOwn(child)
+	print("the child ran on {ran}\n")
+	if not ran then _ = child.endTree()
+	pin.release()
+	child.release()
+	return 0
+end 'main'
+
+function holdTheFirstThreadAndDrop(pid DebuggeeProcessId) returns bool
+	var port = DebugPort.create()
+	let held = match port.waitEvent(EventBudgetMs) 'event'
+		processCreated(_, _, _, threadHandle, _, _) gives port.suspend(threadHandle)
+		timedOut or
+		threadCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives false
+	end 'event'
+	return port.detach(pid) and held
+end 'holdTheFirstThreadAndDrop'
+
+function endedOnItsOwn(child StreamingSubprocess) returns bool
+	let code = try child.wait(MxWaitDeadline.within(resumeBoundMs)) otherwise return false
+	return code == 0
+end 'endedOnItsOwn'
+```
+```stdout
+held the first thread true
+the child ran on true
+```
+```exitcode
+0
+```
+
+<!-- test: a-debug-port-event-names-the-threads-environment-block -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- process: own -->
+`processCreated` and `threadCreated` carry the thread's environment block, the TEB, whose `NtTib.Self` word holds its own
+address. The program runs itself as a traced child, reads that word of the first thread's block, has the system start a
+thread in the child with `breakIn` and reads the word of the block the next `threadCreated` names, then ends the child.
+`DebugPort` drives the Win32 debug API, which only Windows provides.
+
+```maxon
+let EventBudgetMs = 10000
+
+let ChildEndBoundMs = 5000
+
+let TerminatedCode = 7
+
+// NT_TIB.Self, at its offset in an x64 TEB.
+let TebSelfOffset = 0x30
+
+let WordBytes = 8
+
+let ByteValues = 256
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 'asTheChild'
+		sleep(60000)
+		return 0
+	end 'asTheChild'
+	let me = try Process.executablePath() otherwise return 1
+	let directory = try me.parent() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
+	let pin = MachinePin.acquire()
+	var port = DebugPort.create()
+	let report = match port.waitEvent(EventBudgetMs) 'event'
+		processCreated(_, _, process, _, _, threadBase) gives traced(port, process: process, block: threadBase)
+		timedOut or
+		threadCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives "the child's first event was not its creation"
+	end 'event'
+	print("{report}\n")
+	port.close()
+	pin.release()
+	let code = try child.wait(MxWaitDeadline.within(ChildEndBoundMs)) otherwise 'unended'
+		child.release()
+		return 5
+	end 'unended'
+	print("the child ended with {code}\n")
+	child.release()
+	return 0
+end 'main'
+
+function traced(mutates port DebugPort, process DebugHandle, block DebuggeeAddress) returns String
+	let first = isItsOwn(port, process: process, block: block)
+	let asked = port.breakIn(process)
+	let next = nextThreadBlock(port)
+	let other = isItsOwn(port, process: process, block: next)
+	return "first thread {first}; break-in {asked}; next thread {other}; ended with {terminated(port, process: process)}"
+end 'traced'
+
+// isItsOwn is whether the block's NtTib.Self word holds the block's address.
+function isItsOwn(port DebugPort, process DebugHandle, block DebuggeeAddress) returns bool
+	let at = try block + TebSelfOffset otherwise return false
+	let bytes = try port.readMemory(process, address: at, count: WordBytes) otherwise return false
+	var word = 0 as DebuggeeAddress
+	var lane = WordBytes as ElementIndex
+	while lane > 0 'lanes'
+		lane = lane - 1
+		let byte = try bytes.get(lane) otherwise return false
+		word = try word * ByteValues + (byte as DebuggeeAddress) otherwise return false
+	end 'lanes'
+	return block != 0 and word == block
+end 'isItsOwn'
+
+function nextThreadBlock(mutates port DebugPort) returns DebuggeeAddress
+	while true 'events'
+		_ = port.continueEvent(DebugDisposition.handled)
+		let found = blockOf(port.waitEvent(EventBudgetMs))
+		if found.isSome() then return found.unwrap()
+	end 'events'
+	panic("the wait for a thread ended")
+end 'nextThreadBlock'
+
+function blockOf(event DebugPortEvent) returns Option with DebuggeeAddress
+	return match event 'event'
+		threadCreated(_, _, _, threadBase) gives Option.some(threadBase)
+		timedOut panic("the child raised no debug event within the budget")
+		processCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives Option.none
+	end 'event'
+end 'blockOf'
+
+// terminated ends the child and answers the events up to its end, whose exit code it gives.
+function terminated(mutates port DebugPort, process DebugHandle) returns DebuggeeExitCode
+	if not port.terminate(process, exitCode: TerminatedCode) then panic("the child was not terminated")
+	while true 'events'
+		_ = port.continueEvent(DebugDisposition.handled)
+		let exit = exitOf(port.waitEvent(EventBudgetMs))
+		if exit.isSome() 'exited'
+			_ = port.continueEvent(DebugDisposition.handled)
+			return exit.unwrap()
+		end 'exited'
+	end 'events'
+	panic("the wait for the end ended")
+end 'terminated'
+
+function exitOf(event DebugPortEvent) returns Option with DebuggeeExitCode
+	return match event 'event'
+		processExited(_, exitCode) gives Option.some(exitCode)
+		timedOut panic("the child raised no debug event within the budget")
+		processCreated or
+		threadCreated or
+		threadExited or
+		libraryLoaded or
+		exception or
+		other gives Option.none
+	end 'event'
+end 'exitOf'
+```
+```stdout
+first thread true; break-in true; next thread true; ended with 7
+the child ended with 7
+```
+```exitcode
+0
+```
+
+<!-- test: a-debug-port-terminates-its-debuggee -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- process: own -->
+`terminate` ends the debuggee with the exit code it is given, which the port's `processExited` reports once the events
+before it are answered. The program runs itself as a traced child, which would sleep for a minute, and terminates it at its
+creation. `DebugPort` drives the Win32 debug API, which only Windows provides.
+
+```maxon
+let EventBudgetMs = 10000
+
+let ChildEndBoundMs = 5000
+
+let TerminatedCode = 7
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 'asTheChild'
+		sleep(60000)
+		return 0
+	end 'asTheChild'
+	let me = try Process.executablePath() otherwise return 1
+	let directory = try me.parent() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
+	let pin = MachinePin.acquire()
+	var port = DebugPort.create()
+	let asked = match port.waitEvent(EventBudgetMs) 'event'
+		processCreated(_, _, process, _, _, _) gives port.terminate(process, exitCode: TerminatedCode)
+		timedOut or
+		threadCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives false
+	end 'event'
+	print("terminated {asked}\n")
+	print("exited with {exitAfter(port)}\n")
+	port.close()
+	pin.release()
+	let code = try child.wait(MxWaitDeadline.within(ChildEndBoundMs)) otherwise 'unended'
+		child.release()
+		return 5
+	end 'unended'
+	print("the child ended with {code}\n")
+	child.release()
+	return 0
+end 'main'
+
+// exitAfter answers the events up to the debuggee's end, whose exit code it gives.
+function exitAfter(mutates port DebugPort) returns DebuggeeExitCode
+	while true 'events'
+		_ = port.continueEvent(DebugDisposition.handled)
+		let exit = exitOf(port.waitEvent(EventBudgetMs))
+		if exit.isSome() 'exited'
+			_ = port.continueEvent(DebugDisposition.handled)
+			return exit.unwrap()
+		end 'exited'
+	end 'events'
+	panic("the wait for the end ended")
+end 'exitAfter'
+
+function exitOf(event DebugPortEvent) returns Option with DebuggeeExitCode
+	return match event 'event'
+		processExited(_, exitCode) gives Option.some(exitCode)
+		timedOut panic("the child raised no debug event within the budget")
+		processCreated or
+		threadCreated or
+		threadExited or
+		libraryLoaded or
+		exception or
+		other gives Option.none
+	end 'event'
+end 'exitOf'
+```
+```stdout
+terminated true
+exited with 7
+the child ended with 7
+```
+```exitcode
+0
+```
+
+<!-- test: a-debug-port-moves-more-than-its-window -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- process: own -->
+`readMemory` and `writeCode` move any number of bytes, a window of the port's scratch region at a time. The program runs
+itself as a traced child and, at its creation, reads the first page of its image whole and a window at a time, writes more
+than a window into that page and reads it back, then stops debugging the child and ends it. `DebugPort` drives the Win32
+debug API, which only Windows provides.
+
+```maxon
+let EventBudgetMs = 10000
+
+let PageBytes = 4096
+
+let WindowBytes = 512
+
+let WrittenAt = 0x800
+
+let WrittenBytes = 600
+
+let PatternPeriod = 251
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 'asTheChild'
+		sleep(60000)
+		return 0
+	end 'asTheChild'
+	let me = try Process.executablePath() otherwise return 1
+	let directory = try me.parent() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
+	let pid = try child.processId() otherwise return 3
+	let pin = MachinePin.acquire()
+	var port = DebugPort.create()
+	let report = match port.waitEvent(EventBudgetMs) 'event'
+		processCreated(_, _, process, _, imageBase, _) gives transfers(port, process: process, imageBase: imageBase)
+		timedOut or
+		threadCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives "the child's first event was not its creation"
+	end 'event'
+	print("{report}\n")
+	print("detached {port.detach(pid as DebuggeeProcessId)}\n")
+	port.close()
+	pin.release()
+	let ended = match child.endTree() 'treeEnd'
+		ended gives true
+		survived or
+		unconfirmed gives false
+	end 'treeEnd'
+	child.release()
+	if not ended then return 4
+	return 0
+end 'main'
+
+function transfers(port DebugPort, process DebugHandle, imageBase DebuggeeAddress) returns String
+	let whole = try port.readMemory(process, address: imageBase, count: PageBytes) otherwise return "the page is unreadable"
+	var windows = ByteArray.create(0)
+	var at = imageBase
+	while windows.count() < PageBytes 'windows'
+		windows.append(try port.readMemory(process, address: at, count: WindowBytes) otherwise return "a window is unreadable")
+		at = try at + WindowBytes otherwise return "a window past the address space"
+	end 'windows'
+	var pattern = ByteArray.create(0)
+	for index in 0 upto WrittenBytes 'fill'
+		pattern.push((index mod PatternPeriod) as Byte)
+	end 'fill'
+	let target = try imageBase + WrittenAt otherwise return "the write is past the address space"
+	try port.writeCode(process, address: target, content: pattern) otherwise return "the write was refused"
+	let back = try port.readMemory(process, address: target, count: WrittenBytes) otherwise return "the written bytes are unreadable"
+	return "read {whole.count()}, starts MZ {startsMz(whole)}, as its windows {same(whole, other: windows)}; wrote {pattern.count()}, read back {same(back, other: pattern)}"
+end 'transfers'
+
+function startsMz(bytes ByteArray) returns bool
+	let m = try bytes.get(0) otherwise return false
+	let z = try bytes.get(1) otherwise return false
+	return m == 0x4D and z == 0x5A
+end 'startsMz'
+
+function same(bytes ByteArray, other ByteArray) returns bool
+	if bytes.count() != other.count() then return false
+	for (index, byte) in bytes.enumerated() 'bytes'
+		let theirs = try other.get(index) otherwise return false
+		if byte != theirs then return false
+	end 'bytes'
+	return true
+end 'same'
+```
+```stdout
+read 4096, starts MZ true, as its windows true; wrote 600, read back true
+detached true
+```
+```exitcode
+0
+```
+
+<!-- test: a-debug-port-detach-closes-the-handles-its-events-gave -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- process: own -->
+The system closes the handles a `DebugPortEvent` gives: a thread's when the port answers its `threadExited`, the process's
+and its threads' when the port answers `processExited` or stops debugging it. The program runs itself as a traced child,
+reads the child's memory through the handle of its creation, stops debugging it, and the same read is refused while the
+child still runs. `DebugPort` drives the Win32 debug API, which only Windows provides.
+
+```maxon
+let EventBudgetMs = 10000
+
+let ProbeBytes = 2
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 'asTheChild'
+		sleep(60000)
+		return 0
+	end 'asTheChild'
+	let me = try Process.executablePath() otherwise return 1
+	let directory = try me.parent() otherwise return 1
+	var childArguments = StringArray.create(0)
+	childArguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
+	let pid = try child.processId() otherwise return 3
+	let pin = MachinePin.acquire()
+	var port = DebugPort.create()
+	let report = match port.waitEvent(EventBudgetMs) 'event'
+		processCreated(_, _, process, _, imageBase, _) gives acrossTheDetach(port, process: process, imageBase: imageBase, pid: pid as DebuggeeProcessId)
+		timedOut or
+		threadCreated or
+		threadExited or
+		processExited or
+		libraryLoaded or
+		exception or
+		other gives "the child's first event was not its creation"
+	end 'event'
+	print("{report}\n")
+	port.close()
+	pin.release()
+	let ended = match child.endTree() 'treeEnd'
+		ended gives true
+		survived or
+		unconfirmed gives false
+	end 'treeEnd'
+	child.release()
+	if not ended then return 4
+	return 0
+end 'main'
+
+function acrossTheDetach(port DebugPort, process DebugHandle, imageBase DebuggeeAddress, pid DebuggeeProcessId) returns String
+	let before = readable(port, process: process, imageBase: imageBase)
+	let detached = port.detach(pid)
+	return "readable {before}; detached {detached}; readable {readable(port, process: process, imageBase: imageBase)}"
+end 'acrossTheDetach'
+
+function readable(port DebugPort, process DebugHandle, imageBase DebuggeeAddress) returns bool
+	_ = try port.readMemory(process, address: imageBase, count: ProbeBytes) otherwise return false
+	return true
+end 'readable'
+```
+```stdout
+readable true; detached true; readable false
 ```
 ```exitcode
 0

@@ -352,14 +352,25 @@ function runsOnIfs(built Built) returns String
 	var out = ""
 	for each in built.intrinsics 'intrinsics'
 		if not each.on.isSome() then continue 'intrinsics'
-		var tests = StringArray.create(0)
-		for system in each.on.clone().unwrap() 'systems'
-			tests.push("system == TargetSystem.{system}")
-		end 'systems'
-		out = "{out}\tif op == Intrinsic.intr{each.name} 'intr{each.name}'\n\t\treturn {output.joined(tests, separator: " or ")}\n\tend 'intr{each.name}'\n"
+		out = "{out}\tif op == Intrinsic.intr{each.name} 'intr{each.name}'\n\t\treturn {systemsTest(each.on.clone().unwrap())}\n\tend 'intr{each.name}'\n"
 	end 'intrinsics'
 	return out
 end 'runsOnIfs'
+
+// systemsTest is the expression that holds where `system` is one of the systems named.
+function systemsTest(systems StringArray) returns String
+	var tests = StringArray.create(0)
+	for system in systems 'systems'
+		tests.push("system == TargetSystem.{system}")
+	end 'systems'
+	return output.joined(tests, separator: " or ")
+end 'systemsTest'
+
+// boundSystemsTest is systemsTest of the systems a threadBound row names, true where it names none, since it binds everywhere.
+function boundSystemsTest(systems StringArray) returns String
+	if systems.count() == 0 then return "true"
+	return systemsTest(systems)
+end 'boundSystemsTest'
 
 // declareText is builtins_gen.maxon.
 function declareText(t Types, built Built) returns String throws EmitError
@@ -689,6 +700,12 @@ function rawSurfaceText(t Types, built Built) returns String
 		sb = "{sb}\tif name == {output.quoted(r.name)} then return Option.some({output.quoted(r.tie)})\n"
 	end 'bound'
 	sb = "{sb}\treturn Option.none\nend 'libraryThreadBound'\n\n"
+	sb = "{sb}// libraryThreadBoundOn is whether a value of the type the library declares by the name is bound to the green thread that\n// made it on the system: on the systems its threadBound row names, on every one where it names none.\n"
+	sb = "{sb}export function libraryThreadBoundOn(name String, system TargetSystem) returns bool\n"
+	for r in t.threadBounds 'boundOn'
+		sb = "{sb}\tif name == {output.quoted(r.name)} then return {boundSystemsTest(r.systems)}\n"
+	end 'boundOn'
+	sb = "{sb}\treturn false\nend 'libraryThreadBoundOn'\n\n"
 	sb = "{sb}// rawAbsentTypeSurface is the door of the raw surface that naming a handle type of maxon's that nothing here declares is, or\n// none for a name that is no such type.\n"
 	sb = "{sb}export function rawAbsentTypeSurface(name String) returns Option with RawSurface\n"
 	for r in t.absents 'absents'

@@ -1863,7 +1863,7 @@ every copy (unswitch versions, crit-splits, the allocator's units), the backends
 `__symtable` (sites with parents, disjoint ranges keyed by the innermost site), and the x64/arm64
 `mrt_panic_print_inline` chunks print the site chain before the physical frame's name, at the same address the
 function lookup uses (biased for a call frame, exact for a fault) — so the 68 spec cases pinning callee frame names did
-not move, nested splices print every level, and `maxon profile run` attributes a sample to the innermost site through
+not move, nested splices print every level, and a profiler attributes a sample to the innermost site through
 `.mxdbg` v4. The leaf inliner's `__il_slow` re-run redirect and its store+panic and `div`/`mod` refusals are gone; on
 wasm, whose frames are the engine's, `targetEmitsInlineFrameRecords` is false and the rule fails closed (called-once
 refused; a leaf holding a panic or a fault refused). Landed beside it: the JCC-erratum padding (`tests/profile` was red

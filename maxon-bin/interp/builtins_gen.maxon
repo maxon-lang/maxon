@@ -937,7 +937,6 @@ function runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if symbol == ir.Rt.rtProfileMachTaskInfo then throw haltSamplerRow(vm, row: "rt.profile.machTaskInfo")
 	if symbol == ir.Rt.rtProfileMachReleasePort then throw haltSamplerRow(vm, row: "rt.profile.machReleasePort")
 	if symbol == ir.Rt.rtProfileMachReleaseMemory then throw haltSamplerRow(vm, row: "rt.profile.machReleaseMemory")
-	if symbol == ir.Rt.rtProfileMachSample then throw haltSamplerRow(vm, row: "rt.profile.machSample")
 	if symbol == ir.Rt.rtMachHold then throw haltSamplerRow(vm, row: "rt.mach.hold")
 	if symbol == ir.Rt.rtMachThreadGetState then throw haltSamplerRow(vm, row: "rt.mach.threadGetState")
 	if symbol == ir.Rt.rtMachThreadSetState then throw haltSamplerRow(vm, row: "rt.mach.threadSetState")
@@ -953,16 +952,28 @@ function runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if symbol == ir.Rt.rtProfileNextThread then throw haltSamplerRow(vm, row: "rt.profile.nextThread")
 	if symbol == ir.Rt.rtProfileThreadId then throw haltSamplerRow(vm, row: "rt.profile.threadId")
 	if symbol == ir.Rt.rtProfileThreadCycles then throw haltSamplerRow(vm, row: "rt.profile.threadCycles")
-	if symbol == ir.Rt.rtProfileSample then throw haltSamplerRow(vm, row: "rt.profile.sample")
 	if symbol == ir.Rt.rtProfileModuleSnapshot then throw haltSamplerRow(vm, row: "rt.profile.moduleSnapshot")
 	if symbol == ir.Rt.rtProfileModuleFirst then throw haltSamplerRow(vm, row: "rt.profile.moduleFirst")
 	if symbol == ir.Rt.rtProfileModuleNext then throw haltSamplerRow(vm, row: "rt.profile.moduleNext")
 	if symbol == ir.Rt.rtProfileQueryProcess then throw haltSamplerRow(vm, row: "rt.profile.queryProcess")
+	if symbol == ir.Rt.rtProfileQueryThread then throw haltSamplerRow(vm, row: "rt.profile.queryThread")
 	if symbol == ir.Rt.rtProfileReadRemote then throw haltSamplerRow(vm, row: "rt.profile.readRemote")
 	if symbol == ir.Rt.rtProfileClose then throw haltSamplerRow(vm, row: "rt.profile.close")
-	if symbol == ir.Rt.rtProfileSeizedOpen then throw haltSamplerRow(vm, row: "rt.profile.seizedOpen")
-	if symbol == ir.Rt.rtProfileSeizedKill then throw haltSamplerRow(vm, row: "rt.profile.seizedKill")
-	if symbol == ir.Rt.rtProfileSeizedCollect then throw haltSamplerRow(vm, row: "rt.profile.seizedCollect")
+	if symbol == ir.Rt.rtProfileHeldOpen 'rtProfileHeldOpen'
+		try entryProfileHeldOpen(vm, f: f, x: x)
+		return
+	end 'rtProfileHeldOpen'
+	if symbol == ir.Rt.rtProfileHeldAdd then throw haltSamplerRow(vm, row: "rt.profile.heldAdd")
+	if symbol == ir.Rt.rtProfileHeldHolds 'rtProfileHeldHolds'
+		entryProfileHeldHolds(vm, f: f, x: x)
+		return
+	end 'rtProfileHeldHolds'
+	if symbol == ir.Rt.rtProfileHeldOwe then throw haltSamplerRow(vm, row: "rt.profile.heldOwe")
+	if symbol == ir.Rt.rtProfileHeldResume then throw haltSamplerRow(vm, row: "rt.profile.heldResume")
+	if symbol == ir.Rt.rtProfileHeldRelease 'rtProfileHeldRelease'
+		entryProfileHeldRelease(vm, f: f, x: x)
+		return
+	end 'rtProfileHeldRelease'
 	if symbol == ir.Rt.rtPortReadMemory then throw haltSamplerRow(vm, row: "rt.port.readMemory")
 	if symbol == ir.Rt.rtPortWriteMemory then throw haltSamplerRow(vm, row: "rt.port.writeMemory")
 	if symbol == ir.Rt.rtPortReadContext then throw haltSamplerRow(vm, row: "rt.port.readContext")
@@ -976,6 +987,7 @@ function runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if symbol == ir.Rt.rtPortCloseHandle then throw haltSamplerRow(vm, row: "rt.port.closeHandle")
 	if symbol == ir.Rt.rtPortSuspendThread then throw haltSamplerRow(vm, row: "rt.port.suspendThread")
 	if symbol == ir.Rt.rtPortResumeThread then throw haltSamplerRow(vm, row: "rt.port.resumeThread")
+	if symbol == ir.Rt.rtPortTerminateProcess then throw haltSamplerRow(vm, row: "rt.port.terminateProcess")
 	if symbol == ir.Rt.rtTraceRequest then throw haltSamplerRow(vm, row: "rt.trace.request")
 	if symbol == ir.Rt.rtTraceeRead then throw haltSamplerRow(vm, row: "rt.trace.read")
 	if symbol == ir.Rt.rtTraceAwait then throw haltSamplerRow(vm, row: "rt.trace.await")
@@ -1310,27 +1322,29 @@ function runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if symbol == ir.Rt.rtAsyncStart or symbol == ir.Rt.rtArrayRoom or symbol == ir.Rt.rtPagesDrop or symbol == ir.Rt.rtHandleDrop 'internal14'
 		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
 	end 'internal14'
-	if symbol == ir.Rt.rtClaimDrop or symbol == ir.Rt.rtShmDrop or symbol == ir.Rt.rtDescendantsTrackedAlways or symbol == ir.Rt.rtDescendantsTrackedOnToken 'internal15'
+	if symbol == ir.Rt.rtClaimDrop or symbol == ir.Rt.rtHeldDrop or symbol == ir.Rt.rtShmDrop or symbol == ir.Rt.rtDescendantsTrackedAlways 'internal15'
 		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
 	end 'internal15'
-	if symbol == ir.Rt.rtDescendantsAtStart or symbol == ir.Rt.rtDescendantTracking or symbol == ir.Rt.rtDescendantsEnded or symbol == ir.Rt.rtGreenWalk 'internal16'
+	if symbol == ir.Rt.rtDescendantsTrackedOnToken or symbol == ir.Rt.rtDescendantsAtStart or symbol == ir.Rt.rtDescendantTracking or symbol == ir.Rt.rtDescendantsEnded 'internal16'
 		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
 	end 'internal16'
-	if symbol == ir.Rt.rtDescendantGreenPause or symbol == ir.Rt.rtDescendantThreadPause or symbol == ir.Rt.rtRootParked or symbol == ir.Rt.rtRootLooked 'internal17'
+	if symbol == ir.Rt.rtGreenWalk or symbol == ir.Rt.rtDescendantGreenPause or symbol == ir.Rt.rtDescendantThreadPause or symbol == ir.Rt.rtRootParked 'internal17'
 		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
 	end 'internal17'
-	if symbol == ir.Rt.rtWaiterAdd or symbol == ir.Rt.rtKickWaiters or symbol == ir.Rt.rtHandleTable or symbol == ir.Rt.rtSetLastError 'internal18'
+	if symbol == ir.Rt.rtRootLooked or symbol == ir.Rt.rtWaiterAdd or symbol == ir.Rt.rtKickWaiters or symbol == ir.Rt.rtHandleTable 'internal18'
 		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
 	end 'internal18'
-	if symbol == ir.Rt.rtProcessRecordsOfSame or symbol == ir.Rt.rtProcessRecordsNone or symbol == ir.Rt.rtReaperAtStart or symbol == ir.Rt.rtServeRun 'internal19'
+	if symbol == ir.Rt.rtSetLastError or symbol == ir.Rt.rtProcessRecordsOfSame or symbol == ir.Rt.rtProcessRecordsNone or symbol == ir.Rt.rtReaperAtStart 'internal19'
 		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
 	end 'internal19'
-	if symbol == ir.Rt.rtStartRequest or symbol == ir.Rt.rtHashEnvironmentHonoured or symbol == ir.Rt.rtHashEnvironmentIgnored or symbol == ir.Rt.rtPreemptSlice 'internal20'
+	if symbol == ir.Rt.rtServeRun or symbol == ir.Rt.rtStartRequest or symbol == ir.Rt.rtHashEnvironmentHonoured or symbol == ir.Rt.rtHashEnvironmentIgnored 'internal20'
 		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
 	end 'internal20'
-	if symbol == ir.Rt.rtPreemptSliceFast or symbol == ir.Rt.rtHashAtStart or symbol == ir.Rt.rtCpuAtStart or symbol == ir.Rt.rtProcessHashState 'internal21'
+	if symbol == ir.Rt.rtPreemptSlice or symbol == ir.Rt.rtPreemptSliceFast or symbol == ir.Rt.rtHashAtStart or symbol == ir.Rt.rtCpuAtStart 'internal21'
 		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
 	end 'internal21'
-	if symbol == ir.Rt.rtLogStandardWrite then panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
+	if symbol == ir.Rt.rtProcessHashState or symbol == ir.Rt.rtLogStandardWrite 'internal22'
+		panic("interp: {ir.rtText(symbol)} is no entry the IR calls")
+	end 'internal22'
 	panic("interp: a call of no runtime entry")
 end 'runtimeEntry'

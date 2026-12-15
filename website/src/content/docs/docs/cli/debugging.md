@@ -37,9 +37,9 @@ command and the sanitizer are also not in this release.
   any mismatch is refused.
 - **The memory monitor.** A program built with `--debugstream` is run under `maxon monitor <exe>`, which prints the log events and the
   allocator's.
-- **Sampling.** `--emit-map` writes the map of a build's code, and the compiler repository's `tools/sampler/` program samples a running
-  executable against it and reports where its CPU time went. Building it is described in
-  [Compiler development](/docs/cli/compiler-development/).
+- **Sampling.** `--emit-map` writes the map of a build's code, `<out>.map`, one line for each function with its address, size and symbol, so
+  that a profiler of the executable (valgrind's callgrind on Linux, a system profiler elsewhere) can name the code an address is in. The
+  library's `Sampler` holds a thread of another process, reads its registers and memory, and lets it run on.
 
 See [the CLI reference](/docs/cli/) for every flag.
 

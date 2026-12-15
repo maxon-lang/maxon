@@ -206,13 +206,23 @@ export function holdsStops(kind HostKind) returns bool
 	end 'kind'
 end 'holdsStops'
 
+// targetRefusal is why a program built for a target is refused where it must run on the target this compiler runs on, none for
+// a program built for it. Every command that starts a program asks it before anything starts.
+function targetRefusal(executable String, builtFor String) returns Option with String
+	let own = ast.Target.host().name()
+	if builtFor == own then return Option.none
+	return Option.some("{executable}: the program is built for {builtFor}, and this debugger runs on {own}: build it for {own}")
+end 'targetRefusal'
+
 // launchOn starts the launch's program under the host of that kind, with the debug stream on where a ring is given and the
 // stop hold where it is asked for, and drives the session; a program built for another target than the one the debugger
 // runs on is refused before it starts.
 function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, stopHold StopHoldAsk, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
 	if stopHold != StopHoldAsk.off and not holdsStops(kind) then panic("debugger: a stop hold asked of a host that has none")
-	let own = ast.Target.host().name()
-	if reader.target() != own then return refusedSession(front, reason: "{program.executable}: the program is built for {reader.target()}, and this debugger runs on {own}: build it for {own}")
+	match consumes targetRefusal(program.executable, builtFor: reader.target()) 'target'
+		some(reason) then return refusedSession(front, reason: reason)
+		none then break
+	end 'target'
 	return match kind 'kind'
 		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 		machTask gives match consumes StackGuards.read(reader) 'guards'

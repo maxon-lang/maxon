@@ -11,7 +11,7 @@
 		/// The system refused the task: the program is not signed with get-task-allow, or this user may not debug
 		/// (`DevToolsSecurity -enable` and membership of the `_developer` group).
 		refused
-		/// No pages for the scratch region could be reserved.
+		/// No pages for the scratch region or the table of holds could be reserved.
 		noScratch
 		/// The task's exception ports could not be set: the program has ended.
 		unclaimed
@@ -246,8 +246,8 @@
 		return try (MachHandlersSlot + WordBytes + (index * MachHandlerWords + field) * WordBytes) as ScratchOffset otherwise panic("a handler past the scratch region")
 	end 'handlerSlotOf'
 
-	function stateSlotOf(word MachStateWords) returns ScratchOffset
-		return (MachStateSlot + word * WordBytes) as ScratchOffset
+	function stateSlotOf(at ScratchOffset, word MachStateWords) returns ScratchOffset
+		return try (at + word * WordBytes) as ScratchOffset otherwise panic("a thread's state past the scratch region")
 	end 'stateSlotOf'
 
 	function exceptionKindOf(exception RegisterWord) returns MachExceptionKind
@@ -296,23 +296,51 @@
 		return core.Option.some(MachThreadIdentity.of(threadId, threadHandle: threadHandle))
 	end 'machIdentityOf'
 
-	/// The task of another process, held through a send right to its port, with a scratch region of pages of its own and
-	/// the claim of its exceptions once `claimExceptions` makes one: `close()` puts back the exception ports the claim
-	/// replaced and gives everything back early, which the last owner's drop does too.
+	// machHeld makes `hold` on a thread, or on every thread of a task: suspensions count, and each needs its resume. False
+	// where the thread or the task has ended. A hold of the debugger's or the sampler's is made through its
+	// __ManagedHeldThreads, which lets it go at the latest at its drop.
+	function machHeld(port RegisterWord, hold MachHold) returns bool
+		return __Builtins.debugMachHold(port, hold.number()) == MachSuccess
+	end 'machHeld'
+
+	// machStateOf is the thread's registers of a flavor, as words, through a word of scratch at countAt and the flavor's words at
+	// stateAt; `unreadable` where the thread has ended.
+	export function machStateOf(port RegisterWord, flavor MachStateFlavor, scratch ScratchPages, countAt ScratchOffset, stateAt ScratchOffset) returns MachRegisterWords throws DebuggeeError
+		let words = flavorWords(flavor)
+		scratch.setWord(countAt, value: words * 2)
+		if __Builtins.debugMachThreadGetState(port, flavorNumber(flavor), scratch.addressOf(stateAt), scratch.addressOf(countAt)) != MachSuccess then throw DebuggeeError.unreadable
+		var read = RegisterWordArray.create(0)
+		for word in 0 upto words 'eachWord'
+			read.push(scratch.word(stateSlotOf(stateAt, word: word)))
+		end 'eachWord'
+		return read
+	end 'machStateOf'
+
+	/// The task of another process, held through a send right to its port, with a scratch region of pages of its own, the
+	/// claim of its exceptions once `claimExceptions` makes one, and the table of the holds `suspend` and `suspendThread`
+	/// make: `close()` puts back the exception ports the claim replaced, lets every hold go and gives everything back early,
+	/// which the last owner's drop does too.
 	public type MachTask
 		var task as __ManagedHandle
 		var scratch as ScratchPages
 		var claim as MachOptionalClaim
+		var heldTable as __ManagedHeldThreads
 
 		/// Take the task of the process. A child started traced is suspended at its first instruction until `resume`.
 		public static function attach(processId DebuggeeProcessId) returns MachTask throws MachError
 			var scratch = ScratchPages.reserve(MachScratchBytes)
-			if not scratch.held() then throw MachError.noScratch
+			var held = __ManagedHeldThreads.open(try processId as RegisterWord otherwise panic("a process id is a word"), pin: HeldTableUnpinned)
+			if not scratch.held() or not held.opened() 'noPages'
+				scratch.release()
+				held.release()
+				throw MachError.noScratch
+			end 'noPages'
 			let found = machTaskPortOf(processId, scratch: scratch, at: MachOutSlot)
 			if found.isSome() 'taken'
-				return Self{task: __ManagedHandle.adopting(found.unwrap() as FullRangeInt), scratch: scratch, claim: core.Option.none}
+				return Self{task: __ManagedHandle.adopting(found.unwrap() as FullRangeInt), scratch: scratch, claim: core.Option.none, heldTable: held}
 			end 'taken'
 			scratch.release()
+			held.release()
 			throw MachError.refused
 		end 'attach'
 
@@ -321,13 +349,17 @@
 			return self.task.handle() as RegisterWord
 		end 'name'
 
-		/// Hold every thread of the task: suspensions count, and each needs its `resume`.
+		/// Hold every thread of the task until `resume`, `close` or the drop; a task held already stays held as it is. False
+		/// where the task has ended.
 		public function suspend() returns bool
-			return __Builtins.debugMachHold(self.name(), MachHold.taskSuspend.number()) == MachSuccess
+			return self.heldTable.suspendTask(self.name())
 		end 'suspend'
 
+		/// Let the task go: the hold `suspend` made, or where there is none, the suspension a traced child starts in. False
+		/// where the task has ended.
 		public function resume() returns bool
-			return __Builtins.debugMachHold(self.name(), MachHold.taskResume.number()) == MachSuccess
+			let name = self.name()
+			return self.heldTable.letGo(name) or machHeld(name, hold: MachHold.taskResume)
 		end 'resume'
 
 		/// The task's threads as they are now; one may end at any time after, and a call on it then fails.
@@ -344,27 +376,20 @@
 			return machIdentityOf(thread.name(), scratch: self.scratch, countAt: MachCountSlot, infoAt: MachIdentitySlot)
 		end 'identity'
 
-		/// Hold one thread apart from the task's hold; false where it has ended.
+		/// Hold one thread apart from the task's hold until `resumeThread`, `close` or the drop; a thread held already stays
+		/// held as it is. False where it has ended.
 		public function suspendThread(thread MachThread) returns bool
-			return __Builtins.debugMachHold(thread.name(), MachHold.threadSuspend.number()) == MachSuccess
+			return self.heldTable.suspend(thread.name())
 		end 'suspendThread'
 
+		/// Let a thread `suspendThread` holds go; false where it holds none.
 		public function resumeThread(thread MachThread) returns bool
-			return __Builtins.debugMachHold(thread.name(), MachHold.threadResume.number()) == MachSuccess
+			return self.heldTable.letGo(thread.name())
 		end 'resumeThread'
 
 		/// The thread's registers of a flavor, as words; `unreadable` where the thread has ended.
 		public function state(thread MachThread, flavor MachStateFlavor) returns MachRegisterWords throws DebuggeeError
-			let words = flavorWords(flavor)
-			self.scratch.setWord(MachCountSlot, value: words * 2)
-			if __Builtins.debugMachThreadGetState(thread.name(), flavorNumber(flavor), self.scratch.addressOf(MachStateSlot), self.scratch.addressOf(MachCountSlot)) != MachSuccess 'unread'
-				throw DebuggeeError.unreadable
-			end 'unread'
-			var read = RegisterWordArray.create(0)
-			for word in 0 upto words 'eachWord'
-				read.push(self.scratch.word(stateSlotOf(word)))
-			end 'eachWord'
-			return read
+			return try machStateOf(thread.name(), flavor: flavor, scratch: self.scratch, countAt: MachCountSlot, stateAt: MachStateSlot)
 		end 'state'
 
 		/// Set the thread's registers of a flavor to words that `state` gave, changed; `outOfBounds` for words of another
@@ -373,7 +398,7 @@
 			let count = flavorWords(flavor)
 			if words.count() != (count as ElementIndex) then throw DebuggeeError.outOfBounds
 			for word in 0 upto count 'eachWord'
-				self.scratch.setWord(stateSlotOf(word), value: try words.get(word as ElementIndex) otherwise panic("a state of {count} words was asked for word {word}"))
+				self.scratch.setWord(stateSlotOf(MachStateSlot, word: word), value: try words.get(word as ElementIndex) otherwise panic("a state of {count} words was asked for word {word}"))
 			end 'eachWord'
 			if __Builtins.debugMachThreadSetState(thread.name(), flavorNumber(flavor), self.scratch.addressOf(MachStateSlot), count * 2) != MachSuccess 'unwritten'
 				throw DebuggeeError.unwritable
@@ -393,17 +418,12 @@
 		/// Bytes of the task's memory; `unreadable` where any of them cannot be read.
 		public function readMemory(address DebuggeeAddress, count DebuggeeByteCount) returns ByteArray throws DebuggeeError
 			var bytes = ByteArray.create(0)
-			var done = 0 as DebuggeeByteCount
-			while done < count 'chunks'
-				let remaining = (count - done) as DebuggeeByteCount
-				let want = MachWindowBytes if remaining > MachWindowBytes else remaining
-				let start = try address + (done as DebuggeeAddress) otherwise throw DebuggeeError.unreadable
-				let from = try start as RegisterWord otherwise throw DebuggeeError.unreadable
-				if __Builtins.profileMachReadMemory(self.name(), from, want, self.scratch.addressOf(MachWindowSlot), self.scratch.addressOf(MachReadSizeSlot)) != MachSuccess 'unread'
+			let steps = try TransferStep.cut(address, count: count, window: MachWindowBytes, refusal: DebuggeeError.unreadable)
+			for step in steps 'chunks'
+				if __Builtins.profileMachReadMemory(self.name(), step.at, step.size, self.scratch.addressOf(MachWindowSlot), self.scratch.addressOf(MachReadSizeSlot)) != MachSuccess 'unread'
 					throw DebuggeeError.unreadable
 				end 'unread'
-				bytes.append(self.scratch.bytesAt(MachWindowSlot, count: want))
-				done = try done + want otherwise panic("a read moves no more than its count")
+				bytes.append(self.scratch.bytesAt(MachWindowSlot, count: step.size))
 			end 'chunks'
 			return bytes
 		end 'readMemory'
@@ -413,19 +433,13 @@
 		/// flushed over it, so that every thread runs what was written. `unwritable` where the write fails; only code and
 		/// writable data may be written, since a page that refuses the write ends executable.
 		public function writeCode(address DebuggeeAddress, content ByteArray) throws DebuggeeError
-			var done = 0 as ElementIndex
-			while done < content.count() 'chunks'
-				var chunk = ByteArray.create(0)
-				while chunk.count() < MachWindowBytes and done + chunk.count() < content.count() 'eachByte'
-					chunk.push(try content.get(done + chunk.count()) otherwise panic("a byte below the count"))
-				end 'eachByte'
-				self.scratch.fill(MachWindowSlot, content: chunk)
-				let start = try address + (done as DebuggeeAddress) otherwise throw DebuggeeError.unwritable
-				let at = try start as RegisterWord otherwise throw DebuggeeError.unwritable
-				if __Builtins.debugMachWriteCode(self.name(), at, self.scratch.addressOf(MachWindowSlot), chunk.count()) != MachSuccess 'unwritten'
+			let count = try content.count() as DebuggeeByteCount otherwise throw DebuggeeError.unwritable
+			let steps = try TransferStep.cut(address, count: count, window: MachWindowBytes, refusal: DebuggeeError.unwritable)
+			for step in steps 'chunks'
+				self.scratch.fill(MachWindowSlot, content: content, from: step.done as ElementIndex, count: step.size as ElementIndex)
+				if __Builtins.debugMachWriteCode(self.name(), step.at, self.scratch.addressOf(MachWindowSlot), step.size) != MachSuccess 'unwritten'
 					throw DebuggeeError.unwritable
 				end 'unwritten'
-				done = done + chunk.count()
 			end 'chunks'
 		end 'writeCode'
 
@@ -494,9 +508,11 @@
 			end 'claim'
 		end 'releaseExceptions'
 
-		/// End the claim (`releaseExceptions`), and give back the task and the scratch region.
+		/// End the claim (`releaseExceptions`), let every hold of `suspend` and `suspendThread` go, and give back the task and
+		/// the scratch region.
 		public function close(mutates self)
 			self.releaseExceptions()
+			self.heldTable.release()
 			self.task.release()
 			self.scratch.release()
 		end 'close'

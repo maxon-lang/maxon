@@ -1,0 +1,151 @@
+// minimaxon's __ManagedHeldThreads, the table of what a SampledProcess, a DebugPort or a MachTask holds stopped in another
+// process: its threads, and a Mach task's suspension of all of them, over the held rows of __Builtins (runtime/profile.maxon).
+// The runtime keeps the table in pages of its own and holds a reference of its own to each thread or task (a duplicated handle
+// on Windows, a send right on macOS, the thread's id on Linux), so that letting one go needs no handle of the caller's. The
+// last owner's drop lets everything the table still holds go, as its release does: the compiler emits the drop, which calls
+// the runtime's release with the record's box (a nativeDrop row of maxon-bin/ast/builtins_types.tsv), and a release before it
+// leaves the word 0, which the drop then finds empty. On Linux the table also holds the pin of the green thread that opened
+// it, which it lifts after its threads are detached, since ptrace answers only the OS thread that seized them: a value of it
+// is bound to that green thread there (a threadBound row for Linux). A value of it is never copied. The type is the library
+// tiers' (E3185).
+
+/// The threads of another process held stopped, which the last owner lets go.
+public type __ManagedHeldThreads is noncopyable
+	// table is the runtime's table, 0 once it is released or where the system refused its pages: the drop reads it at the
+	// box's first word.
+	var table as FullRangeInt
+
+	/// A table of the threads of `process`, which takes over the pin whose token is `pin` (0 for none) and lifts it at its
+	/// release; it holds nothing where the system refuses its pages, and the pin is lifted then.
+	public static function open(process RegisterWord, pin RegisterWord) returns __ManagedHeldThreads
+		return __ManagedHeldThreads{table: __Builtins.profileHeldOpen(process, pin)}
+	end 'open'
+
+	/// Whether the table was opened and is not released yet.
+	public function opened() returns bool
+		return table != 0
+	end 'opened'
+
+	/// Whether the table holds `thread`, or the task `suspendTask` was given.
+	public function holds(thread RegisterWord) returns bool
+		return __Builtins.profileHeldHolds(self.base(), thread) != 0
+	end 'holds'
+
+	/// Take over the hold of `thread`, which the caller stopped and the table does not hold: false where the table cannot take
+	/// a reference of its own to it, a thread that has ended.
+	public function add(thread RegisterWord) returns bool
+		return __Builtins.profileHeldAdd(self.base(), thread, holdKindNumber(HoldKind.thread)) != 0
+	end 'add'
+
+	/// Suspend `thread` and hold it so until its `resume`, the release or the drop; a thread the table holds already stays
+	/// held as it is. False where the thread has ended. Windows and macOS: on Linux a thread is stopped by the caller's seize,
+	/// which `add` takes over.
+	public function suspend(thread RegisterWord) returns bool
+		return self.suspended(thread, kind: HoldKind.thread)
+	end 'suspend'
+
+	/// Suspend `task`, a Mach task, which holds every thread of it, and hold it so until its `resume`, the release or the
+	/// drop; a task the table holds already stays held as it is. False where the task has ended. macOS only.
+	public function suspendTask(task RegisterWord) returns bool
+		return self.suspended(task, kind: HoldKind.task)
+	end 'suspendTask'
+
+	// suspended has the system suspend what the table then holds, and resumes it where the table takes no reference of its own.
+	function suspended(held RegisterWord, kind HoldKind) returns bool
+		let at = self.base()
+		if __Builtins.profileHeldHolds(at, held) != 0 then return true
+		if not systemSuspend(held, kind: kind) then return false
+		if __Builtins.profileHeldAdd(at, held, holdKindNumber(kind)) != 0 then return true
+		_ = systemResume(held, kind: kind)
+		return false
+	end 'suspended'
+
+	/// Keep `signal` for the resume of `thread`, which the table holds, to hand back: the signal its stop holds for delivery,
+	/// on Linux.
+	public function owe(thread RegisterWord, signal RegisterWord)
+		__Builtins.profileHeldOwe(self.base(), thread, signal)
+	end 'owe'
+
+	/// Let `thread`, or the task `suspendTask` was given, which the table holds, go and forget it: false where it could not be
+	/// let go and its process was killed instead, on Linux.
+	public function resume(thread RegisterWord) returns bool
+		return __Builtins.profileHeldResume(self.base(), thread) != 0
+	end 'resume'
+
+	/// Let `thread`, or the task `suspendTask` was given, go where the table holds it, as `resume` does: false where the table
+	/// holds none, or where its process was killed instead, on Linux.
+	public function letGo(thread RegisterWord) returns bool
+		if not self.holds(thread) then return false
+		return self.resume(thread)
+	end 'letGo'
+
+	/// Let everything the table holds go, lift the pin it holds and give its pages back; a second release, and the drop after
+	/// it, find nothing to do.
+	public function release(mutates self)
+		if table == 0 then return
+		let held = table
+		table = 0
+		__Builtins.profileHeldRelease(held)
+	end 'release'
+
+	function base() returns FullRangeInt
+		if table == 0 then panic("__ManagedHeldThreads: a table that is not open was asked of its threads")
+		return table
+	end 'base'
+end '__ManagedHeldThreads'
+
+// HeldTableUnpinned is the token of no pin, which a table takes over off Linux: a suspend and a resume answer any OS thread,
+// where ptrace answers only the one that seized.
+export let HeldTableUnpinned = 0 as RegisterWord
+
+// HoldKind is what a hold of the table suspends: a thread, or on macOS a whole task.
+enum HoldKind
+	thread
+	task
+end 'HoldKind'
+
+// holdKindNumber is a kind as the runtime's held table numbers it, which its let-go resumes by.
+function holdKindNumber(kind HoldKind) returns RegisterWord
+	return match kind 'kind'
+		thread gives 0
+		task gives 1
+	end 'kind'
+end 'holdKindNumber'
+
+// systemSuspend and systemResume are the system's suspension of a thread or a Mach task and its resume, which count: each
+// suspension needs its resume. False where the thread or the task has ended.
+function systemSuspend(held RegisterWord, kind HoldKind) returns bool
+	#if os(Windows)
+		return match kind 'kind'
+			thread gives win64SuspendThread(held)
+			task gives panic("a task was suspended on Windows, whose debugger suspends threads alone")
+		end 'kind'
+	#else
+		#if os(Macos)
+			return match kind 'kind'
+				thread gives machHeld(held, hold: MachHold.threadSuspend)
+				task gives machHeld(held, hold: MachHold.taskSuspend)
+			end 'kind'
+		#else
+			panic("a {kind.name} was suspended on a system whose holds are the caller's seize, which `add` takes over")
+		#endif
+	#endif
+end 'systemSuspend'
+
+function systemResume(held RegisterWord, kind HoldKind) returns bool
+	#if os(Windows)
+		return match kind 'kind'
+			thread gives win64ResumeThread(held)
+			task gives panic("a task was resumed on Windows, whose debugger suspends threads alone")
+		end 'kind'
+	#else
+		#if os(Macos)
+			return match kind 'kind'
+				thread gives machHeld(held, hold: MachHold.threadResume)
+				task gives machHeld(held, hold: MachHold.taskResume)
+			end 'kind'
+		#else
+			panic("a {kind.name} was resumed on a system whose holds are the caller's seize, which `add` takes over")
+		#endif
+	#endif
+end 'systemResume'

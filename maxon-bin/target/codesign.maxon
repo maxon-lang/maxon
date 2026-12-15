@@ -232,18 +232,141 @@ export function rangeDigest(file ByteArray, start Count, stop Count) returns Byt
 	return sha256(try file.slice(start, endIndex: stop) otherwise panic("codesign: a range of {start} to {stop} past the {file.count()}-byte file"))
 end 'rangeDigest'
 
-// attachableMachO is a signed Mach-O executable's file signed again as an attachable image, for the file at path: the signature
-// the link appended is cut off, and the rest signed as the link signs an attachable
-// image. The result is a new file's bytes: macOS keeps a signature with the file it checked, so a file signed again in place
-// can be killed at its start against the old one.
-export function attachableMachO(file ByteArray, path FilePath) returns ByteArray
-	let signature = machoCommandOfKind(machoCommandsOf(file), kind: lcCodeSignature)
-	let signatureOffset = readLittle(file, at: sum(signature.start, b: lcDataOffsetField), width: machoU32Bytes)
-	if signatureOffset > file.count() then panic("codesign: a signature at {signatureOffset} past the {file.count()}-byte file")
-	var unsigned = file.clone()
-	unsigned.truncate(signatureOffset)
-	return signedMachO(unsigned, identifier: machoIdentifierOf(path), attachable: true)
+// ImageFlaw is why a file is not an image this compiler wrote, and so not one to sign again: the cut that removes its signature
+// takes no code only where a real signature lies at the offset the file names.
+export enum ImageFlaw
+	notMachO
+	malformedSignature
+	noCodeDirectory
+	malformedCommands
+	noTextSegment
+	noCodeSection
+	noLinkeditSegment
+	noUuid
+end 'ImageFlaw'
+
+// ImageSignature is where the signature of an image starts, or what is wrong with the image.
+union ImageSignature
+	at(offset Count)
+	flawed(flaw ImageFlaw)
+end 'ImageSignature'
+
+// AttachableImage is the file of an attachable image, or why the file given is none.
+export union AttachableImage
+	signed(file ByteArray)
+	refused(reason String)
+end 'AttachableImage'
+
+// imageRefusal is the reason a program, named as its user spells it, is refused for its flaw.
+function imageRefusal(flaw ImageFlaw, program String) returns String
+	let fix = "build it again with this compiler"
+	return match flaw 'flaw'
+		notMachO gives "{program} is not a Mach-O image: {fix}"
+		malformedSignature gives "{program}'s code signature is malformed: {fix}"
+		noCodeDirectory gives "{program}'s code signature holds no CodeDirectory: {fix}"
+		malformedCommands gives "{program}'s load commands are malformed: {fix}"
+		noTextSegment gives "{program}'s load commands hold no {machoTextSegment} segment: {fix}"
+		noCodeSection gives "{program}'s {machoTextSegment} segment holds no section: {fix}"
+		noLinkeditSegment gives "{program}'s load commands hold no {machoLinkeditSegment} segment: {fix}"
+		noUuid gives "{program}'s load commands hold no LC_UUID: {fix}"
+	end 'flaw'
+end 'imageRefusal'
+
+// signatureOfImage is where the signature of a file starts after checking what the cut there relies on: whole load commands, a
+// signature command whose range lies in the file past them, a SuperBlob at its start whose blobs lie in the range, a
+// CodeDirectory among them, and the segments and UUID that signedMachO reads (segmentFlaw), which it panics on in a file that is
+// not the compiler's own.
+function signatureOfImage(file ByteArray) returns ImageSignature
+	if not isMachO64(file) then return ImageSignature.flawed(ImageFlaw.notMachO)
+	var commands as MachOCommands
+	match consumes machoCommandsIn(file) 'commands'
+		some(read) then commands = read
+		none then return ImageSignature.flawed(ImageFlaw.malformedSignature)
+	end 'commands'
+	var signature as MachOCommand
+	match consumes machoFindCommand(commands, kind: lcCodeSignature) 'signature'
+		some(found) then signature = found
+		none then return ImageSignature.flawed(ImageFlaw.malformedSignature)
+	end 'signature'
+	if signature.size < sum(lcDataSizeField, b: machoU32Bytes) then return ImageSignature.flawed(ImageFlaw.malformedSignature)
+	let commandsEnd = machoCommandsEnd(commands)
+	let offset = readLittle(file, at: sum(signature.start, b: lcDataOffsetField), width: machoU32Bytes)
+	let size = readLittle(file, at: sum(signature.start, b: lcDataSizeField), width: machoU32Bytes)
+	if offset < commandsEnd or sum(offset, b: size) > file.count() or size < csSuperBlobFixedSize 'range'
+		return ImageSignature.flawed(ImageFlaw.malformedSignature)
+	end 'range'
+	if readBig(file, at: offset, width: machoU32Bytes) != csMagicEmbeddedSignature then return ImageSignature.flawed(ImageFlaw.malformedSignature)
+	let blobs = readBig(file, at: sum(offset, b: csBlobHeaderSize), width: machoU32Bytes)
+	if sum(csSuperBlobFixedSize, b: product(blobs, b: csBlobIndexSize)) > size then return ImageSignature.flawed(ImageFlaw.malformedSignature)
+	var directory = false
+	for i in 0 upto blobs 'blobs'
+		let entry = sum(offset, b: sum(csSuperBlobFixedSize, b: product(i, b: csBlobIndexSize)))
+		let slot = readBig(file, at: entry, width: machoU32Bytes)
+		let blobAt = readBig(file, at: sum(entry, b: machoU32Bytes), width: machoU32Bytes)
+		if sum(blobAt, b: csBlobHeaderSize) > size then return ImageSignature.flawed(ImageFlaw.malformedSignature)
+		if slot == csSlotCodeDirectory and readBig(file, at: sum(offset, b: blobAt), width: machoU32Bytes) == csMagicCodeDirectory then directory = true
+	end 'blobs'
+	if not directory then return ImageSignature.flawed(ImageFlaw.noCodeDirectory)
+	return match consumes segmentFlaw(file, commands: commands, signatureOffset: offset) 'segments'
+		some(flaw) gives ImageSignature.flawed(flaw)
+		none gives ImageSignature.at(offset)
+	end 'segments'
+end 'signatureOfImage'
+
+// segmentFlaw is what keeps signedMachO from signing the file cut at signatureOffset, none where every place it reads or writes
+// is there: __TEXT with a code section that ends before the signature, __LINKEDIT starting before it, and LC_UUID.
+function segmentFlaw(file ByteArray, commands MachOCommands, signatureOffset Count) returns Option with ImageFlaw
+	for command in commands 'segments'
+		if command.kind == lcSegment64 and command.size < segmentCommandBaseSize 'short'
+			return Option.some(ImageFlaw.malformedCommands)
+		end 'short'
+	end 'segments'
+	var text as MachOCommand
+	match consumes machoFindSegment(file, commands: commands, name: machoTextSegment) 'text'
+		some(found) then text = found
+		none then return Option.some(ImageFlaw.noTextSegment)
+	end 'text'
+	var linkedit as MachOCommand
+	match consumes machoFindSegment(file, commands: commands, name: machoLinkeditSegment) 'linkedit'
+		some(found) then linkedit = found
+		none then return Option.some(ImageFlaw.noLinkeditSegment)
+	end 'linkedit'
+	var uuid as MachOCommand
+	match consumes machoFindCommand(commands, kind: lcUuid) 'uuid'
+		some(found) then uuid = found
+		none then return Option.some(ImageFlaw.noUuid)
+	end 'uuid'
+	if uuid.size < sum(uuidField, b: machoUuidBytes) then return Option.some(ImageFlaw.malformedCommands)
+	if readLittle(file, at: sum(text.start, b: segNsectsField), width: machoU32Bytes) == 0 then return Option.some(ImageFlaw.noCodeSection)
+	if text.size < sum(segmentCommandBaseSize, b: sectionHeaderSize) then return Option.some(ImageFlaw.malformedCommands)
+	let section = sum(text.start, b: segmentCommandBaseSize)
+	let codeOffset = readLittle(file, at: sum(section, b: sectOffsetField), width: machoU32Bytes)
+	let codeSize = readLittle(file, at: sum(section, b: sectSizeField), width: machoU64Bytes)
+	if codeOffset > signatureOffset or codeSize > signatureOffset or sum(codeOffset, b: codeSize) > signatureOffset 'code'
+		return Option.some(ImageFlaw.malformedCommands)
+	end 'code'
+	if readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes) > signatureOffset 'linkeditStart'
+		return Option.some(ImageFlaw.malformedCommands)
+	end 'linkeditStart'
+	return Option.none
+end 'segmentFlaw'
+
+// attachableMachO is a signed Mach-O executable's file signed again as an attachable image, for the file at copy: the signature
+// the link appended is cut off, and the rest signed as the link signs an attachable image, or the file is refused, in the
+// words of the program's own name. The result is a new file's bytes: macOS keeps a signature with the file it checked, so a
+// file signed again in place can be killed at its start against the old one.
+export function attachableMachO(file ByteArray, program String, copy FilePath) returns AttachableImage
+	return match consumes signatureOfImage(file) 'signature'
+		at(offset) gives AttachableImage.signed(signedMachO(truncatedTo(file, length: offset), identifier: machoIdentifierOf(copy), attachable: true))
+		flawed(flaw) gives AttachableImage.refused(imageRefusal(flaw, program: program))
+	end 'signature'
 end 'attachableMachO'
+
+function truncatedTo(file ByteArray, length Count) returns ByteArray
+	var cut = file.clone()
+	cut.truncate(length)
+	return cut
+end 'truncatedTo'
 
 // signatureBlobs are the blobs an image's signature carries: for an attachable one, the get-task-allow entitlement's plist and
 // its DER form, in their special slots; none otherwise.

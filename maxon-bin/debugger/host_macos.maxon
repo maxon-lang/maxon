@@ -122,8 +122,6 @@ export type MacosHost implements DebugHost
 	var closed as bool
 	var sawLoader as bool
 	var pausing as bool
-	// held are the threads holdThreads suspended apart from the task.
-	var held as project.CountList
 	var child as ProgramChild
 	// copy is the attachable copy the program runs from, deleted at the session's end and when the program is let go; scratches,
 	// the process's registry, holds it until then.
@@ -135,33 +133,20 @@ export type MacosHost implements DebugHost
 	// breakpoint past the entry, which stays pending on the thread held in its exception until the step off it.
 	var signalOwed as bool
 
-	// launch makes an attachable copy of the launch's executable and starts it as the debugger's traced child, in its
-	// environment and working directory, with the debug stream on where a ring is given; takes its task and claims its
-	// exceptions, before it has run an instruction. The guards are what it tells a stack overflow by and finds a thread's
+	// launch starts the launch's executable as an attached child (attachedChild) and claims its exceptions, before it has run an
+	// instruction. The guards are what it tells a stack overflow by and finds a thread's
 	// context by.
 	export static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes guards StackGuards, hold StopHoldAsk, scratches scratch.Registry.handle) returns MacosLaunch
-		let original = try FilePath.from(program.executable) otherwise return MacosLaunch.refused(notAPath(program.executable))
-		var path as FilePath
-		match consumes attachableCopyOf(original, scratches: scratches) 'copy'
-			made(p) then path = p
+		var attached as AttachedChild
+		match consumes attachedChild(program, output: output, ring: ring, scratches: scratches) 'start'
+			started(taken) then attached = taken
 			refused(reason) then return MacosLaunch.refused(reason)
-		end 'copy'
-		var child as ProgramChild
-		match consumes ProgramChild.start(path, program: program, output: output, ring: ring) 'start'
-			started(c) then child = c
-			refused(reason) then return refusedWithout(path, scratches: scratches, reason: reason)
 		end 'start'
-		let id = child.processId() as DebuggeeProcessId
-		var task = try MachTask.attach(id) otherwise (e) 'attach'
-			child.abandon()
-			return refusedWithout(path, scratches: scratches, reason: taskRefusal(e))
-		end 'attach'
-		try task.claimExceptions() otherwise (e) 'claim'
-			task.close()
-			child.abandon()
-			return refusedWithout(path, scratches: scratches, reason: taskRefusal(e))
+		try attached.task.claimExceptions() otherwise (e) 'claim'
+			attached.abandon(scratches)
+			return MacosLaunch.refused(taskRefusal(e))
 		end 'claim'
-		var host = MacosHost{task: task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), unanswered: ReportedExceptions.create(0), queued: MachExceptions.create(0), suspended: true, closed: false, sawLoader: false, pausing: false, held: project.CountList.create(0), child: child, copy: Option.some(path), scratches: scratches.clone(), guards: guards, unheld: stopSitesOf(hold), signalOwed: hold == StopHoldAsk.signal}
+		var host = MacosHost{task: attached.task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), unanswered: ReportedExceptions.create(0), queued: MachExceptions.create(0), suspended: true, closed: false, sawLoader: false, pausing: false, child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone(), guards: guards, unheld: stopSitesOf(hold), signalOwed: hold == StopHoldAsk.signal}
 		host.learnThreads()
 		if not host.readEntry() 'unread'
 			host.abandon()
@@ -305,23 +290,22 @@ export type MacosHost implements DebugHost
 	end 'setTrapFlag'
 
 	// holdThreads suspends every thread but the one it spares, as a step of that one or a detach of the program needs, apart
-	// from the task's hold; letHeldGo resumes them.
+	// from the task's hold; letHeldGo resumes them. The task's table of held threads is the one record of which are held: it
+	// lets each go at most once, and lets go at its close or drop any that ended or were left held.
 	export function holdThreads(mutates self, spared Option with Count)
 		for t in threads 'threads'
 			let kept = match spared 'spared'
 				some(s) gives t.id == s
 				none gives false
 			end 'spared'
-			if not kept and not held.contains(t.id) and task.suspendThread(t.thread) then held.push(t.id)
+			if not kept then _ = task.suspendThread(t.thread)
 		end 'threads'
 	end 'holdThreads'
 
-	// letHeldGo resumes exactly the threads holdThreads suspended; one that has ended meanwhile is no longer listed.
 	export function letHeldGo(mutates self)
 		for t in threads 'threads'
-			if held.contains(t.id) then _ = task.resumeThread(t.thread)
+			_ = task.resumeThread(t.thread)
 		end 'threads'
-		held.clear()
 	end 'letHeldGo'
 
 	// handOn has the program take the exception last reported when it goes on: the answer refuses it, and the kernel raises its
@@ -534,7 +518,7 @@ export type MacosHost implements DebugHost
 			suspended = false
 		end 'resume'
 		self.closeTask()
-		self.deleteOwnCopy()
+		deleteHeldCopy(self.copy, scratches: scratches)
 		return true
 	end 'detach'
 
@@ -551,7 +535,7 @@ export type MacosHost implements DebugHost
 	// abandon ends what is left of a program whose exit never arrived, releases the child exactly once, and deletes the copy.
 	export function abandon(mutates self)
 		self.endDebuggee(true)
-		self.deleteOwnCopy()
+		deleteHeldCopy(self.copy, scratches: scratches)
 	end 'abandon'
 
 	// endDebuggee stops the task and answers every waiting exception as handled before SIGKILL, so the kernel never aborts an
@@ -585,16 +569,8 @@ export type MacosHost implements DebugHost
 		if closed then return
 		closed = true
 		threads.clear()
-		held.clear()
 		task.close()
 	end 'closeTask'
-
-	function deleteOwnCopy(mutates self)
-		match consumes exchange(self.copy, value: Option.none as Option with FilePath) 'copy'
-			some(path) then deleteCopy(path, scratches: scratches)
-			none then break
-		end 'copy'
-	end 'deleteOwnCopy'
 end 'MacosHost'
 
 // stopSitesOf are the sites a session's hold holds: each once, or none where no hold is asked.
@@ -734,7 +710,8 @@ function taskRefusal(e MachError) returns String
 end 'taskRefusal'
 
 // attachableCopyOf writes the copy of a program the debugger may take the task of beside it, signed again with get-task-allow:
-// a program the compiler delivers is never attachable, and the user's file is never changed. It sits in the program's
+// a program the compiler delivers is never attachable, and the user's file is never changed; a file that is no image this compiler
+// signed is refused by name, as debug and profile report it. It sits in the program's
 // directory, so a program that looks beside its own executable finds what the original has there, and takes the name of the
 // session's process; the copies that ended sessions left there are swept first. Scratches holds the copy from before it is made.
 function attachableCopyOf(original FilePath, scratches scratch.Registry.handle) returns AttachableCopy
@@ -746,20 +723,81 @@ function attachableCopyOf(original FilePath, scratches scratch.Registry.handle) 
 		return AttachableCopy.refused("the program cannot be read to make an attachable copy of it: {e.name}")
 	end 'unread'
 	let copy = directory.join(ast.PidSpace.own().entryName(prefix))
+	var image as ByteArray
+	match consumes target.attachableMachO(bytes, program: original.path, copy: copy) 'image'
+		signed(file) then image = file
+		refused(reason) then return AttachableCopy.refused(reason)
+	end 'image'
 	scratch.registered(scratches, path: copy.path.clone())
 	_ = Directory.removeTree(copy)
-	try File.writeBinary(copy, content: target.attachableMachO(bytes, path: copy), mode: FilePermission.executable) otherwise (e) 'unwritten'
+	try File.writeBinary(copy, content: image, mode: FilePermission.executable) otherwise (e) 'unwritten'
 		deleteCopy(copy, scratches: scratches)
 		return AttachableCopy.refused("the attachable copy cannot be written beside the program, in {directory.path} ({e.name}): macOS gives a debugger the task of a program signed with the get-task-allow entitlement alone, so the debugger runs a copy signed so, and the program's directory must be writable")
 	end 'unwritten'
 	return AttachableCopy.made(copy)
 end 'attachableCopyOf'
 
-// refusedWithout is a launch refused once its attachable copy was made, which it deletes.
-function refusedWithout(copy FilePath, scratches scratch.Registry.handle, consumes reason String) returns MacosLaunch
+// AttachedChild is a program started suspended from an attachable copy of its executable: the copy, the child that runs it and
+// the task of it, which holds no claim of its exceptions. The program stands at its first instruction until the task is resumed.
+type AttachedChild
+	var copy as FilePath
+	var child as ProgramChild
+	var task as MachTask
+
+	static function make(consumes copy FilePath, consumes child ProgramChild, consumes task MachTask) returns AttachedChild
+		return AttachedChild{copy: copy, child: child, task: task}
+	end 'make'
+
+	// abandon ends the program that never ran, gives its task back and deletes its copy.
+	function abandon(mutates self, scratches scratch.Registry.handle)
+		task.close()
+		child.abandon()
+		deleteCopy(copy, scratches: scratches)
+	end 'abandon'
+end 'AttachedChild'
+
+union AttachedStart
+	started(attached AttachedChild)
+	refused(reason String)
+end 'AttachedStart'
+
+// attachedChild makes an attachable copy of the launch's executable and starts it as the debugger's traced child, in its
+// environment and working directory, with the debug stream on where a ring is given, and takes its task: the one start that a
+// debug session and a profile share, which differ in what they take of the task next. The copy is the caller's to delete once
+// the program has ended; where the start is refused none is left.
+function attachedChild(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, scratches scratch.Registry.handle) returns AttachedStart
+	let original = try FilePath.from(program.executable) otherwise return AttachedStart.refused(notAPath(program.executable))
+	var path as FilePath
+	match consumes attachableCopyOf(original, scratches: scratches) 'copy'
+		made(p) then path = p
+		refused(reason) then return AttachedStart.refused(reason)
+	end 'copy'
+	var child as ProgramChild
+	match consumes ProgramChild.start(path, program: program, output: output, ring: ring, traced: true) 'start'
+		started(c) then child = c
+		refused(reason) then return refusedWithout(path, scratches: scratches, reason: reason)
+	end 'start'
+	let id = child.processId() as DebuggeeProcessId
+	var task = try MachTask.attach(id) otherwise (e) 'attach'
+		child.abandon()
+		return refusedWithout(path, scratches: scratches, reason: taskRefusal(e))
+	end 'attach'
+	return AttachedStart.started(AttachedChild.make(path, child: child, task: task))
+end 'attachedChild'
+
+// refusedWithout is a start refused once its attachable copy was made, which it deletes.
+function refusedWithout(copy FilePath, scratches scratch.Registry.handle, consumes reason String) returns AttachedStart
 	deleteCopy(copy, scratches: scratches)
-	return MacosLaunch.refused(reason)
+	return AttachedStart.refused(reason)
 end 'refusedWithout'
+
+// deleteHeldCopy deletes the attachable copy that a holder keeps, once: it holds none afterwards.
+function deleteHeldCopy(mutates held Option with FilePath, scratches scratch.Registry.handle)
+	match consumes exchange(held, value: Option.none as Option with FilePath) 'copy'
+		some(path) then deleteCopy(path, scratches: scratches)
+		none then break
+	end 'copy'
+end 'deleteHeldCopy'
 
 // deleteCopy removes an attachable copy, which may not be there, and lets scratches go of it.
 function deleteCopy(path FilePath, scratches scratch.Registry.handle)

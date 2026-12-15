@@ -1,0 +1,154 @@
+function framesOf(path String, runtimeFrom Count) returns ProfileFrames
+	var frames = ProfileFrames.create(0)
+	let names = path.split(" ")
+	for at in 0 upto names.count() 'names'
+		frames.push(ProfileFrame.of(table.itemAt(names, at: at).clone(), runtime: at >= runtimeFrom))
+	end 'names'
+	return frames
+end 'framesOf'
+
+function charged(path String, samples ProfileCharge, identity Count) returns ChargedStack
+	return ChargedStack.make(framesOf(path, runtimeFrom: path.byteLength()), samples: samples, identity: identity, truncated: false)
+end 'charged'
+
+function runOf(completed bool, minPercent ProfileShare) returns ProfileRun
+	let code = Option.some(0 as Count) if completed else Option.none as Option with Count
+	return ProfileRun.make("app.exe", exitCode: code, completed: completed, requestedRateHz: 1000, ticks: 90, durationNanos: 100000000, minPercent: minPercent)
+end 'runOf'
+
+function sampleSet() returns ProfileAccumulator
+	var acc = ProfileAccumulator.new()
+	acc.add(charged("main work hot", samples: 6, identity: 1))
+	acc.add(charged("main work warm", samples: 3, identity: 1))
+	acc.add(charged("main fib fib fib", samples: 3, identity: 1))
+	acc.add(charged("spin", samples: 4, identity: 2))
+	acc.add(charged("main work hot", samples: 2, identity: 1))
+	var unnamed = ProfileFrames.create(0)
+	unnamed.push(ProfileFrame.unnamedText())
+	acc.add(ChargedStack.make(unnamed, samples: 2, identity: 3, truncated: false))
+	var outside = ProfileFrames.create(0)
+	outside.push(ProfileFrame.outsideText())
+	acc.add(ChargedStack.make(outside, samples: 1, identity: 4, truncated: false))
+	acc.add(ChargedStack.unreadableStack(1, identity: 5))
+	acc.add(ChargedStack.make(framesOf("work hot", runtimeFrom: 99), samples: 1, identity: 6, truncated: true))
+	return acc
+end 'sampleSet'
+
+function expectText(what String, got String, want String)
+	if got != want then panic("profile report: {what} is\n{got}\nwhen it should be\n{want}")
+end 'expectText'
+
+function expectNeither(what String, report ProfileReport, inText String, inJson String)
+	if report.text().contains(inText) then panic("profile report: {what}: its text holds {inText}")
+	if report.json().contains(inJson) then panic("profile report: {what}: its json holds {inJson}")
+end 'expectNeither'
+
+let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 from 9 captures at 900 Hz over 0.1s (requested 1000 Hz)\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\nunsymbolized: 2 samples (8.7%)\nruntime: 2 samples (8.7%) in the runtime's own machinery, which no row below lists\nstacks: 1 truncated, 1 unreadable\n"
+
+test 'the text report ranks functions, tree and stacks and lists every row at a floor of zero'
+	let report = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	let want = "{completedHeader}\n=== hot functions (self time) ===\n 39.1%        9  hot\n 17.4%        4  spin\n 13.0%        3  fib\n 13.0%        3  warm\n  4.3%        1  [outside .text]\n  4.3%        1  [unreadable stack]\n  0.0%        0  main\n  0.0%        0  work\n  (0 functions below 0% not shown)\n\n=== call tree ===\n 60.9%       14  main\n 47.8%       11    work\n 34.8%        8      hot\n 13.0%        3      warm\n 13.0%        3    fib\n 13.0%        3      fib\n 13.0%        3        fib\n 17.4%        4  spin\n  4.3%        1  [outside .text]\n  4.3%        1  [unreadable stack]\n  4.3%        1  work\n  4.3%        1    hot\n  (0 nodes below 0% not shown)\n\n=== stacks ===\n  one row per stack that ran — an OS thread's or a green thread's — named by its outermost frame\n 60.9%       14  main\n 17.4%        4  spin\n  4.3%        1  [outside .text]\n  4.3%        1  [unreadable stack]\n  4.3%        1  work\n  (0 stacks below 0% not shown)\n"
+	expectText("the text report", got: report.text(), want: want)
+end 'the text report ranks functions, tree and stacks and lists every row at a floor of zero'
+
+test 'a floor folds the rows below it into a count, a subtree with its root'
+	let report = sampleSet().finish(runOf(true, minPercent: 10.0 as ProfileShare))
+	let want = "{completedHeader}\n=== hot functions (self time) ===\n 39.1%        9  hot\n 17.4%        4  spin\n 13.0%        3  fib\n 13.0%        3  warm\n  (4 functions below 10% not shown)\n\n=== call tree ===\n 60.9%       14  main\n 47.8%       11    work\n 34.8%        8      hot\n 13.0%        3      warm\n 13.0%        3    fib\n 13.0%        3      fib\n 13.0%        3        fib\n 17.4%        4  spin\n  (4 nodes below 10% not shown)\n\n=== stacks ===\n  one row per stack that ran — an OS thread's or a green thread's — named by its outermost frame\n 60.9%       14  main\n 17.4%        4  spin\n  (3 stacks below 10% not shown)\n"
+	expectText("the text report", got: report.text(), want: want)
+end 'a floor folds the rows below it into a count, a subtree with its root'
+
+test 'a fractional floor is written as the number it is'
+	let report = sampleSet().finish(runOf(true, minPercent: 0.5 as ProfileShare))
+	if not report.text().contains(" functions below 0.5% not shown)") then panic("profile report: the floor 0.5 is not written as 0.5")
+end 'a fractional floor is written as the number it is'
+
+test 'the collapsed stacks list every path samples ended in, unfiltered and in ordinal order'
+	let report = sampleSet().finish(runOf(true, minPercent: 50.0 as ProfileShare))
+	let want = "[outside .text] 1\n[unreadable stack] 1\nmain;fib;fib;fib 3\nmain;work;hot 8\nmain;work;warm 3\nspin 4\nwork;hot 1\n"
+	expectText("the collapsed stacks", got: report.folded(), want: want)
+end 'the collapsed stacks list every path samples ended in, unfiltered and in ordinal order'
+
+test 'the json document holds the whole report and ignores the floor'
+	let report = sampleSet().finish(runOf(true, minPercent: 50.0 as ProfileShare))
+	let functions = "[\{\"name\":\"hot\",\"selfSamples\":9,\"totalSamples\":9\},\{\"name\":\"spin\",\"selfSamples\":4,\"totalSamples\":4\},\{\"name\":\"fib\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"warm\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"[outside .text]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"[unreadable stack]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"main\",\"selfSamples\":0,\"totalSamples\":14\},\{\"name\":\"work\",\"selfSamples\":0,\"totalSamples\":12\}]"
+	let tree = "[\{\"path\":\"[outside .text]\",\"function\":\"[outside .text]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"[unreadable stack]\",\"function\":\"[unreadable stack]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"main\",\"function\":\"main\",\"samples\":14,\"selfSamples\":0\},\{\"path\":\"main;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"main;work\",\"function\":\"work\",\"samples\":11,\"selfSamples\":0\},\{\"path\":\"main;work;hot\",\"function\":\"hot\",\"samples\":8,\"selfSamples\":8\},\{\"path\":\"main;work;warm\",\"function\":\"warm\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"spin\",\"function\":\"spin\",\"samples\":4,\"selfSamples\":4\},\{\"path\":\"work\",\"function\":\"work\",\"samples\":1,\"selfSamples\":0\},\{\"path\":\"work;hot\",\"function\":\"hot\",\"samples\":1,\"selfSamples\":1\}]"
+	let stacks = "[\{\"root\":\"main\",\"samples\":14\},\{\"root\":\"spin\",\"samples\":4\},\{\"root\":\"[outside .text]\",\"samples\":1\},\{\"root\":\"[unreadable stack]\",\"samples\":1\},\{\"root\":\"work\",\"samples\":1\}]"
+	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"achievedRateHz\":900,\"requestedRateHz\":1000,\"ticks\":90,\"durationSeconds\":0.1,\"samples\":23,\"captures\":9,\"samplesUnsymbolized\":2,\"samplesInRuntime\":2,\"stacksUnreadable\":1,\"stacksTruncated\":1,\"sparse\":true,\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
+	expectText("the json document", got: report.json(), want: want)
+end 'the json document holds the whole report and ignores the floor'
+
+test 'a hundred captures are a measurement, and the report no longer says so'
+	var acc = sampleSet()
+	for _ in 0 upto 91 'captures'
+		acc.add(charged("main work hot", samples: 1, identity: 1))
+	end 'captures'
+	let report = acc.finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	if report.sparse() then panic("profile report: a hundred captures are sparse")
+	expectNeither("a hundred captures are reported as too few or written sparse", report: report, inText: "TOO FEW SAMPLES", inJson: "sparse")
+	let fewer = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	if not fewer.sparse() then panic("profile report: nine captures are not sparse")
+end 'a hundred captures are a measurement, and the report no longer says so'
+
+test 'a run cut off is partial and has no exit code'
+	let report = sampleSet().finish(runOf(false, minPercent: 0.0 as ProfileShare))
+	if not report.text().contains("PARTIAL: the program was still running when sampling stopped — this profile describes the part that ran\n") then panic("profile report: a cut off run is not partial")
+	expectNeither("a cut off run has an exit code", report: report, inText: "target exit code", inJson: "targetExitCode")
+	if not report.json().contains("\"runCompleted\":false") then panic("profile report: a cut off run is complete in its json")
+	let whole = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	if whole.text().contains("PARTIAL") then panic("profile report: a completed run is partial")
+end 'a run cut off is partial and has no exit code'
+
+test 'the runtime frames of a program stack are listed and a stack of only runtime frames is counted in the runtime share'
+	var acc = ProfileAccumulator.new()
+	acc.add(ChargedStack.make(framesOf("rt.start main hot", runtimeFrom: 99), samples: 4, identity: 1, truncated: false))
+	var frames = ProfileFrames.create(0)
+	frames.push(ProfileFrame.of("rt.start", runtime: true))
+	frames.push(ProfileFrame.of("rt.mark", runtime: true))
+	acc.add(ChargedStack.make(frames, samples: 2, identity: 2, truncated: false))
+	let report = acc.finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	expectText("the collapsed stacks", got: report.folded(), want: "rt.start;main;hot 4\n")
+	if not report.text().contains("samples: 6 from 2 captures") then panic("profile report: the runtime stack is not one of the captures")
+	if not report.text().contains("runtime: 2 samples (33.3%)") then panic("profile report: the runtime share is not a third")
+	if report.json().contains("rt.mark") then panic("profile report: a runtime-only stack is in a table")
+end 'the runtime frames of a program stack are listed and a stack of only runtime frames is counted in the runtime share'
+
+test 'a stack is named by its outermost named frame, whatever order its captures came in'
+	var unnamedFirst = ProfileFrames.create(0)
+	unnamedFirst.push(ProfileFrame.of("", runtime: true))
+	unnamedFirst.push(ProfileFrame.of("zeta", runtime: false))
+	unnamedFirst.push(ProfileFrame.of("leaf", runtime: false))
+	var forward = ProfileAccumulator.new()
+	forward.add(ChargedStack.make(unnamedFirst.clone(), samples: 1, identity: 7, truncated: false))
+	forward.add(charged("alpha leaf", samples: 1, identity: 7))
+	var backward = ProfileAccumulator.new()
+	backward.add(charged("alpha leaf", samples: 1, identity: 7))
+	backward.add(ChargedStack.make(unnamedFirst, samples: 1, identity: 7, truncated: false))
+	let first = forward.finish(runOf(true, minPercent: 0.0 as ProfileShare)).json()
+	let second = backward.finish(runOf(true, minPercent: 0.0 as ProfileShare)).json()
+	let named = "\"stacks\":[\{\"root\":\"alpha\",\"samples\":2\}]\}"
+	if not first.endsWith(named) then panic("profile report: the stack is not named alpha when its captures come in one order:\n{first}")
+	if not second.endsWith(named) then panic("profile report: the stack is not named alpha when its captures come in the other order:\n{second}")
+end 'a stack is named by its outermost named frame, whatever order its captures came in'
+
+test 'a recursive function is counted once in its total, and shares round to a tenth'
+	var acc = ProfileAccumulator.new()
+	acc.add(charged("fib fib fib fib", samples: 1, identity: 1))
+	acc.add(charged("other", samples: 2, identity: 2))
+	let report = acc.finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	if not report.json().contains("\{\"name\":\"fib\",\"selfSamples\":1,\"totalSamples\":1\}") then panic("profile report: a recursive function is counted more than once")
+	if not report.text().contains(" 33.3%        1  fib\n") then panic("profile report: a third is not 33.3%")
+	if not report.text().contains(" 66.7%        2  other\n") then panic("profile report: two thirds are not 66.7%")
+end 'a recursive function is counted once in its total, and shares round to a tenth'
+
+test 'the achieved rate is the ticks over the duration, and a duration is written to the millisecond'
+	var acc = sampleSet()
+	var run = ProfileRun.make("app.exe", exitCode: Option.none, completed: false, requestedRateHz: 1000, ticks: 90, durationNanos: 2500000000, minPercent: 1.0 as ProfileShare)
+	if not acc.finish(run.clone()).text().contains("at 36 Hz over 2.5s (requested 1000 Hz)") then panic("profile report: 90 ticks in 2.5 s are not 36 Hz over 2.5s")
+	run.durationNanos = 2050000000
+	if not acc.finish(run.clone()).text().contains("at 44 Hz over 2.05s") then panic("profile report: 90 ticks in 2.05 s are not 44 Hz over 2.05s")
+	run.durationNanos = 3000000000
+	if not acc.finish(run.clone()).text().contains("at 30 Hz over 3s") then panic("profile report: 90 ticks in 3 s are not 30 Hz over 3s")
+	run.durationNanos = 0
+	if not acc.finish(run.clone()).text().contains("at 0 Hz over 0s") then panic("profile report: a run of no time has a rate")
+	if not acc.finish(run).text().contains(" functions below 1% not shown)") then panic("profile report: a whole floor is not written without a fraction")
+end 'the achieved rate is the ticks over the duration, and a duration is written to the millisecond'

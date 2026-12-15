@@ -1,0 +1,43 @@
+// ThreadCpuNanos is a reading of a sampled thread's CPU clock.
+typealias ThreadCpuNanos = int(0 to i64.max)
+
+// ProfilePeriodNanos is the CPU time one sample stands for, a second over the requested rate.
+typealias ProfilePeriodNanos = int(1 to 1000000000)
+
+// PhaseNanos is how far below its first reading a thread's charges start, less than a period.
+typealias PhaseNanos = int(0 to 999999999)
+
+typealias OwedSamples = int(0 to i64.max)
+
+// LedgerNanos is the point of a thread's CPU clock its samples have paid up to, which can lie before the clock's start.
+typealias LedgerNanos = int(i64.min to i64.max)
+
+// ChargeLedger is how much of one thread's CPU time its samples have paid for. A new thread's ledger starts a random part of a
+// period below its first reading, as Go's profiling timer first expires at a random point of its period (os_linux.go
+// setThreadCPUProfiler): started at the reading, a thread that runs less than a period would never be charged, and a program
+// of many short threads would lose their time.
+type ChargeLedger
+	var charged as LedgerNanos
+
+	static function opened(baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ChargeLedger throws RandomError
+		let drawn = try Random.below(period as RandomBound)
+		return ChargeLedger.phased(baseline, phase: try drawn as PhaseNanos otherwise panic("profile: a phase drawn past its period"))
+	end 'opened'
+
+	static function phased(baseline ThreadCpuNanos, phase PhaseNanos) returns ChargeLedger
+		return ChargeLedger{charged: (baseline as LedgerNanos) - (phase as LedgerNanos)}
+	end 'phased'
+
+	// owed is the whole periods the thread has run since the ledger was last charged, at the reading cpu.
+	function owed(cpu ThreadCpuNanos, period ProfilePeriodNanos) returns OwedSamples
+		let ran = try (cpu as LedgerNanos) - charged otherwise panic("profile: a thread's CPU time past a word")
+		if ran < 0 then panic("profile: a thread's CPU clock read {cpu}, behind the {charged} its samples paid for")
+		return (ran / (period as LedgerNanos)) as OwedSamples
+	end 'owed'
+
+	// charge pays for samples whole periods; what is left of a period carries to the next charge, as an interval timer's does.
+	function charge(mutates self, samples OwedSamples, period ProfilePeriodNanos)
+		let paid = try (samples as LedgerNanos) * (period as LedgerNanos) otherwise panic("profile: the periods of a charge past a word")
+		charged = try charged + paid otherwise panic("profile: a thread's charged CPU time past a word")
+	end 'charge'
+end 'ChargeLedger'

@@ -61,7 +61,7 @@ outside it, and `ssagen/intrinsics.go` keys per-architecture provision in one ta
   comment "A clock read therefore turns on usesGt" is corrected.
 - R3 (#220), after R1: one roster per sampling shape (Win32, ptrace, Mach), read by its installer and by
   the target check; an installer building outside its roster panics; library source naming another lane's
-  entry is a positioned E3104. Shown by: library-tier source calling `__Builtins.profileSeizedOpen`
+  entry is a positioned E3104. Shown by: library-tier source calling `__Builtins.debugTraceRequest`
   outside `#if os(Linux)` with `--target=x64-windows` and `--target=arm64-macos`. The unmerged commit
   a98079196 (branch `claude/nice-bell-aepj9a`) holds an earlier form that no longer applies. If this
   removes `targetProvidesEveryFacility`, #51 closes with it.

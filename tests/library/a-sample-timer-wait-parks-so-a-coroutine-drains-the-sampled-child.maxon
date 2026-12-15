@@ -49,15 +49,20 @@ function childEnded(child StreamingSubprocess) returns bool
 	end 'running'
 end 'childEnded'
 
-// capturedOnce says whether a capture of the thread read its registers.
-function capturedOnce(mutates sampled SampledProcess, thread SampledThread) returns bool
-	let captured = try sampled.capture(thread) otherwise return false
-	return match captured 'capture'
+// heldOnce says whether a hold of the thread read its registers, and lets the thread go again.
+function heldOnce(mutates sampled SampledProcess, thread SampledThread) returns bool
+	let outcome = try sampled.hold(thread) otherwise return false
+	return match outcome 'hold'
 		threadGone or
 		unreadable gives false
-		captured gives true
-	end 'capture'
-end 'capturedOnce'
+		held(stopped) gives resumed(sampled, held: stopped)
+	end 'hold'
+end 'heldOnce'
+
+function resumed(mutates sampled SampledProcess, held HeldThread) returns bool
+	try sampled.resume(held) otherwise return false
+	return true
+end 'resumed'
 
 // abandoned ends, reaps and releases the child that a failed step leaves running, and gives that step's code: a child left
 // held would turn the refusal into a leak, whose exit hides the code.
@@ -89,7 +94,7 @@ function main() returns ExitCode
 			ended = true
 			break 'samples'
 		end 'ended'
-		if threads.count() > 0 and capturedOnce(sampled, thread: threads.get(0)) then samples = try samples + 1 otherwise samples
+		if threads.count() > 0 and heldOnce(sampled, thread: threads.get(0)) then samples = try samples + 1 otherwise samples
 		if samples == samplesBeforeClose then streaming.closeStdin()
 	end 'samples'
 	let kept = Scheduler.pinDepth() == 0 or Scheduler.currentMachine() == machine

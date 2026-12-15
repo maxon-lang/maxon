@@ -15,6 +15,29 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- The library's `SampledProcess` no longer copies a thread's stack: it holds a thread, reads its registers at the stop, reads
+  the process's memory while the thread is held, and resumes it, and `cycles` reads a thread's CPU without stopping it.
+  Removed: `SampledProcess.capture`, `SampleCapture`, `SampledStack`, `StackWindow`, `StackWindowOffset`,
+  `StackReservation`, `SampledProcess.trackSavedFrames`, `SavedFrame`, `SavedFrameLocation`,
+  `SampledProcess.signalTrampoline`, `SignalTrampoline`, `LinkRegister.isWithin`, `SampledProcess.cyclesAreNanoseconds()`,
+  `SamplerError.signalTrampolineUnavailable` and `SamplerError.callingThread`. `cycles` is CPU nanoseconds on every target,
+  where Windows answered the thread's cycle counter, and `open` on Windows can throw `threadNotPinned` and
+  `cycleCounterStood`. A thread of the caller's own process can no longer be stopped: `hold` throws `ownProcess`.
+  Fix: walk a held thread through its memory (`hold`, then `read` from its `registers`, then `resume`).
+- A `DebugPort` holds each thread its `suspend` suspends until `resume`, `close()` or its drop, which resumes every thread it
+  still holds, where a suspension outlived the port. A thread is held once: a `suspend` of a thread the port holds keeps it
+  held as it is, where each suspend counted and needed its own resume, and `resume` of a thread the port does not hold answers
+  false and resumes nothing, where it resumed a thread another had suspended.
+  Fix: resume a thread once however often the port suspended it, and resume a thread another suspended through what
+  suspended it.
+- `DebugPortEvent.processCreated` and `threadCreated` carry the address of the thread's environment block (its TEB) as a
+  last payload, `threadBase`, so a pattern that binds each payload of either case is one binding short.
+  Fix: add a binding for `threadBase`, `_` where it is not used, at the end of each `processCreated(...)` and
+  `threadCreated(...)` pattern.
+- `DebugPort.readMemory` and `DebugPort.writeCode` move any number of bytes, 512 at a time, where a transfer of more than 512
+  bytes threw `unreadable` or `unwritable` before the debuggee was touched.
+  Fix: make a transfer that was cut into pieces of 512 bytes in one call, and check the count before the call where a longer
+  one must be refused.
 - A compiled program that panics, faults (a nil read, a stack overflow, a divide fault) or meets a fatal error of the runtime
   exits with 2, as a Go program does, where a panic and a fault exited with 1 and a fatal error with 70; after its line it lists
   the stack of every green thread. A program whose green threads can never run again before `main` returns writes

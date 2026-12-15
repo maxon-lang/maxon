@@ -2112,9 +2112,12 @@ The debugger surface: `DebugPort` drives a debuggee through the Win32 debug API 
 The types compile on every native target; an operation that reaches the debug channel of another host panics.
 `DebugPort` and `ProcessTrace` each own a scratch region they reserve at `create()` (`isReady()` reports whether
 they did) and release at `close()`; an operation after `close()` panics. `MachTask` reserves its region at `attach`.
+A thread that a `DebugPort` or a `MachTask` suspends, and a task that a `MachTask` suspends, is held by it until its
+resume, its `close()` or its drop, which lets every hold go, so none is left suspended by an owner that is gone.
 
-A transfer through `readMemory` or `writeCode` moves at most 512 bytes. A longer one
-throws `unreadable` or `unwritable` before the debuggee is touched, and a transfer of 0 bytes returns at once.
+A transfer through `ProcessTrace`'s `readMemory` or `writeCode` moves at most 512 bytes. A longer one
+throws `unreadable` or `unwritable` before the debuggee is touched. `DebugPort` and `MachTask` move a transfer of any
+length, a window of their scratch region at a time. A transfer of 0 bytes returns at once.
 
 ```maxon
 enum DebuggeeError implements Error
@@ -2124,8 +2127,8 @@ enum DebuggeeError implements Error
 end 'DebuggeeError'
 ```
 
-`unreadable`: memory or registers the OS refused to read, or a read past the window.
-`unwritable`: a write the debuggee refused, a write past the window, or a register block of the wrong size.
+`unreadable`: memory or registers the OS refused to read, or a read past `ProcessTrace`'s window.
+`unwritable`: a write the debuggee refused, a write past `ProcessTrace`'s window, or a register block of the wrong size.
 `outOfBounds`: a `RegisterBlock` offset off a word boundary or past the end.
 
 The built-in `Debuggee` record starts the debuggee the Windows `DebugPort` drives.
@@ -2158,9 +2161,9 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `DebugPort.create()` | `DebugPort` | — | A port with its scratch region reserved. |
-| `isReady()` | `bool` | — | True while the scratch region is held. |
-| `close()` | — | — | Release the scratch region. |
+| `DebugPort.create()` | `DebugPort` | — | A port with its scratch region and its table of held threads reserved. |
+| `isReady()` | `bool` | — | True while the scratch region and the table are held. |
+| `close()` | — | — | Resume every thread the port holds, and release the scratch region and the table. The drop does the same. |
 | `waitEvent(budgetMs DebuggeeWaitMs)` | `DebugPortEvent` | — | Wait up to `budgetMs` for the next debug event. |
 | `eventThread()` | `DebuggeeThreadId` | — | The thread that reported the last event. |
 | `continueEvent(disposition DebugDisposition)` | `bool` | — | Let the debuggee run on from the last event, `handled` or `unhandled`; true when the OS accepted it. |
@@ -2168,24 +2171,28 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 | `writeCode(process DebugHandle, address DebuggeeAddress, content ByteArray)` | — | `DebuggeeError.unwritable` | Write `content` into code: lift the page protection, write, restore it and flush the instruction cache. |
 | `readContext(thread DebugHandle)` | `RegisterBlock` | `DebuggeeError.unreadable` | The thread's `CONTEXT`: control, integer and floating-point registers. |
 | `writeContext(thread DebugHandle, context RegisterBlock)` | — | `DebuggeeError.unwritable` | Set the thread's `CONTEXT` from a block of `CONTEXT` size. |
-| `suspend(thread DebugHandle)`, `resume(thread DebugHandle)` | `bool` | — | Suspend or resume the thread; true on success. |
+| `suspend(thread DebugHandle)` | `bool` | — | Suspend the thread and hold it until `resume`, `close()` or the drop; a thread held already stays held as it is. False where the system refuses. |
+| `resume(thread DebugHandle)` | `bool` | — | Resume a thread the port holds; false where it holds none. |
 | `breakIn(process DebugHandle)` | `bool` | — | Make the debuggee raise a breakpoint. |
 | `detach(processId DebuggeeProcessId)` | `bool` | — | Stop debugging the process and let it run. |
+| `terminate(process DebugHandle, exitCode Win32ExitCode)` | `bool` | — | End the debuggee with `exitCode`, which `processExited` reports once the port answers the events before it; false where the system refuses. |
 
 `DebugDisposition` is `handled` or `unhandled`.
 
 ### DebugHandle
 
 An OS handle that a `DebugPortEvent` carries and that `DebugPort`'s operations take. A program passes it back and reads nothing
-of it.
+of it, and never closes it: the system closes a thread's handle once the port answers its `threadExited`, and the process's and
+its threads' once the port answers `processExited` or `detach` stops debugging it. A handle the system has closed is refused
+by the operations that take it, and a thread the port holds is still let go by `resume`, `close()` and the drop.
 
 ### DebugPortEvent
 
 ```maxon
 union DebugPortEvent
 	timedOut
-	processCreated(processId DebuggeeProcessId, thread DebuggeeThreadId, process DebugHandle, threadHandle DebugHandle, imageBase DebuggeeAddress)
-	threadCreated(thread DebuggeeThreadId, threadHandle DebugHandle, startAddress DebuggeeAddress)
+	processCreated(processId DebuggeeProcessId, thread DebuggeeThreadId, process DebugHandle, threadHandle DebugHandle, imageBase DebuggeeAddress, threadBase DebuggeeAddress)
+	threadCreated(thread DebuggeeThreadId, threadHandle DebugHandle, startAddress DebuggeeAddress, threadBase DebuggeeAddress)
 	threadExited(thread DebuggeeThreadId)
 	processExited(thread DebuggeeThreadId, exitCode DebuggeeExitCode)
 	libraryLoaded(thread DebuggeeThreadId)
@@ -2197,8 +2204,8 @@ end 'DebugPortEvent'
 | `DebugPortEvent` case | Meaning |
 |-----------------------|---------|
 | `timedOut` | The budget passed with the debuggee silent. |
-| `processCreated` | The debuggee started; `process` and `threadHandle` are its `DebugHandle`s. |
-| `threadCreated` | A thread started. |
+| `processCreated` | The debuggee started; `process` and `threadHandle` are its `DebugHandle`s, and `threadBase` is the address of its first thread's environment block (its TEB). |
+| `threadCreated` | A thread started; `threadBase` is the address of its environment block. |
 | `threadExited` | A thread ended. |
 | `processExited` | The debuggee ended with `exitCode`. |
 | `libraryLoaded` | A DLL loaded. |
@@ -2330,16 +2337,19 @@ is resumed. The task is given only for a program signed with the `get-task-allow
 program the compiler builds to run itself carries, and to a user who may debug (`sudo DevToolsSecurity -enable`
 and the `_developer` group). A `MachThread` is a send right to a thread's port, which the last owner gives back.
 Every right a `MachTask` holds is given back by its last owner's drop, the claim of its exceptions included: the drop
-puts the task's exception ports back first. `close()` does the same early.
+puts the task's exception ports back first, then resumes the task and every thread that `suspend` and `suspendThread`
+hold. `close()` does the same early.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `MachTask.attach(processId DebuggeeProcessId)` | `MachTask` | `MachError.refused`, `.noScratch` | Take the task of the process. |
 | `name()` | `RegisterWord` | — | The name of the task's port in this process, the same for every right this process holds to it at once. |
-| `suspend()`, `resume()` | `bool` | — | Hold or release every thread of the task; holds count, and each needs its `resume`. |
+| `suspend()` | `bool` | — | Hold every thread of the task until `resume`, `close()` or the drop; a task held already stays held as it is. False where the task has ended. |
+| `resume()` | `bool` | — | Let the task go: the hold `suspend` made, or where there is none, the suspension a traced child starts in. False where the task has ended. |
 | `threads()` | `MachThreadArray` | — | The task's threads now; the kernel's list is given back. |
 | `identity(thread MachThread)` | `Option with MachThreadIdentity` | — | The thread's `threadId`, unique while the system runs, and `threadHandle`, the base of its thread-specific data (0 until libpthread has started it); none for a thread that has ended. A thread is named by its id across exceptions: its port's name may change once no right to it is held. |
-| `suspendThread(thread MachThread)`, `resumeThread(thread MachThread)` | `bool` | — | Hold or release one thread apart from the task; false for a thread that has ended. |
+| `suspendThread(thread MachThread)` | `bool` | — | Hold one thread apart from the task until `resumeThread`, `close()` or the drop; a thread held already stays held as it is. False for a thread that has ended. |
+| `resumeThread(thread MachThread)` | `bool` | — | Let a thread `suspendThread` holds go; false where it holds none. |
 | `state(thread MachThread, flavor MachStateFlavor)` | `MachRegisterWords` | `DebuggeeError.unreadable` | The thread's registers of the flavor, as words: `general` (`ARM_THREAD_STATE64`: `x0` to `x28`, `fp`, `lr`, `sp`, `pc`, then `cpsr`), `vector` (`ARM_NEON_STATE64`: `v0` to `v31`, two words each, then `fpsr` and `fpcr`) or `debug` (`ARM_DEBUG_STATE64`, `mdscr_el1` last). |
 | `setState(thread MachThread, flavor MachStateFlavor, words MachRegisterWords)` | — | `DebuggeeError.outOfBounds`, `.unwritable` | Set them from words of the flavor's count. |
 | `setSingleStep(thread MachThread, stepping bool)` | — | `DebuggeeError.unreadable`, `.unwritable` | Arm or disarm the single step (`mdscr_el1.SS`): the next instruction the thread runs ends in a `breakpoint` exception whose `subcode` is 0. |
@@ -2350,7 +2360,7 @@ puts the task's exception ports back first. `close()` does the same early.
 | `receive(budgetMs DebuggeeWaitMs)` | `Option with MachException` | — | Wait up to `budgetMs` for an exception; 0 takes only one already raised. Its thread stays stopped until `reply`. |
 | `reply(exception MachException, handled bool)` | `bool` | — | Answer the exception: `handled` resumes its thread as the debugger left it; otherwise the exception is handed on and the program gets its signal. False when the answer could not be sent. |
 | `releaseExceptions()` | — | — | End the claim, if there is one: the exception ports it replaced are put back and every right of the claim given back, while the task stays held. An exception raised to the claim and not yet received is handed on. |
-| `close()` | — | — | End the claim, and give back the task and the scratch region. |
+| `close()` | — | — | End the claim, resume the task and every thread it holds, and give back the task and the scratch region. |
 
 ### MachError
 
@@ -2364,7 +2374,7 @@ end 'MachError'
 
 Why `MachTask.attach` or `claimExceptions()` failed: `refused` (the system refused the task: the program is not signed with
 `get-task-allow`, or this user may not debug, `DevToolsSecurity -enable` and membership of the `_developer` group), `noScratch` (no
-pages for the scratch region could be reserved) or `unclaimed` (the task's exception ports could not be set, because the program
+pages for the scratch region or the table of holds could be reserved) or `unclaimed` (the task's exception ports could not be set, because the program
 has ended).
 
 ### MachStateFlavor
@@ -2456,69 +2466,83 @@ held.
 | `DebuggeeByteCount` | `int(0 to 0x40000000)` |
 | `DebuggeeWaitMs` | `int(0 to 0xFFFFFFFF)` |
 | `DebuggeeExitCode`, `RegisterWord` | `int(i64.min to i64.max)` |
-| `DebuggeeFaultCode` | `int(0 to u32.max)` |
+| `DebuggeeFaultCode`, `Win32ExitCode` | `int(0 to u32.max)` |
 | `DebuggeeSignal` | `int(0 to 255)` |
 | `RegisterOffset` | `int(0 to 0xFFFF)` |
 | `Win64GprIndex`, `Win64XmmIndex` | `int(0 to 15)` |
 
 ## Sampler
 
-A sampling profiler's view of another process, on every native target. `SampledProcess` stops a thread
-briefly, copies its registers and the top of its stack, and lets it run on; `SampleTimer` paces the samples.
-A thread is stopped through its thread handle on `x64-windows`, its Mach thread port on `arm64-macos`, and
-`ptrace` on `arm64-linux` and `x64-linux`.
+A sampling profiler's view of another process, on every native target. `SampledProcess` holds a thread, reads its
+registers at the stop and its memory while it is held, and lets it run on; `cycles` reads a thread's CPU time without
+stopping it; `SampleTimer` paces the samples. A thread is held through its thread handle on `x64-windows`, its Mach thread
+port on `arm64-macos`, and `ptrace` on `arm64-linux` and `x64-linux`. A walk of a held thread's stack reads it through
+`read`, with `base` for the thread's local slots.
 
 ### SampledProcess
 
 | `SampledProcess` member | Returns | Throws | Description |
 |-------------------------|---------|--------|-------------|
-| `SampledProcess.open(pid Pid)` | `SampledProcess` | `SamplerError.noSuchProcess`, `.noScratch`, `.accessDenied`, `.threadNotPinned` | Open process `pid` for sampling and reserve its scratch regions. `accessDenied`: macOS refused the process's task port, or Linux refused to trace it. `threadNotPinned`: on Linux the calling green thread could not be pinned to its machine, which `ptrace` needs because it answers only the OS thread that attached. On Linux, a main thread in uninterruptible sleep is waited on for up to 10 seconds and then taken as traceable. |
-| `SampledProcess.cyclesAreNanoseconds()` | `bool` | — | True on macOS and Linux, where `cycles` and `suspendedCycles` are CPU nanoseconds; false on Windows, where they are the thread's cycle counter. |
+| `SampledProcess.open(pid Pid)` | `SampledProcess` | `SamplerError.noSuchProcess`, `.noScratch`, `.accessDenied`, `.threadNotPinned`, `.cycleCounterStood` | Open process `pid` for sampling and reserve its scratch regions. `accessDenied`: macOS refused the process's task port, or Linux refused to trace it (as it does the caller's own process). `threadNotPinned`: the calling green thread could not be pinned to its machine, which `ptrace` needs on Linux because it answers only the OS thread that attached, and which the cycle counter's calibration needs on Windows. `cycleCounterStood`: on Windows the calling thread's cycle counter did not advance while it was calibrated. On Linux, a main thread in uninterruptible sleep is waited on for up to 10 seconds and then taken as traceable. |
 | `SampledProcess.foreignCodeKeepsTheFrameChain()` | `bool` | — | True on macOS and Linux, where a frame-pointer walk may continue through code outside the sampled program; false on Windows. |
+| `SampledProcess.readLimit()` | `RegisterWord` | — | The most bytes one `read` answers. |
 | `threads()` | `SampledThreadArray` | — | Open every thread the process has now. Each stays open until `release` or `close`. |
-| `release(thread SampledThread)` | — | — | Close one thread this sampler opened. |
-| `cycles(thread SampledThread)` | `SampleCycles` | `SamplerError.unknownThread`, `.signalTrampolineUnavailable` | CPU time the thread has consumed, in the unit `cyclesAreNanoseconds()` names. On macOS and Linux a running thread is stopped to read it, and the next `capture` of that thread answers from the same stop. `signalTrampolineUnavailable`: on macOS the stop needs `signalTrampoline()` and it is `unplaced`. |
-| `capture(thread SampledThread)` | `SampleCapture` | `SamplerError.unknownThread`, `.callingThread`, `.signalTrampolineUnavailable` | Sample one thread. `unknownThread` refuses a thread `threads()` did not hand out or `release` let go; `callingThread` refuses the thread making the call, which would stop itself; `signalTrampolineUnavailable` is thrown on macOS as by `cycles`. On Linux a thread in uninterruptible sleep answers `unreadable`. On macOS a thread stopped in the signal trampoline while it holds the signal's context (anywhere in a maxon program's `rt.sigreturn`, from its entry to its end; at the first instruction of libSystem's `_sigtramp`) is captured with the registers of the code the signal interrupted, read from that context, and its stack is copied from that code's stack pointer. |
+| `release(thread SampledThread)` | — | — | Close one thread this sampler opened, resuming it first where it is held. |
+| `cycles(thread SampledThread)` | `SampleCycles` | `SamplerError.unknownThread` | The CPU nanoseconds the thread has run, read without stopping it: `thread_info` on macOS, the thread's `/proc` `schedstat` on Linux, and on Windows `QueryThreadCycleTime` over the cycle rate `open` measured against the clock of `Clock.nowNanos()`. A reading never falls below the thread's last one. A held thread is read the same way and stays held. |
+| `hold(thread SampledThread)` | `SampleHold` | `SamplerError.unknownThread`, `.alreadyHeld`, `.ownProcess` | Stop the thread and keep it stopped until `resume`, reading its registers at the stop. `unknownThread` refuses a thread `threads()` did not hand out or `release` let go; `alreadyHeld` one this sampler holds; `ownProcess` every thread of the caller's own process, since the held thread could hold a lock the caller's next step takes. On Linux a thread in uninterruptible sleep answers `unreadable`. |
+| `read(held HeldThread, address RegisterWord, count RegisterWord)` | `Option with ByteArray` | `SamplerError.unknownThread`, `.notHeld`, `.outOfWindow` | The `count` bytes of the process's memory at `address`, read while `held` is held; none where any of them is unreadable. The bytes are the caller's copy. `notHeld` once the thread is resumed; `outOfWindow` for more than `readLimit()` bytes. |
+| `base(held HeldThread)` | `Option with RegisterWord` | `SamplerError.unknownThread`, `.notHeld` | The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, and its pthread's TSD on macOS; none where the system reports none, and on Linux. |
+| `resume(held HeldThread)` | — | `SamplerError.unknownThread`, `.notHeld` | Let the held thread run again; `notHeld` where it was resumed already. |
 | `modules()` | `SampledModuleArray` | `SamplerError.moduleListUnavailable` | The modules loaded in the process: the module snapshot on Windows, retried for up to 1.5 seconds until the loader has finished initialising the process (a never-run executable's loader can take about 380 ms), and the dyld image list on macOS, retried for up to 200 ms until dyld reports libSystem initialised; either throws `moduleListUnavailable` once its deadline passes. On macOS the list therefore holds every image the loader maps before the program's entry point, and an image whose entry cannot be read is left out, so a process that is exiting can answer a partial list. On Linux, whose images are static, an empty array while the process lives. |
-| `trackSavedFrames(location SavedFrameLocation)` | — | — | x64-windows only. Where the sampled program's runtime records its last Maxon frame around each call into a system DLL. Each later `capture` reads that record while the thread is stopped and copies a second stack window from it, answered as `SampledStack.savedFrame`. A new sampler is `untracked`. |
-| `signalTrampoline()` | `SignalTrampoline` | — | Where the code a thread runs while a signal is delivered to it lies. On macOS it is the program's own `rt.sigreturn` where its executable's symbol table names one, as a program maxon builds does, spanning the trampoline's size; otherwise libsystem_platform's `_sigtramp`, found in that image's symbol table and ending at the next entry of its function starts. It is kept once located, is `absent` until libSystem has initialised, and is `unplaced` when it cannot be located. `absent` on Windows and Linux. |
-| `close()` | — | — | Close every open thread, the process and the scratch regions. On Linux it detaches every thread it stopped, then unpins the calling green thread; call it on the green thread that opened the sampler. |
+| `close()` | — | — | Resume every thread it holds, then close every open thread, the process and the scratch regions. On Linux it detaches every thread it stopped, then unpins the calling green thread; call it on the green thread that opened the sampler. A sampler dropped without `close()` does the same in its drop, so a thread it holds is never left stopped. |
 | `clone()` | — | — | Panics: a sampler owns one process's handles, so it is held in one place. |
 
 On Linux a thread that cannot be detached within 10 seconds has its process killed rather than left
 stopped, and stderr carries one line per process:
 `sampler: thread <tid> of process <pid> could not be detached within 10000 ms, so the process was killed rather than left stopped`.
 
-### SampleCapture
+### SampleHold
 
 ```maxon
-union SampleCapture
+union SampleHold
 	threadGone
-	unreadable(reservation StackReservation, suspendedCycles RegisterWord)
-	captured(stack SampledStack)
-end 'SampleCapture'
+	unreadable
+	held(thread HeldThread)
+end 'SampleHold'
 ```
 
-What `SampledProcess.capture` found of one thread.
+What `SampledProcess.hold` found of one thread.
 
-| `SampleCapture` case | Meaning |
-|----------------------|---------|
-| `threadGone` | The thread exited. |
-| `unreadable(reservation, suspendedCycles)` | The thread was stopped, and its registers were unreadable. |
-| `captured(stack)` | A `SampledStack`. |
+| `SampleHold` case | Meaning |
+|-------------------|---------|
+| `threadGone` | The thread exited, or the system refused to stop it. |
+| `unreadable` | The thread's registers, its vector registers among them, could not be read; it is not held. |
+| `held(thread)` | A `HeldThread`, stopped until `resume`. |
 
-### SampledStack
+### HeldThread
 
-One sampled stack: the registers a frame-pointer walk starts from, and a copy of the top of the stack.
+A thread `SampledProcess.hold` stopped, with its registers read at the stop. Its memory is read through `SampledProcess.read`
+while it is held.
 
-| `SampledStack` member | Type | Description |
-|-----------------------|------|-------------|
-| `programCounter`, `framePointer`, `stackPointer` | `RegisterWord` | The thread's registers when it was stopped. |
-| `linkRegister` | `LinkRegister` | The thread's link register: `holds(address)` on macOS and `absent` on Windows and Linux. |
-| `reservation` | `StackReservation` | The reservation the stack lives in, where the host reports one. |
-| `suspendedCycles` | `RegisterWord` | The thread's CPU time read while it was stopped. |
-| `window` | `StackWindow` | Up to 64 KiB copied from the thread's stack. |
-| `savedFrame` | `SavedFrame` | On x64-windows only: the last Maxon frame recorded before a call into a system DLL. |
+| `HeldThread` member | Type | Description |
+|---------------------|------|-------------|
+| `thread` | `SampledThread` | The thread that is held. |
+| `registers` | `HeldRegisters` | Its registers at the stop. |
+
+### HeldRegisters
+
+The registers of a held thread, all read at its one stop: its program counter, its general registers by their number on
+the processor, `rax` to `r15` in encoding order on x64, and `x0` to `x30` then `sp` on arm64, and the low 64 bits of each
+vector register, `xmm0` to `xmm15` on x64 and `v0` to `v31` on arm64.
+
+| `HeldRegisters` member | Returns | Description |
+|------------------------|---------|-------------|
+| `programCounter` | `RegisterWord` | The program counter. |
+| `general` | `HeldRegisterWords` | The general registers, by number. |
+| `vectorLows` | `HeldRegisterWords` | The low 64 bits of each vector register, by number: 16 on x64, 32 on arm64. |
+| `stackPointer()` | `RegisterWord` | The stack pointer. |
+| `framePointer()` | `RegisterWord` | The frame pointer, `rbp` or `x29`. |
+| `linkRegister()` | `LinkRegister` | `holds(x30)` on arm64, `absent` on x64. |
 
 ### SampledThread
 
@@ -2540,90 +2564,6 @@ header's file type (2 for the executable).
 | `name` | `String` | The module's name. |
 | `fileType` | `RegisterWord` | The module's file type. |
 
-### StackWindow
-
-The stack bytes one `capture` copied. A `StackWindow` owns its bytes, so it stays readable after `close()` and after later captures.
-
-| `StackWindow` member | Returns | Throws | Description |
-|----------------------|---------|--------|-------------|
-| `byteCount()` | `RegisterWord` | — | The bytes copied. |
-| `word(offset StackWindowOffset)` | `RegisterWord` | `SamplerError.outOfWindow` | The word `offset` bytes in; throws outside the copy. |
-
-### StackReservation
-
-```maxon
-union StackReservation
-	unreported
-	base(address RegisterWord)
-end 'StackReservation'
-```
-
-The base of the reservation a sampled stack lives in, unique to each live stack, where the host reports one (Windows); `unreported`
-elsewhere.
-
-| `StackReservation` case | Meaning |
-|-------------------------|---------|
-| `base(address)` | The base of the reservation the stack lives in, unique to each live stack. Windows reports it. |
-| `unreported` | The reservation is unknown, as on macOS and Linux. |
-
-### SavedFrame
-
-`SavedFrame` and `SavedFrameLocation` exist on x64-windows only. A `SavedFrame` is the last Maxon frame the
-sampled program's runtime recorded before a call into a system DLL, whose code keeps no frame-pointer chain.
-
-```maxon
-union SavedFrame
-	absent
-	saved(programCounter RegisterWord, framePointer RegisterWord, stackPointer RegisterWord, window StackWindow)
-end 'SavedFrame'
-```
-
-| `SavedFrame` case | Meaning |
-|-------------------|---------|
-| `saved(programCounter, framePointer, stackPointer, window)` | The thread was stopped outside the program's code inside a recorded call. `programCounter` is the return address into the Maxon caller, `stackPointer` and `framePointer` are the caller's, and `window` holds up to 64 KiB copied from `stackPointer`. |
-| `absent` | The sampler is `untracked`, the thread was stopped inside the program's code, or no call was recorded. |
-
-### SavedFrameLocation
-
-```maxon
-union SavedFrameLocation
-	untracked
-	recordedAt(codeBase RegisterWord, codeBytes RegisterWord, slotBase RegisterWord, recordField RegisterWord)
-	fixedAt(codeBase RegisterWord, codeBytes RegisterWord, record RegisterWord)
-end 'SavedFrameLocation'
-```
-
-Where the sampled program's runtime records its last Maxon frame (x64-windows only), which `SampledProcess.trackSavedFrames` takes.
-
-| `SavedFrameLocation` case | Meaning |
-|---------------------------|---------|
-| `recordedAt(codeBase, codeBytes, slotBase, recordField)` | A program with a scheduler: each thread's record is `recordField` bytes into its machine record, found through the thread-local slot whose offset is the word at `slotBase`. `[codeBase, codeBase + codeBytes)` is the program's code. |
-| `fixedAt(codeBase, codeBytes, record)` | A program without a scheduler, which has one Maxon thread: the record is the three words at `record`. |
-| `untracked` | No record is read. |
-
-### SignalTrampoline
-
-```maxon
-union SignalTrampoline
-	absent
-	unplaced
-	spanning(start RegisterWord, limit RegisterWord)
-end 'SignalTrampoline'
-```
-
-The code a thread runs while a signal is delivered to it.
-
-| `SignalTrampoline` case | Meaning |
-|-------------------------|---------|
-| `spanning(start, limit)` | The trampoline occupies `[start, limit)`. |
-| `unplaced` | The process has a trampoline that could not be located. |
-| `absent` | Every answer on Windows and Linux, and on macOS until libSystem has initialised. |
-
-| Method | Returns | Throws | Description |
-|--------|---------|--------|-------------|
-| `contains(address RegisterWord)` | `bool` | — | True when `address` lies in a `spanning` trampoline. |
-| `placed()` | `SignalTrampoline` | `SamplerError.signalTrampolineUnavailable` | The trampoline itself, throwing when it is `unplaced`. |
-
 ### LinkRegister
 
 ```maxon
@@ -2633,11 +2573,7 @@ union LinkRegister
 end 'LinkRegister'
 ```
 
-A sampled thread's link register: `holds` on macOS, `absent` on Windows and Linux.
-
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `isWithin(code SignalTrampoline)` | `bool` | True when it `holds` an address that `code` contains. |
+A held thread's link register: `holds` on arm64, `absent` on x64, which keeps none.
 
 ### SampleTimer
 
@@ -2656,24 +2592,28 @@ enum SamplerError implements Error
 	unknownThread
 	outOfWindow
 	moduleListUnavailable
-	signalTrampolineUnavailable
-	callingThread
 	accessDenied
 	threadNotPinned
+	ownProcess
+	alreadyHeld
+	notHeld
+	cycleCounterStood
 end 'SamplerError'
 ```
 
 What the sampler refuses: a process that does not exist (`noSuchProcess`), scratch pages that could not be reserved
-(`noScratch`), a thread that `threads()` did not hand out or `release` let go (`unknownThread`), a `StackWindow` offset outside the
-copy (`outOfWindow`), a module list the loader never finished (`moduleListUnavailable`), a macOS stop that needs an `unplaced`
-trampoline (`signalTrampolineUnavailable`), the thread that makes the call (`callingThread`), a process the OS will not let the
-sampler trace (`accessDenied`), and a calling green thread that could not be pinned to its machine (`threadNotPinned`).
+(`noScratch`), a thread that `threads()` did not hand out or `release` let go (`unknownThread`), a `read` of more than
+`readLimit()` bytes (`outOfWindow`), a module list the loader never finished (`moduleListUnavailable`), a process the OS will
+not let the sampler trace (`accessDenied`), a calling green thread that could not be pinned to its machine
+(`threadNotPinned`), a hold of a thread of the caller's own process (`ownProcess`), a hold of a thread held already
+(`alreadyHeld`), a read or resume of a thread that is no longer held (`notHeld`), and a Windows cycle counter that did not
+advance while it was calibrated (`cycleCounterStood`).
 
 | Type | Definition |
 |------|------------|
 | `SampleCycles`, `SampledThreadId` | `int(0 to u64.max)` |
 | `SampleIntervalNanos` | `int(1 to u64.max)` |
-| `StackWindowOffset` | `int(0 to i64.max)` |
+| `HeldRegisterWords` | `Array with RegisterWord` |
 | `SampledThreadArray` | `Array with SampledThread` |
 | `SampledModuleArray` | `Array with SampledModule` |
 

@@ -1,0 +1,78 @@
+// unsupported-targets: wasm32-wasi
+// native-only
+// `cycles` reads a thread's CPU without stopping it: the program runs itself as a child that spins, reads the CPU of every
+// thread of the child many times over, and finds that the child's threads went on running between two readings. A held thread
+// is read too, and the reading leaves it held: its memory still reads and its resume is the one that lets it go.
+//> the child ran between the readings true
+//> a held thread's reading leaves it held true
+let spinNanos = 60000000000 as DurationNanos
+
+let readingRounds = 100
+
+let pauseMs = 200
+
+let spinWrap = 1000000 as Count
+
+function child() returns ExitCode
+	print("ready\n")
+	let started = Clock.nowNanos()
+	var spins = 0 as Count
+	while Clock.elapsedNanos(started) < spinNanos 'spin'
+		spins = spins + 1 if spins < spinWrap else 0
+	end 'spin'
+	return 0
+end 'child'
+
+function totalCycles(mutates sampled SampledProcess, threads SampledThreadArray) returns SampleCycles
+	var total = 0 as SampleCycles
+	for thread in threads 'eachThread'
+		let cycles = try sampled.cycles(thread) otherwise panic("a listed thread of a running child has a CPU reading")
+		total = try total + cycles otherwise panic("the CPU of a child's threads past the counter")
+	end 'eachThread'
+	return total
+end 'totalCycles'
+
+function readingLeavesItHeld(mutates sampled SampledProcess, held HeldThread) returns bool
+	_ = try sampled.cycles(held.thread) otherwise return false
+	let bytes = try sampled.read(held, address: held.registers.stackPointer(), count: 8) otherwise return false
+	try sampled.resume(held) otherwise return false
+	return bytes.isSome()
+end 'readingLeavesItHeld'
+
+// abandoned ends, reaps and releases the child, and gives the code.
+function abandoned(mutates streaming StreamingSubprocess, code ExitCode) returns ExitCode
+	_ = streaming.endTree()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return code
+end 'abandoned'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return child()
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var streaming = try StreamingSubprocess.spawn(Executable.path(own), arguments: arguments) otherwise return 3
+	var out = try streaming.takeStdout() otherwise return abandoned(streaming, code: 4)
+	_ = try out.readLine() otherwise return abandoned(streaming, code: 5)
+	let pid = try streaming.processId() otherwise return abandoned(streaming, code: 6)
+	var sampled = try SampledProcess.open(pid) otherwise return abandoned(streaming, code: 7)
+	let threads = sampled.threads()
+	let before = totalCycles(sampled, threads: threads)
+	for _ in 0 upto readingRounds 'rounds'
+		_ = totalCycles(sampled, threads: threads)
+	end 'rounds'
+	sleep(pauseMs)
+	let after = totalCycles(sampled, threads: threads)
+	print("the child ran between the readings {after > before}\n")
+	let thread = try threads.get(0) otherwise return abandoned(streaming, code: 8)
+	let outcome = try sampled.hold(thread) otherwise return abandoned(streaming, code: 9)
+	let kept = match outcome 'hold'
+		threadGone or
+		unreadable gives false
+		held(stopped) gives readingLeavesItHeld(sampled, held: stopped)
+	end 'hold'
+	print("a held thread's reading leaves it held {kept}\n")
+	sampled.close()
+	return abandoned(streaming, code: 0)
+end 'main'

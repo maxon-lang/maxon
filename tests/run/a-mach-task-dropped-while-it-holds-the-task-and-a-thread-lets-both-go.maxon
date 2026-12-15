@@ -1,0 +1,48 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+// native-only
+// A MachTask dropped without `resume` or `close` while it holds its task and one of its threads lets both go, as `close`
+// does. The program runs itself as a traced child, takes its task and lets go the suspension the child starts in; once the
+// child says it is ready and waits for a line on its standard input, the program holds the task and the child's thread and
+// drops the task. The child then reads the line it is sent and ends within the wait's bound, which it could not do with
+// either hold in place. A child that does not end is ended with its tree, so no suspended child outlives the case.
+//> held the task and its thread true
+//> the child ran on true
+let resumeBoundMs = 5000
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'asTheChild'
+		print("ready\n")
+		var input = Console.stdin()
+		_ = try input.readLine() otherwise return 9
+		return 0
+	end 'asTheChild'
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(own), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true) otherwise return 3
+	let pid = try child.processId() otherwise panic("a child just spawned has a process id")
+	print("held the task and its thread {holdBothAndDrop(child, pid: pid)}\n")
+	try child.writeStdinLine("go") otherwise ignore
+	let ran = endedOnItsOwn(child)
+	print("the child ran on {ran}\n")
+	if not ran then _ = child.endTree()
+	child.release()
+	return 0
+end 'main'
+
+// holdBothAndDrop starts the child, waits for it to be ready, and holds its task and its first thread through a MachTask
+// that it then drops.
+function holdBothAndDrop(mutates child StreamingSubprocess, pid Pid) returns bool
+	var task = try MachTask.attach(pid as DebuggeeProcessId) otherwise return false
+	if not task.resume() then return false
+	var readiness = try child.takeStdout() otherwise return false
+	_ = try readiness.readLine() otherwise return false
+	let threads = task.threads()
+	if threads.count() == 0 then return false
+	return task.suspend() and task.suspendThread(threads.get(0))
+end 'holdBothAndDrop'
+
+function endedOnItsOwn(child StreamingSubprocess) returns bool
+	let code = try child.wait(MxWaitDeadline.within(resumeBoundMs)) otherwise return false
+	return code == 0
+end 'endedOnItsOwn'

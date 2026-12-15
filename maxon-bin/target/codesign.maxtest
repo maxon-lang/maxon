@@ -1,0 +1,260 @@
+// The Mach-O images of these tests are built by hand: the target module sits below the back end, which lays the compiler's own
+// images out.
+let textCommandBytes = 152 as Count
+
+let linkeditCommandBytes = 72 as Count
+
+let uuidCommandBytes = 24 as Count
+
+let signatureCommandBytes = 16 as Count
+
+let machoCpuTypeField = 4 as Count
+
+let mhSizeofcmdsField = 20 as Count
+
+let mhFiletypeExecute = 2 as Count
+
+let fixtureCodeBytes = 16 as Count
+
+let fixtureCommandCount = 4 as Count
+
+let fixtureProgram = "prog"
+
+let buildAgain = ": build it again with this compiler"
+
+// pushName appends a segment's name in its field of NUL padding.
+function pushName(mutates file ByteArray, name String)
+	file.append(name.toByteArray())
+	pushZeros(file, n: try machoNameFieldBytes - name.byteLength() otherwise panic("codesign test: a name past its field"))
+end 'pushName'
+
+// pushSegment appends a segment command whose contents start at a place of the file, with the sections it holds: its names,
+// addresses and sizes (0, which the signing sets), protections and flags.
+function pushSegment(mutates file ByteArray, name String, size Count, fileOffset Count, sections Count)
+	pushU32(file, v: lcSegment64)
+	pushU32(file, v: size)
+	pushName(file, name: name)
+	pushU64(file, v: 0)
+	pushU64(file, v: 0)
+	pushU64(file, v: fileOffset)
+	pushU64(file, v: 0)
+	pushU32(file, v: 0)
+	pushU32(file, v: 0)
+	pushU32(file, v: sections)
+	pushU32(file, v: 0)
+end 'pushSegment'
+
+// unsignedImage is an image of the shape the link leaves before its signature: the header, the commands of __TEXT with its one
+// section, __LINKEDIT, the UUID and the signature, then the code, with the signature command naming the end of the file.
+function unsignedImage() returns ByteArray
+	let commandsBytes = sum(sum(textCommandBytes, b: linkeditCommandBytes), b: sum(uuidCommandBytes, b: signatureCommandBytes))
+	let codeAt = sum(machHeaderSize, b: commandsBytes)
+	let fileEnd = sum(codeAt, b: fixtureCodeBytes)
+	var file = ByteArray.create(0)
+	pushU32(file, v: mhMagic64)
+	pushU32(file, v: machoCpuArm64)
+	pushU32(file, v: 0)
+	pushU32(file, v: mhFiletypeExecute)
+	pushU32(file, v: fixtureCommandCount)
+	pushU32(file, v: commandsBytes)
+	pushU32(file, v: 0)
+	pushU32(file, v: 0)
+	pushSegment(file, name: machoTextSegment, size: textCommandBytes, fileOffset: 0, sections: 1)
+	pushName(file, name: "__text")
+	pushName(file, name: machoTextSegment)
+	pushU64(file, v: codeAt)
+	pushU64(file, v: fixtureCodeBytes)
+	pushU32(file, v: codeAt)
+	pushZeros(file, n: 28)
+	pushSegment(file, name: machoLinkeditSegment, size: linkeditCommandBytes, fileOffset: fileEnd, sections: 0)
+	pushU32(file, v: lcUuid)
+	pushU32(file, v: uuidCommandBytes)
+	pushZeros(file, n: machoUuidBytes)
+	pushU32(file, v: lcCodeSignature)
+	pushU32(file, v: signatureCommandBytes)
+	pushU32(file, v: fileEnd)
+	pushU32(file, v: 0)
+	for i in 0 upto fixtureCodeBytes 'code'
+		pushU8(file, v: i)
+	end 'code'
+	writeLittle(file, at: sum(machHeaderSize, b: segFilesizeField), width: machoU64Bytes, value: fileEnd)
+	return file
+end 'unsignedImage'
+
+// signedImage is the image the link signs, which the compiler's own images are.
+function signedImage() returns ByteArray
+	return signedMachO(unsignedImage(), identifier: fixtureProgram, attachable: false)
+end 'signedImage'
+
+function copyPath() returns FilePath
+	return try FilePath.from("prog.attached-1") otherwise panic("codesign test: a path that is not one")
+end 'copyPath'
+
+function refusalOf(file ByteArray) returns String
+	return match consumes attachableMachO(file, program: fixtureProgram, copy: copyPath()) 'image'
+		signed gives panic("codesign test: an image that should be refused is signed")
+		refused(reason) gives reason
+	end 'image'
+end 'refusalOf'
+
+function expectRefusal(file ByteArray, words String)
+	let reason = refusalOf(file)
+	if reason != words then panic("codesign test: the image is refused with\n{reason}\nwhen it should be with\n{words}")
+end 'expectRefusal'
+
+// signatureAtOf is where a signed image's signature starts.
+function signatureAtOf(file ByteArray) returns Count
+	let command = machoCommandOfKind(machoCommandsOf(file), kind: lcCodeSignature)
+	return readLittle(file, at: sum(command.start, b: lcDataOffsetField), width: machoU32Bytes)
+end 'signatureAtOf'
+
+function signatureCommandOf(file ByteArray) returns MachOCommand
+	return machoCommandOfKind(machoCommandsOf(file), kind: lcCodeSignature)
+end 'signatureCommandOf'
+
+// directoryAtOf is where the CodeDirectory of a signed image starts, which the first entry of its SuperBlob names.
+function directoryAtOf(file ByteArray) returns Count
+	let at = signatureAtOf(file)
+	return sum(at, b: readBig(file, at: sum(at, b: sum(csSuperBlobFixedSize, b: machoU32Bytes)), width: machoU32Bytes))
+end 'directoryAtOf'
+
+test 'an image the link signed is signed again as an attachable image'
+	let image = signedImage()
+	let file = match consumes attachableMachO(image, program: fixtureProgram, copy: copyPath()) 'image'
+		signed(bytes) gives bytes
+		refused(reason) gives panic("codesign test: a signed image is refused: {reason}")
+	end 'image'
+	let at = signatureAtOf(file)
+	if at != signatureAtOf(image) then panic("codesign test: the signature moved from {signatureAtOf(image)} to {at}")
+	if readBig(file, at: at, width: machoU32Bytes) != csMagicEmbeddedSignature then panic("codesign test: the signature is no SuperBlob")
+	let blobs = readBig(file, at: sum(at, b: csBlobHeaderSize), width: machoU32Bytes)
+	if blobs != sum(csCodeDirectoryBlobCount, b: 2) then panic("codesign test: the signature holds {blobs} blobs, not the CodeDirectory and the two entitlements")
+	let flags = readBig(file, at: sum(directoryAtOf(file), b: 12), width: machoU32Bytes)
+	if flags != csAdhoc then panic("codesign test: the CodeDirectory's flags are {flags}, not plain ad-hoc")
+end 'an image the link signed is signed again as an attachable image'
+
+test 'a file that is no Mach-O image is refused by name'
+	var elf = ByteArray.create(0)
+	pushU32(elf, v: 0x464C457F)
+	pushZeros(elf, n: 60)
+	expectRefusal(elf, words: "prog is not a Mach-O image{buildAgain}")
+	var header = ByteArray.create(0)
+	pushU32(header, v: mhMagic64)
+	expectRefusal(header, words: "prog is not a Mach-O image{buildAgain}")
+	expectRefusal(ByteArray.create(0), words: "prog is not a Mach-O image{buildAgain}")
+end 'a file that is no Mach-O image is refused by name'
+
+test 'an image whose load commands run past the file has a malformed signature'
+	var file = signedImage()
+	writeLittle(file, at: sum(machHeaderSize, b: lcSizeField), width: machoU32Bytes, value: file.count())
+	expectRefusal(file, words: "prog's code signature is malformed{buildAgain}")
+	var cut = signedImage()
+	writeLittle(cut, at: mhNcmdsField, width: machoU32Bytes, value: 1000)
+	expectRefusal(cut, words: "prog's code signature is malformed{buildAgain}")
+end 'an image whose load commands run past the file has a malformed signature'
+
+test 'an image with no signature command has a malformed signature'
+	var file = signedImage()
+	let command = signatureCommandOf(file)
+	writeLittle(file, at: command.start, width: machoU32Bytes, value: lcUuid)
+	expectRefusal(file, words: "prog's code signature is malformed{buildAgain}")
+end 'an image with no signature command has a malformed signature'
+
+test 'a signature outside the file or inside the commands is malformed'
+	var past = signedImage()
+	let command = signatureCommandOf(past)
+	writeLittle(past, at: sum(command.start, b: lcDataSizeField), width: machoU32Bytes, value: past.count())
+	expectRefusal(past, words: "prog's code signature is malformed{buildAgain}")
+	var inside = signedImage()
+	writeLittle(inside, at: sum(command.start, b: lcDataOffsetField), width: machoU32Bytes, value: machHeaderSize)
+	expectRefusal(inside, words: "prog's code signature is malformed{buildAgain}")
+end 'a signature outside the file or inside the commands is malformed'
+
+test 'a signature that is no SuperBlob, or whose blob lies outside it, is malformed'
+	var spoiled = signedImage()
+	writeLittle(spoiled, at: signatureAtOf(spoiled), width: 1, value: 0)
+	expectRefusal(spoiled, words: "prog's code signature is malformed{buildAgain}")
+	// writeLittle puts the low byte first, which the big-endian field reads as the high one.
+	var outside = signedImage()
+	let entry = sum(signatureAtOf(outside), b: csSuperBlobFixedSize)
+	writeLittle(outside, at: sum(entry, b: machoU32Bytes), width: machoU32Bytes, value: 1)
+	expectRefusal(outside, words: "prog's code signature is malformed{buildAgain}")
+	var crowded = signedImage()
+	writeLittle(crowded, at: sum(signatureAtOf(crowded), b: csBlobHeaderSize), width: machoU32Bytes, value: 0x10)
+	expectRefusal(crowded, words: "prog's code signature is malformed{buildAgain}")
+end 'a signature that is no SuperBlob, or whose blob lies outside it, is malformed'
+
+test 'a signature with no CodeDirectory is refused by name'
+	var file = signedImage()
+	writeLittle(file, at: sum(directoryAtOf(file), b: 3), width: 1, value: 0)
+	expectRefusal(file, words: "prog's code signature holds no CodeDirectory{buildAgain}")
+end 'a signature with no CodeDirectory is refused by name'
+
+function segmentOf(file ByteArray, name String) returns MachOCommand
+	return machoSegmentNamed(file, commands: machoCommandsOf(file), name: name)
+end 'segmentOf'
+
+// shrinkCommand cuts a load command to its first bytes and gives the rest to a command of another kind, which the load
+// commands then count: the file keeps its size and the commands after it their places.
+function shrinkCommand(mutates file ByteArray, command MachOCommand, bytes Count)
+	let rest = try command.size - bytes otherwise panic("codesign test: a command shorter than its cut")
+	writeLittle(file, at: sum(command.start, b: lcSizeField), width: machoU32Bytes, value: bytes)
+	writeLittle(file, at: sum(command.start, b: bytes), width: machoU32Bytes, value: lcMain)
+	writeLittle(file, at: sum(command.start, b: sum(bytes, b: lcSizeField)), width: machoU32Bytes, value: rest)
+	writeLittle(file, at: mhNcmdsField, width: machoU32Bytes, value: sum(readLittle(file, at: mhNcmdsField, width: machoU32Bytes), b: 1))
+end 'shrinkCommand'
+
+test 'an image with no __TEXT segment is refused by name'
+	var file = signedImage()
+	writeLittle(file, at: segmentOf(file, name: machoTextSegment).start, width: machoU32Bytes, value: lcMain)
+	expectRefusal(file, words: "prog's load commands hold no __TEXT segment{buildAgain}")
+end 'an image with no __TEXT segment is refused by name'
+
+test 'an image with no __LINKEDIT segment is refused by name'
+	var file = signedImage()
+	writeLittle(file, at: segmentOf(file, name: machoLinkeditSegment).start, width: machoU32Bytes, value: lcMain)
+	expectRefusal(file, words: "prog's load commands hold no __LINKEDIT segment{buildAgain}")
+end 'an image with no __LINKEDIT segment is refused by name'
+
+test 'an image with no LC_UUID is refused by name'
+	var file = signedImage()
+	writeLittle(file, at: machoCommandOfKind(machoCommandsOf(file), kind: lcUuid).start, width: machoU32Bytes, value: lcMain)
+	expectRefusal(file, words: "prog's load commands hold no LC_UUID{buildAgain}")
+end 'an image with no LC_UUID is refused by name'
+
+test 'a __TEXT segment with no section is refused by name'
+	var file = signedImage()
+	let text = segmentOf(file, name: machoTextSegment)
+	writeLittle(file, at: sum(text.start, b: segNsectsField), width: machoU32Bytes, value: 0)
+	expectRefusal(file, words: "prog's __TEXT segment holds no section{buildAgain}")
+end 'a __TEXT segment with no section is refused by name'
+
+test 'load commands too short for what the signing reads are malformed'
+	var short = signedImage()
+	let text = segmentOf(short, name: machoTextSegment)
+	shrinkCommand(short, command: text, bytes: segmentCommandBaseSize)
+	expectRefusal(short, words: "prog's load commands are malformed{buildAgain}")
+	var thin = signedImage()
+	let linkedit = segmentOf(thin, name: machoLinkeditSegment)
+	shrinkCommand(thin, command: linkedit, bytes: lcHeaderBytes)
+	expectRefusal(thin, words: "prog's load commands are malformed{buildAgain}")
+	var anonymous = signedImage()
+	let uuid = machoCommandOfKind(machoCommandsOf(anonymous), kind: lcUuid)
+	shrinkCommand(anonymous, command: uuid, bytes: lcHeaderBytes)
+	expectRefusal(anonymous, words: "prog's load commands are malformed{buildAgain}")
+end 'load commands too short for what the signing reads are malformed'
+
+test 'a code section or a __LINKEDIT segment outside the file before the signature is malformed'
+	var section = signedImage()
+	let sectionAt = sum(segmentOf(section, name: machoTextSegment).start, b: segmentCommandBaseSize)
+	writeLittle(section, at: sum(sectionAt, b: sectOffsetField), width: machoU32Bytes, value: section.count())
+	expectRefusal(section, words: "prog's load commands are malformed{buildAgain}")
+	var long = signedImage()
+	let longAt = sum(segmentOf(long, name: machoTextSegment).start, b: segmentCommandBaseSize)
+	writeLittle(long, at: sum(longAt, b: sectSizeField), width: machoU64Bytes, value: long.count())
+	expectRefusal(long, words: "prog's load commands are malformed{buildAgain}")
+	var linkedit = signedImage()
+	let linkeditAt = segmentOf(linkedit, name: machoLinkeditSegment).start
+	writeLittle(linkedit, at: sum(linkeditAt, b: segFileoffField), width: machoU64Bytes, value: linkedit.count())
+	expectRefusal(linkedit, words: "prog's load commands are malformed{buildAgain}")
+end 'a code section or a __LINKEDIT segment outside the file before the signature is malformed'

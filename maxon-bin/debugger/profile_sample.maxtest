@@ -1,0 +1,39 @@
+let ledgerPeriod = 100 as ProfilePeriodNanos
+
+let ledgerDraws = 200 as Count
+
+// expectPhasesBelow opens ledgers at baseline and holds each to a start in the period below it, and the draws to more than one.
+function expectPhasesBelow(baseline ThreadCpuNanos)
+	let top = baseline as LedgerNanos
+	let bottom = top - (ledgerPeriod as LedgerNanos)
+	var lowest = top
+	var highest = bottom
+	for draw in 0 upto ledgerDraws 'draws'
+		let ledger = try ChargeLedger.opened(baseline, period: ledgerPeriod) otherwise panic("draw {draw}: the system gave no random bytes")
+		if ledger.charged > top or ledger.charged <= bottom then panic("a ledger opened at {baseline} starts at {ledger.charged}, outside the period below it")
+		if ledger.charged < lowest then lowest = ledger.charged
+		if ledger.charged > highest then highest = ledger.charged
+	end 'draws'
+	if lowest == highest then panic("{ledgerDraws} ledgers opened at {baseline} all start at {lowest}: the phase is not drawn")
+end 'expectPhasesBelow'
+
+test 'a new thread is charged from a random point less than a period below its first reading'
+	expectPhasesBelow(0)
+	expectPhasesBelow(5000)
+end 'a new thread is charged from a random point less than a period below its first reading'
+
+test 'owed counts the whole periods since the last charge, and a charge carries what is left of a period'
+	var ledger = ChargeLedger.phased(0, phase: 0)
+	table.assertEqStr("{ledger.owed(99, period: ledgerPeriod)}", expected: "0", label: "a reading short of a period")
+	table.assertEqStr("{ledger.owed(250, period: ledgerPeriod)}", expected: "2", label: "a reading past two periods")
+	ledger.charge(2, period: ledgerPeriod)
+	table.assertEqStr("{ledger.charged}", expected: "200", label: "the charged point after two samples")
+	table.assertEqStr("{ledger.owed(299, period: ledgerPeriod)}", expected: "0", label: "the carried half period and less than another")
+	table.assertEqStr("{ledger.owed(300, period: ledgerPeriod)}", expected: "1", label: "the carried half period and the rest of it")
+end 'owed counts the whole periods since the last charge, and a charge carries what is left of a period'
+
+test 'a thread that runs less than a period owes a sample where its phase puts the end of a period in its run'
+	let ledger = ChargeLedger.phased(0, phase: 60)
+	table.assertEqStr("{ledger.owed(39, period: ledgerPeriod)}", expected: "0", label: "a run that ends before the period does")
+	table.assertEqStr("{ledger.owed(40, period: ledgerPeriod)}", expected: "1", label: "a run that reaches the end of the period")
+end 'a thread that runs less than a period owes a sample where its phase puts the end of a period in its run'

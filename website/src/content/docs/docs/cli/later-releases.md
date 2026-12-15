@@ -12,7 +12,7 @@ later release, and a command or option that is not here is refused, never ignore
 |------|-----------|------------|
 | Debugger on Linux and macOS | `maxon debug` | the debugger on x64 Windows; `--symbolize` and `--dump-info` everywhere |
 | WebAssembly output | `--target=wasm32-wasi` | native targets: x64 and arm64 on Linux, x64 on Windows, arm64 on macOS |
-| Profiling command | `maxon profile run <exe>` | the compiler repository's `tools/sampler/` over the library's `Sampler` |
+| Profiling command | `maxon profile run <exe>` | `--emit-map`, for an external profiler, and the library's `Sampler` |
 | Sanitizer | a sanitizing build | none |
 | Diagnostic and measurement options of `build` | `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag` | `--timings`, `--metrics=<file>`, `--trace=<file>`, `--emit-ir`, `--emit-ir-function=<symbol>`, `--log=` |
 

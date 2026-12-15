@@ -100,8 +100,8 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
 ## Speed: what the first profile found
 
 `maxon-bin\.maxon\maxon.exe check maxon-bin` took 134 s until three things were fixed (now 1.3 s). Profile before guessing:
-`.\maxon-bin\.maxon\maxon.exe build sample --output=bin\sample.exe` (once), `.\maxon-bin\.maxon\maxon.exe build maxon-bin --output=bin\prof.exe --emit-map`,
-then `.\bin\sample.exe bin\prof.exe check maxon-bin` (`-threads` for every worker, `-focus TEXT` for the callers of a function).
+`.\maxon-bin\.maxon\maxon.exe build maxon-bin --output=bin\prof.exe --emit-map` writes `bin\prof.exe.map`, the map of the code,
+for a system profiler to run `bin\prof.exe check maxon-bin` under (callgrind on Linux, with `MAXON_PREEMPT=off`).
 
 - Never write `try ... otherwise <fallback>` inside a hash or mixing function: the fallback becomes the hash of nearly
   every key. Keep the operands 32-bit so a product cannot overflow, as maxon's stdlib does.

@@ -44,6 +44,11 @@ export let segFileoffField = 40 as Count
 
 export let segFilesizeField = 48 as Count
 
+export let segNsectsField = 64 as Count
+
+// sectionHeaderSize is a section's header, which a segment command holds after its own fields (segmentCommandBaseSize).
+export let sectionHeaderSize = 80 as Count
+
 export let sectSizeField = 40 as Count
 
 export let sectOffsetField = 48 as Count
@@ -69,36 +74,79 @@ end 'MachOCommand'
 
 export typealias MachOCommands = Array with MachOCommand
 
-// machoCommandsOf reads the load commands of a file that buildMachOImage laid out.
-export function machoCommandsOf(file ByteArray) returns MachOCommands
-	if readLittle(file, at: 0, width: machoU32Bytes) != mhMagic64 then panic("macho: not a 64-bit Mach-O file")
+// lcHeaderBytes is a load command's kind and size, which every command holds.
+export let lcHeaderBytes = 8 as Count
+
+// isMachO64 is whether the file starts with the header of a 64-bit Mach-O image.
+export function isMachO64(file ByteArray) returns bool
+	return file.count() >= machHeaderSize and readLittle(file, at: 0, width: machoU32Bytes) == mhMagic64
+end 'isMachO64'
+
+// machoCommandsIn reads the load commands of a file, none for one that is no 64-bit Mach-O or whose commands are cut short or
+// run past its end: a file that is input, which machoCommandsOf asserts is the compiler's own.
+export function machoCommandsIn(file ByteArray) returns Option with MachOCommands
+	if not isMachO64(file) then return Option.none
 	var out = MachOCommands.create(0)
 	var at = machHeaderSize
 	for _ in 0 upto readLittle(file, at: mhNcmdsField, width: machoU32Bytes) 'commands'
+		if sum(at, b: lcHeaderBytes) > file.count() then return Option.none
 		let size = readLittle(file, at: sum(at, b: lcSizeField), width: machoU32Bytes)
-		if size == 0 or sum(at, b: size) > file.count() 'size'
-			panic("macho: a load command of {size} bytes at {at} past the file")
-		end 'size'
+		if size < lcHeaderBytes or sum(at, b: size) > file.count() then return Option.none
 		out.push(MachOCommand.make(readLittle(file, at: at, width: machoU32Bytes), start: at, size: size))
 		at = sum(at, b: size)
 	end 'commands'
-	return out
+	return Option.some(out)
+end 'machoCommandsIn'
+
+// machoCommandsEnd is where the load commands end in the file.
+export function machoCommandsEnd(commands MachOCommands) returns Count
+	var finish = machHeaderSize
+	for command in commands 'commands'
+		finish = sum(command.start, b: command.size)
+	end 'commands'
+	return finish
+end 'machoCommandsEnd'
+
+// machoCommandsOf reads the load commands of a file that buildMachOImage laid out.
+export function machoCommandsOf(file ByteArray) returns MachOCommands
+	if not isMachO64(file) then panic("macho: not a 64-bit Mach-O file")
+	return match consumes machoCommandsIn(file) 'commands'
+		some(commands) gives commands
+		none gives panic("macho: a load command is cut short or runs past the file")
+	end 'commands'
 end 'machoCommandsOf'
 
-export function machoCommandOfKind(commands MachOCommands, kind Count) returns MachOCommand
+// machoFindCommand is the first load command of the kind, none where the file has none.
+export function machoFindCommand(commands MachOCommands, kind Count) returns Option with MachOCommand
 	for i in 0 upto commands.count() 'commands'
-		if commands.get(i).kind == kind then return commands.get(i).clone()
+		if commands.get(i).kind == kind then return Option.some(commands.get(i).clone())
 	end 'commands'
-	panic("macho: no load command {kind}")
+	return Option.none
+end 'machoFindCommand'
+
+export function machoCommandOfKind(commands MachOCommands, kind Count) returns MachOCommand
+	return match consumes machoFindCommand(commands, kind: kind) 'found'
+		some(command) gives command
+		none gives panic("macho: no load command {kind}")
+	end 'found'
 end 'machoCommandOfKind'
 
-export function machoSegmentNamed(file ByteArray, commands MachOCommands, name String) returns MachOCommand
+// machoFindSegment is the first segment command of the name, none where the file has none. It reads the name of every segment
+// command, so each must be segmentCommandBaseSize long.
+export function machoFindSegment(file ByteArray, commands MachOCommands, name String) returns Option with MachOCommand
 	for i in 0 upto commands.count() 'commands'
 		if commands.get(i).kind == lcSegment64 and machoNameAt(file, at: sum(commands.get(i).start, b: segNameField)) == name 'found'
-			return commands.get(i).clone()
+			return Option.some(commands.get(i).clone())
 		end 'found'
 	end 'commands'
-	panic("macho: no segment {name}")
+	return Option.none
+end 'machoFindSegment'
+
+export function machoSegmentNamed(file ByteArray, commands MachOCommands, name String) returns MachOCommand
+	return match consumes machoFindSegment(file, commands: commands, name: name) 'found'
+		some(segment) gives segment
+		none gives panic("macho: no segment {name}")
+	end 'found'
 end 'machoSegmentNamed'
 
 // machoNameAt is the name of a segment or a section in the field at an offset of the file, up to its first NUL.

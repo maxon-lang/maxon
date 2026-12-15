@@ -39,7 +39,7 @@ function debugCommand(args StringArray, ordered bool, scratches scratch.Registry
 	end 'usage'
 	let exe = args.get(2).clone()
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives debugWith(reader, args: args)
+		loaded(reader, _) gives debugWith(reader, args: args)
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugCommand'
@@ -54,7 +54,7 @@ function completeLine(args StringArray) returns ExitCode
 	let line = args.get(1).sliceBytes(commandline.completePrefix.byteLength(), endPos: args.get(1).byteLength())
 	let exe = args.get(2).clone()
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives printedCompletions(debugger.completionsOf(line, reader: reader))
+		loaded(reader, _) gives printedCompletions(debugger.completionsOf(line, reader: reader))
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'completeLine'
@@ -153,7 +153,7 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool, sc
 		return refuseHost("debug: {stopHoldVariable} runs the program at a stop with the stopped thread held, which this host, {ast.Target.host().name()}, cannot: its stop holds the whole program; unset it")
 	end 'holdless'
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, stopHold: stopHold, scratches: scratches, front: debugger.SessionFront.local(front))
+		loaded(reader, _) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, stopHold: stopHold, scratches: scratches, front: debugger.SessionFront.local(front))
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugSession'
@@ -195,18 +195,25 @@ function debugWith(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
 	return dumpInfo(reader, args: args)
 end 'debugWith'
 
+// SidecarLoad is the sidecar beside an executable with the code it vouched for, the image's text from its first byte, or why it
+// was refused.
+union SidecarLoad
+	loaded(reader mxdbg.MxdbgReader, code ByteArray)
+	refused(reason String)
+end 'SidecarLoad'
+
 // loadSidecar reads the sidecar beside the executable at exe and holds it to the executable's code: its build id must be the
 // digest of the code the sidecar's layout figures place in the image.
-function loadSidecar(exe String) returns mxdbg.MxdbgParse
+function loadSidecar(exe String) returns SidecarLoad
 	let sidecarPath = mxdbg.sidecarPathOf(exe)
-	let path = try FilePath.from(sidecarPath) otherwise return mxdbg.MxdbgParse.refused("'{sidecarPath}' is not a path")
+	let path = try FilePath.from(sidecarPath) otherwise return SidecarLoad.refused("'{sidecarPath}' is not a path")
 	if not File.exists(path.clone()) 'absent'
-		return mxdbg.MxdbgParse.refused("no debug info at {sidecarPath}: build the executable without --no-debug-info, and with debug_info not false in its project file")
+		return SidecarLoad.refused("no debug info at {sidecarPath}: build the executable without --no-debug-info, and with debug_info not false in its project file")
 	end 'absent'
-	let text = try File.readText(path) otherwise return mxdbg.MxdbgParse.refused("cannot read {sidecarPath}")
+	let text = try File.readText(path) otherwise return SidecarLoad.refused("cannot read {sidecarPath}")
 	return match consumes mxdbg.MxdbgReader.parse(text.toByteArray()) 'parsed'
 		read(reader) gives vouchedSidecar(reader, exe: exe)
-		refused(reason) gives mxdbg.MxdbgParse.refused("{sidecarPath}: {reason}")
+		refused(reason) gives SidecarLoad.refused("{sidecarPath}: {reason}")
 	end 'parsed'
 end 'loadSidecar'
 
@@ -215,7 +222,7 @@ end 'loadSidecar'
 // some type, and give the functions windows of locals that follow each other with no gap or overlap.
 function sidecarWalkFault(exe String) returns Option with String
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives walkFault(reader)
+		loaded(reader, _) gives walkFault(reader)
 		refused(reason) gives Option.some("the sidecar cannot be read: {reason}")
 	end 'loaded'
 end 'sidecarWalkFault'
@@ -233,17 +240,18 @@ function walkFault(reader mxdbg.MxdbgReader) returns Option with String
 	return Option.none
 end 'walkFault'
 
-function vouchedSidecar(consumes reader mxdbg.MxdbgReader, exe String) returns mxdbg.MxdbgParse
-	let exePath = try FilePath.from(exe) otherwise return mxdbg.MxdbgParse.refused("'{exe}' is not a path")
-	let image = (try File.readText(exePath) otherwise return mxdbg.MxdbgParse.refused("cannot read the executable")).toByteArray()
-	let code = codeOfImage(image, reader: reader)
-	if not code.isSome() 'unplaced'
-		return mxdbg.MxdbgParse.refused("the debug info does not place the code in this executable: it describes another build of it")
-	end 'unplaced'
-	if not reader.buildIdMatches(backend.codeBuildId(code.unwrap())) 'stale'
-		return mxdbg.MxdbgParse.refused("the debug info describes a different build of this executable: build it again, without --no-debug-info")
+function vouchedSidecar(consumes reader mxdbg.MxdbgReader, exe String) returns SidecarLoad
+	let exePath = try FilePath.from(exe) otherwise return SidecarLoad.refused("'{exe}' is not a path")
+	let image = (try File.readText(exePath) otherwise return SidecarLoad.refused("cannot read the executable")).toByteArray()
+	var code as ByteArray
+	match consumes codeOfImage(image, reader: reader) 'placed'
+		some(bytes) then code = bytes
+		none then return SidecarLoad.refused("the debug info does not place the code in this executable: it describes another build of it")
+	end 'placed'
+	if not reader.buildIdMatches(backend.codeBuildId(code)) 'stale'
+		return SidecarLoad.refused("the debug info describes a different build of this executable: build it again, without --no-debug-info")
 	end 'stale'
-	return mxdbg.MxdbgParse.read(reader)
+	return SidecarLoad.loaded(reader, code: code)
 end 'vouchedSidecar'
 
 // codeOfImage is the code of an executable, which the sidecar's figures place at ImageTextRva from its base, ImageTextBytes

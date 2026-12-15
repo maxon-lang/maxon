@@ -6,7 +6,9 @@
 //   given back to it, so that a read of them after the release faults: they never come from the page heap. The drop of a
 //   __ManagedPages, which the compiler emits (a nativeDrop row of maxon-bin/ast/builtins_types.tsv), gives back what its box still holds.
 // - The close of a handle of the sampler (rt.handle.close and drop): CloseHandle on Windows, the release of a Mach port's
-//   right on macOS, and on Linux the release of the sampler's seized table (rt.profile.seizedOpen and seizedKill).
+//   right on macOS.
+// - The held table (rt.profile.held* and rt.held.drop): the threads of another process a sampler or a debugger holds
+//   stopped, and on macOS a debugger's suspensions of a whole task, which its release and its drop let go.
 // - A word read or written at an address and a byte offset (rt.profile.readWord, writeWord), which the caller has bounded.
 // - A POSIX signal sent to a process (rt.os.processSignal), on Linux and macOS.
 // - The debug port's Win32 calls (rt.port.*), on Windows, and the process trace's ptrace, process_vm_readv, wait4 and tgkill
@@ -58,8 +60,9 @@ function pagesDrop(box Count)
 	pagesRelease(__Raw.loadWord(box, offset: pagesBaseOffset), bytes: __Raw.loadWord(box, offset: pagesBytesOffset))
 end 'pagesDrop'
 
-// handleClose closes a handle of the sampler: a Win32 handle on Windows, a send right of a Mach port on macOS, and on Linux a
-// seized table, whose close detaches its threads and lifts its pin (maxon's emitProfileHandleClose); 0 is none.
+// handleClose closes a handle of the sampler: a Win32 handle on Windows, a send right of a Mach port on macOS (maxon's
+// emitProfileHandleClose); 0 is none. Linux's sampler holds no handle: its threads are ids, and its held table is a
+// __ManagedHeldThreads.
 function handleClose(handle Count)
 	if handle == 0 then return
 	#if os(Windows)
@@ -70,7 +73,7 @@ function handleClose(handle Count)
 		_ = __Raw.callImport2("mach_port_deallocate", arg1: task, arg2: handle)
 	#endif
 	#if os(Linux)
-		seizedRelease(handle)
+		panic("a handle of the sampler was closed on Linux, where the sampler holds none")
 	#endif
 end 'handleClose'
 
@@ -231,6 +234,14 @@ function portResumeThread(a0 Count) returns Count
 	#endif
 end 'portResumeThread'
 
+function portTerminateProcess(a0 Count, a1 Count) returns Count
+	#if os(Windows)
+		return dword(__Raw.callImport2("TerminateProcess", arg1: a0, arg2: a1))
+	#else
+		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+	#endif
+end 'portTerminateProcess'
+
 #if os(Linux)
 	// wait4's __WALL and WNOHANG, which a wait for a traced thread takes: any thread of the tracee may report, and none blocks.
 	let traceWaitOptions = 0x40000001 as Count
@@ -324,55 +335,13 @@ function traceThreadSignal(a0 Count, a1 Count, a2 Count) returns Count
 	#endif
 end 'traceThreadSignal'
 
-// The answers of the sample routines, as maxon's Sampler.maxon states them: a thread that is gone, one suspended whose registers
-// could not be read, and the calling thread, which a routine never suspends; any other answer is the bytes of stack copied.
-let sampleThreadGone = 0xFFFFFFFFFFFFFFFF as Count
-
-let sampleNoRegisters = 0xFFFFFFFFFFFFFFFE as Count
-
-let sampleCallingThread = 0xFFFFFFFFFFFFFFFD as Count
-
-let sampleChunkBytes = 4096 as Count
-
 #if os(macOS)
 	let machWordMask = 0xFFFFFFFF as Count
-
-	// machStateRegisterBytes are an mcontext64's x0 to x28, fp, lr, sp and pc, which ARM_THREAD_STATE64 holds in the same order.
-	let machStateRegisterBytes = macosMcontextPcOffset + wordBytes - macosMcontextThreadStateOffset
 
 	// machResult is a kern_return_t or a mach_port_t, a 32-bit word.
 	function machResult(value Count) returns Count
 		return value and machWordMask
 	end 'machResult'
-
-	// machSignalledState puts in state, for a thread stopped in the trampoline, the registers of the code the signal stopped. Signals
-	// pending together are delivered one on another, each to the trampoline's entry in the context of the one before, so the code
-	// is the first context outside the trampoline; each signal is masked in its own handler, so no more than macosLastSignal
-	// deliveries stand on one another.
-	function machSignalledState(task Count, state Count, into Count, size Count)
-		for delivery in 0 upto macosLastSignal 'delivered'
-			if not machReadSignalContext(task, state: state, into: into, size: size) then return
-			let registers = __Raw.wrappingAdd(__Raw.loadWord(into, offset: 0), right: macosMcontextThreadStateOffset)
-			if machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: registers, arg3: machStateRegisterBytes, arg4: state, arg5: size)) != machSuccessCode then return
-		end 'delivered'
-	end 'machSignalledState'
-
-	// machReadSignalContext reads into the word at into the address of the mcontext a signal was delivered with, for a thread
-	// stopped in the trampoline the Sampler's words after the state span: in x4 before the end of the first span, and in the slot
-	// under the trampoline's frame record before the end of the second. It answers false for a thread stopped outside the
-	// trampoline and for a context it cannot read.
-	function machReadSignalContext(task Count, state Count, into Count, size Count) returns bool
-		let pc = __Raw.loadWord(state, offset: macosThreadStatePcOffset)
-		if pc < __Raw.loadWord(state, offset: macosSampleTrampolineOffset) or pc >= __Raw.loadWord(state, offset: macosSampleContextInSlotEndOffset) then return false
-		if pc < __Raw.loadWord(state, offset: macosSampleContextInRegisterEndOffset) 'inRegister'
-			__Raw.storeWord(into, offset: 0, value: __Raw.loadWord(state, offset: macosThreadStateContextOffset))
-		end 'inRegister' else 'inSlot'
-			let slot = __Raw.wrappingSub(__Raw.loadWord(state, offset: macosThreadStateFpOffset), right: macosTrampolineContextBelow)
-			if machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: slot, arg3: wordBytes, arg4: into, arg5: size)) != machSuccessCode then return false
-		end 'inSlot'
-		let pointer = __Raw.wrappingAdd(__Raw.loadWord(into, offset: 0), right: macosUcontextMcontextOffset)
-		return machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: pointer, arg3: wordBytes, arg4: into, arg5: size)) == machSuccessCode
-	end 'machReadSignalContext'
 #endif
 
 function profileMachSelfTask() returns Count
@@ -438,64 +407,6 @@ function profileMachReleaseMemory(a0 Count, a1 Count, a2 Count) returns Count
 		panic("a Mach call was asked of a system that has none")
 	#endif
 end 'profileMachReleaseMemory'
-
-// profileMachSample is maxon's __prof_mach_sample(task, thread, state, info, window, capacity): the whole suspended window of
-// a sample in one routine, so that every path after a suspend reaches the resume. It refuses the calling thread first, which
-// would never resume itself. Suspended, the thread's ARM_THREAD_STATE64 is read into state; a thread stopped in the signal
-// trampoline (the words after the state span it) has the interrupted registers read from the signal's ucontext into the state
-// instead, so the sample is charged to the code the signal interrupted (machSignalledState). Then its stack is copied from sp
-// into the window, a chunk at a time up to the capacity, its THREAD_BASIC_INFO read into info, and it is resumed. The answer
-// is the bytes copied, or sampleThreadGone, sampleNoRegisters or sampleCallingThread. The scratch is taken before the suspend,
-// and the Mach functions are imports the loader bound at the start: a thread of this process could be suspended holding the
-// loader's or the allocator's lock.
-function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Count) returns Count
-	#if os(macOS)
-		let task = a0
-		let thread = a1
-		let state = a2
-		let info = a3
-		let window = a4
-		let capacity = a5
-		let own = machResult(__Raw.callImport0("mach_thread_self"))
-		_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: own)
-		if thread == own then return sampleCallingThread
-		let scratch = allocUncounted(24)
-		let countAddress = scratch
-		let sizeAddress = __Raw.wrappingAdd(scratch, right: 8)
-		let contextAddress = __Raw.wrappingAdd(scratch, right: 16)
-		if machResult(__Raw.callImport1("thread_suspend", arg1: thread)) != machSuccessCode 'refused'
-			freeUncounted(scratch)
-			return sampleThreadGone
-		end 'refused'
-		var result = sampleNoRegisters
-		__Raw.storeWord(countAddress, offset: 0, value: macosThreadStateWords)
-		let gotState = machResult(__Raw.callImport4("thread_get_state", arg1: thread, arg2: macosArmThreadState64, arg3: state, arg4: countAddress))
-		if gotState == machSuccessCode 'registers'
-			machSignalledState(task, state: state, into: contextAddress, size: sizeAddress)
-			let stackPointer = __Raw.loadWord(state, offset: macosThreadStateSpOffset)
-			var copied = 0 as Count
-			while copied < capacity 'chunks'
-				let address = __Raw.wrappingAdd(stackPointer, right: copied)
-				let toBoundary = sampleChunkBytes - (address and (sampleChunkBytes - 1))
-				let remaining = capacity - copied
-				let want = toBoundary if toBoundary < remaining else remaining
-				let moved = machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: address, arg3: want, arg4: __Raw.wrappingAdd(window, right: copied), arg5: sizeAddress))
-				if moved != machSuccessCode then break 'chunks'
-				copied = __Raw.wrappingAdd(copied, right: want)
-			end 'chunks'
-			result = copied
-		end 'registers' else if gotState == macosKernTerminated 'gone'
-			result = sampleThreadGone
-		end 'gone'
-		__Raw.storeWord(countAddress, offset: 0, value: macosThreadBasicInfoWords)
-		_ = __Raw.callImport4("thread_info", arg1: thread, arg2: macosThreadBasicInfoFlavor, arg3: info, arg4: countAddress)
-		_ = __Raw.callImport1("thread_resume", arg1: thread)
-		freeUncounted(scratch)
-		return result
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachSample'
 
 #if os(macOS)
 	let machSuccessCode = 0 as Count
@@ -629,50 +540,12 @@ function profileSleepMicros(a0 Count)
 end 'profileSleepMicros'
 
 #if os(Windows)
-	// What maxon's Windows profiler asks and reads (ProfileRuntime.maxon, HostContextLayout and Sampler.maxon): the access of the
-	// target process (PROCESS_QUERY_INFORMATION and PROCESS_VM_READ) and of each thread the walk hands back (suspend and resume,
-	// get context, query information, limited and full), a CONTEXT's families (its flags word is debuggee.maxon's contextFlagsAt), the words of
-	// the sampler's region record past its MEMORY_BASIC_INFORMATION (the cycles at
-	// the suspend, the saved frame of a switched call), and TH32CS_SNAPMODULE with SNAPMODULE32.
+	// What maxon's Windows profiler asks (ProfileRuntime.maxon and Sampler.maxon): the access of the target process
+	// (PROCESS_QUERY_INFORMATION and PROCESS_VM_READ) and of each thread the walk hands back (suspend and resume, get context,
+	// query information, limited and full), and TH32CS_SNAPMODULE with SNAPMODULE32.
 	let profileProcessAccess = 0x0410 as Count
 
 	let profileThreadAccess = 0x084A as Count
-
-	let profileSuspendFailed = 0xFFFFFFFF as Count
-
-	let contextControlInteger = 0x00100003 as Count
-
-	let regionSuspendedCyclesAt = windowsRegionBytes
-
-	let savedCodeBaseAt = 64 as Count
-
-	let savedCodeBytesAt = 72 as Count
-
-	let savedSlotBaseAt = 80 as Count
-
-	let savedRecordFieldAt = 88 as Count
-
-	let savedCopyAt = 96 as Count
-
-	let savedWindowBytesAt = 120 as Count
-
-	let savedThreadInfoAt = 128 as Count
-
-	let savedWordsAt = 176 as Count
-
-	let savedRegionAt = 192 as Count
-
-	let savedFixedRecordAt = 240 as Count
-
-	let savedRecordAddressAt = 248 as Count
-
-	let savedWindowAddressAt = 256 as Count
-
-	let savedRecordBytes = 24 as Count
-
-	let threadBasicInformationBytes = 48 as Count
-
-	let threadTebAt = 8 as Count
 
 	let moduleSnapshotFlags = 0x18 as Count
 
@@ -687,53 +560,6 @@ end 'profileSleepMicros'
 		if address == 0 then panic("a function of ntdll is missing")
 		return address
 	end 'ntdllFunction'
-
-	// windowCopy copies the stack from source into destination, up to the end of the region that holds it and at most capacity
-	// bytes, describing the region into the record at region, and gives the bytes copied: what a read that failed part way
-	// copied, since a stack running into its guard page still gives its readable frames, and 0 where the region is not found.
-	function windowCopy(process Count, region Count, source Count, destination Count, capacity Count, readAddress Count) returns Count
-		if __Raw.callImport4("VirtualQueryEx", arg1: process, arg2: source, arg3: region, arg4: windowsRegionBytes) == 0 then return 0
-		let regionEnd = __Raw.wrappingAdd(__Raw.loadWord(region, offset: windowsRegionBaseOffset), right: __Raw.loadWord(region, offset: windowsRegionSizeOffset))
-		if regionEnd <= source then return 0
-		let available = regionEnd - source
-		let want = capacity if available > capacity else available
-		__Raw.storeWord(readAddress, offset: 0, value: 0)
-		if dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: source, arg3: destination, arg4: want, arg5: readAddress)) == 0 then return __Raw.loadWord(readAddress, offset: 0)
-		return want
-	end 'windowCopy'
-
-	// savedFrameCopy reads the saved frame of the green thread a sampled machine ran when it switched into a call of the system's
-	// (its record found at a fixed address, or through the machine's thread-local slot), and copies a second window from its sp,
-	// as maxon's __prof_sample does where the library tracks saved frames.
-	function savedFrameCopy(process Count, thread Count, record Count, capacity Count, readAddress Count)
-		var recordAddress = __Raw.loadWord(record, offset: savedFixedRecordAt)
-		if recordAddress == 0 'slot'
-			let threadInfo = __Raw.wrappingAdd(record, right: savedThreadInfoAt)
-			if not ntSuccess(__Raw.callHost5(ntdllFunction("NtQueryInformationThread"), arg1: thread, arg2: 0, arg3: threadInfo, arg4: threadBasicInformationBytes, arg5: 0)) then return
-			let teb = __Raw.loadWord(threadInfo, offset: threadTebAt)
-			let words = __Raw.wrappingAdd(record, right: savedWordsAt)
-			__Raw.storeWord(readAddress, offset: 0, value: 0)
-			if dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: __Raw.loadWord(record, offset: savedSlotBaseAt), arg3: words, arg4: 8, arg5: readAddress)) == 0 then return
-			let slotOffset = __Raw.loadWord(words, offset: 0)
-			if slotOffset == 0 then return
-			if dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: __Raw.wrappingAdd(teb, right: slotOffset), arg3: __Raw.wrappingAdd(words, right: 8), arg4: 8, arg5: readAddress)) == 0 then return
-			let machine = __Raw.loadWord(words, offset: 8)
-			recordAddress = __Raw.wrappingAdd(machine, right: __Raw.loadWord(record, offset: savedRecordFieldAt))
-			__Raw.storeWord(record, offset: savedRecordAddressAt, value: recordAddress)
-			if machine == 0 then return
-		end 'slot' else 'fixed'
-			__Raw.storeWord(record, offset: savedRecordAddressAt, value: recordAddress)
-		end 'fixed'
-		let copy = __Raw.wrappingAdd(record, right: savedCopyAt)
-		if dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: recordAddress, arg3: copy, arg4: savedRecordBytes, arg5: readAddress)) == 0 'unread'
-			__Raw.storeWord(copy, offset: 0, value: 0)
-			return
-		end 'unread'
-		if __Raw.loadWord(copy, offset: 0) == 0 then return
-		let window = __Raw.loadWord(record, offset: savedWindowAddressAt)
-		let copied = windowCopy(process, region: __Raw.wrappingAdd(record, right: savedRegionAt), source: __Raw.loadWord(copy, offset: 8), destination: window, capacity: capacity, readAddress: readAddress)
-		__Raw.storeWord(record, offset: savedWindowBytesAt, value: copied)
-	end 'savedFrameCopy'
 #endif
 
 function profileOpenTarget(a0 Count) returns Count
@@ -782,45 +608,6 @@ function profileThreadCycles(a0 Count) returns Count
 	#endif
 end 'profileThreadCycles'
 
-// profileSample is maxon's __prof_sample(process, thread, context, region, window, capacity): the sampler's only suspension of
-// a thread on Windows, every path after the suspend reaching the one resume. The thread's CONTEXT (control and integer) is read,
-// its stack copied from rsp into the window up to the end of its region, and, where the library tracks saved frames and rip lies
-// outside the program's code, the saved frame of the green thread its machine switched from and a second window from its sp; its
-// cycle count is read into the region record while it is still suspended. The answer is the bytes copied, or sampleThreadGone or
-// sampleNoRegisters.
-function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Count) returns Count
-	#if os(Windows)
-		let process = a0
-		let thread = a1
-		let context = a2
-		let record = a3
-		let window = a4
-		let capacity = a5
-		let scratch = allocUncounted(8)
-		__Raw.storeWord(record, offset: windowsRegionAllocationBaseOffset, value: 0)
-		__Raw.storeWord(record, offset: savedCopyAt, value: 0)
-		__Raw.storeWord(record, offset: savedWindowBytesAt, value: 0)
-		if dword(__Raw.callImport1("SuspendThread", arg1: thread)) == profileSuspendFailed 'refused'
-			freeUncounted(scratch)
-			return sampleThreadGone
-		end 'refused'
-		var result = sampleNoRegisters
-		__Raw.storeWord(context, offset: contextFlagsAt, value: contextControlInteger)
-		if dword(__Raw.callImport2("GetThreadContext", arg1: thread, arg2: context)) != 0 'registers'
-			result = windowCopy(process, region: record, source: __Raw.loadWord(context, offset: windowsContextRspOffset), destination: window, capacity: capacity, readAddress: scratch)
-			let codeBytes = __Raw.loadWord(record, offset: savedCodeBytesAt)
-			let distance = __Raw.wrappingSub(__Raw.loadWord(context, offset: windowsContextRipOffset), right: __Raw.loadWord(record, offset: savedCodeBaseAt))
-			if codeBytes != 0 and distance >= codeBytes then savedFrameCopy(process, thread: thread, record: record, capacity: capacity, readAddress: scratch)
-		end 'registers'
-		_ = __Raw.callImport2("QueryThreadCycleTime", arg1: thread, arg2: __Raw.wrappingAdd(record, right: regionSuspendedCyclesAt))
-		_ = __Raw.callImport1("ResumeThread", arg1: thread)
-		freeUncounted(scratch)
-		return result
-	#else
-		panic("a Win32 sample was asked of a system that has none")
-	#endif
-end 'profileSample'
-
 function profileModuleSnapshot(a0 Count) returns Count
 	#if os(Windows)
 		return __Raw.callImport2("CreateToolhelp32Snapshot", arg1: moduleSnapshotFlags, arg2: a0)
@@ -853,6 +640,14 @@ function profileQueryProcess(a0 Count, a1 Count, a2 Count, a3 Count) returns Cou
 	#endif
 end 'profileQueryProcess'
 
+function profileQueryThread(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+	#if os(Windows)
+		return dword(__Raw.callHost5(ntdllFunction("NtQueryInformationThread"), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+	#else
+		panic("NtQueryInformationThread was asked of a system that has none")
+	#endif
+end 'profileQueryThread'
+
 function profileReadRemote(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 	#if os(Windows)
 		return dword(__Raw.callImport5("ReadProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
@@ -869,133 +664,278 @@ function profileClose(a0 Count)
 	#endif
 end 'profileClose'
 
+// The held table of a sampler or a debugger (the library's __ManagedHeldThreads; on Linux maxon's seized table, its
+// HostContextLayout and Sampler.maxon): the process at its first word, the count of holds, the token of the MachinePin its
+// caller surrendered (0 for none), whether a kill ended the process (Linux), and from heldEntriesOffset an entry of
+// heldEntryBytes for each hold, in heldTableBytes of pages of their own. An entry is the thread, or on macOS the task, as the
+// caller names it, the table's own reference to it (a duplicated handle on Windows, a send right on macOS, the thread's id
+// on Linux), the signal the thread's stop holds for delivery (Linux), which its resume hands back, and its kind. The own
+// reference is what lets the table's drop resume a thread whose handle the caller's drop closed first.
+let heldTableBytes = 32768 as Count
+
+let heldProcessOffset = 0 as Count
+
+let heldCountOffset = 8 as Count
+
+let heldPinOffset = 16 as Count
+
+let heldKilledOffset = 24 as Count
+
+let heldEntriesOffset = 32 as Count
+
+let heldEntryBytes = 32 as Count
+
+let heldOwnOffset = 8 as Count
+
+let heldOwedOffset = 16 as Count
+
+let heldKindOffset = 24 as Count
+
+// The kinds of a hold, the library's HoldKind in its order: a thread's suspension, and on macOS a whole task's.
+let heldKindThread = 0 as Count
+
+let heldKindTask = 1 as Count
+
 #if os(Linux)
-	// The seized table of Linux's sampler (maxon's HostContextLayout and Sampler.maxon): the traced process at its first word,
-	// the count of threads it holds (the library's SeizedTableCountOffset), the token of the MachinePin the caller surrendered,
-	// whether a kill ended the process, and the threads from SeizedTableThreadsOffset, a word each, in SeizedTableBytes of pages
-	// of their own.
-	let seizedTableBytes = 32768 as Count
-
-	let seizedPidOffset = 0 as Count
-
-	let seizedCountOffset = 8 as Count
-
-	let seizedPinOffset = 16 as Count
-
-	let seizedKilledOffset = 24 as Count
-
-	let seizedThreadsOffset = 32 as Count
-
-	let seizedWordBytes = 8 as Count
-
-	// What the release asks of ptrace (the library's PtraceDetach and PtraceInterrupt) and how long it waits for a thread it
+	// What a resume asks of ptrace (the library's PtraceDetach and PtraceInterrupt) and how long it waits for a thread it
 	// interrupted to stop (the library's TraceStopBudgetMillis), and the signal that kills a process whose thread stays seized.
-	let seizedPtraceDetach = 17 as Count
+	let heldPtraceDetach = 17 as Count
 
-	let seizedPtraceInterrupt = 0x4207 as Count
+	let heldPtraceInterrupt = 0x4207 as Count
 
-	let seizedStopBudgetMillis = 10000 as Count
+	let heldStopBudgetMillis = 10000 as Count
 
-	let seizedKillSignal = 9 as Count
+	let heldKillSignal = 9 as Count
 #endif
 
-// profileSeizedOpen is maxon's __prof_seized_open(pid, pin token): the seized table of a traced process, which holds the token
-// of the MachinePin its caller surrendered, or 0 where the system refuses its pages, with the pin lifted then.
-function profileSeizedOpen(a0 Count, a1 Count) returns Count
-	#if os(Linux)
-		let base = pagesReserve(seizedTableBytes)
-		if base == 0 'refused'
-			seizedUnpin(a1)
-			return 0
-		end 'refused'
-		__Raw.storeWord(base, offset: seizedPidOffset, value: a0)
-		__Raw.storeWord(base, offset: seizedCountOffset, value: 0)
-		__Raw.storeWord(base, offset: seizedPinOffset, value: a1)
-		return base
-	#else
-		panic("a seized table was asked of a system whose sampler seizes no thread")
-	#endif
-end 'profileSeizedOpen'
+// profileHeldOpen is __Builtins.profileHeldOpen(process, pin token): the held table of a process, which holds the token of the
+// MachinePin its caller surrendered (0 for none), or 0 where the system refuses its pages, with the pin lifted then.
+function profileHeldOpen(a0 Count, a1 Count) returns Count
+	let base = pagesReserve(heldTableBytes)
+	if base == 0 'refused'
+		heldUnpin(a1)
+		return 0
+	end 'refused'
+	__Raw.storeWord(base, offset: heldProcessOffset, value: a0)
+	__Raw.storeWord(base, offset: heldCountOffset, value: 0)
+	__Raw.storeWord(base, offset: heldPinOffset, value: a1)
+	return base
+end 'profileHeldOpen'
 
-// profileSeizedKill is maxon's __prof_seized_kill(table, thread): the process of a thread the table cannot detach is killed
-// rather than left stopped, and said so on standard error, once a table, since after the first kill every thread it holds is
-// of a dead process; then every thread the table holds is collected (seizedCollectAll), and it holds none. Its words are pinned
-// by specs/debuggee-sampler.md.
-function profileSeizedKill(a0 Count, a1 Count)
-	#if os(Linux)
-		if __Raw.loadWord(a0, offset: seizedKilledOffset) == 0 'first'
-			__Raw.storeWord(a0, offset: seizedKilledOffset, value: 1)
-			let pid = __Raw.loadWord(a0, offset: seizedPidOffset)
-			let thread = concat("sampler: thread ", right: itoa(a1, unsigned: true))
-			let process = concat(thread, right: concat(" of process ", right: itoa(pid, unsigned: true)))
-			let budget = concat(" could not be detached within ", right: itoa(seizedStopBudgetMillis, unsigned: true))
-			let line = concat(process, right: concat(budget, right: " ms, so the process was killed rather than left stopped\n"))
-			writeHandle(standardError(), text: line)
-			_ = osProcessSignal(pid, signal: seizedKillSignal)
-		end 'first'
-		seizedCollectAll(a0)
-	#else
-		panic("a seized table was asked of a system whose sampler seizes no thread")
-	#endif
-end 'profileSeizedKill'
+// profileHeldAdd is __Builtins.profileHeldAdd(table, thread, kind): the table takes over a hold of the kind the caller made,
+// of a thread or on macOS a task, and gives 1, or gives 0 where it cannot take a reference of its own to it (a Mach thread
+// or task that has ended) and holds nothing more.
+function profileHeldAdd(a0 Count, a1 Count, a2 Count) returns Count
+	if heldHolds(a0, thread: a1) then panic("a held table was given a thread it holds")
+	heldRequireKind(a2)
+	let count = heldCount(a0)
+	if heldEntryOffset(__Raw.wrappingAdd(count, right: 1)) > heldTableBytes then panic("a held table holds as many threads as its pages")
+	let entry = heldEntryAt(a0, index: count)
+	if not heldReferenced(entry, thread: a1) then return 0
+	__Raw.storeWord(entry, offset: 0, value: a1)
+	__Raw.storeWord(entry, offset: heldOwedOffset, value: 0)
+	__Raw.storeWord(entry, offset: heldKindOffset, value: a2)
+	__Raw.storeWord(a0, offset: heldCountOffset, value: __Raw.wrappingAdd(count, right: 1))
+	return 1
+end 'profileHeldAdd'
 
-// profileSeizedCollect is __Builtins.profileSeizedCollect(table, thread): 1 where a thread the table holds has left and is
-// collected (seizedCollected), else 0.
-function profileSeizedCollect(a0 Count, a1 Count) returns Count
-	#if os(Linux)
-		return 1 if seizedCollected(a0, thread: a1) else 0
-	#else
-		panic("a seized table was asked of a system whose sampler seizes no thread")
+// heldRequireKind refuses a kind of hold the system does not make: a task is held whole only through Mach.
+function heldRequireKind(kind Count)
+	if kind == heldKindThread then return
+	if kind != heldKindTask then panic("a held table was given a hold of kind {kind}, which names none")
+	#if not os(macOS)
+		panic("a held table was given a task to hold on a system whose debugger holds threads alone")
 	#endif
-end 'profileSeizedCollect'
+end 'heldRequireKind'
+
+// profileHeldHolds is __Builtins.profileHeldHolds(table, thread): 1 where the table holds the thread, else 0.
+function profileHeldHolds(a0 Count, a1 Count) returns Count
+	return 1 if heldHolds(a0, thread: a1) else 0
+end 'profileHeldHolds'
+
+// profileHeldOwe is __Builtins.profileHeldOwe(table, thread, signal): the resume of a thread the table holds hands the signal
+// back, the one its stop holds for delivery.
+function profileHeldOwe(a0 Count, a1 Count, a2 Count)
+	__Raw.storeWord(heldEntryAt(a0, index: heldIndexOf(a0, thread: a1)), offset: heldOwedOffset, value: a2)
+end 'profileHeldOwe'
+
+// profileHeldResume is __Builtins.profileHeldResume(table, thread): a thread the table holds is let go and forgotten (heldLetGo);
+// 1 where it was let go, 0 where its process was killed instead.
+function profileHeldResume(a0 Count, a1 Count) returns Count
+	return 1 if heldLetGo(a0, index: heldIndexOf(a0, thread: a1)) else 0
+end 'profileHeldResume'
+
+// profileHeldRelease is __Builtins.profileHeldRelease(table), the release of a held table: every thread it holds is let go, the
+// last first (heldLetGo), then the pin is lifted and the pages given back. The unpin comes after since ptrace answers only the
+// OS thread that attached: unpinned first, the green thread could move to a machine whose detach the kernel refuses, leaving
+// the tracees stopped.
+function profileHeldRelease(a0 Count)
+	while heldCount(a0) != 0 'eachHeld'
+		_ = heldLetGo(a0, index: __Raw.wrappingSub(heldCount(a0), right: 1))
+	end 'eachHeld'
+	heldUnpin(__Raw.loadWord(a0, offset: heldPinOffset))
+	pagesRelease(a0, bytes: heldTableBytes)
+end 'profileHeldRelease'
+
+// The word of the box of a __ManagedHeldThreads (stdlib/system/debuggee/managedHeldThreads.maxon): the table, 0 once it is
+// released.
+let heldWordOffset = 0 as Count
+
+// heldDrop is the drop of a __ManagedHeldThreads: the table its box still holds is released, every thread it holds let go. A
+// release before it left the word 0; the drop routine frees the box after.
+function heldDrop(box Count)
+	let table = __Raw.loadWord(box, offset: heldWordOffset)
+	if table != 0 then profileHeldRelease(table)
+end 'heldDrop'
+
+// heldReferenced writes the table's own reference to a thread into its entry, and says whether it could take one.
+function heldReferenced(entry Count, thread Count) returns bool
+	#if os(Windows)
+		let process = __Raw.callImport0("GetCurrentProcess")
+		var own = 0 as Count
+		if dword(__Raw.callImport7("DuplicateHandle", arg1: process, arg2: thread, arg3: process, arg4: __Raw.addressOf(own), arg5: 0, arg6: 0, arg7: duplicateSameAccess)) == 0 then return false
+		__Raw.storeWord(entry, offset: heldOwnOffset, value: own)
+		return true
+	#endif
+	#if os(macOS)
+		let task = machResult(__Raw.callImport0("mach_task_self"))
+		if machResult(__Raw.callImport4("mach_port_mod_refs", arg1: task, arg2: thread, arg3: macosMachPortRightSend, arg4: 1)) != machSuccessCode then return false
+		__Raw.storeWord(entry, offset: heldOwnOffset, value: thread)
+		return true
+	#endif
+	#if os(Linux)
+		__Raw.storeWord(entry, offset: heldOwnOffset, value: thread)
+		return true
+	#endif
+end 'heldReferenced'
+
+// heldLetGo lets the thread or the task of an entry run and removes the entry: on Windows and macOS a resume through the
+// table's own reference, which is given back; on Linux a detach that hands back the signal the stop held (heldDetached), or,
+// where the thread cannot be detached, the kill of its process (heldKill), which leaves the table holding none. It says
+// whether the thread was let go.
+function heldLetGo(base Count, index Count) returns bool
+	let entry = heldEntryAt(base, index: index)
+	let own = __Raw.loadWord(entry, offset: heldOwnOffset)
+	#if os(Windows)
+		_ = __Raw.callImport1("ResumeThread", arg1: own)
+		_ = __Raw.callImport1("CloseHandle", arg1: own)
+	#endif
+	#if os(macOS)
+		let resume = machHoldTaskResume if __Raw.loadWord(entry, offset: heldKindOffset) == heldKindTask else machHoldThreadResume
+		_ = machHold(own, a1: resume)
+		_ = machResult(__Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: own))
+	#endif
+	#if os(Linux)
+		if not heldDetached(base, thread: own, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) 'stillSeized'
+			heldKill(base, thread: own)
+			return false
+		end 'stillSeized'
+	#endif
+	heldRemoveAt(base, index: index)
+	return true
+end 'heldLetGo'
+
+function heldHolds(base Count, thread Count) returns bool
+	for i in 0 upto heldCount(base) 'entries'
+		if heldThreadAt(base, index: i) == thread then return true
+	end 'entries'
+	return false
+end 'heldHolds'
+
+// heldIndexOf is the index of the entry of a thread the table holds, which every caller has asked of it.
+function heldIndexOf(base Count, thread Count) returns Count
+	for i in 0 upto heldCount(base) 'entries'
+		if heldThreadAt(base, index: i) == thread then return i
+	end 'entries'
+	panic("a held table was asked of a thread it does not hold")
+end 'heldIndexOf'
+
+// heldRemoveAt takes an entry out, the last one moved into its place.
+function heldRemoveAt(base Count, index Count)
+	let last = __Raw.wrappingSub(heldCount(base), right: 1)
+	heldMoveEntry(base, from: last, to: index)
+	__Raw.storeWord(base, offset: heldCountOffset, value: last)
+end 'heldRemoveAt'
+
+function heldMoveEntry(base Count, from Count, to Count)
+	if from == to then return
+	let source = heldEntryAt(base, index: from)
+	let destination = heldEntryAt(base, index: to)
+	var offset = 0 as Count
+	while offset < heldEntryBytes 'words'
+		__Raw.storeWord(destination, offset: offset, value: __Raw.loadWord(source, offset: offset))
+		offset = __Raw.wrappingAdd(offset, right: wordBytes)
+	end 'words'
+end 'heldMoveEntry'
+
+function heldCount(base Count) returns Count
+	return __Raw.loadWord(base, offset: heldCountOffset)
+end 'heldCount'
+
+function heldEntryOffset(index Count) returns Count
+	return __Raw.wrappingAdd(heldEntriesOffset, right: try index * heldEntryBytes otherwise panic("a held table holds more threads than its pages"))
+end 'heldEntryOffset'
+
+function heldEntryAt(base Count, index Count) returns Count
+	return __Raw.wrappingAdd(base, right: heldEntryOffset(index))
+end 'heldEntryAt'
+
+function heldThreadAt(base Count, index Count) returns Count
+	return __Raw.loadWord(heldEntryAt(base, index: index), offset: 0)
+end 'heldThreadAt'
+
+// heldUnpin lifts the pin a table holds by its token; 0 is no pin, or a pin that had no machine to hold.
+function heldUnpin(token Count)
+	if token != 0 then schedUnpinToken(token)
+end 'heldUnpin'
 
 #if os(Linux)
-	// seizedRelease is maxon's __prof_seized_release, the close of a seized table: every thread it holds is let go, the last first
-	// (seizedLetGo), or its process killed and every thread collected, then the pin is lifted and the pages given back. The unpin
-	// comes after since ptrace answers only the OS thread that attached: unpinned first, the green thread could move to a machine
-	// whose detach the kernel refuses, leaving the tracees stopped.
-	function seizedRelease(base Count)
-		while seizedCount(base) != 0 'eachSeized'
-			let last = __Raw.wrappingSub(seizedCount(base), right: 1)
-			let thread = seizedThreadAt(base, index: last)
-			if seizedLetGo(base, thread: thread) 'letGo'
-				__Raw.storeWord(base, offset: seizedCountOffset, value: last)
-			end 'letGo' else 'held'
-				profileSeizedKill(base, a1: thread)
-			end 'held'
-		end 'eachSeized'
-		seizedUnpin(__Raw.loadWord(base, offset: seizedPinOffset))
-		pagesRelease(base, bytes: seizedTableBytes)
-	end 'seizedRelease'
+	// heldKill is maxon's __prof_seized_kill(table, thread): the process of a thread the table cannot detach is killed rather
+	// than left stopped, and said so on standard error, once a table, since after the first kill every thread it holds is of a
+	// dead process; then every thread the table holds is collected (heldCollectAll), and it holds none. Its words are pinned
+	// by specs/debuggee-sampler.md.
+	function heldKill(base Count, thread Count)
+		if __Raw.loadWord(base, offset: heldKilledOffset) == 0 'first'
+			__Raw.storeWord(base, offset: heldKilledOffset, value: 1)
+			let pid = __Raw.loadWord(base, offset: heldProcessOffset)
+			let named = concat("sampler: thread ", right: itoa(thread, unsigned: true))
+			let process = concat(named, right: concat(" of process ", right: itoa(pid, unsigned: true)))
+			let budget = concat(" could not be detached within ", right: itoa(heldStopBudgetMillis, unsigned: true))
+			let line = concat(process, right: concat(budget, right: " ms, so the process was killed rather than left stopped\n"))
+			writeHandle(standardError(), text: line)
+			_ = osProcessSignal(pid, signal: heldKillSignal)
+		end 'first'
+		heldCollectAll(base)
+	end 'heldKill'
 
-	// seizedLetGo detaches a thread the table holds, or collects it where it has left (seizedCollected). A detach is refused
-	// while the thread runs, so a refused one is interrupted and asked again until it stops, within seizedStopBudgetMillis; it
-	// says whether the thread was let go.
-	function seizedLetGo(base Count, thread Count) returns bool
-		if seizedDetachedOrCollected(base, thread: thread) then return true
-		_ = traceRequest(seizedPtraceInterrupt, a1: thread, a2: 0, a3: 0)
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: seizedStopBudgetMillis * nanosPerMilli)
+	// heldDetached detaches a thread the table holds, handing back the signal its stop held, or collects it where it has left
+	// (heldCollected). A detach is refused while the thread runs, so a refused one is interrupted and asked again until it
+	// stops, within heldStopBudgetMillis; it says whether the thread was let go.
+	function heldDetached(base Count, thread Count, owed Count) returns bool
+		if heldDetachedOrCollected(base, thread: thread, owed: owed) then return true
+		_ = traceRequest(heldPtraceInterrupt, a1: thread, a2: 0, a3: 0)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: heldStopBudgetMillis * nanosPerMilli)
 		let pause = tracePauseNew()
 		var gone = false
 		while not gone and monotonicNanos() < deadline 'untilStopped'
 			tracePause(pause)
-			gone = seizedDetachedOrCollected(base, thread: thread)
+			gone = heldDetachedOrCollected(base, thread: thread, owed: owed)
 		end 'untilStopped'
 		freeUncounted(pause)
 		return gone
-	end 'seizedLetGo'
+	end 'heldDetached'
 
-	function seizedDetachedOrCollected(base Count, thread Count) returns bool
-		return traceRequest(seizedPtraceDetach, a1: thread, a2: 0, a3: 0) != 0 or seizedCollected(base, thread: thread)
-	end 'seizedDetachedOrCollected'
+	function heldDetachedOrCollected(base Count, thread Count, owed Count) returns bool
+		return traceRequest(heldPtraceDetach, a1: thread, a2: 0, a3: owed) != 0 or heldCollected(base, thread: thread)
+	end 'heldDetachedOrCollected'
 
-	// seizedCollected is whether a thread the table holds has left and is collected. A traced thread that has left, its process
+	// heldCollected is whether a thread the table holds has left and is collected. A traced thread that has left, its process
 	// with it, is hidden from its real parent's wait until its tracer waits for it, so this process collects it with that wait,
-	// which also takes a stop the thread reports meanwhile and keeps the thread. The leader of a process this one started is the
-	// exception: this process's own wait collects it, and a wait here would take the status that wait is owed, so it counts as
-	// collected once it has left.
-	function seizedCollected(base Count, thread Count) returns bool
-		if thread == __Raw.loadWord(base, offset: seizedPidOffset) 'leader'
+	// which also takes a stop the thread reports meanwhile and keeps the thread. The leader of a process this one started is
+	// the exception: this process's own wait collects it, and a wait here would take the status that wait is owed, so it counts
+	// as collected once it has left.
+	function heldCollected(base Count, thread Count) returns bool
+		if thread == __Raw.loadWord(base, offset: heldProcessOffset) 'leader'
 			var left = 0 as Count
 			if startedProcessLeft(thread, leftAddress: __Raw.addressOf(left)) then return left != 0
 		end 'leader'
@@ -1007,41 +947,23 @@ end 'profileSeizedCollect'
 		// A wait that does not block fails only where no thread of the id is this process's to wait for: it was collected.
 		if failed(reporter) then return true
 		return reporter != 0 and (word and waitStatusLowMask) != waitStoppedLow
-	end 'seizedCollected'
+	end 'heldCollected'
 
-	// seizedCollectAll waits until every thread the table holds is collected (seizedCollected), which each thread of a killed
+	// heldCollectAll waits until every thread the table holds is collected (heldCollected), which each thread of a killed
 	// process is once it has ended, and leaves the table holding none. A leader is collected only after its other threads, so a
 	// pass keeps it for the next.
-	function seizedCollectAll(base Count)
+	function heldCollectAll(base Count)
 		let pause = tracePauseNew()
-		while seizedCount(base) != 0 'passes'
+		while heldCount(base) != 0 'passes'
 			var kept = 0 as Count
-			for i in 0 upto seizedCount(base) 'threads'
-				let thread = seizedThreadAt(base, index: i)
-				if seizedCollected(base, thread: thread) then continue 'threads'
-				__Raw.storeWord(seizedSlotAt(base, index: kept), offset: 0, value: thread)
+			for i in 0 upto heldCount(base) 'threads'
+				if heldCollected(base, thread: heldThreadAt(base, index: i)) then continue 'threads'
+				heldMoveEntry(base, from: i, to: kept)
 				kept = __Raw.wrappingAdd(kept, right: 1)
 			end 'threads'
-			__Raw.storeWord(base, offset: seizedCountOffset, value: kept)
+			__Raw.storeWord(base, offset: heldCountOffset, value: kept)
 			if kept != 0 then tracePause(pause)
 		end 'passes'
 		freeUncounted(pause)
-	end 'seizedCollectAll'
-
-	function seizedCount(base Count) returns Count
-		return __Raw.loadWord(base, offset: seizedCountOffset)
-	end 'seizedCount'
-
-	function seizedSlotAt(base Count, index Count) returns Count
-		return __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(seizedThreadsOffset, right: try index * seizedWordBytes otherwise panic("a seized table holds more threads than its pages")))
-	end 'seizedSlotAt'
-
-	function seizedThreadAt(base Count, index Count) returns Count
-		return __Raw.loadWord(seizedSlotAt(base, index: index), offset: 0)
-	end 'seizedThreadAt'
-
-	// seizedUnpin lifts the pin a table holds by its token; 0 is a pin that had no machine to hold.
-	function seizedUnpin(token Count)
-		if token != 0 then schedUnpinToken(token)
-	end 'seizedUnpin'
+	end 'heldCollectAll'
 #endif

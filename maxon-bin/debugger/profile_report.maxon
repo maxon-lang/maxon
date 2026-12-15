@@ -1,0 +1,594 @@
+// What a profiling run measured and its three renderings, the text report, the collapsed stacks `--folded` writes and the JSON
+// document. The sampling loop charges each stack it reads to a ProfileAccumulator, finish gives the ProfileReport, and the
+// three renderings read that one report, so they cannot disagree about what was sampled.
+
+typealias ProfileCounts = Array with Count
+
+// ProfileCharge is the samples one capture carries: every period of CPU time its thread had spent since it was last charged.
+typealias ProfileCharge = int(1 to u64.max)
+
+// ProfileShare is a share of the run, in percent.
+typealias ProfileShare = float(0.0 to 100.0)
+
+// The frames a stack gets where the walk names none. Every one starts with syntheticFramePrefix, which no function a
+// programmer writes can, so one test tells a frame the profile could not name from one it could.
+let syntheticFramePrefix = "["
+
+let outsideTextName = "[outside .text]"
+
+let unnamedTextName = "[unnamed .text]"
+
+let unreadableStackName = "[unreadable stack]"
+
+// fewestTrustedCaptures is how many captures a breakdown needs to be a measurement: one capture carries however many samples
+// its thread was charged, and it is still one reading.
+let fewestTrustedCaptures = 100 as Count
+
+// pathSeparator joins a tree node's path. It is not the `;` of the folded format: below a space, so that the ordinal order
+// of the paths puts a node's subtree right after it, whatever its siblings' names are.
+let pathSeparator = "\u0001"
+
+let foldedSeparator = ";"
+
+let foldedCountSeparator = " "
+
+let sectionRule = "==="
+
+let percentColumnWidth = 6 as Count
+
+let samplesColumnWidth = 7 as Count
+
+let columnGap = "  "
+
+let treeIndent = "  "
+
+let hotFunctionsTitle = "hot functions (self time)"
+
+let callTreeTitle = "call tree"
+
+let stacksTitle = "stacks"
+
+let functionsNoun = "functions"
+
+let nodesNoun = "nodes"
+
+let stacksNoun = "stacks"
+
+let percentScale = 100 as Count
+
+let tenthsPerPercent = 10 as Count
+
+let tenthsPerHundredPercent = 1000 as Count
+
+let nanosPerMilli = 1000000 as Count
+
+let millisInSecond = 1000 as Count
+
+let nanosPerSecond = 1000000000 as Count
+
+let halfFraction = 2 as Count
+
+let secondsDecimals = 3 as Count
+
+let zeroPercentText = "0.0%"
+
+let wholeFractionSuffix = ".0"
+
+// ProfileFrame is one frame of a logical stack: the function it runs, or one of the names above, and whether that function is
+// the runtime's own code rather than the program's or the library's.
+type ProfileFrame
+	var name as String
+	var runtime as bool
+
+	// of is the frame the walk names name, runtime where the sidecar says the code is the runtime's; a frame with no name is
+	// the runtime code the sidecar does not name.
+	static function of(consumes name String, runtime bool) returns ProfileFrame
+		if name.isEmpty() then return ProfileFrame.unnamedText()
+		return ProfileFrame{name: name, runtime: runtime}
+	end 'of'
+
+	// outsideText is the frame of a pc in no code of this program or the runtime's.
+	static function outsideText() returns ProfileFrame
+		return ProfileFrame{name: outsideTextName, runtime: false}
+	end 'outsideText'
+
+	// unnamedText is the frame of a pc in the program's text that no function record covers.
+	static function unnamedText() returns ProfileFrame
+		return ProfileFrame{name: unnamedTextName, runtime: true}
+	end 'unnamedText'
+
+	static function unreadable() returns ProfileFrame
+		return ProfileFrame{name: unreadableStackName, runtime: false}
+	end 'unreadable'
+
+	function synthetic() returns bool
+		return isSyntheticFrame(name)
+	end 'synthetic'
+end 'ProfileFrame'
+
+typealias ProfileFrames = Array with ProfileFrame
+
+// ChargedStack is one capture: the logical stack of a thread that owed samples, frames outermost first with at least one
+// frame, and the samples it is charged.
+type ChargedStack
+	var frames as ProfileFrames
+	// samples is the charge of this capture.
+	var samples as ProfileCharge
+	// identity is equal for the captures of one stack, an OS thread's or a green thread's, and tells it from every other.
+	var identity as Count
+	// truncated is whether the walk stopped at its frame limit, so the outermost frames are missing.
+	var truncated as bool
+	// unreadable is whether the hold gave no registers, so frames is the one frame ProfileFrame.unreadable.
+	var unreadable as bool
+
+	static function make(consumes frames ProfileFrames, samples ProfileCharge, identity Count, truncated bool) returns ChargedStack
+		return ChargedStack{frames: frames, samples: samples, identity: identity, truncated: truncated, unreadable: false}
+	end 'make'
+
+	static function unreadableStack(samples ProfileCharge, identity Count) returns ChargedStack
+		var frames = ProfileFrames.create(0)
+		frames.push(ProfileFrame.unreadable())
+		return ChargedStack{frames: frames, samples: samples, identity: identity, truncated: false, unreadable: true}
+	end 'unreadableStack'
+end 'ChargedStack'
+
+// ProfileRun is what the run itself says, apart from the stacks it charged.
+type ProfileRun
+	var executable as String
+	// exitCode is none where the profile did not see the program exit.
+	var exitCode as Option with Count
+	// completed is whether the program ended by itself, so the profile covers its whole run.
+	var completed as bool
+	var requestedRateHz as Count
+	// ticks is how many times the loop woke, and durationNanos the time from its first wake to its last.
+	var ticks as Count
+	var durationNanos as Count
+	// minPercent is the share below which the text report folds a row into the count of rows it does not show.
+	var minPercent as ProfileShare
+
+	static function make(consumes executable String, consumes exitCode Option with Count, completed bool, requestedRateHz Count, ticks Count, durationNanos Count, minPercent ProfileShare) returns ProfileRun
+		return ProfileRun{executable: executable, exitCode: exitCode, completed: completed, requestedRateHz: requestedRateHz, ticks: ticks, durationNanos: durationNanos, minPercent: minPercent}
+	end 'make'
+end 'ProfileRun'
+
+type ProfileFunctionRow
+	var name as String
+	var selfSamples as Count
+	var totalSamples as Count
+
+	static function make(consumes name String, selfSamples Count, totalSamples Count) returns ProfileFunctionRow
+		return ProfileFunctionRow{name: name, selfSamples: selfSamples, totalSamples: totalSamples}
+	end 'make'
+end 'ProfileFunctionRow'
+
+// ProfileNode is a node of the call tree, kept flat: path is the chain from the root, depth the separators before the node.
+type ProfileNode
+	var path as String
+	var name as String
+	var depth as Count
+	var samples as Count
+	var selfSamples as Count
+
+	static function make(consumes path String, consumes name String, depth Count, samples Count, selfSamples Count) returns ProfileNode
+		return ProfileNode{path: path, name: name, depth: depth, samples: samples, selfSamples: selfSamples}
+	end 'make'
+end 'ProfileNode'
+
+type ProfileStackRow
+	var rootFunction as String
+	var samples as Count
+
+	static function make(consumes rootFunction String, samples Count) returns ProfileStackRow
+		return ProfileStackRow{rootFunction: rootFunction, samples: samples}
+	end 'make'
+end 'ProfileStackRow'
+
+typealias ProfileFunctionRows = Array with ProfileFunctionRow
+
+typealias ProfileNodes = Array with ProfileNode
+
+typealias ProfileStackRows = Array with ProfileStackRow
+
+// ProfileAccumulator turns the captures into the tables of a report. A function, a tree node and a stack each have a row
+// found by a key, and every table is a set of columns indexed by the row.
+type ProfileAccumulator
+	var functionOf as table.StringMap with Count
+	var functionNames as StringArray
+	var functionSelf as ProfileCounts
+	var functionTotal as ProfileCounts
+	// functionSeen is the serial of the last capture to count the function in its total: a recursive function appears once.
+	var functionSeen as ProfileCounts
+	// nodeOf keys a node by its parent's row and its name, so that a capture reads a short key for every frame of its path.
+	var nodeOf as table.StringMap with Count
+	var nodePaths as StringArray
+	var nodeNames as StringArray
+	var nodeDepths as ProfileCounts
+	var nodeSamples as ProfileCounts
+	var nodeSelf as ProfileCounts
+	var stackOf as table.IntMap with Count
+	var stackRoots as StringArray
+	var stackSamples as ProfileCounts
+	var samples as Count
+	var captures as Count
+	var unsymbolized as Count
+	var inRuntime as Count
+	var unreadable as Count
+	var truncated as Count
+
+	static function new() returns ProfileAccumulator
+		return ProfileAccumulator{functionOf: table.StringMap.new(), functionNames: StringArray.create(0), functionSelf: ProfileCounts.create(0), functionTotal: ProfileCounts.create(0), functionSeen: ProfileCounts.create(0), nodeOf: table.StringMap.new(), nodePaths: StringArray.create(0), nodeNames: StringArray.create(0), nodeDepths: ProfileCounts.create(0), nodeSamples: ProfileCounts.create(0), nodeSelf: ProfileCounts.create(0), stackOf: table.IntMap.new(), stackRoots: StringArray.create(0), stackSamples: ProfileCounts.create(0), samples: 0, captures: 0, unsymbolized: 0, inRuntime: 0, unreadable: 0, truncated: 0}
+	end 'new'
+
+	// add charges one capture. A stack whose frames are all the runtime's is counted in the samples and in the runtime's share
+	// and appears in no table, since no function of the program ran there.
+	function add(mutates self, stack ChargedStack)
+		let frameCount = stack.frames.count()
+		if frameCount == 0 then panic("profile: a charged stack with no frame")
+		let weight = stack.samples as Count
+		captures = table.successor(captures)
+		samples = sum(samples, plus: weight)
+		if stack.truncated then truncated = table.successor(truncated)
+		if stack.unreadable then unreadable = table.successor(unreadable)
+		if runtimeOnly(stack.frames) 'inTheRuntime'
+			inRuntime = sum(inRuntime, plus: weight)
+			return
+		end 'inTheRuntime'
+		let leaf = table.itemAt(stack.frames, at: table.predecessor(frameCount))
+		if leaf.synthetic() then unsymbolized = sum(unsymbolized, plus: weight)
+		var parent = Option.none as Option with Count
+		for at in 0 upto frameCount 'frames'
+			let frame = table.itemAt(stack.frames, at: at)
+			let row = self.functionRow(frame.name)
+			if table.itemAt(functionSeen, at: row) != captures 'firstSighting'
+				table.setItemAt(functionSeen, at: row, value: captures)
+				addTo(functionTotal, at: row, by: weight)
+			end 'firstSighting'
+			let node = self.nodeRow(parent.clone(), name: frame.name, depth: at)
+			addTo(nodeSamples, at: node, by: weight)
+			if at == table.predecessor(frameCount) 'leafFrame'
+				addTo(functionSelf, at: row, by: weight)
+				addTo(nodeSelf, at: node, by: weight)
+			end 'leafFrame'
+			parent = Option.some(node)
+		end 'frames'
+		self.chargeStack(stack.identity, root: outermostNamedFrame(stack.frames), weight: weight)
+	end 'add'
+
+	// functionRow is the row of the function called name, a new one where this is its first frame.
+	function functionRow(mutates self, name String) returns Count
+		var slot as Count
+		if functionOf.find(name, slot: slot) then return functionOf.valueAt(slot)
+		let row = functionNames.count()
+		functionOf.insert(name.clone(), value: row)
+		functionNames.push(name.clone())
+		functionSelf.push(0)
+		functionTotal.push(0)
+		functionSeen.push(0)
+		return row
+	end 'functionRow'
+
+	// nodeRow is the row of the child of parent called name, none for a child of the root; a new one where it is not there yet.
+	function nodeRow(mutates self, parent Option with Count, name String, depth Count) returns Count
+		var key = pathSeparator
+		var path = name.clone()
+		if parent.isSome() 'underNode'
+			let above = parent.clone().unwrap()
+			key = "{above}{pathSeparator}"
+			path = "{table.itemAt(nodePaths, at: above)}{pathSeparator}{name}"
+		end 'underNode'
+		let node = "{key}{name}"
+		var slot as Count
+		if nodeOf.find(node, slot: slot) then return nodeOf.valueAt(slot)
+		let row = nodePaths.count()
+		nodeOf.insert(node, value: row)
+		nodePaths.push(path)
+		nodeNames.push(name.clone())
+		nodeDepths.push(depth)
+		nodeSamples.push(0)
+		nodeSelf.push(0)
+		return row
+	end 'nodeRow'
+
+	// chargeStack keys by the stack alone: the captures of one stack can name different roots, a green thread caught in system
+	// code among them, and one row per name would split that stack.
+	function chargeStack(mutates self, identity Count, root String, weight Count)
+		var slot as Count
+		if stackOf.find(identity, slot: slot) 'known'
+			let row = stackOf.valueAt(slot)
+			addTo(stackSamples, at: row, by: weight)
+			if namedBefore(root, current: table.itemAt(stackRoots, at: row)) then table.setItemAt(stackRoots, at: row, value: root.clone())
+			return
+		end 'known'
+		stackOf.insert(identity, value: stackRoots.count())
+		stackRoots.push(root.clone())
+		stackSamples.push(weight)
+	end 'chargeStack'
+
+	// finish is the report of the run over the captures charged.
+	function finish(run ProfileRun) returns ProfileReport
+		var functions = ProfileFunctionRows.create(0)
+		for at in 0 upto functionNames.count() 'functions'
+			functions.push(ProfileFunctionRow.make(table.itemAt(functionNames, at: at).clone(), selfSamples: table.itemAt(functionSelf, at: at), totalSamples: table.itemAt(functionTotal, at: at)))
+		end 'functions'
+		functions.sortBy(function(a ProfileFunctionRow, b ProfileFunctionRow) gives rankOrder(a.selfSamples, b: b.selfSamples, aName: a.name, bName: b.name))
+		var nodes = ProfileNodes.create(0)
+		for at in 0 upto nodePaths.count() 'nodes'
+			nodes.push(ProfileNode.make(table.itemAt(nodePaths, at: at).clone(), name: table.itemAt(nodeNames, at: at).clone(), depth: table.itemAt(nodeDepths, at: at), samples: table.itemAt(nodeSamples, at: at), selfSamples: table.itemAt(nodeSelf, at: at)))
+		end 'nodes'
+		nodes.sortBy(function(a ProfileNode, b ProfileNode) gives a.path.compare(b.path))
+		var stacks = ProfileStackRows.create(0)
+		for at in 0 upto stackRoots.count() 'stacks'
+			stacks.push(ProfileStackRow.make(table.itemAt(stackRoots, at: at).clone(), samples: table.itemAt(stackSamples, at: at)))
+		end 'stacks'
+		stacks.sortBy(function(a ProfileStackRow, b ProfileStackRow) gives rankOrder(a.samples, b: b.samples, aName: a.rootFunction, bName: b.rootFunction))
+		return ProfileReport.make(run.clone(), samples: samples, captures: captures, samplesUnsymbolized: unsymbolized, samplesInRuntime: inRuntime, stacksUnreadable: unreadable, stacksTruncated: truncated, functions: functions, nodes: nodes, stacks: stacks)
+	end 'finish'
+end 'ProfileAccumulator'
+
+// ProfileReport is what the run measured: the tables are ranked, the call tree is in the ordinal order of its paths.
+type ProfileReport
+	var run as ProfileRun
+	var samples as Count
+	var captures as Count
+	var samplesUnsymbolized as Count
+	var samplesInRuntime as Count
+	var stacksUnreadable as Count
+	var stacksTruncated as Count
+	var functions as ProfileFunctionRows
+	var nodes as ProfileNodes
+	var stacks as ProfileStackRows
+
+	static function make(consumes run ProfileRun, samples Count, captures Count, samplesUnsymbolized Count, samplesInRuntime Count, stacksUnreadable Count, stacksTruncated Count, consumes functions ProfileFunctionRows, consumes nodes ProfileNodes, consumes stacks ProfileStackRows) returns ProfileReport
+		return ProfileReport{run: run, samples: samples, captures: captures, samplesUnsymbolized: samplesUnsymbolized, samplesInRuntime: samplesInRuntime, stacksUnreadable: stacksUnreadable, stacksTruncated: stacksTruncated, functions: functions, nodes: nodes, stacks: stacks}
+	end 'make'
+
+	// sparse is whether the captures are too few for the shares to be a measurement.
+	function sparse() returns bool
+		return captures < fewestTrustedCaptures
+	end 'sparse'
+
+	// achievedRateHz is the rate the loop woke at, which every share was measured over, rounded to whole hertz. It is not the
+	// samples per second, which rise with the threads that run at once.
+	function achievedRateHz() returns Count
+		if run.durationNanos == 0 then return 0
+		let perDuration = try run.ticks * nanosPerSecond otherwise panic("profile: the ticks of a run pass a word when its rate is taken")
+		return roundedQuotient(perDuration, denominator: run.durationNanos)
+	end 'achievedRateHz'
+
+	// text is the report for a reader.
+	function text() returns String
+		var out = "profile: {run.executable}\n"
+		if run.exitCode.isSome() then out = "{out}target exit code: {run.exitCode.clone().unwrap()}\n"
+		out = "{out}samples: {samples} from {captures} captures at {achievedRateHz()} Hz over {secondsText(run.durationNanos)}s (requested {run.requestedRateHz} Hz)\n"
+		if not run.completed then out = "{out}PARTIAL: the program was still running when sampling stopped — this profile describes the part that ran\n"
+		if self.sparse() then out = "{out}TOO FEW SAMPLES: under {fewestTrustedCaptures} captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\n"
+		out = "{out}unsymbolized: {samplesUnsymbolized} samples ({percentText(samplesUnsymbolized, total: samples)})\n"
+		out = "{out}runtime: {samplesInRuntime} samples ({percentText(samplesInRuntime, total: samples)}) in the runtime's own machinery, which no row below lists\n"
+		out = "{out}stacks: {stacksTruncated} truncated, {stacksUnreadable} unreadable\n"
+		return "{out}{self.functionsSection()}{self.treeSection()}{self.stacksSection()}"
+	end 'text'
+
+	function functionsSection() returns String
+		var out = sectionHeader(hotFunctionsTitle)
+		var hidden = 0 as Count
+		for row in functions 'functions'
+			if self.clearsFloor(row.selfSamples) 'listed'
+				out = "{out}{rowText(row.selfSamples, total: samples, depth: 0, name: row.name)}"
+			end 'listed' else 'folded'
+				hidden = table.successor(hidden)
+			end 'folded'
+		end 'functions'
+		return "{out}{hiddenLine(hidden, noun: functionsNoun, floor: run.minPercent)}"
+	end 'functionsSection'
+
+	function treeSection() returns String
+		let walked = self.treeRange(0, last: nodes.count(), depth: 0)
+		return "{sectionHeader(callTreeTitle)}{walked.text}{hiddenLine(walked.hidden, noun: nodesNoun, floor: run.minPercent)}"
+	end 'treeSection'
+
+	// treeRange is one level of the nodes from first up to last, and everything under it, in rank order. A node below the floor
+	// takes its subtree with it, since a row listed under one nobody printed would be an orphan.
+	function treeRange(first Count, last Count, depth Count) returns TreeRender
+		var children = ProfileCounts.create(0)
+		for at in first upto last 'nodes'
+			if table.itemAt(nodes, at: at).depth == depth then children.push(at)
+		end 'nodes'
+		children.sortBy(function(a Count, b Count) gives rankOrder(table.itemAt(nodes, at: a).samples, b: table.itemAt(nodes, at: b).samples, aName: table.itemAt(nodes, at: a).name, bName: table.itemAt(nodes, at: b).name))
+		var out = ""
+		var hidden = 0 as Count
+		for at in children 'children'
+			let stop = self.subtreeEnd(at, last: last)
+			let node = table.itemAt(nodes, at: at)
+			if self.clearsFloor(node.samples) 'listed'
+				out = "{out}{rowText(node.samples, total: samples, depth: depth, name: node.name)}"
+				let below = self.treeRange(table.successor(at), last: stop, depth: table.successor(depth))
+				out = "{out}{below.text}"
+				hidden = sum(hidden, plus: below.hidden)
+			end 'listed' else 'folded'
+				hidden = sum(hidden, plus: try stop - at otherwise panic("profile: a subtree ends before it starts"))
+			end 'folded'
+		end 'children'
+		return TreeRender.make(out, hidden: hidden)
+	end 'treeRange'
+
+	// subtreeEnd is where the subtree of the node at ends: the first later node no deeper than it, or last.
+	function subtreeEnd(at Count, last Count) returns Count
+		let depth = table.itemAt(nodes, at: at).depth
+		for later in table.successor(at) upto last 'later'
+			if table.itemAt(nodes, at: later).depth <= depth then return later
+		end 'later'
+		return last
+	end 'subtreeEnd'
+
+	function stacksSection() returns String
+		var out = sectionHeader(stacksTitle)
+		out = "{out}  one row per stack that ran — an OS thread's or a green thread's — named by its outermost frame\n"
+		var hidden = 0 as Count
+		for row in stacks 'stacks'
+			if self.clearsFloor(row.samples) 'listed'
+				out = "{out}{rowText(row.samples, total: samples, depth: 0, name: row.rootFunction)}"
+			end 'listed' else 'folded'
+				hidden = table.successor(hidden)
+			end 'folded'
+		end 'stacks'
+		return "{out}{hiddenLine(hidden, noun: stacksNoun, floor: run.minPercent)}"
+	end 'stacksSection'
+
+	// clearsFloor is whether a row of that many samples reaches minPercent, compared as a product so that a run with no sample
+	// divides nothing.
+	function clearsFloor(rowSamples Count) returns bool
+		let percent = (rowSamples as FullRangeFloat) * (percentScale as FullRangeFloat)
+		return percent >= (run.minPercent as FullRangeFloat) * (samples as FullRangeFloat)
+	end 'clearsFloor'
+
+	// folded is `root;child;leaf <samples>` for every path samples ended in, in ordinal order and unfiltered: a flame graph
+	// tool does its own thresholding.
+	function folded() returns String
+		var lines = StringArray.create(0)
+		for node in nodes 'nodes'
+			if node.selfSamples > 0 then lines.push("{node.path.replace(pathSeparator, with: foldedSeparator)}{foldedCountSeparator}{node.selfSamples}")
+		end 'nodes'
+		lines.sort()
+		var out = ""
+		for line in lines 'lines'
+			out = "{out}{line}\n"
+		end 'lines'
+		return out
+	end 'folded'
+
+	// json is the whole report as one document, unfiltered; sparse is there only where it is true.
+	function json() returns String
+		var out = "\{\"exe\":{Json.quote(run.executable)},"
+		if run.exitCode.isSome() then out = "{out}\"targetExitCode\":{run.exitCode.clone().unwrap()},"
+		out = "{out}\"runCompleted\":{run.completed},\"achievedRateHz\":{achievedRateHz()},\"requestedRateHz\":{run.requestedRateHz},"
+		out = "{out}\"ticks\":{run.ticks},\"durationSeconds\":{secondsText(run.durationNanos)},"
+		out = "{out}\"samples\":{samples},\"captures\":{captures},\"samplesUnsymbolized\":{samplesUnsymbolized},\"samplesInRuntime\":{samplesInRuntime},"
+		out = "{out}\"stacksUnreadable\":{stacksUnreadable},\"stacksTruncated\":{stacksTruncated},"
+		if self.sparse() then out = "{out}\"sparse\":true,"
+		var items = StringArray.create(0)
+		for row in functions 'functions'
+			items.push("\{\"name\":{Json.quote(row.name)},\"selfSamples\":{row.selfSamples},\"totalSamples\":{row.totalSamples}\}")
+		end 'functions'
+		out = "{out}\"functions\":[{items.joined(separator: ",")}],"
+		items = StringArray.create(0)
+		for node in nodes 'nodes'
+			items.push("\{\"path\":{Json.quote(node.path.replace(pathSeparator, with: foldedSeparator))},\"function\":{Json.quote(node.name)},\"samples\":{node.samples},\"selfSamples\":{node.selfSamples}\}")
+		end 'nodes'
+		out = "{out}\"tree\":[{items.joined(separator: ",")}],"
+		items = StringArray.create(0)
+		for row in stacks 'stacks'
+			items.push("\{\"root\":{Json.quote(row.rootFunction)},\"samples\":{row.samples}\}")
+		end 'stacks'
+		return "{out}\"stacks\":[{items.joined(separator: ",")}]\}"
+	end 'json'
+end 'ProfileReport'
+
+// TreeRender is one level of the call tree as text, with the nodes it folded into the count beside it.
+type TreeRender
+	var text as String
+	var hidden as Count
+
+	static function make(consumes text String, hidden Count) returns TreeRender
+		return TreeRender{text: text, hidden: hidden}
+	end 'make'
+end 'TreeRender'
+
+function isSyntheticFrame(name String) returns bool
+	return name.startsWith(syntheticFramePrefix)
+end 'isSyntheticFrame'
+
+function runtimeOnly(frames ProfileFrames) returns bool
+	for frame in frames 'frames'
+		if not frame.runtime then return false
+	end 'frames'
+	return true
+end 'runtimeOnly'
+
+// outermostNamedFrame is the name a stack is known by. A stack of a Maxon program can start in runtime code that the sidecar
+// does not name, and naming the stacks by their very first frame would label several of them alike; a stack of no named
+// frame is known by its innermost.
+function outermostNamedFrame(frames ProfileFrames) returns String
+	for frame in frames 'frames'
+		if not frame.synthetic() then return frame.name.clone()
+	end 'frames'
+	return table.itemAt(frames, at: table.predecessor(frames.count())).name.clone()
+end 'outermostNamedFrame'
+
+// namedBefore is whether candidate is the better name of a stack than current: a named frame over a placeholder, then the
+// lesser, so that the name a stack ends with does not depend on the order of its captures.
+function namedBefore(candidate String, current String) returns bool
+	let candidateNamed = not isSyntheticFrame(candidate)
+	if candidateNamed != (not isSyntheticFrame(current)) then return candidateNamed
+	return candidate < current
+end 'namedBefore'
+
+// rankOrder is the order of every ranked list: more samples first, equal ones by name, so that a report of one run is the same
+// every time and two can be compared.
+function rankOrder(a Count, b Count, aName String, bName String) returns Ordering
+	let byCount = table.countOrder(b, b: a)
+	if byCount != Ordering.equalTo then return byCount
+	return aName.compare(bName)
+end 'rankOrder'
+
+function addTo(mutates column ProfileCounts, at Count, by Count)
+	table.setItemAt(column, at: at, value: sum(table.itemAt(column, at: at), plus: by))
+end 'addTo'
+
+function sum(a Count, plus Count) returns Count
+	return try a + plus otherwise panic("profile: a count of samples passes a word")
+end 'sum'
+
+function sectionHeader(title String) returns String
+	return "\n{sectionRule} {title} {sectionRule}\n"
+end 'sectionHeader'
+
+function rowText(samples Count, total Count, depth Count, name String) returns String
+	return "{padLeft(percentText(samples, total: total), width: percentColumnWidth)}{columnGap}{padLeft("{samples}", width: samplesColumnWidth)}{columnGap}{treeIndent.repeated(depth)}{name}\n"
+end 'rowText'
+
+// hiddenLine says how many rows a section folded away, whether or not any: a line that appears only when it is not zero would
+// make two reports of the same shape differ in length.
+function hiddenLine(hidden Count, noun String, floor ProfileShare) returns String
+	return "  ({hidden} {noun} below {wholeText(floor)}% not shown)\n"
+end 'hiddenLine'
+
+// wholeText is a share the way a person writes it: the digits of the float without the `.0` it prints a whole number with.
+function wholeText(share ProfileShare) returns String
+	let spelled = "{share}"
+	return (try spelled.cutSuffix(wholeFractionSuffix) otherwise spelled).clone()
+end 'wholeText'
+
+// roundedQuotient is numerator over denominator, a half rounded up.
+function roundedQuotient(numerator Count, denominator Count) returns Count
+	let doubled = try numerator * halfFraction otherwise panic("profile: a count passes a word when its share is taken")
+	let raised = try doubled + denominator otherwise panic("profile: a count passes a word when its share is taken")
+	let both = try denominator * halfFraction otherwise panic("profile: a count passes a word when its share is taken")
+	return try raised / both otherwise panic("profile: a share over nothing")
+end 'roundedQuotient'
+
+// percentText is samples of total as a percentage to a tenth, rounded.
+function percentText(samples Count, total Count) returns String
+	if total == 0 then return zeroPercentText
+	let scaled = try samples * tenthsPerHundredPercent otherwise panic("profile: a count of samples passes a word when its share is taken")
+	let tenths = roundedQuotient(scaled, denominator: total)
+	return "{tenths / tenthsPerPercent}.{tenths mod tenthsPerPercent}%"
+end 'percentText'
+
+// secondsText is a duration in seconds to the millisecond, a whole number of seconds without a fraction.
+function secondsText(nanos Count) returns String
+	let millis = roundedQuotient(nanos, denominator: nanosPerMilli)
+	let fraction = millis mod millisInSecond
+	if fraction == 0 then return "{millis / millisInSecond}"
+	var digits = "{fraction}"
+	let missing = try secondsDecimals - digits.byteLength() otherwise panic("profile: milliseconds of more than three digits")
+	digits = "{"0".repeated(missing)}{digits}"
+	while digits.endsWith("0") 'trailing'
+		digits = digits.sliceBytes(0, endPos: table.predecessor(digits.byteLength())).clone()
+	end 'trailing'
+	return "{millis / millisInSecond}.{digits}"
+end 'secondsText'
+
+function padLeft(text String, width Count) returns String
+	if text.byteLength() >= width then return text.clone()
+	return "{" ".repeated(width - text.byteLength())}{text}"
+end 'padLeft'
