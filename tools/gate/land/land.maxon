@@ -4,6 +4,9 @@
 // is what serialises landings that race: a push refused because main moved starts the next round, and any other refusal or a failing
 // step ends the command with it named, and nothing is pushed after it.
 
+// command is the gate's word for a landing, which a landing gives the gate it starts.
+export let command = "land"
+
 let roundsFlag = "--rounds="
 
 let gatedFlag = "--gated"
@@ -13,6 +16,10 @@ let squashFlag = "--squash"
 let messageFileFlag = "--message-file="
 
 let dryRunFlag = "--dry-run"
+
+// timeRowFlag times the build of maxon-bin/ on the commit that is checked out and puts its row on main, as a landing does after its
+// push: the gate of a pushed commit runs it for a landing whose gate was built from older sources (Landing.timeSelfBuild).
+let timeRowFlag = "--time-row"
 
 // defaultRounds is how many rounds a landing makes unless --rounds says otherwise: a round is lost only to another landing that pushed
 // between its rebase and its push.
@@ -29,9 +36,10 @@ export type Options
 	export var messageFile as String
 	// dryRun runs the first round up to the push, and stops there.
 	export var dryRun as bool
+	export var timeRow as bool
 
 	export static function parse(args StringArray) returns Options throws sys.Failure
-		var o = Options{rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false}
+		var o = Options{rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false, timeRow: false}
 		for a in args 'args'
 			if a.startsWith(roundsFlag) 'rounds'
 				o.rounds = try Count.fromString(try a.cutPrefix(roundsFlag) otherwise panic("the argument starts with its flag")) otherwise 0
@@ -44,11 +52,14 @@ export type Options
 				o.messageFile = try a.cutPrefix(messageFileFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'message' else if a == dryRunFlag 'dry'
 				o.dryRun = true
-			end 'dry' else 'unknown'
-				throw sys.fail("land: no argument \"{a}\": it takes {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag}")
+			end 'dry' else if a == timeRowFlag 'timeRow'
+				o.timeRow = true
+			end 'timeRow' else 'unknown'
+				throw sys.fail("land: no argument \"{a}\": it takes {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {timeRowFlag}")
 			end 'unknown'
 		end 'args'
 		if o.squash != (o.messageFile != "") then throw sys.fail("land: {squashFlag} and {messageFileFlag} go together: the one commit that the branch is squashed to needs its message")
+		if o.timeRow and (o.gated or o.squash or o.dryRun) then throw sys.fail("land: {timeRowFlag} lands nothing, and takes none of {gatedFlag}, {squashFlag} and {dryRunFlag}")
 		return o
 	end 'parse'
 end 'Options'
@@ -139,17 +150,24 @@ export type Landing
 	export var ran as StringArray
 	// landedText is the Landed line, once the landing pushed.
 	export var landedText as Option with String
+	// gateSource is what the gate that runs the landing was built from (Repo.gateSource), read before any rebase.
+	var gateSource as String
 
 	export static function make(repo Repo, opts Options, consumes checks Checks) returns Landing
 		let clock = WorkClock.start()
 		let began = clock.mark()
-		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", landed: StringArray.create(0), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none}
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", landed: StringArray.create(0), tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none, gateSource: ""}
 	end 'make'
 
 	// run lands the branch, and fails saying why it did not.
 	export function run(mutates self) throws sys.Failure
 		began = clock.mark()
+		if opts.timeRow 'timeRow'
+			try self.timeRowAlone()
+			return
+		end 'timeRow'
 		try self.requireClean("the checkout")
+		gateSource = try repo.gateSource()
 		branch = try repo.currentBranch()
 		if branch == "" then branch = "detached"
 		try repo.fetchMain()
@@ -538,10 +556,58 @@ export type Landing
 	// build runs under the machine's lock of the heavy commands, and the row's commit is pushed in rounds of its own (rowRound).
 	function timeSelfBuild(mutates self, subject String) returns Row
 		if not selftime.callsForTiming(landed) then return Row.untimed
+		let moved = try repo.gateSource() otherwise (error) 'unread'
+			return Row.unrecorded("what the pushed commit's gate is built from is not read: {sys.firstLine(error.text())}")
+		end 'unread'
+		let stale = moved != gateSource
 		if checks.isScripted() 'scripted'
-			ran.push("selftime")
+			ran.push(pushedGateTiming if stale else ownTiming)
 			return Row.untimed
 		end 'scripted'
+		if stale then return self.timedByPushedGate()
+		return self.timedRow(subject)
+	end 'timeSelfBuild'
+
+	// timedByPushedGate has the gate of the pushed commit time its row (--time-row): the rebase changed what the gate that runs this
+	// landing was built from, whose reading of the table, its merge and its rows can differ from the commit's. The row is what that
+	// gate's last line says.
+	function timedByPushedGate(mutates self) returns Row
+		print("The rebase changed what this landing's gate was built from ({programs.gateSource}/ or {compilers.seedPinFile}): the pushed commit's gate times the row\n")
+		let held = try self.underMachine() otherwise (error) 'unlocked'
+			return Row.unrecorded(sys.firstLine(error.text()))
+		end 'unlocked'
+		let gate = try programs.pushedGate() otherwise (error) 'unbuilt'
+			sys.releaseMachineLock(held)
+			return Row.unrecorded("the pushed commit's gate is not built: {sys.firstLine(error.text())}")
+		end 'unbuilt'
+		sys.releaseMachineLock(held)
+		let args = [command.clone(), timeRowFlag.clone()]
+		let out = try sys.ran("", env: sys.noEnvironment(), name: gate, args: args) otherwise (error) 'unrun'
+			return Row.unrecorded("the pushed commit's gate did not run: {sys.firstLine(error.text())}")
+		end 'unrun'
+		print(out.output)
+		let said = rowClauseOf(out.standardOutput)
+		return match said 'said'
+			some(clause) gives Row.handed(clause.clone())
+			none gives Row.unrecorded("{sys.commandText(gate, args: args)} ended ({out.ending}) with no line {rowClausePrefix}")
+		end 'said'
+	end 'timedByPushedGate'
+
+	// timeRowAlone is --time-row: the row of the checked-out commit, as a landing's own gate times it, said on a last line that the
+	// landing that asked for it puts on its Landed line (timedByPushedGate).
+	function timeRowAlone(mutates self) throws sys.Failure
+		let tip = try repo.tip()
+		let subject = (try tip.get(1) otherwise panic("land: git log says no tip")).clone()
+		let row = self.timedRow(subject)
+		print("{rowClausePrefix}{row.clause()}\n")
+	end 'timeRowAlone'
+
+	// timedRow times the build and puts the row on main. The table is read before the builds, which take minutes to end in a file that
+	// cannot take their row.
+	function timedRow(mutates self, subject String) returns Row
+		try selftime.checkTable(selftime.tablePath) otherwise (error) 'unreadable'
+			return Row.unwritten(sys.firstLine(error.text()))
+		end 'unreadable'
 		print("Timing the build of maxon-bin/ on the pushed commit: the Landed line follows, with the row or why there is none\n")
 		let held = try self.underMachine() otherwise (error) 'unlocked'
 			return Row.unrecorded(sys.firstLine(error.text()))
@@ -562,8 +628,25 @@ export type Landing
 			return Row.unpushed(words, why: sys.firstLine(error.text()))
 		end 'unpushed'
 		return Row.onMain(words)
-	end 'timeSelfBuild'
+	end 'timedRow'
 end 'Landing'
+
+// ownTiming and pushedGateTiming are what a scripted landing notes its timing as: by its own gate, or by the pushed commit's.
+let ownTiming = "selftime"
+
+let pushedGateTiming = "selftime by the pushed commit's gate"
+
+// rowClausePrefix starts the last line of --time-row, which the Landed line of the landing that asked for it carries after it.
+let rowClausePrefix = "The row's clause: "
+
+// rowClauseOf is the clause that the last line of the output of --time-row gives.
+function rowClauseOf(output String) returns Option with String
+	let lines = output.lines()
+	if lines.count() == 0 then return Option.none
+	let last = lines.get(lines.count() - 1)
+	let clause = try last.cutPrefix(rowClausePrefix) otherwise return Option.none
+	return Option.some(clause.clone())
+end 'rowClauseOf'
 
 // GateOver is what a landing's focused gate runs over: the paths that the branch changed since its merge base with origin/main, or,
 // on a rebased tip, the paths that its rebase calls for.
@@ -597,19 +680,26 @@ export union Row
 	uncommitted(words String, why String)
 	unpushed(words String, why String)
 	onMain(words String)
+	// handed is the clause that the pushed commit's gate gave of the row it timed (timedByPushedGate).
+	handed(clause String)
+
+	// clause is what the Landed line says of the row.
+	function clause() returns String
+		return match self 'row'
+			untimed gives ""
+			unrecorded(why) gives "; self compile time NOT recorded: {why}"
+			unwritten(why) gives "; self compile time NOT recorded, the table is not written: {why}"
+			uncommitted(words, why) gives "{words}; its row is NOT committed: {why}"
+			unpushed(words, why) gives "{words}; its row is committed here and NOT on main: {why}"
+			onMain(words) gives "{words}; its row is on main"
+			handed(clause) gives clause.clone()
+		end 'row'
+	end 'clause'
 end 'Row'
 
 // landedLine is the line that ends a landing that pushed, with a clause for how the row of the self compile time ended.
 export function landedLine(subject String, tipName String, gate String, tier Tier, row Row) returns String
-	let rowWords = match row 'row'
-		untimed gives ""
-		unrecorded(why) gives "; self compile time NOT recorded: {why}"
-		unwritten(why) gives "; self compile time NOT recorded, the table is not written: {why}"
-		uncommitted(words, why) gives "{words}; its row is NOT committed: {why}"
-		unpushed(words, why) gives "{words}; its row is committed here and NOT on main: {why}"
-		onMain(words) gives "{words}; its row is on main"
-	end 'row'
-	return "Landed: {subject} at {tipName} (gate {gate}; tier {tier.name()}{rowWords})"
+	return "Landed: {subject} at {tipName} (gate {gate}; tier {tier.name()}{row.clause()})"
 end 'landedLine'
 
 // run is `gate land`.

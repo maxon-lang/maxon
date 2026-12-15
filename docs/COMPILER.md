@@ -548,7 +548,10 @@ tools and documents do not) times the build of `maxon-bin/` on the commit it pus
 once, and not carried by the next landing's tip, because the next landing may be another machine's, whose checkout has none of this row, and a row carried in every landing
 makes the table conflict in every one; a conflict of the table when two landings add rows at once is resolved by tool to the rows of both sides, in the order of the dates of their commits,
 one row for each commit and machine (`gate selftime union`, `tools/gate/land/git.maxon`), and a main that gained only rows of the table is no change for the checks (tier `none`: the rebase, no
-gate). The timing never fails the landing, which has happened: when it or its row fails, the `Landed:` line says `self compile time NOT recorded` or that the row is committed
+gate). The row is timed, written and pushed by the gate of the commit that was pushed: the gate that runs a landing was built from the branch's sources, so when the rebase changed
+`tools/gate/` or the seed's pin (`tools/scripts/seed-tag`), it builds the pushed commit's gate with the seed, as the launchers do, into `bin/gate-pushed`, and runs
+`gate land --time-row` with it, which times the row as above and says how it ended on its last line, the clause that the landing's `Landed:` line ends with. The table is read
+before the builds, which would otherwise end in a file that cannot take their row. The timing never fails the landing, which has happened: when it or its row fails, the `Landed:` line says `self compile time NOT recorded` or that the row is committed
 here and not on main, with the reason, which is the row's own. A landing that is pushed always prints its `Landed:` line, after the timing, which waits for the machine's lock and builds `maxon-bin/` thirteen times, so it comes
 minutes after the push: `Landing time:` is followed by `Timing the build of maxon-bin/ ...`, which says that the `Landed:` line follows. A tip that cannot be read after the push is `an unknown commit (<why>)` there. The `Landed:` line carries the time (`; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines compiled); its row is on main`) and,
 when it is marked, the watch in words. **Three figures are watched: C2's build time, the Cached column (C2's rebuild with a warm cache after a touch in one module) and Peak MB (the peak of

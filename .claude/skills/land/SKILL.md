@@ -110,7 +110,8 @@ and pushes it as a commit of its own that changes only that file (rounds of the 
 and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
 own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`workstation x64-windows`): the
 lowercased hostname, or `MAXON_SELFTIME_MACHINE` when set (the cloud container sets it to `cloud`), and rows with no machine are the
-coordinator's. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means a watched figure — C2's
+coordinator's. When the landing's rebase changed `tools/gate/` or the seed's pin, the row is the pushed commit's gate's (`bin/gate-pushed`,
+`gate land --time-row`), since the gate that runs the landing was built before the rebase and may not read that commit's table. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means a watched figure — C2's
 build time, C2's cached rebuild after a touch (the Cached column) or the peak of C2's memory (Peak MB) — per 1000 lines compiled
 rose over the median of this machine's last five rows that have it (at least three) by more than the wider of those rows' own spread
 (least to most, in percent of their median) and the widest spread of the runs of it of those rows and the landing's five (the row's spread columns). No figure is compared in absolute terms,

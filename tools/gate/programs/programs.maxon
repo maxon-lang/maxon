@@ -17,6 +17,13 @@ export let fuzzShardsSource = "tools/fuzzshards"
 // benchRunnerSource is the program of the comparison with Go.
 export let benchRunnerSource = "tools/benchrun"
 
+// gateSource is the gate's own program.
+export let gateSource = "tools/gate"
+
+// pushedGateName is the name in bin/ of the gate of the commit a landing pushed (pushedGate), apart from the gate that runs, which
+// tools/gate.ps1 and tools/gate.sh build as bin/gate and which no build may write over while it runs.
+export let pushedGateName = "gate-pushed"
+
 let stampSuffix = ".stamp"
 
 // binaryName is the name in bin/ of the program of the source directory: the directory's own name.
@@ -63,20 +70,26 @@ end 'key'
 // program is the program of the source directory built by a compiler of the tree, in bin/ beside it under the directory's name, built
 // when the stamp beside it is not of its inputs as they are.
 export function program(compiler String, source String) returns String throws sys.Failure
-	return try builtProgram(compiler, source: source, env: sys.noEnvironment(), flags: StringArray.create(0))
+	return try builtProgram(compiler, source: source, name: binaryName(source), env: sys.noEnvironment(), flags: StringArray.create(0))
 end 'program'
 
-// seedProgram is program built by the seed, uncached and given compilers.bootstrapFlag.
-function seedProgram(seed String, source String) returns String throws sys.Failure
-	return try builtProgram(seed, source: source, env: compilers.cacheOffEnvironment(), flags: [compilers.bootstrapFlag])
+// seedProgram is program built by the seed, uncached and given compilers.bootstrapFlag, under the name in bin/.
+function seedProgram(seed String, source String, name String) returns String throws sys.Failure
+	return try builtProgram(seed, source: source, name: name, env: compilers.cacheOffEnvironment(), flags: [compilers.bootstrapFlag])
 end 'seedProgram'
 
-// builtProgram is the program of the source directory built by the compiler with the flags, in env. A build whose inputs changed
-// while it ran leaves no stamp.
-function builtProgram(compiler String, source String, env EnvMap, flags StringArray) returns String throws sys.Failure
+// pushedGate is the gate of the sources as they are, built as the launchers build the gate (by the seed, against its release's
+// library), for a landing whose rebase changed what the gate that runs it was built from.
+export function pushedGate() returns String throws sys.Failure
+	return try seedProgram(try compilers.librarySeed(), source: gateSource, name: pushedGateName)
+end 'pushedGate'
+
+// builtProgram is the program of the source directory built by the compiler with the flags, in env, under the name in bin/. A build
+// whose inputs changed while it ran leaves no stamp.
+function builtProgram(compiler String, source String, name String, env EnvMap, flags StringArray) returns String throws sys.Failure
 	try sys.makeDirectories(compilers.binDirectory)
-	let exe = try sys.absolute(compilers.named(binaryName(source)))
-	let stampPath = FilePath.joinedSpelling(compilers.binDirectory, name: "{binaryName(source)}{stampSuffix}")
+	let exe = try sys.absolute(compilers.named(name))
+	let stampPath = FilePath.joinedSpelling(compilers.binDirectory, name: "{name}{stampSuffix}")
 	let before = try key("", compiler: compiler, source: source)
 	if File.exists(try sys.pathOf(exe)) and stamp.stampHolds(stampPath, stamp: before) then return exe
 	sys.remove(stampPath)
@@ -99,7 +112,7 @@ end 'builtProgram'
 // the generators ran.
 export function generate() throws sys.Failure
 	let seed = try compilers.librarySeed()
-	let gen = try seedProgram(seed, source: generatorsSource)
+	let gen = try seedProgram(seed, source: generatorsSource, name: binaryName(generatorsSource))
 	let out = try sys.ran("", env: sys.noEnvironment(), name: gen, args: StringArray.create(0))
 	if not out.succeeded then throw sys.fail("{out.output}{gen}: {out.ending}")
 end 'generate'

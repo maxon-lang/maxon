@@ -35,9 +35,7 @@ test 'the porcelain status names the files, the new name of a renamed one'
 	if paths.joined(separator: " ") != "a.txt b/c.maxon new.txt" then panic("the paths are {paths.joined(separator: " ")}")
 end 'the porcelain status names the files, the new name of a renamed one'
 
-function parses(arg String) returns bool
-	var args = StringArray.create(0)
-	args.push(arg.clone())
+function parses(args StringArray) returns bool
 	_ = try Options.parse(args) otherwise return false
 	return true
 end 'parses'
@@ -49,10 +47,10 @@ test 'the arguments of a landing are read, its rounds are five unless said, and 
 	if o.rounds != 2 or not o.gated or o.dryRun then panic("misread")
 	let plain = try Options.parse(StringArray.create(0)) otherwise panic("no arguments refused")
 	if plain.rounds != 5 or plain.gated then panic("the rounds are {plain.rounds} unless said")
-	if parses("--squash") then panic("a squash without its message is taken")
-	if parses("--rounds=0") then panic("no rounds are taken")
+	if parses(["--squash"]) then panic("a squash without its message is taken")
+	if parses(["--rounds=0"]) then panic("no rounds are taken")
 	for gone in ["--who=local", "--wait=5m"] 'gone'
-		if parses(gone) then panic("{gone} is taken")
+		if parses([gone.clone()]) then panic("{gone} is taken")
 	end 'gone'
 end 'the arguments of a landing are read, its rounds are five unless said, and a squash needs its message'
 
@@ -75,4 +73,25 @@ test 'the Landed line says how the row of the self compile time ended'
 	expectLanded(Row.unrecorded("no build"), want: "{head}; self compile time NOT recorded: no build)")
 	expectLanded(Row.unwritten("no table"), want: "{head}; self compile time NOT recorded, the table is not written: no table)")
 	expectLanded(Row.uncommitted("; w", why: "no commit"), want: "{head}; w; its row is NOT committed: no commit)")
+	expectLanded(Row.handed("; self compile C2 5 ms; its row is on main"), want: "{head}; self compile C2 5 ms; its row is on main)")
 end 'the Landed line says how the row of the self compile time ended'
+
+// A landing whose rebase changed tools/gate/ hands the row to the pushed commit's gate, whose last line carries the clause that
+// the landing's own Landed line ends with: every clause of a row survives the trip.
+test 'the clause of a row timed by the pushed commit gate is read from its last line'
+	for row in [Row.untimed, Row.onMain("; self compile C2 5 ms"), Row.unwritten("no table"), Row.unpushed("; w", why: "main moved")] 'rows'
+		let said = rowClauseOf("Timing the build\nsome step\n{rowClausePrefix}{row.clause()}\n")
+		if not said.holds(row.clause()) then panic("the clause \"{row.clause()}\" is not what is read of its line")
+	end 'rows'
+	for output in ["", "Timing the build\n", "{rowClausePrefix}; w\nthen a panic\n"] 'unsaid'
+		if rowClauseOf(output).isSome() then panic("a clause is read of output whose last line carries none: \"{output}\"")
+	end 'unsaid'
+end 'the clause of a row timed by the pushed commit gate is read from its last line'
+
+test 'a timing of the row alone lands nothing and takes no flag of a landing'
+	let o = try Options.parse(["--time-row"]) otherwise panic("--time-row is refused")
+	if not o.timeRow then panic("--time-row is misread")
+	for other in ["--gated", "--dry-run"] 'others'
+		if parses(["--time-row", other.clone()]) then panic("--time-row is taken with {other}")
+	end 'others'
+end 'a timing of the row alone lands nothing and takes no flag of a landing'

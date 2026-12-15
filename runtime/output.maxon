@@ -531,6 +531,24 @@ function refuseVariable(prefix String, value Count, length Count, tail String)
 	exitProgram(refusalExitCode, ending: ProgramEnd.aborted)
 end 'refuseVariable'
 
+// WordSetting is which of two words a variable read before main names: neither, where it is unset or empty, the first or the second.
+enum WordSetting
+	unset
+	first
+	second
+end 'WordSetting'
+
+// wordSetting reads the variable into room, of capacity bytes, and gives which of the two words it names; any other value is refused
+// before main (refuseVariable) with prefix and tail. It allocates nothing from the program's heap, whose boxes a start before the heap
+// profile's would leave unsampled.
+function wordSetting(variable String, room Count, capacity Count, first String, second String, prefix String, tail String) returns WordSetting
+	let length = osEnvironmentBytes(variable, room: room, capacity: capacity)
+	if length == 0 then return WordSetting.unset
+	if bytesAreText(room, length: length, text: first) then return WordSetting.first
+	if not bytesAreText(room, length: length, text: second) then refuseVariable(prefix, value: room, length: length, tail: tail)
+	return WordSetting.second
+end 'wordSetting'
+
 // MAXON_WER=on gives a Windows process back to Windows Error Reporting, without its window, as Go's GOTRACEBACK=wer does
 // (enableWER): the entry stub keeps reporting from every process (Go's preventErrorDialogs), so a process that an exception
 // ends past the runtime's handlers, which write no line, leaves no report and no dump of the system's LocalDumps setting.
@@ -541,13 +559,16 @@ let werRefusalPrefix = "MAXON_WER="
 
 let werRefusalTail = " is not a switch: expected on or off\n"
 
-// werAtStart clears SEM_NOGPFAULTERRORBOX when MAXON_WER is on, or refuses its value.
+// werRoomBytes is how much of MAXON_WER is read, far more than either switch's word.
+let werRoomBytes = 32 as Count
+
+// werAtStart clears SEM_NOGPFAULTERRORBOX when MAXON_WER is on, or refuses its value. It runs before the heap profile starts,
+// so it reads the variable into its frame: a box of the program's heap would be one the profile never sampled.
 function werAtStart()
 	#if os(Windows)
-		var unset = 0 as Count
-		let text = osEnvironmentVariable(werVariable, errorAddress: __Raw.addressOf(unset))
-		if unset != 0 or text == "" or text == switchOff then return
-		if text != switchOn then refuseVariable(werRefusalPrefix, value: __Raw.stringBytes(text), length: __Raw.stringLength(text), tail: werRefusalTail)
+		let room = __Raw.frameBuffer(werRoomBytes)
+		let named = wordSetting(werVariable, room: room, capacity: werRoomBytes, first: switchOff, second: switchOn, prefix: werRefusalPrefix, tail: werRefusalTail)
+		if named != WordSetting.second then return
 		let mode = dword(__Raw.callImport0("GetErrorMode"))
 		_ = __Raw.callImport1("SetErrorMode", arg1: mode and not windowsErrorModeNoGpFaultBox)
 	#endif
