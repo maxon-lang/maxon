@@ -202,8 +202,8 @@ pushed at once, after every stage. ⛔ It is never a commit to the repository.
 the pushed commit.
 
 Unrelated defects found on the way are fixed **after the LAST stage** (never between stages) and before
-the landing, in the change's own commit (`AGENTS.md`); a fleet worker sends each as a `FOUND` and fixes
-the ones a `RULING` joins to its task. A gap in the
+the landing, in the change's own commit (`AGENTS.md`); a fleet worker fixes each in its task too, and names
+it in its next message. A gap in the
 converter is the exception: it is fixed when it is met (`maxon-bin/AGENTS.md`).
 
 ---

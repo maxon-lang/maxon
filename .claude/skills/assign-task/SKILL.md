@@ -75,15 +75,14 @@ Write it in your scratchpad. It starts after the `Owner:` line, which `fleet.mjs
    lands once (the `fleet-worker` skill): work too large for one landing is split into tasks here;
 3. **the area**: the passes, directories or files it is expected to change: a guide, never a fence;
 4. every Roadmap ruling it touches, quoted with its issue number;
-5. the open tasks whose work it meets, so the worker knows whose changes it will rebase over;
-6. `Waits on: #<task>, …` on a line of its own, if it is parked behind other tasks;
-7. `Scope:` the goal as written, plus every defect the worker finds while doing it: a finding is fixed
+5. `Waits on: #<task>, …` on a line of its own, if it is parked behind other tasks;
+6. `Scope:` the goal as written, plus every defect the worker finds while doing it: a finding is fixed
    in this task (AGENTS.md's first rule), since a task that leaves one works around it anyway. The one
-   exception is a defect another open task's own change is fixing or rewriting. New work a ruling adds that is not a defect is
+   exception is a defect the worker cannot fix itself (it needs a host the worker does not have). New work a ruling adds that is not a defect is
    a new task, unless this task's red set cannot go green without it;
-8. `Report:` the `DONE` carries the `Landed:` line whole, with its `WATCH`, and, for a task that changes
+7. `Report:` the `DONE` carries the `Landed:` line whole, with its `WATCH`, and, for a task that changes
    `maxon-bin/` or `runtime/`, the self-compile row the worker took on its machine before its first edit;
-9. for a worker that pushes a branch the orchestrator lands: `Landing:` rebase the one commit onto main's
+8. for a worker that pushes a branch the orchestrator lands: `Landing:` rebase the one commit onto main's
    tip immediately before the `DONE`, then stay on the channel until told it landed, and rebase and push
    again when asked.
 

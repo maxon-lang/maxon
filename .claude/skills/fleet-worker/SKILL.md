@@ -63,15 +63,15 @@ skill and never this one.
   while it waits, at its start, every 10 minutes and before it times out, with your last step's model, state
   and task. **Keep it running whenever you are idle**: restart it each time it exits, so the orchestrator
   sees an idle session as alive, not gone.
-- **Files are not fenced.** Edit whatever your task needs, wherever it lies. Another open task may change the
-  same files: rebase onto main's tip and merge when you land. The `DONE` names the files you changed outside
+- **Files are not fenced.** Edit whatever your task needs, wherever it lies, then rebase onto main's tip and
+  merge when you land. The `DONE` names the files you changed outside
   the task's stated area.
 - **A defect you find during your task is fixed in your task**, wherever it lies and however old it is
   (AGENTS.md's first rule): a task that leaves one works around it anyway. Fix the class, not the
   instance, and name the defect and its files in your next message that goes anyway; the fix goes
   in the task's commit, or a landing of its own inside the task when it is large, and the `DONE` names
-  it. **The one exception:** a defect another open task's own change is fixing or rewriting is a `FOUND`, and you wait for the
-  `RULING` that says which task takes it. You never work around a defect, switch a cache or a check off
+  it. **The one exception:** a defect you cannot fix yourself (it needs a host you do not have) is a `FOUND`, and you wait for the
+  `RULING` that says who takes it. You never work around a defect, switch a cache or a check off
   to get past it, or leave it for an issue.
 - **New work that is not a defect** (a feature a `RULING` adds, a wider design) is a `QUESTION`, not part
   of your task, unless your red set cannot go green without it. You hold one task: while it is held you
@@ -125,7 +125,7 @@ skill and never this one.
   (about 1% is noise). Everything wider is CI's.
 - **You do not edit the boards — a `design` issue, a project item, a milestone — or another design's
   wiki page (`/plan-and-land` §4: yours is yours), and you do not file, claim or close a known issue.**
-  A defect whose fix another open task's files hold is a `FOUND` carrying the issue's fields
+  A defect you cannot fix yourself is a `FOUND` carrying the issue's fields
   (`ci-red.md`, beside this file); every other one you fix in your task, and after your push a `DONE` replaces the `land` skill's fixing — the orchestrator
   hands you the next issue. A finding that a `RULING` joins to your task, yours or another worker's, has
   no issue: its fix goes in your task's main commit, not a landing of its own, and the commit message
