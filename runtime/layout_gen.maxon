@@ -1029,8 +1029,14 @@ let schedHeldGreensOffset = 2936 as Count
 // schedNeedSpinningOffset is where the scheduler's record holds 1 while a wake that found no processor idle asks for a spinning thread (Go's sched.needspinning), written under the lock by that wake (takeThreadFor) and cleared by a thread that starts spinning (markSpinning, startSpinning); a thread that is not spinning reads it under the lock that idles its processor and spins instead (findRunnable).
 let schedNeedSpinningOffset = 2944 as Count
 
+// schedRunLogOnOffset is where the scheduler's record holds 1 once the run log records the segments green threads run on processors (Go's traceEnabled), 0 before: execute reads it at every switch, and only the turn on (runLogStart) writes it.
+let schedRunLogOnOffset = 3008 as Count
+
+// schedRunLogFullOffset is where the scheduler's record holds the newest buffer of run segments that is full or that a drain took from a processor (Go's trace.full), linked through runBufferNextOffset, under the lock, 0 for none.
+let schedRunLogFullOffset = 3016 as Count
+
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 3008 as Count
+let schedProcessorsOffset = 3072 as Count
 
 // procIdOffset is where a processor holds its index among the processors.
 let procIdOffset = 0 as Count
@@ -1142,6 +1148,12 @@ let procTimerZombiesOffset = 2344 as Count
 
 // procTimerModifiedOffset is where a processor holds a lower bound of the whens of the entries of its heap moved to earlier than their slots say, 0 for none (Go's minWhenModified): lowered with a compare-exchange under the entry's lock, by any processor, and exchanged for 0 by the scan that puts them in their places (timersAdjust).
 let procTimerModifiedOffset = 2352 as Count
+
+// procRunBufferOffset is where a processor holds the buffer of run segments it writes (Go's p.trace.buf, a traceBuf), 0 for none: written by the thread that holds the processor, by the monitor that takes it from a blocking call, and by a drain while it is idle, under the scheduler's lock.
+let procRunBufferOffset = 2368 as Count
+
+// procRunOpenOffset is where a processor holds the segment of its buffer that the green thread it runs has open, whose end is not written yet, 0 for none.
+let procRunOpenOffset = 2376 as Count
 
 // procProgressOffset is where a processor holds how many scheduling points it has passed: each search for a green thread to run (findRunnable) and each start of one (execute), stepped by its owner alone and read by the service table, which reuses a freed record only once every processor that was running has passed one since it was freed (servicetable.maxon, "The grace period").
 let procProgressOffset = 2432 as Count
@@ -1364,6 +1376,36 @@ let preemptCountGuardedOffset = 72 as Count
 
 // preemptCountsBytes is the size of the counts of preemption.
 let preemptCountsBytes = 80 as Count
+
+// runSegmentGreenOffset is where a run segment holds the id of the green thread that ran (greenIdOffset).
+let runSegmentGreenOffset = 0 as Count
+
+// runSegmentProcOffset is where a run segment holds the id of the processor it ran on (procIdOffset).
+let runSegmentProcOffset = 8 as Count
+
+// runSegmentStartOffset is where a run segment holds when it started, in nanoseconds of the clock of Clock.nowNanos.
+let runSegmentStartOffset = 16 as Count
+
+// runSegmentEndOffset is where a run segment holds when it ended, on the same clock, written as it ends.
+let runSegmentEndOffset = 24 as Count
+
+// runSegmentBytes is the size of a run segment.
+let runSegmentBytes = 32 as Count
+
+// runBufferNextOffset is where a buffer of run segments holds the next of the list it is on (schedRunLogFullOffset).
+let runBufferNextOffset = 0 as Count
+
+// runBufferCountOffset is where a buffer of run segments holds how many segments it holds.
+let runBufferCountOffset = 8 as Count
+
+// runBufferSegmentsOffset is where a buffer's segments begin, runSegmentBytes each.
+let runBufferSegmentsOffset = 16 as Count
+
+// runBufferSegments is how many segments a buffer holds: with its two words, as many as fit in one of the page heap's pages (pageBytes).
+let runBufferSegments = 255 as Count
+
+// runBufferBytes is the size of a buffer of run segments.
+let runBufferBytes = 8176 as Count
 
 // threadBlockClockOffset is where a thread's block holds a timespec, two words.
 let threadBlockClockOffset = 240 as Count

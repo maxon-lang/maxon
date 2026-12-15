@@ -1,0 +1,194 @@
+// The run log (runtime/runlog.maxon) records each run of a green thread on a processor as a segment, which a drain gives back.
+// Yielders run while no green thread may be preempted (testHoldNoPreempt), so each yield ends one run: a yielder that yields
+// testYields times has one more segment than that, and the same yielders run with the log off make the same count of boxes as
+// with it on. Then as many spinners as there are processors hold every processor until a setter that only a preemption lets run
+// ends them, so a spinner was preempted and has a segment on each side of it. Once every other processor is idle a drain takes
+// every segment, the first few into a room that holds fewer than there are, and no two segments of one processor overlap.
+// runs: alone
+//> each yield and each preemption ended a run, no two runs of a processor overlapped, and the log allocated no box
+
+let testYielders = 8 as Count
+
+let testYields = 40 as Count
+
+// testSleepNanos is how long the setter sleeps before it looks again whether every spinner has started.
+let testSleepNanos = 10000000 as Count
+
+// The record the spinners and the setter share: the flag, and how many spinners are spinning.
+let testFlagOffset = 0 as Count
+
+let testSpinningOffset = 8 as Count
+
+let testRecordBytes = 16 as Count
+
+// testFirstDrainSegments is the room of the first drain, fewer segments than the log holds by then.
+let testFirstDrainSegments = 3 as Count
+
+// testRoomSegments is the room of every segment the test drains, far more than it makes.
+let testRoomSegments = 16384 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let yielderBytes = testYielders * wordBytes
+	let offIds = alloc(yielderBytes)
+	let onIds = alloc(yielderBytes)
+	let yielders = alloc(yielderBytes)
+	let spinners = osProcessorCount()
+	let spinnerIds = alloc(try spinners * wordBytes otherwise panic("too many processors"))
+	let room = testRoomSegments * runSegmentBytes
+	let segments = alloc(room)
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	testYield(offIds, list: yielders)
+	let offBefore = heapProcessAllocs()
+	testYield(offIds, list: yielders)
+	let offBoxes = __Raw.wrappingSub(heapProcessAllocs(), right: offBefore)
+	runLogStart()
+	let onBefore = heapProcessAllocs()
+	testYield(onIds, list: yielders)
+	let onBoxes = __Raw.wrappingSub(heapProcessAllocs(), right: onBefore)
+	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+	if onBoxes != offBoxes then panic("the yielders made {offBoxes} boxes with the run log off and {onBoxes} with it on")
+	testSpin(spinnerIds, spinners: spinners)
+	_ = schedQuiesce()
+	let firstRoom = testFirstDrainSegments * runSegmentBytes
+	var written = runLogDrainInto(segments, room: firstRoom)
+	if written != firstRoom then panic("a drain into room for {testFirstDrainSegments} segments wrote {written} bytes")
+	var more = runLogDrainInto(__Raw.wrappingAdd(segments, right: written), room: __Raw.wrappingSub(room, right: written))
+	while more != 0 'drain'
+		written = __Raw.wrappingAdd(written, right: more)
+		more = runLogDrainInto(__Raw.wrappingAdd(segments, right: written), room: __Raw.wrappingSub(room, right: written))
+	end 'drain'
+	let count = written / runSegmentBytes
+	for i in 0 upto testYielders 'yielders'
+		let id = testWordAt(offIds, index: i)
+		if testRunsOf(segments, count: count, id: id) != 0 then panic("a yielder that ran with the run log off has segments")
+		let runs = testRunsOf(segments, count: count, id: testWordAt(onIds, index: i))
+		if runs != testYields + 1 then panic("a yielder that yielded {testYields} times has {runs} segments")
+	end 'yielders'
+	var split = false
+	for i in 0 upto spinners 'spinners'
+		if testRunsOf(segments, count: count, id: testWordAt(spinnerIds, index: i)) > 1 then split = true
+	end 'spinners'
+	if not split then panic("no spinner has a segment on each side of a preemption")
+	testApart(segments, count: count)
+	free(segments)
+	free(spinnerIds)
+	free(yielders)
+	free(onIds)
+	free(offIds)
+	testWrite("each yield and each preemption ended a run, no two runs of a processor overlapped, and the log allocated no box\n")
+	return 0
+end 'testCoordinator'
+
+// testYield runs the yielders to their end, and writes the id of each into ids.
+function testYield(ids Count, list Count)
+	for i in 0 upto testYielders 'spawn'
+		let yielder = greenSpawn(__Raw.codeAddress("testYielder"))
+		let at = i * wordBytes
+		__Raw.storeWord(list, offset: at, value: yielder)
+		__Raw.storeWord(ids, offset: at, value: __Raw.loadWord(yielder, offset: greenIdOffset))
+		greenReady(yielder)
+	end 'spawn'
+	for i in 0 upto testYielders 'await'
+		_ = greenAwait(testWordAt(list, index: i))
+	end 'await'
+end 'testYield'
+
+function testYielder(g Count) returns Count
+	for i in 0 upto testYields 'yields'
+		greenYield()
+	end 'yields'
+	return 0
+end 'testYielder'
+
+// testSpin runs as many spinners as there are processors until the setter ends them, and writes the id of each into ids.
+function testSpin(ids Count, spinners Count)
+	let shared = alloc(testRecordBytes)
+	let list = alloc(try spinners * wordBytes otherwise panic("too many processors"))
+	for i in 0 upto spinners 'spawn'
+		let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
+		greenSetArgument(spinner, index: 0, value: shared)
+		let at = try i * wordBytes otherwise panic("too many processors")
+		__Raw.storeWord(list, offset: at, value: spinner)
+		__Raw.storeWord(ids, offset: at, value: __Raw.loadWord(spinner, offset: greenIdOffset))
+		greenReady(spinner)
+	end 'spawn'
+	let setter = greenSpawn(__Raw.codeAddress("testSetter"))
+	greenSetArgument(setter, index: 0, value: shared)
+	greenReady(setter)
+	_ = greenAwait(setter)
+	for i in 0 upto spinners 'await'
+		_ = greenAwait(testWordAt(list, index: i))
+	end 'await'
+	free(list)
+	free(shared)
+end 'testSpin'
+
+// testSpinner spins on the flag with no call, which only the monitor can stop.
+function testSpinner(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	_ = __Raw.atomicAdd(shared, offset: testSpinningOffset, value: 1)
+	while __Raw.loadWord(shared, offset: testFlagOffset) == 0 'spin'
+		__Raw.spinPause()
+	end 'spin'
+	return 0
+end 'testSpinner'
+
+// testSetter sleeps until every spinner has started, then sets the flag: from then on every processor runs a spinner until the
+// flag is set, so the setter runs again only once the monitor has stopped one.
+function testSetter(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	greenSleep(testSleepNanos)
+	while __Raw.loadWord(shared, offset: testSpinningOffset) != osProcessorCount() 'started'
+		greenSleep(testSleepNanos)
+	end 'started'
+	__Raw.storeWord(shared, offset: testFlagOffset, value: 1)
+	return 0
+end 'testSetter'
+
+// testRunsOf is how many of the segments are runs of the green thread of an id.
+function testRunsOf(segments Count, count Count, id Count) returns Count
+	var runs = 0 as Count
+	for i in 0 upto count 'segments'
+		if __Raw.loadWord(testSegment(segments, index: i), offset: runSegmentGreenOffset) == id then runs = __Raw.wrappingAdd(runs, right: 1)
+	end 'segments'
+	return runs
+end 'testRunsOf'
+
+// testApart stops the test at a segment that ends before it starts, or that overlaps another of its processor.
+function testApart(segments Count, count Count)
+	for i in 0 upto count 'each'
+		let one = testSegment(segments, index: i)
+		let start = __Raw.loadWord(one, offset: runSegmentStartOffset)
+		let finish = __Raw.loadWord(one, offset: runSegmentEndOffset)
+		if finish < start then panic("a run segment ends at {finish}, before its start at {start}")
+		for j in 0 upto i 'other'
+			let other = testSegment(segments, index: j)
+			if __Raw.loadWord(other, offset: runSegmentProcOffset) != __Raw.loadWord(one, offset: runSegmentProcOffset) then continue 'other'
+			let otherStart = __Raw.loadWord(other, offset: runSegmentStartOffset)
+			let otherEnd = __Raw.loadWord(other, offset: runSegmentEndOffset)
+			if otherStart < finish and start < otherEnd 'overlap'
+				panic("two runs of processor {__Raw.loadWord(one, offset: runSegmentProcOffset)} overlap: {start} to {finish} and {otherStart} to {otherEnd}")
+			end 'overlap'
+		end 'other'
+	end 'each'
+end 'testApart'
+
+function testSegment(segments Count, index Count) returns Count
+	return __Raw.wrappingAdd(segments, right: try index * runSegmentBytes otherwise panic("a segment past a word"))
+end 'testSegment'
+
+function testWordAt(words Count, index Count) returns Count
+	return __Raw.loadWord(words, offset: try index * wordBytes otherwise panic("a word past a word"))
+end 'testWordAt'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
