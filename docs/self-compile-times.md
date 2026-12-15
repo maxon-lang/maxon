@@ -940,6 +940,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | b0206aa0 | A sample held outside the program's code is charged to the program code that called it | 268483 | 4032 | 3997 | 4034 | 12147620 | 1121.7 | 1170.6 | desky x64-windows |  | 2249 | 78401 |
 | 2026-12-15 | bf68cee9 | Layout is decided in one place: lines join inside brackets, block comments are whitespace, and fmt moves the comments it displaces | 268830 | 4829 | 5093 | 4709 | 12143972 | 1115.4 | 1162.4 | eric-pc x64-windows | busy machine | 2944 | 78401 |
 | 2026-12-15 | 2a70b910 | A test's end of a hold lets every thread it holds go, and a hold's look at the word and its mark are one step | 268830 | 4774 | 4688 | 4678 | 12143908 | 1122.8 | 1170.5 | eric-pc x64-windows | Peak MB +1.3% | 2946 | 78394 |
+| 2026-12-15 | 86eec963 | Whether a process has ended is asked of its handle; Process.isAlive is gone | 268809 | 4182 | 4146 | 4075 | 12146340 | 1121.1 | 1170.5 | desky x64-windows | busy machine | 2448 | 78364 |
 
 ## Growth with the size of a program
 
@@ -1037,6 +1038,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | b0206aa0 | desky x64-windows | 6 | 61192934 | 10023.7 | 8140 | 1082.4 | 1.999 | 2.18 | 1.91 | — | 154472411 | 2.000 |
 | 2026-12-15 | bf68cee9 | eric-pc x64-windows | 6 | 61238478 | 10076.7 | 10062 | 1091.1 | 1.999 | 2.17 | 1.87 | — | 155646739 | 2.006 |
 | 2026-12-15 | 2a70b910 | eric-pc x64-windows | 6 | 61240443 | 10077.0 | 10093 | 1095.8 | 1.999 | 2.14 | 1.86 | — | 155646754 | 2.006 |
+| 2026-12-15 | 86eec963 | desky x64-windows | 6 | 61231320 | 10075.5 | 8125 | 1087.2 | 1.999 | 1.99 | 1.80 | — | 155639341 | 2.006 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
