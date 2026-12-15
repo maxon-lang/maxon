@@ -945,6 +945,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | e61576df | A process that faults in the fatal door, or dies of an exception past every handler, always leaves a line or a dump | 269107 | 5489 | 5009 | 4822 | 12159716 | 1121.1 | 1168.2 | eric-pc x64-windows | busy machine | 2931 | 78409 |
 | 2026-12-15 | ca03bc52 | A plain build's exit door tests and calls nothing, a cached compile keeps every checked state, a process is opened only by its own handle, and the heap's peak no longer splits in two | 269399 | 4052 | 4056 | 4069 | 12174756 | 1091.6 | 1137.6 | desky x64-windows |  | 2357 | 78706 | 3.6 | 5.1 | 1.1 |
 | 2026-12-15 | 9dc981e2 | The layered cache tests build their executable apart from their program, and a rename refused by a directory at its target says so | 269969 | 4313 | 4606 | 4208 | 12192036 | 1112.7 | 1161.5 | desky x64-windows |  | 2596 | 78706 | 5.5 | 5.3 | 1.4 |
+| 2026-12-15 | 30efa2b7 | MAXON_WER is read with no box of the program's heap, the OS-call profile case is sized past its floor by its own work, and a landing's row is timed by the gate of the commit it pushed | 269969 | 4786 | 4763 | 4751 | 12192036 | 1102.0 | 1145.8 | eric-pc x64-windows |  | 2945 | 78724 | 1.6 | 15.4 | 1.6 |
 
 ## Growth with the size of a program
 
@@ -1047,6 +1048,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | e61576df | eric-pc x64-windows | 6 | 61242031 | 10077.3 | 10062 | 1092.1 | 1.999 | 2.06 | 1.85 | — | 155646786 | 2.006 |
 | 2026-12-15 | ca03bc52 | desky x64-windows | 6 | 61273382 | 10059.6 | 8468 | 1091.6 | 1.999 | 2.35 | 1.99 | — | 155641394 | 2.006 |
 | 2026-12-15 | 9dc981e2 | desky x64-windows | 6 | 63822605 | 10282.2 | 9078 | 1132.2 | 1.999 | 1.91 | 1.82 | — | 167493255 | 2.015 |
+| 2026-12-15 | 30efa2b7 | eric-pc x64-windows | 6 | 63822506 | 10280.7 | 10468 | 1114.0 | 1.999 | 2.09 | 1.86 | — | 167491291 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
