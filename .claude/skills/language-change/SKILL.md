@@ -17,7 +17,7 @@ old one goes. `runtime/` and `stdlib/` are compiled only by C1 and the compilers
 language form in the commit that adds it. A change that `maxon-bin/` does not use needs no new seed, a change of a layout that the code
 a compiler makes shares with the runtime (a String's two words) included. `maxon-bin/` may use a library API only once a seed's library
 has it; where the seed's library and the tree's differ in something `maxon-bin/` uses, the code writes both spellings, the seed's under
-`#if bootstrap(true)` and the tree's under `#else`, and the landing after the next renewal deletes the `bootstrap(true)` branches.
+`#if bootstrap(true)` and the tree's under `#else`, and the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name.
 
 ## 0. Look at current maxon first
 

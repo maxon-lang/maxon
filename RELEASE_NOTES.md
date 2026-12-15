@@ -272,13 +272,15 @@ release's version as its heading when the release is cut.
   opened a window. A child of a program that has a console shares it, as before, unless `windowsHideWindow` is set.
   `Process.endDescendants()` ends the console host (`conhost.exe`) of such a console with its client and no longer answers it.
   Fix: none needed; no option starts a child with a window of its own.
-- `Directory.create` is the library tiers' alone: called anywhere else it is `E3185`, naming `Directory.createAll()` and
-  `Directory.createTemporary()`. It is now the one exclusive `mkdir` of Go's `os.Mkdir`: it makes the single directory its path
-  names, gives whether this call made it, and so answers false for a directory that is there already or whose parent is not,
-  where it made the missing parents and answered whether the directory was there afterwards.
+- `Directory.create` is gone: a call of it is `E3004`, where it made the directory and the parents it was missing and answered
+  whether the directory was there afterwards. The one exclusive `mkdir` of Go's `os.Mkdir` that the library makes
+  directories of is the library tiers' alone (`__Builtins.directoryCreate`: anywhere else it is `E3185`, naming
+  `Directory.createAll()` and `Directory.createTemporary()`). `File.modeWord` and `Directory.systemTemporaryPath`, which the
+  library read and no document names, are gone the same way (`E3004`).
   Fix: call `try Directory.createAll(path) otherwise ...`, which makes the parents and accepts a directory that is there
   (Go's `os.MkdirAll`) and throws `DirectoryCreateError`; or `Directory.createTemporary(pattern)` for a new directory with a
-  unique name (Go's `os.MkdirTemp`).
+  unique name (Go's `os.MkdirTemp`); `File.mode(path)` and `File.linkMode(path)` for a file's mode; `Directory.temporary()` for
+  the directory of temporary files.
 - On macOS a deadline, `StreamingSubprocess.endTree()`, `ProcessHandle.killTree()` and `Process.endDescendants()`, and so the
   exit gate of `maxon test` and `spec-test`, reach only the live members of the process groups the run, the root or the
   program holds: each child a run starts leads a group of its own, which the run holds while the child is unreaped and, once a

@@ -28,7 +28,7 @@ staged in `.bootstrap/lib-<tag>-<target>/`), and `C1` build `maxon-bin/` against
 generator and runtime even where the seed's are older. The tree's `runtime/` and `stdlib/` are compiled only by `C1` and the
 compilers after it, so they may use a new row, intrinsic or language form in the commit that adds it; `maxon-bin/` may use a
 library API only once a seed's library has it, and where the seed's library and the tree's differ in something it uses it writes
-both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else`, which the landing after the next renewal
+both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else`, which the commit of the new pin
 trims to the tree's (a build by a seed is given `--bootstrap`). `tools/scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
 included, where the gate has no seed. Scripts and workflows that name `maxon-bin/.maxon/maxon` find it there.
 

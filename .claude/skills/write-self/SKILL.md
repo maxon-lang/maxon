@@ -84,7 +84,7 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
   reaches `maxon-bin/` only after `.\tools\seed.ps1` (`./tools/seed.sh`) has published a seed that has it and its pin is committed
   (`maxon-bin/AGENTS.md`, "Building and testing"), so the feature is written first without using it, and where the seed's library and the
   tree's differ in something `maxon-bin/` uses, the code writes both spellings: the seed's under `#if bootstrap(true)` and the tree's under
-  `#else`, and the landing after the next renewal deletes the `bootstrap(true)` branches. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after
+  `#else`, and the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after
   it, so they may use a new row, intrinsic or language form in the commit that adds it.
 
 ## 5. Testing
