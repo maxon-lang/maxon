@@ -186,7 +186,7 @@ tests compile with, is named and runs none); `docs/`, `website/`, `maxon-bin/`, 
 repository path the documents cite: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs `node` on `PATH`
 and `npm ci` run in `website/`); `vscode-extension/` adds `extension types` (`node node_modules/typescript/bin/tsc --noEmit` in
 `vscode-extension/`, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's
-TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/gate/scale/` adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); `examples/` or `bench/` adds
+TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/gate/scale/` adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); a path under `maxon-bin/`, `runtime/` or `stdlib/` adds `stdlib compiles for <target>` for every target (`check stdlib --codegen --verify-ir --target=<target>`, a few seconds in all: nothing else compiles a branch of the library that only another target compiles, and `other targets` runs only selected corpus cases, which a library path never selects); `examples/` or `bench/` adds
 `examples`; a changed `docs/*.md` adds `samples`, of the changed documents alone. A step that needs `node` fails, naming what is missing
 and the command that installs it, on a host without it: it never passes there; and it fails, naming the package and `npm ci`, when its
 directory's `node_modules/` holds another version of a package than `package-lock.json` locks (an install from before a pull that moved
@@ -200,7 +200,7 @@ whole run under the interpreter, and `specs unshared`) and every spec file the c
 compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module the
 change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`), `generators' tests` but for a
 generator change, the converter, the fuzz, bench and nightly runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`,
-the cache, `stdlib compiles for <target>`, and every cross and other-target lane: the compiles of the corpus and of the units of every
+the cache, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every cross and other-target lane: the compiles of the corpus and of the other units of every
 target for each other target, and the corpus of each other target but a changed case the host skips. A change whose break only those
 show is fixed forward. The run prints which steps it chose and the paths or cases that called for them, then each step's time, then
 `gate time: total X min; slowest: ...`. The self-build comparison (`gate selfab`) is not a step either: run it by hand when a layout, a

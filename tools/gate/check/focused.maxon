@@ -213,6 +213,9 @@ function ruleOf(name String) returns Rule
 	if name == suites.duplicationLedgerStep then return Rule.when(Trigger.within("a .maxon, .maxtest or .maxonignore file under maxon-bin/, runtime/, stdlib/ or tools/", prefixes: "maxon-bin/ runtime/ stdlib/ tools/", suffixes: ".maxon .maxtest .maxonignore").plus(Trigger.under("tools/dupes/")))
 	// The ladder is compiled and linted by the compiler under test, so a change to it, to what it builds with or to the ladder bends it.
 	if name == suites.growthStep then return Rule.when(Trigger.under("maxon-bin/ runtime/ stdlib/ tools/gate/scale/"))
+	// The build, the chain and the library's tests compile the library for the host alone, and only what they reach of it: a branch
+	// that only another target compiles meets a change of the library, or of the compiler or runtime that compile it, here.
+	if name.startsWith(suites.stdlibCompilesStep) then return Rule.when(Trigger.under("maxon-bin/ runtime/ stdlib/"))
 	if name == suites.examplesStep then return Rule.when(Trigger.under("examples/ bench/"))
 	// sync-docs checks every backticked repository path in docs/ and messages.tsv against the tracked tree,
 	// so a rename or deletion in any cited top-level directory must trigger it too.
@@ -443,9 +446,10 @@ export function planned(run Focused, since String) returns Candidates
 	var leftOut = StringArray.create(0)
 	let chosen = run.plan(notNeeded, leftOut: leftOut)
 	print("focused gate on {head()} since {shortRevision(since)}: {run.changed.count()} changed paths\n")
+	let width = nameWidth(run.candidates())
 	var steps = Candidates.create(0)
 	for p in chosen 'chosen'
-		print("  run  {sys.padRight(p.candidate.name, width: planNameWidth)} {p.why}\n")
+		print("{runLine(p, width: width)}\n")
 		steps.push(p.candidate.clone())
 	end 'chosen'
 	for n in notNeeded 'skipped'
@@ -595,8 +599,20 @@ function undecidedNote(short String, state String, url String) returns String
 	return "NOTE: main is undecided at {short}: its CI verdict is {state} ({url})\n"
 end 'undecidedNote'
 
-// planNameWidth is the width of a step's name in the lines of the plan.
-let planNameWidth = 28
+// nameWidth is the width of the column of names in the lines of the plan: the longest name of any step the run could choose, so that
+// every reason starts in one column whatever steps are added.
+function nameWidth(candidates Candidates) returns Count
+	var width = 0 as Count
+	for c in candidates 'candidates'
+		if c.name.byteLength() > width then width = c.name.byteLength()
+	end 'candidates'
+	return width
+end 'nameWidth'
+
+// runLine is the line of the plan of a step it runs, its name padded to the width.
+function runLine(p Planned, width Count) returns String
+	return "  run  {sys.padRight(p.candidate.name, width: width)} {p.why}"
+end 'runLine'
 
 // changedPaths are the files that the change touches against the revision since: those of its commits, the working tree's
 // uncommitted changes and the files that git does not know yet, as the repository's paths with slashes, sorted. Without a

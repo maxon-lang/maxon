@@ -48,8 +48,8 @@ let buildsLane = "builds"
 
 let crossLane = "cross"
 
-// libraryLane holds the steps that carry the library through code generation for a target the host runs: in the cross part of a
-// seeded host, and in a lane of a host that runs a cross-built compiler, which has no crossLane.
+// libraryLane holds the steps that carry the library through code generation for each target: in the cross part of a seeded host,
+// and in a lane of a host that runs a cross-built compiler, which has no crossLane.
 let libraryLane = "library"
 
 let debugInfoLane = "debug-info"
@@ -381,9 +381,9 @@ export type Suite
 			all.push(Step.make("compiles for {t}", lane: crossLane, work: Work.compilesFor(t.clone())))
 		end 'foreign'
 		// A program compiles only the library functions it reaches, so this is what carries every function of the standard
-		// library, and every instance of a generic that the library makes, through code generation, for each target that no
-		// step above compiles the library for.
-		for t in localTargets(host) 'library'
+		// library, and every instance of a generic that the library makes, through code generation, for every target: a branch
+		// of the library that only some targets compile meets them here, and the focused gate runs these steps alone.
+		for t in host.table.all 'library'
 			all.push(Step.make("{stdlibCompilesStep}{t}", lane: libraryLane, work: Work.stdlibCompilesFor(t.clone())))
 		end 'library'
 		for t in otherRunTargets(host) 'others'
@@ -531,14 +531,15 @@ export type Suite
 		try self.compile(self.withTestArgs(args))
 	end 'behaviours'
 
-	// compilesFor compiles the corpus for a target, every unit of the table (targetUnits) and every spec test where specsCompiledFor
-	// names the target for the host, runs nothing, and fails at a compiler panic or a compile that does not go as it should.
+	// compilesFor compiles the corpus for a target, every unit of the table but the library (crossUnits) and every spec test where
+	// specsCompiledFor names the target for the host, runs nothing, and fails at a compiler panic or a compile that does not go as it
+	// should.
 	function compilesFor(t String) throws sys.Failure
 		let flags = compileOnlyFlags(t)
 		var corpus = words("corpus")
 		corpus.append(flags.clone())
 		try self.compile(self.withTestArgs(corpus))
-		try self.compileUnits(try targetUnits(), t: t)
+		try self.compileUnits(try crossUnits(), t: t)
 		if not specsCompiledFor(host.target).holds(t) then return
 		var specRun = words("spec-test specs")
 		specRun.append(flags.clone())
