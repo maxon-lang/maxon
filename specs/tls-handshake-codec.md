@@ -49,6 +49,7 @@ in the case and compared byte for byte. Every one of the 115 canra vectors has a
 ## Tests
 
 <!-- test: tls-handshake-codec.decode-rfc8448 -->
+<!-- tier: stdlib/net/tls -->
 `TlsHandshakeCodec.decode` of the 20 handshake messages printed in RFC 8448. A line prints the message as the canra JSON object.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -296,6 +297,7 @@ decode-rfc8448-4-client-client-hello-psk {"msg_type":1,"legacy_version":771,"ran
 ```
 
 <!-- test: tls-handshake-codec.decode-openssl-and-generated -->
+<!-- tier: stdlib/net/tls -->
 `TlsHandshakeCodec.decode` of the messages OpenSSL 3.0.13 produced, the reference client's and server's messages and the short messages built by hand (29 vectors). A line prints the message as the canra JSON object.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -561,6 +563,7 @@ decode-unknown-extension-in-client-hello {"msg_type":1,"legacy_version":771,"ran
 ```
 
 <!-- test: tls-handshake-codec.decode-errors-1 -->
+<!-- tier: stdlib/net/tls -->
 `TlsHandshakeCodec.decode` of the first 29 malformed messages, each a single defect in an otherwise valid message. A line prints the `TlsCodecError` and the alert code point it names.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -819,6 +822,7 @@ decode-err-029 decodeError 50
 ```
 
 <!-- test: tls-handshake-codec.decode-errors-2 -->
+<!-- tier: stdlib/net/tls -->
 `TlsHandshakeCodec.decode` of the remaining 29 malformed messages. A line prints the `TlsCodecError` and the alert code point it names.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1077,6 +1081,7 @@ decode-err-058 illegalParameter 47
 ```
 
 <!-- test: tls-handshake-codec.encode -->
+<!-- tier: stdlib/net/tls -->
 `TlsHandshakeCodec.encode` of 8 messages built with the typed constructors. A line prints the encoded message.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1144,6 +1149,7 @@ encode-008 010000e203038be81568b6b7b19ae406c4652cbadf27ca911c78ce5956d2be42a2d8a
 ```
 
 <!-- test: tls-handshake-codec.a-server-hello-with-the-retry-random-is-a-hello-retry-request -->
+<!-- tier: stdlib/net/tls -->
 A ServerHello whose `random` is the RFC 8446 section 4.1.3 HelloRetryRequest value decodes to `helloRetryRequest`; any other ServerHello, TLS 1.3 or TLS 1.2, to `serverHello`.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1261,6 +1267,7 @@ noApplicationProtocol 120
 ```
 
 <!-- test: tls-handshake-codec.a-field-longer-than-its-length-prefix-is-refused-when-encoding -->
+<!-- tier: stdlib/net/tls -->
 `TlsHandshakeCodec.encode` throws `TlsEncodeError.vectorTooLong` for a field that does not fit its length prefix (uint8 session id, uint16 ticket and extension block, uint24 handshake body) and writes the largest one that fits. A line prints the encoded length.
 ```maxon
 function filled(count Count) returns ByteArray

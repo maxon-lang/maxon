@@ -372,6 +372,7 @@ record-err-019 invalidIvLength
 ```
 
 <!-- test: tls-record.open-tls12 -->
+<!-- tier: stdlib/net/tls -->
 `Tls12RecordProtection.open`: OpenSSL's TLS 1.2 records under AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305, an explicit nonce taken as sent, the largest record and every refusal. A line prints the content type and the plaintext, or the length and SHA-256 of one over 4000 bytes. Vectors tls12-open-openssl-ecdsa-aes128-0 to record-err-033 (16).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -688,6 +689,7 @@ record-err-018 invalidKeyLength
 ```
 
 <!-- test: tls-record.seal-tls12 -->
+<!-- tier: stdlib/net/tls -->
 `Tls12RecordProtection.seal`: AES-GCM records whose explicit nonce is the sequence number, ChaCha20-Poly1305 records, the largest record and every refusal. A line prints the record, or the length and SHA-256 of one over 4000 bytes. Vectors tls12-seal-openssl-rsa-chacha-0 to record-err-030 (10).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -857,6 +859,7 @@ beyond sequenceNumberExhausted
 ```
 
 <!-- test: tls-record.tls12-sequence-numbers -->
+<!-- tier: stdlib/net/tls -->
 A `Tls12RecordProtection` numbers its records from the number given to `create`, 0 by default: each record it seals or opens takes the next number, a refused call keeps the number, and after 2^64 - 1 it refuses to go on.
 ```maxon
 function toHex(bytes ByteArray) returns String
@@ -938,6 +941,7 @@ beyond sequenceNumberExhausted
 
 <!-- test: tls-record.a-tls13-suite-is-refused-by-tls12 -->
 <!-- positions: moved -->
+<!-- tier: stdlib/net/tls -->
 A TLS 1.3 suite is not a `Tls12CipherSuite`: the compiler refuses a `Tls12RecordProtection` created with one.
 ```maxon
 function main() returns ExitCode

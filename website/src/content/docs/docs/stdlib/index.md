@@ -81,7 +81,6 @@ end 'main'
 | `NanosOfSecond` | `int(0 to 999999999)` | File |
 | `DurationMs`, `InstantMs`, `DurationNanos`, `InstantNanos` | `int(0 to u64.max)` | Clock |
 | `UnixSeconds`, `UnixNanos`, `UnixDays` | `int(i64.min to i64.max)` | Clock |
-| `SchedulerProcessorCount` | `int(1 to u64.max)` | Scheduler |
 | `NetworkPort` | `int(0 to 65535)` | TcpClient; also `URL.port()` |
 | `EnvMap` | `Map with String, String` | Subprocess |
 | `JsonNodeId` / `JsonNodeIdArray` | `int(0 to u64.max)` / `Array with JsonNodeId` | Json |
@@ -95,8 +94,8 @@ different name. A file reads its own directory's declaration of a name bare; two
 
 ### Names a library signature asks for
 
-A signature may not name a type less visible than the function itself, so every alias and type a `public`
-library signature mentions is `public` too and can be written down in your own code — as a cast target, or
+A signature may not name a type less visible than the function itself, so every type a `public`
+library signature mentions, and each top-level alias below, is `public` too and can be written down in your own code — as a cast target, or
 to declare a value you are about to pass in. They are listed here because they are part of the surface, not
 because a program normally spells them: a value cast to the alias the signature asks for is the usual reason
 to name one. Float aliases are distinct types as integer aliases are, so a value of a program's own float
@@ -106,12 +105,10 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 |------|------------|-------------|
 | `ElementIndex` | `int(0 to u64.max)` | Array |
 | `ReportedCapacity` | `int(i64.min to i64.max)` | Array |
+| `Radix` | `int(2 to 36)` — a base an integer's `fromString` reads | Core Functions |
 | `EntryCount` | `int(0 to 9223372036854775808)` | Map |
 | `MemberCount` | `int(0 to 9223372036854775808)` | Set |
 | `IterPos` | `int(0 to u64.max)` | Range |
-| `ElementTransform`, `ElementPredicate` | `function(Element) returns Element` / `returns bool`, on the `Iterable` extension | Interfaces |
-| `TableCapacity` | `int(0 to 9223372036854775808)` | Map, Set |
-| `GreenThreadHandle` | `int(0 to u64.max)` — the handle a `Promise` holds | Builtins |
 | `JsonInt` | `int(i64.min to i64.max)` | Json |
 | `JsonFloat` | `float(f64.min to f64.max)` | Json |
 | `Milliseconds` | `int(0 to u64.max)` | Sleep |
@@ -122,20 +119,17 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `ReadCapacity` | `int(1 to i64.max)` — the most bytes one `readSome` returns | Stream |
 | `LineCap` | `int(0 to u64.max)`, implementing `BytePos` — the longest line a read takes | Stream |
 | `HttpByteCap` | `int(0 to 1099511627776)` | HttpServer |
-| `HttpAcceptRetryMs` | `int(0 to 1000)` | HttpServer |
 | `Pid`, `ByteLimit` | `int(0 to u64.max)` | Subprocess |
 | `ExitInt` | `int(0 to u32.max)` | Subprocess |
 | `WaitDeadlineMs` | `int(1 to u64.max)` — the milliseconds a `WaitDeadline.within` allows | Subprocess |
 | `OsErrorCode` | `int(0 to u32.max)` — the Windows error code a `SubprocessError` case carries: `GetLastError` on Windows; on Linux and macOS the errno mapped onto its Windows equivalent, 31 when it has none | Subprocess |
 | `EnvSourceValue` | `int(0 to 1)` | Subprocess |
 | `StdioKindValue` | `int(0 to 4)` | Subprocess |
-| `SpawnEnvironment`, `StdioRuntimeTriple` | the records `Subprocess` hands the runtime | Subprocess |
 | `AssertedReal` | `float(f64.min to f64.max)` | Testing |
 | `Tolerance` | `float(0.0 to f64.max)` | Testing |
 
 `Byte` and `BytePos` are declared once, in `String` (see the table above). `BytePos`, `GraphemeIndex`,
-`JsonNodeId` and `Count` implement `ElementIndex`; `EntryCount`, `TableCapacity` and
-`SchedulerProcessorCount` implement `Count`; and `MemberCount` implements `EntryCount`. So each indexes an
+`JsonNodeId` and `Count` implement `ElementIndex`; `EntryCount` implements `Count`; and `MemberCount` implements `EntryCount`. So each indexes an
 `Array` with no cast, and any two of them compare with no cast through their common ancestor; an index of
 any other alias, or of a non-integer type, is **E3005** (see
 [Subtypes With `implements`](/docs/language/ranged-typealiases/#subtypes-with-implements)). An `ElementIndex` goes where
@@ -145,11 +139,10 @@ a `Count` is declared only by cast.
 string's codepoint and UTF-16 views return `Count`. `String.count()` returns a `GraphemeIndex` and a byte
 view's `count()` a `BytePos`.
 
-The inner typealiases a library type's `public` members name are `public` as well and can be written
-qualified: `Array.ElementIterator`, `Array.ElementMemory`, `Map.Entry`, `List.ListIter`, `Set.SetIter`,
-`FixedArray.FixedArrayIter` and the like. The others are `Array.ElementIterable`, `Array.ArrayIter`, `Array.ElementArray`,
-`HttpHeaders.CaseInsensitiveHeaders`, `Iterable.WithIterSelf`, `List.EManagedList`,
-`Map.IterKeyArray`, `Map.IterValueArray`, `Map.IterStateArray`, `Set.IterElementArray` and `String.ByteMemory`.
+The inner typealiases that a program may write qualified are `Array.ElementArray`, `List.ElementArray`,
+`Iterable.ElementArray` (each `Array with Element`) and `HttpHeaders.CaseInsensitiveHeaders`. The other inner typealiases of
+the library's collections and iterators (`Map.Entry`, `Array.ElementKeep`, `List.ListIter` and the like) belong to the
+library: a program passes a function or a tuple where one is asked, and it holds an iterator by inference.
 
 ### Target support
 
@@ -314,6 +307,28 @@ base: 16)` is 255, the digits past 9 being the letters `a` to `z` in either case
 number even for a type with no negative member (`"-0"` is 0 there). `fromDigits(input, base:)` reads digits alone, as
 Go's `strconv.ParseUint` does, so a `-` is `ParseError.invalidFormat` even before a zero: it is how a chunk size or a
 group of an IP address is read.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `bool.fromString(input String)` | `bool` | `ParseError` | `true` for exactly the text `true` and `false` for exactly `false`, in lower case with nothing around it; any other text is `invalidFormat`. |
+| `float.fromString(input String)` | `float` | `ParseError` | The double the text is, correctly rounded, in the type the call names: an optional `-`, digits with `_` between them, at most one `.` and an exponent `e` or `E` with an optional sign, as a float literal is written. Other text is `invalidFormat`; a magnitude past `f64.max`, or a number outside the range of the type, is `outOfRange`. |
+| `float.bitsFromText(text String)` | `__FloatTextResult` | — | The 64 bits of the double the text is, read as `fromString` reads it, as the signed integer whose sign is the double's: `bits(value)` for a float literal, `overflow` for a magnitude past `f64.max`, `malformed` for other text. The result is matched by its cases; a program cannot name its type. |
+| `float.textFromBits(bits FullRangeInt)` | `String` | — | The shortest text that reads back as the double of the 64 bits: no point a whole number does not need (`100`), the sign of a negative zero (`-0`), and an exponent where the first digit would stand more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`). An infinity or a NaN is its bits in hexadecimal. |
+
+### ParseError
+
+Every `fromString` throws `ParseError`; `Parsable.fromString` is the requirement a type of your own implements to offer the same shape.
+
+```maxon
+enum ParseError implements Error
+	invalidFormat
+	outOfRange
+end 'ParseError'
+```
+
+`invalidFormat`: the text is not written as the type's values are. `outOfRange`: the text is a number that the type, which may be an alias with a narrower range, cannot hold.
+
+### Format specifiers
 
 Interpolation also takes format specifiers — `"{255:x}"` is `ff`, `"{7:04}"` is `0007`, `"{3.14159:.2}"`
 is `3.14`, and `"{name:q}"` prints a `String` or `Character` between quotes with the escapes of a literal. See string

@@ -240,6 +240,7 @@ end 'main'
 ```
 
 <!-- test: grapheme-break-property-ascii -->
+<!-- tier: stdlib/text/unicode -->
 ### Grapheme Break Property - ASCII
 
 ```maxon
@@ -257,6 +258,7 @@ end 'main'
 ```
 
 <!-- test: grapheme-break-property-cr -->
+<!-- tier: stdlib/text/unicode -->
 ### Grapheme Break Property - CR
 
 ```maxon
@@ -274,6 +276,7 @@ end 'main'
 ```
 
 <!-- test: grapheme-break-property-lf -->
+<!-- tier: stdlib/text/unicode -->
 ### Grapheme Break Property - LF
 
 ```maxon
@@ -291,6 +294,7 @@ end 'main'
 ```
 
 <!-- test: grapheme-break-property-zwj -->
+<!-- tier: stdlib/text/unicode -->
 ### Grapheme Break Property - ZWJ
 
 ```maxon
@@ -308,6 +312,7 @@ end 'main'
 ```
 
 <!-- test: grapheme-break-property-regional -->
+<!-- tier: stdlib/text/unicode -->
 ### Grapheme Break Property - Regional Indicator
 
 ```maxon
@@ -325,6 +330,7 @@ end 'main'
 ```
 
 <!-- test: is-extended-pictographic -->
+<!-- tier: stdlib/text/unicode -->
 ### Extended Pictographic Check
 
 ```maxon

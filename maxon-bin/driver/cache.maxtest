@@ -289,3 +289,35 @@ test 'the link stamps a field of the build ID prefix and leaves one of another a
 	backend.stampBuildId(other)
 	if not other.equals(bytesOf("maxon build ix {zeros}")) then panic("the link stamped a field of another prefix")
 end 'the link stamps a field of the build ID prefix and leaves one of another as it is'
+
+// cachedFiles is the count of the files of the build cache at dir.
+function cachedFiles(dir String) returns Count
+	return (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")).count()
+end 'cachedFiles'
+
+let erringCaseText = "missing()"
+
+test 'a build that judges a given library whole keeps its staged spec cases in the build cache as any module, and checks a changed one again'
+	var made = TestDirectory.make("cache-uses", of: "staged")
+	let home = stagedHome(made)
+	let specs = made.root.join("specs")
+	let program = made.root.join("program")
+	table.madeDirectory(program)
+	try File.writeText(program.join("main.maxon"), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the program cannot be written")
+	var options = made.process.options(home)
+	options.answersErrors = true
+	options.checkedTier = diag.CodeTier.lint
+	let cacheDir = made.madeBelow("cache")
+	takeCache(options, dir: cacheDir, compiler: compilerIdentity())
+	let exe = FilePath.joinedSpelling(made.path, name: "staged{executableExtension(hostTarget())}")
+	let first = buildPath(program.path, output: exe, options: options, hold: Option.none).unstopped()
+	let afterFirst = cachedFiles(cacheDir)
+	let second = buildPath(program.path, output: exe, options: options, hold: Option.none).unstopped()
+	let afterSecond = cachedFiles(cacheDir)
+	try File.writeText(specs.join("first.md"), content: stagedSpecText("first").replace("one()", with: erringCaseText)) otherwise panic("the spec file cannot be written")
+	let third = buildPath(program.path, output: exe, options: options, hold: Option.none).unstopped()
+	made.ended()
+	if first.errors.count() > 0 or second.errors.count() > 0 then panic("the build of a program on a library whose staged case is sound reports {joinErrors(first.errors)}{joinErrors(second.errors)}")
+	if afterSecond != afterFirst then panic("a build with nothing changed left {afterSecond} files in the build cache, where the one before left {afterFirst}: it checked what the cache held")
+	if not joinErrors(third.errors).contains("missing") then panic("the build after the staged case was changed to call {erringCaseText} reports nothing: it reused the case's stale entry")
+end 'a build that judges a given library whole keeps its staged spec cases in the build cache as any module, and checks a changed one again'

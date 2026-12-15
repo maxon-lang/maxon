@@ -25,6 +25,7 @@ sidebar:
 | `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
 | `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link names, as Go's `os.Stat` reads them. |
 | `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link itself, as Go's `os.Lstat` reads them. |
+| `File.readLink(path FilePath)` | `String` | `FileLinkError` | The text a symbolic link holds, as Go's `os.Readlink` reads it; on Windows a mount point's too. A path that is no link throws `notALink`. |
 | `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileAccessError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
 ### Types
@@ -37,8 +38,13 @@ sidebar:
 | `FileStamp` | a union: `absent`, or `present(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime)`; `FileStamp.of(path)` reads it with `File.info`, a missing file or a directory `absent`, and throws `FileAccessError`; `exists()` is whether it is `present`, `changedSince(read)` whether it differs from an earlier stamp |
 | `ByteArray` | `Array with Byte` |
 
-`FileInfo` has read-only fields and a factory, `FileInfo.create(size, modifiedTime:, createdTime:,
-accessedTime:, isDirectory:, isReadOnly:)`:
+### FileInfo
+
+`FileInfo` has read-only fields and a factory:
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `FileInfo.create(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime, accessedTime Timestamp, isDirectory bool, isReadOnly bool)` | `FileInfo` | The metadata of a file. |
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -59,8 +65,8 @@ about 292 years from 1970.
 
 Reading, deleting and inspecting a file throw `FileAccessError`; writing and renaming throw enums of their own. They share these cases:
 
-| Case | Thrown when |
-|------|-------------|
+| `FileAccessError` case | Thrown when |
+|------------------------|-------------|
 | `notFound` | The file, or a directory on its path, does not exist |
 | `accessDenied` | The operating system refuses access to the path |
 | `busy` | Another process holds the file open in a way that excludes this operation |
@@ -79,6 +85,10 @@ file that is not there, and the file named by the bytes before the NUL is left a
 `File.createText`. Every one of these enums has
 `failure()`, which returns the cause as a `FileFailure` — `notFound`, `accessDenied`, `alreadyExists`, `busy`
 or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the causes of any file operation.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `FileAccessError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
 
 ```maxon
 function main() returns ExitCode
@@ -100,6 +110,133 @@ end 'main'
 ```
 
 Output: `hello 5 false`, `false true`, `no such file`.
+
+### FileFailure
+
+```maxon
+enum FileFailure
+	notFound
+	accessDenied
+	alreadyExists
+	busy
+	failed
+end 'FileFailure'
+```
+
+Why a file operation failed, whichever operation it was: every `File` error answers it through `failure()`.
+
+### FileKind
+
+```maxon
+enum FileKind
+	regular
+	directory
+	symbolicLink
+	namedPipe
+	socket
+	device
+	characterDevice
+	irregular
+end 'FileKind'
+```
+
+What kind of file a path names, as `File.mode` and `File.linkMode` read it: a regular file, a directory, a symbolic link (only
+`linkMode` sees one, since `mode` follows it), a named pipe, a socket, a block device, a character device, or something none of these is
+(a Windows mount point or reparse point of another tag).
+
+### FilePermissions
+
+```maxon fragment
+union FilePermissions
+	bits(value PermissionBits)
+	notReported
+end 'FilePermissions'
+```
+
+A file's permission bits where the system keeps them (Linux, macOS), and `notReported` where it has none (Windows, whose read-only attribute
+is `FileInfo.isReadOnly`).
+
+| Type | Definition |
+|------|------------|
+| `PermissionBits` | `int(0 to 4095)` — the twelve permission bits of a POSIX mode: read, write and execute for the owner, the group and others, with set-user-ID, set-group-ID and sticky above them (`0o7777`) |
+
+### FileMode
+
+The kind and the permissions of a file, as Go's `os.FileMode` holds them.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `FileMode.make(kind FileKind, consumes permissions FilePermissions)` | `FileMode` | The mode of a kind and permissions. |
+| `kind` | `FileKind` | What the path names. |
+| `permissions` | `FilePermissions` | Its permission bits, where the system reports them. |
+| `isExecutableByOwner()` | `bool` | Whether the owner may execute the file: `false` where the system reports no permission bits. |
+
+### FileStamp
+
+```maxon fragment
+union FileStamp
+	absent
+	present(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime)
+end 'FileStamp'
+```
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `FileStamp.of(path FilePath)` | `FileStamp` | `FileAccessError` | Reads the stamp with `File.info`: a missing file or a directory is `absent`. |
+| `exists()` | `bool` | — | Whether the stamp is `present`. |
+| `changedSince(read FileStamp)` | `bool` | — | Whether the stamp differs from an earlier one: another size, modification time or creation time, or presence. |
+
+### FileWriter
+
+A file open for writing, linear as an open file is: `close()` and the `writeAll` functions consume it.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `FileWriter.open(path FilePath, mode FilePermission = FilePermission.normal)` | `FileWriter` | `FileWriteError` | Create the file or truncate it, and open it for writing. |
+| `FileWriter.openNew(path FilePath)` | `FileWriter` | `FileWriteError` | Create a file that must not exist yet; an existing one is `alreadyExists`. |
+| `FileWriter.openAppend(path FilePath)` | `FileWriter` | `FileWriteError` | Open the file to append, made where it is not there: every write goes at its end, whatever else writes the file, as Go's `os.OpenFile(path, O_WRONLY\|O_CREATE\|O_APPEND, 0666)` opens it. |
+| `write(mutates self, content ByteArray)` | — | `FileWriteError` | Write the bytes. |
+| `writeAll(destructs self, content ByteArray)` | — | `FileWriteError` | Write the bytes and close the file, which is closed where the write fails too. |
+| `writeAllText(destructs self, content String)` | — | `FileWriteError` | Write the text and close the file, as `writeAll` does. |
+| `sync(mutates self)` | — | `FileWriteError` | Force the file's data to its device, as Go's `File.Sync` does; throws `failed` where the system refuses or fails it. |
+| `close(destructs self)` | — | `FileWriteError` | Close the file. |
+
+### FileLock
+
+An advisory lock of the whole file at a path, held until `release()` or the end of the process. The file is made where it is not there and
+never emptied or deleted. A lock keeps out the locks of other processes and of other `FileLock`s of the same file in this process; a program
+that does not lock the file can still read and write it. It is taken as Go's `cmd/go/internal/lockedfile` takes one: `LockFileEx` of every
+byte of the file on Windows, and `flock` on Linux and macOS. A lock is a value with one destructor, `release`, so every path that takes one
+releases it or moves it on (E3919), and the system gives it up besides when the process ends however it ends.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `FileLock.acquire(path FilePath, kind FileLockKind)` | `FileLock` | `FileWriteError` | Take the lock, waiting while another holds one that keeps it out; the other green threads run meanwhile. |
+| `FileLock.tryAcquire(path FilePath, kind FileLockKind)` | `FileLockAttempt` | `FileWriteError` | Take the lock if no other holds one that keeps it out, without waiting. |
+| `FileLock.acquireAnnouncing(path FilePath, kind FileLockKind, line String, stream LogStream)` | `FileLock` | `FileWriteError` | Take the lock as `acquire` does; where another holds one, write `line` and a newline once to `stream` before waiting, so a caller that finds the lock free says nothing. |
+| `release(destructs self)` | — | `FileWriteError` | Give the lock up and close the file. The lock is given up whether or not this throws. |
+
+### FileLockKind
+
+```maxon
+enum FileLockKind
+	exclusive
+	shared
+end 'FileLockKind'
+```
+
+Whether a lock keeps every other lock of the file out (`exclusive`), or only an exclusive one (`shared`).
+
+### FileLockAttempt
+
+```maxon fragment
+union FileLockAttempt
+	acquired(lock FileLock)
+	heldByAnother
+end 'FileLockAttempt'
+```
+
+What `FileLock.tryAcquire` found: the lock, or that another holds a lock that keeps it out.
 
 ## FilePath
 
@@ -174,6 +311,8 @@ enum FilePathError implements Error
 end 'FilePathError'
 ```
 
+### PathResolveError
+
 ```maxon
 enum PathResolveError implements Error
 	notFound
@@ -181,6 +320,8 @@ enum PathResolveError implements Error
 	failed
 end 'PathResolveError'
 ```
+
+### Example
 
 ```maxon
 function main() returns ExitCode
@@ -245,8 +386,41 @@ end 'DirectoryDeleteError'
 | `TemporaryDirectoryError` | `badPattern` | The pattern of `createTemporary` holds a path separator |
 | `TemporaryDirectoryError` | `createFailed` | `createTemporary` could not make a directory in `parent` |
 
+### DirectoryCreateError
+
+```maxon fragment
+union DirectoryCreateError implements Error
+	notADirectory(path FilePath)
+	createFailed(path FilePath)
+end 'DirectoryCreateError'
+```
+
+### TemporaryDirectoryError
+
+```maxon
+enum TemporaryDirectoryError implements Error
+	unnamed
+	badPattern
+	createFailed
+end 'TemporaryDirectoryError'
+```
+
+### DoublingPause
+
+A pause that doubles at each take up to a longest one, the schedule of a wait that asks again: `Directory.removeTree` asks a busy entry
+again after pauses that start at 1 ms and double up to 100 ms.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `DoublingPause.from(firstMs DurationMs, longestMs DurationMs)` | `DoublingPause` | A pause whose first take is `firstMs`, or `longestMs` where that is shorter. |
+| `take(mutates self)` | `DurationMs` | The pause to make now, and doubles the next one, capped at `longestMs`. |
+
+### Paths with a NUL byte
+
 On every target a path holding a NUL byte is a missing directory: `Directory.createAll` throws `createFailed`, and the
 other methods answer as they do for a directory that is not there.
+
+### Example
 
 ```maxon
 function main() returns ExitCode
@@ -309,6 +483,8 @@ Given `one\r\ntwo\nthree` on stdin, it prints `[one]`, `[two]`, `[three]`, `3 li
 source's own operations (`send` on a `TcpClient`, `close()` on a `FileSource`), and the bytes read from it but
 not yet handed out.
 
+### ByteSource
+
 ```maxon fragment
 interface ByteSource
 	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
@@ -320,8 +496,15 @@ type StreamReader uses Source where Source implements ByteSource
 A source's `readSome` answers between one and `most` bytes, parking the calling green thread until one
 arrives, and an empty array only at the end of the stream.
 
+| Requirement | Returns | Throws | Description |
+|-------------|---------|--------|-------------|
+| `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes, parking until one arrives; empty only at the end of the stream. |
+
+### StreamReader
+
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
+| `source` | `Source` | — | The public field that holds the source, for its own operations. |
 | `StreamReader.over(source Source)` | `StreamReader` | — | A reader over `source` with nothing buffered. |
 | `readLine()` | `LineOrEnd` | `StreamError` | `line(text)` without its LF or a CR before it, however long, a last line with no LF included; `ended` at the end of the stream. |
 | `readLineWithin(cap LineCap)` | `LineRead` | `StreamError` | `line(text)` and `ended` as `readLine`; `pastTheCap` when no LF arrives within `cap` bytes. |
@@ -331,21 +514,34 @@ arrives, and an empty array only at the end of the stream.
 | `unreadBytes()` | `BytePos` | — | The bytes read from the source and not yet handed out. |
 | `readContentLengthFrame()` | `String` | `FrameError` | One message framed by `Content-Length` headers, as the Language Server Protocol and the Debug Adapter Protocol frame theirs: its header block (field lines up to an empty line), then exactly as many bytes of body as the header announces, which the call returns as text. See below. |
 
-`pastTheCap` consumes nothing: the bytes stay buffered and the next read sees them. `StreamMessageCap`, 64 MiB,
-is the cap for a line that carries a whole protocol message.
+`pastTheCap` consumes nothing: the bytes stay buffered and the next read sees them.
+
+| Constant | Type | Description |
+|----------|------|-------------|
+| `StreamMessageCap` | `LineCap` | 64 MiB, the cap for a line that carries a whole protocol message. |
+
+### LineOrEnd
 
 ```maxon
 union LineOrEnd
 	line(text String)
 	ended
 end 'LineOrEnd'
+```
 
+### LineRead
+
+```maxon
 union LineRead
 	line(text String)
 	ended
 	pastTheCap
 end 'LineRead'
+```
 
+### StreamError
+
+```maxon
 union StreamError implements Error
 	timedOut
 	closed
@@ -354,16 +550,20 @@ union StreamError implements Error
 end 'StreamError'
 ```
 
-| Case | Meaning |
-|------|---------|
+| `StreamError` case | Meaning |
+|--------------------|---------|
 | `timedOut` | A read deadline set on the source passed |
 | `closed` | The source was closed: a `TlsStream` after `close()`, or a child released while its reader was out |
 | `failed(reason)` | The read failed, for `reason` |
 | `secure(error)` | The TLS session failed, its handshake included, with its `TlsError`: `truncated` for a connection that ended without a close_notify |
 
-`displayReason()` renders any case as one line.
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders any case as one line. |
 
-**Content-Length framing.** `readContentLengthFrame()` reads header lines, each of at most 8192 bytes and the block of at most
+### Content-Length framing
+
+`readContentLengthFrame()` reads header lines, each of at most 8192 bytes and the block of at most
 64 KiB, until the empty line. A header name is read without regard to case; the `Content-Length` field's value is a run of decimal
 digits between any spaces and tabs, no larger than `StreamMessageCap`, and a message that repeats the field is well formed only
 if every copy gives the same count. Any other header is ignored. The body is the next `Content-Length` bytes. The functions
@@ -375,6 +575,8 @@ below write the same framing.
 | `writeContentLengthFrame(body String)` | — | Writes `contentLengthFrame(body)` to standard output. |
 | `writeLineFrame(body String)` | — | Writes `body` and a line feed to standard output in one write: the framing of a protocol that sends one message per line, as the Model Context Protocol does on standard input and output. Panics when `body` holds a line feed. |
 
+### FrameError
+
 `readContentLengthFrame()` throws a `FrameError`:
 
 ```maxon fragment
@@ -384,24 +586,52 @@ union FrameError implements Error
 end 'FrameError'
 ```
 
-| Case | Meaning |
-|------|---------|
+| `FrameError` case | Meaning |
+|-------------------|---------|
 | `ended` | The stream ended before the message's headers did |
 | `malformed(detail)` | The header block ran past its limits, a field line is not `name: value` or is folded, there is no `Content-Length`, its value is not a byte count or is past `StreamMessageCap`, two copies of it differ, a read failed, or the stream ended before the body did; `detail` says which |
 
-`displayReason()` renders either case as one line.
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders either case as one line. |
+
+### Sources and their readers
 
 | Source | Reader | From |
 |--------|--------|------|
 | `ChildOutput` | `ChildOutputReader` | `StreamingSubprocess.takeStdout()`, `takeStderr()` ([StreamingSubprocess](#streamingsubprocess)) |
 | `FileSource` | `FileStreamReader` | `File.openRead(path)` ([File](#file)) |
-| `TcpClient` | `TcpStreamReader` | `StreamReader.over(client)` ([TcpClient](/docs/stdlib/network/#tcpclient)) |
-| `TlsStream` | `TlsStreamReader` | `StreamReader.over(stream)` ([TlsStream](/docs/stdlib/network/#tlsstream)) |
+| `TcpClient` | `StreamReader with TcpClient` | `StreamReader.over(client)` ([TcpClient](/docs/stdlib/network/#tcpclient)) |
+| `TlsStream` | `StreamReader with TlsStream` | `StreamReader.over(stream)` ([TlsStream](/docs/stdlib/network/#tlsstream)) |
 | `StdinSource` | `StdinReader` | `Console.stdin()` ([Console](#console)) |
 
-Each source's `readSome(most ReadCapacity)` is public. `FileSource.close()` closes its file. A `TcpClient` and
+Each source's `readSome(most ReadCapacity)` is public. A `TcpClient` and
 a `TlsStream` are noncopyable, so `StreamReader.over` moves one into the reader, and the program sends through
 `reader.source`.
+
+| Type | Definition |
+|------|------------|
+| `FileStreamReader` | `StreamReader with FileSource` — what `File.openRead` gives |
+| `StdinReader` | `StreamReader with StdinSource` — what `Console.stdin()` gives |
+
+### FileSource
+
+The `ByteSource` of an open file.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the file, an empty array at its end; a read that fails throws `StreamError.failed`. |
+| `close(destructs self)` | — | `FileAccessError` | Closes the file. |
+
+### StdinSource
+
+Standard input as a `ByteSource`; `Console.stdin()` reads it through a `StreamReader`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of standard input, an empty array at its end. |
+
+### Example
 
 ```maxon
 function main() returns ExitCode
@@ -494,14 +724,16 @@ writes one object per line, and a float that JSON cannot hold as a string.
 Each writer takes `lazy message String`, then `lazy attrs LogAttrs` (default empty), then `file String` and
 `line SourceLineNumber`, which default to the caller's location and feed the `source` output.
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `Logger.console(level, stream, format, options)` | `Logger` | A logger that writes to a standard stream. The defaults are `LogLevel.info`, `LogStream.standardOutput`, `LogLineFormat.text` and `LogOptions.standard()`. |
-| `Logger.file(path FilePath, level, format, options)` | `Logger` | A logger that appends to a file, made where it is not there. Throws `FileWriteError` where the open fails. The file stays open for the life of the process, one descriptor and one lock for every logger of it. |
-| `trace`, `debug`, `info`, `warn`, `error` | — | Log `message` at that level. |
-| `log(level LogLevel, message, attrs, file, line)` | — | Log at any level, a custom one included. |
+#### Logger
+
+| `Logger` member | Returns | Description |
+|-----------------|---------|-------------|
+| `Logger.console(level LogLevel, stream LogStream, format LogLineFormat, options LogOptions)` | `Logger` | A logger that writes to a standard stream. The defaults are `LogLevel.info`, `LogStream.standardOutput`, `LogLineFormat.text` and `LogOptions.standard()`. |
+| `Logger.file(path FilePath, level LogLevel, format LogLineFormat, options LogOptions)` | `Logger` | A logger that appends to a file, made where it is not there. Throws `FileWriteError` where the open fails. The file stays open for the life of the process, one descriptor and one lock for every logger of it. |
+| `trace(lazy message String, lazy attrs LogAttrs, file String, line SourceLineNumber)`, `debug`, `info`, `warn`, `error` | — | Log `message` at that level. |
+| `log(level LogLevel, lazy message String, lazy attrs LogAttrs, file String, line SourceLineNumber)` | — | Log at any level, a custom one included. |
 | `enabled(level LogLevel)` | `bool` | True when this logger writes `level`: a guard for work that only a record needs. |
-| `droppedRecords()` | `Count` | How many records the sinks of this logger dropped. |
+| `droppedRecords()` | `Count` | How many records the sinks of this logger dropped, by any logger: a failed write, one after the root's end, or one that a writer made to its own sink. |
 
 A lazy argument holds no `try`, `await` or closure (E3984) and moves nothing of the caller's (E3983), so a `String` put in an
 attribute is copied: `LogAttr.string("path", value: path.clone())`. Bind a value that needs a `try` before the call, or
@@ -512,19 +744,34 @@ program passes the `Logger` itself and does not put it behind an interface of it
 
 A `LogLevel` is a rank; a record is written when its rank is at or above the logger's floor.
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `LogLevel.trace`, `.debug`, `.info`, `.warn`, `.error` | `LogLevel` | Ranks -8, -4, 0, 4 and 8. |
+#### LogLevel
+
+| `LogLevel` member | Returns | Description |
+|-------------------|---------|-------------|
+| `LogLevel.trace`, `LogLevel.debug`, `LogLevel.info`, `LogLevel.warn`, `LogLevel.error` | `LogLevel` | Ranks -8, -4, 0, 4 and 8. |
 | `LogLevel.create(rank LogRank)` | `LogLevel` | A custom level, named relative to a standard level near it: rank 2 prints `INFO+2`, rank -6 `DEBUG-2`, rank 12 `ERROR+4`. |
 | `LogLevel.named(name String, rank LogRank)` | `LogLevel` | A custom level that prints `name`. |
 | `rank` | `LogRank` | The rank. |
 | `name()` | `String` | The printed name. |
 
-`LogLevels` is the immutable value of a sink's floor with its overrides by level group: `LogLevels.minimum(level)`, then
-`level()`, `groupLevel(group)`, `enables(level)`, and the copies `withLevel(level)`, `withGroupLevel(group, level:)` and
-`withoutGroupLevel(group)`. The most specific group wins: an override for `db.pool`, else `db`, else the minimum.
+#### LogLevels
+
+`LogLevels` is the immutable value of a sink's floor with its overrides by level group. The most specific group wins: an override for
+`db.pool`, else `db`, else the minimum.
+
+| `LogLevels` member | Returns | Description |
+|--------------------|---------|-------------|
+| `LogLevels.minimum(level LogLevel)` | `LogLevels` | Levels with the floor `level` and no override. |
+| `level()` | `LogLevel` | The floor. |
+| `groupLevel(group String)` | `LogLevel` | The floor of the group: its override where it has one, else the floor. |
+| `enables(level LogLevel)` | `bool` | True when `level` is at or above the floor. |
+| `withLevel(level LogLevel)` | `LogLevels` | A copy with another floor. |
+| `withGroupLevel(group String, level LogLevel)` | `LogLevels` | A copy with an override for the group. |
+| `withoutGroupLevel(group String)` | `LogLevels` | A copy without the group's override. |
 
 ### Attributes
+
+#### LogAttr
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -535,20 +782,24 @@ A `LogLevel` is a rank; a record is written when its rank is at or above the log
 | `LogAttr.bool(key String, value bool)` | `LogAttr` | A boolean attribute. |
 | `LogAttr.group(name String, attrs LogAttrs)` | `LogAttr` | `attrs` nested under `name`: `req.method` in text, `"req":{"method":…}` in JSON. |
 
-`LogAttrs` is `Array with LogAttr`, written as an array literal at the call. There is no `LogField`, `LogValue` or frozen
-record.
+| Type | Definition |
+|------|------------|
+| `LogAttrs` | `Array with LogAttr`, written as an array literal at the call |
+
+There is no `LogField`, `LogValue` or frozen record.
 
 ### Loggers
 
 A `Logger` carries its own copy of its floor, and attributes and a group to every record it writes.
 
-| Member | Returns | Description |
-|--------|---------|-------------|
+| `Logger` member | Returns | Description |
+|-----------------|---------|-------------|
 | `withAttrs(attrs LogAttrs)` | `Logger` | A logger that adds `attrs` before each record's own, under the logger's current group. |
 | `withGroup(name String)` | `Logger` | A logger whose later attributes are nested under `name`. It nests attributes only; level groups are the root's. |
 | `level()` | `LogLevel` | The floor. |
 | `setLevel(level LogLevel)` | — | Change this logger's floor, never below its group's least, so an admitted call always has a sink. |
 | `withLevel(level LogLevel)` | `Logger` | A copy of this logger with another floor. |
+| `applyLevels(table frozen with LogLevelTable)` | — | Take a level table that the logger's root sent, copying its group's least floor as the logger's own; a table of another root is ignored. |
 
 ### A root and its sinks
 
@@ -579,43 +830,167 @@ level=WARN msg=slow seconds=1.5
 0
 ```
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
+#### LogRoot
+
+| `LogRoot` member | Returns | Throws | Description |
+|------------------|---------|--------|-------------|
 | `LogRoot.create()` | `LogRoot` | — | A root with no sink. |
-| `addConsole(name, stream, level, format)` | — | `LogError` | A sink that writes to a standard stream. |
-| `addFile(name, path FilePath, level, format)` | — | `LogError` | A sink that appends to a file; `openFailed` when it cannot open. |
-| `addWriter(name, consumes writer LogWriter, level, format)` | — | `LogError` | A sink over a writer of the program's own. |
+| `addConsole(name String, stream LogStream, level LogLevel, format LogFormat)` | — | `LogError` | A sink that writes to a standard stream. |
+| `addFile(name String, path FilePath, level LogLevel, format LogFormat)` | — | `LogError` | A sink that appends to a file; `openFailed` when it cannot open. |
+| `addWriter(name String, consumes writer LogWriter, level LogLevel, format LogFormat)` | — | `LogError` | A sink over a writer of the program's own. |
 | `logger(group String = "")` | `Logger` | — | A logger of a level group, whose floor is the least of its sinks' floors for the group. |
-| `setLevel(sink, level)` | — | `LogError` | Change a sink's floor. |
-| `setGroupLevel(sink, group, level)` | — | `LogError` | Give a level group its own floor on a sink. |
-| `clearGroupLevel(sink, group)` | — | `LogError` | Return a group to the sink's floor. |
+| `setLevel(sink String, level LogLevel)` | — | `LogError` | Change a sink's floor. |
+| `setGroupLevel(sink String, group String, level LogLevel)` | — | `LogError` | Give a level group its own floor on a sink. |
+| `clearGroupLevel(sink String, group String)` | — | `LogError` | Return a group to the sink's floor. |
 | `subscribe(listener LogLevelListener.handle)` | — | — | Send each later level change to a service. |
-| `dropped(sink)` | `Count` | `LogError` | What a sink dropped: a failed write, or a write after `end`. |
+| `dropped(sink String)` | `Count` | `LogError` | What a sink dropped: a failed write, or a write after `end`. |
 | `end(destructs self)` | `Count` | `LogEndError` | Ends the root and gives how many sinks it ended. The console sinks are not ended, since the streams are the process's. Every sink is ended even where one fails, and the first failure is `closeFailed(sink)`. |
 
-`LogError` has the cases `noSuchSink(name)`, `duplicateSink(name)` and `openFailed(name, cause)`. `LogFormat` is
-`text(options)`, `json(options)` or `custom(formatter)`; `LogOptions.create(addTime, addSource)` says whether a line carries its
-time (RFC 3339, UTC, to the millisecond in text and the nanosecond in JSON) and its `file:line`, and `LogOptions.standard()` is
-the time on and the source off. `LogLineFormat` has the cases `text` and `json`, and `LogStream` the cases `standardOutput` and
-`standardError`. `Logger.console` writes to standard output by default.
+`Logger.console` writes to standard output by default.
+
+### Log errors
+
+#### LogError
+
+```maxon fragment
+union LogError implements Error
+	noSuchSink(name String)
+	duplicateSink(name String)
+	openFailed(name String, cause FileWriteError)
+end 'LogError'
+```
+
+A root refuses a call with a sink name it does not have, one it already has, or a file it could not open.
+
+#### LogEndError
+
+```maxon fragment
+union LogEndError implements Error
+	closeFailed(sink String)
+end 'LogEndError'
+```
+
+`closeFailed` names the first sink whose close the system reported an error for; every sink is closed all the same.
+
+### Formats and options
+
+#### LogStream
+
+```maxon
+enum LogStream
+	standardOutput
+	standardError
+end 'LogStream'
+```
+
+The standard stream a console sink writes to.
+
+#### LogLineFormat
+
+```maxon
+enum LogLineFormat
+	text
+	json
+end 'LogLineFormat'
+```
+
+The line format of `Logger.console` and `Logger.file`.
+
+#### LogFormat
+
+```maxon fragment
+union LogFormat
+	text(options LogOptions)
+	json(options LogOptions)
+	custom(formatter LogFormatter)
+end 'LogFormat'
+```
+
+A sink writes a record as a line of `key=value` pairs, as a JSON object per line, or as a program's own formatter writes it.
+
+#### LogOptions
+
+| `LogOptions` member | Returns | Description |
+|---------------------|---------|-------------|
+| `LogOptions.create(addTime bool = true, addSource bool = false)` | `LogOptions` | Options that say whether a line carries its time (RFC 3339, UTC, to the millisecond in text and the nanosecond in JSON) and its `file:line`. |
+| `LogOptions.standard()` | `LogOptions` | The time on and the source off. |
+| `addTime`, `addSource` | `bool` | Whether a line carries its time, and whether it carries the `file:line` that logged it. |
 
 ### Changing levels at run time
 
 No word is shared between threads: each logger carries its own copy of its floor, and a change reaches it by a new logger or
 by a message. A root's change makes a new frozen `LogLevelTable` and sends it to each service that subscribed. A service
-implements `LogLevelListener` with `setLogLevels(mutates self, levels frozen with LogLevelTable)`, which hands the table to its
+implements `LogLevelListener`, which hands the table to its
 logger's `applyLevels`; declare that message `@policy Latest`, so only the newest table is handled. A service that has stopped
 is dropped at the first send it fails. A service that did not subscribe, or code that holds a logger and is given no new one,
 keeps the floor it had.
 
+#### LogLevelTable
+
+| Type | Definition |
+|------|------------|
+| `LogLevelTable` | The levels of one root's sinks at one change, frozen and shared by every logger made from it then; it has no members of its own that a program calls |
+
+#### LogLevelListener
+
+```maxon fragment
+interface LogLevelListener
+	function setLogLevels(mutates self, levels frozen with LogLevelTable)
+end 'LogLevelListener'
+```
+
+| Requirement | Description |
+|-------------|-------------|
+| `setLogLevels(mutates self, levels frozen with LogLevelTable)` | Receives the root's new table, which the service hands to its logger's `applyLevels`. |
+
 ### Formats and writers of your own
 
-`LogFormatter` (`format(record, into:)` and `formatBound(attrs, group:, into:)`) and `LogWriter` (`write(mutates self, bytes
-ByteArray)` and `finish(consumes self)`) require `service`, since they run on whatever thread logs. A writer is moved into its
+`LogFormatter` and `LogWriter` require `service`, since they run on whatever thread logs. A writer is moved into its
 sink and called under the sink's lock, one record whole at a time, so it keeps its state with no lock of its own. It must be
-droppable to be an interface value, so an open file is no writer: `addFile` is the file sink. A custom formatter is lent a
-`LogRecord` with `time`, `level`, `message`, `attrs`, `bound` (the bytes of the logger's bound attributes as the formatter wrote
-them), `group`, `file` and `line`.
+droppable to be an interface value, so an open file is no writer: `addFile` is the file sink.
+
+#### LogFormatter
+
+```maxon fragment
+interface LogFormatter extends Copyable requires service
+	function format(record LogRecord, mutates into ByteArray)
+	function formatBound(attrs LogAttrs, group String, mutates into ByteArray)
+end 'LogFormatter'
+```
+
+| Requirement | Description |
+|-------------|-------------|
+| `format(record LogRecord, mutates into ByteArray)` | Writes a whole record, which holds the bytes of `formatBound` as `bound`. |
+| `formatBound(attrs LogAttrs, group String, mutates into ByteArray)` | Writes the attributes that `Logger.withAttrs` binds, once, at that call, under the dotted group path that `withGroup` has named so far. |
+
+#### LogWriter
+
+```maxon fragment
+interface LogWriter requires service
+	function write(mutates self, bytes ByteArray)
+	function finish(consumes self)
+end 'LogWriter'
+```
+
+| Requirement | Description |
+|-------------|-------------|
+| `write(mutates self, bytes ByteArray)` | Takes one record whole, called under the sink's lock. |
+| `finish(consumes self)` | Takes the writer back when `LogRoot.end` ends its sink. |
+
+#### LogRecord
+
+A custom formatter is lent a `LogRecord`: a record as the logger made it.
+
+| `LogRecord` member | Type | Description |
+|--------------------|------|-------------|
+| `time` | `UnixNanos` | When the record was made. |
+| `level` | `LogLevel` | Its level. |
+| `message` | `String` | Its message. |
+| `attrs` | `LogAttrs` | Its own attributes. |
+| `bound` | `ByteArray` | The bytes of the logger's bound attributes as the formatter wrote them. |
+| `group` | `String` | The group path that the bound and the record's attributes sit under. |
+| `file` | `String` | The file that logged it. |
+| `line` | `SourceLineNumber` | The line that logged it. |
 
 ## Process
 
@@ -633,6 +1008,7 @@ and WASI, matching what each platform can report.
 | `Process.executablePath()` | `FilePath` | `ProcessIntrospectionError.pathUnavailable` | Absolute path of the running executable. |
 | `Process.id()` | `Pid` | — | This process's id. |
 | `Process.namespace()` | `String` | — | The pid space this process belongs to: on Linux the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the kernel's boot id, the one part a reboot changes), `/` and the `/proc/self/ns/pid` link target; the boot session's UUID (`kern.bootsessionuuid`) on macOS; the machine's `MachineGuid` on Windows. Two processes may probe each other's ids when their namespaces are equal: both draw ids from one space on one machine, and on Linux and Windows, where a reboot keeps the name, an id may name a later process that reused it, after a reboot as within one boot. `""` when the host withholds it: the process may then judge no id it read from elsewhere. |
+| `Process.hostname()` | `String` | `HostnameError.unavailable` | The name of the machine, in UTF-8, as Go's `os.Hostname` gives it: `uname`'s nodename on Linux, or the first read of `/proc/sys/kernel/hostname` where that is empty or 64 bytes or more, `kern.hostname` on macOS, and the physical DNS host name on Windows. Throws `unavailable` where the host gives none. |
 | `Process.isAlive(pid Pid)` | `bool` | — | True while the process with id `pid` is running; `false` once its exit has begun or it has ended, whether or not its parent has reaped it, and for an id no host hands out (0, or one past 32 bits). |
 | `Process.endDescendants()` | `DescendantProcessArray` | `DescendantsEndError.unlisted`, `.survived(pid)` | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out, and so is a Linux run's reaper: that of a run of this program is left, and any other is ended with the rest. On Windows the system's console host (`conhost.exe`) of a descendant's console is ended with it and not answered: no process started it. On macOS, which keeps no record of a process's descendants past its parent's end, a descendant is a live member of a process group this process holds (each child it starts leads a group of its own, held while the child is unreaped or an anchor of this process is in the group, [MxSubprocessError](#mxsubprocesserror)), so a process this one started is found, and so is what a child starts in its group whatever became of its parent; a process that leaves its group (a detach, or the child of another Maxon program's run, which leads a group of its own) is found while this process is its parent, and not once its parent has ended. Throws `unlisted` when the host cannot list every descendant, and `survived` with the id of the first that has not ended five seconds after its kill; either way it has ended every other descendant it found. Panics when the answer needs more than 64 KiB, which it reports after ending them all. An end takes its last look only when no start of this process is on its way, so the child of a start that has begun is ended too. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](/docs/cli/#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
 | `Process.endDescendantsForExit()` | `DescendantProcessArray` | `DescendantsEndError.unlisted`, `.survived(pid)` | The end of the descendants that a process makes as it is about to exit, which answers and throws as `Process.endDescendants()` does: it first closes the process to new starts, so that every start after it waits until the process exits and never begins, then waits until no start is on its way, so that every child already started is found, and ends them all within the one bound of five seconds. A `maxon` command given `--exit-on-stdin-eof` makes it when its standard input ends (see [CLI_REFERENCE](/docs/cli/#commands)). |
@@ -647,6 +1023,8 @@ and WASI, matching what each platform can report.
 | `Process.envNameKey(name String)` | `String` | — | The key a variable name is compared by: lower-cased on Windows, `name` as given elsewhere. Two names with equal keys are one variable. |
 | `EnvNameValueSeparator` | `Byte` | — | The separator byte, `=` (61). |
 
+### ProcessIntrospectionError
+
 ```maxon
 enum ProcessIntrospectionError implements Error
 	pathUnavailable
@@ -655,6 +1033,8 @@ enum ProcessIntrospectionError implements Error
 end 'ProcessIntrospectionError'
 ```
 
+### ProcessEnvironmentError
+
 ```maxon
 enum ProcessEnvironmentError implements Error
 	invalidName
@@ -662,6 +1042,52 @@ enum ProcessEnvironmentError implements Error
 	changeFailed
 end 'ProcessEnvironmentError'
 ```
+
+### ProcessPriority
+
+```maxon
+enum ProcessPriority
+	idle
+	background
+	normal
+	high
+end 'ProcessPriority'
+```
+
+`idle` is below everything else, `background` below the programs a user runs, `normal` theirs, and `high` above them.
+
+### ProcessPriorityError
+
+```maxon
+enum ProcessPriorityError implements Error
+	notPermitted
+	refused
+	unsettled
+	unexplained
+end 'ProcessPriorityError'
+```
+
+### PriorityReading
+
+```maxon fragment
+union PriorityReading
+	level(priority ProcessPriority)
+	other(raw FullRangeInt)
+end 'PriorityReading'
+```
+
+`level` is the host's value where it is one of the levels of `ProcessPriority`; `other` carries the host's raw value (a Windows priority class,
+or a nice value on Linux and macOS) that no level is.
+
+### HostnameError
+
+```maxon
+enum HostnameError implements Error
+	unavailable
+end 'HostnameError'
+```
+
+### Example
 
 ```maxon
 function main() returns ExitCode
@@ -675,9 +1101,21 @@ end 'main'
 
 Output: `true unset` and `A b=c`.
 
-`DescendantProcess` is one process `Process.endDescendants()` ended: `pid` (`Pid`) and `name` (`String`),
-the name the host gives its executable with every byte outside printable ASCII shown as `?`.
-`DescendantProcess.create(pid, name:)` makes one. `DescendantProcessArray` is `Array with DescendantProcess`.
+### DescendantProcess
+
+`DescendantProcess` is one process `Process.endDescendants()` ended.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `DescendantProcess.create(pid Pid, name String)` | `DescendantProcess` | A description of an ended process. |
+| `pid` | `Pid` | The process's id. |
+| `name` | `String` | The name the host gives its executable, with every byte outside printable ASCII shown as `?`. |
+
+| Type | Definition |
+|------|------------|
+| `DescendantProcessArray` | `Array with DescendantProcess` — what `Process.endDescendants()` answers |
+
+### DescendantsEndError
 
 ```maxon
 union DescendantsEndError implements Error
@@ -713,6 +1151,15 @@ end 'main'
 ```
 
 With `git` on `PATH`, it prints `true 0 true`.
+
+The built-in `Subprocess` runs a child with no `Configuration`, collects what it writes to standard output and error into the
+built-in `CollectedOutput`, and throws the built-in `SubprocessError`.
+
+| Method | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Subprocess.run(executable Executable, arguments StringArray)` | `CollectedOutput` | `SubprocessError` | Run `executable arguments...` in this process's working directory, and wait for it. |
+| `Subprocess.runWithDeadline(executable Executable, arguments StringArray, deadline WaitDeadline)` | `CollectedOutput` | `SubprocessError` | `run`, terminating a child still running when `deadline` passes, and then throwing `timeout`. |
+| `Subprocess.runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadline)` | `CollectedOutput` | `SubprocessError` | `runWithDeadline`, with the child started in `directory`, relative to this process's working directory. |
 
 ### MxSubprocess
 
@@ -773,7 +1220,16 @@ one is tried with each `PATHEXT` extension in turn.
 | `resolve()` | `FilePath` | The arm as a path, without searching `PATH`. Throws `ExecutableError.notFound` only for a name that is not a valid path; it is not an "is this installed" check. |
 | `displayName()` | `String` | A readable form for messages. |
 
-`ExecutableError` has one case, `notFound`.
+### ExecutableError
+
+```maxon
+enum ExecutableError implements Error
+	notFound
+end 'ExecutableError'
+```
+
+What `MxExecutable.resolve()` throws for a name that is not a well-formed path. A missing executable is not this error: the
+spawn reports it as `MxSubprocessError.executableNotFound`.
 
 ### Wsl
 
@@ -808,6 +1264,52 @@ function main() returns ExitCode
 	end 'status'
 end 'main'
 ```
+
+### WslError
+
+```maxon
+enum WslError implements Error
+	noDrive
+end 'WslError'
+```
+
+What `Wsl.path` and `Wsl.maxonRun` throw for a Windows path that names no drive, which WSL would find it on.
+
+### WslRun
+
+A Maxon program's run through WSL, which `Wsl.maxonRun` makes: the arguments of `wsl.exe` that start it, and the route that a run
+takes with them. No launch line is built without the route that matches it.
+
+| `WslRun` member | Type | Description |
+|-----------------|------|-------------|
+| `arguments` | `StringArray` | The arguments of `wsl.exe` that start the program. |
+| `route` | [`LauncherRoute`](#launcherroute) | The route that reaches the program's Linux tree for the run's deadline and `endTree()`. |
+| `WslRun.create(arguments StringArray, route LauncherRoute)` | `WslRun` | Takes both. |
+
+### WslLeftRunning
+
+What `Wsl.leftRunning` found in the standard error of a program whose tree WSL's launcher ended.
+
+| `WslLeftRunning` member | Type | Description |
+|-------------------------|------|-------------|
+| `stderr` | `String` | The program's standard error without the launcher's frames. |
+| `left` | `DescendantProcessArray` | Each process the launcher ended once the program had ended. |
+| `WslLeftRunning.create(stderr String, left DescendantProcessArray)` | `WslLeftRunning` | Takes both. |
+
+### WslReadiness
+
+```maxon
+union WslReadiness
+	ready
+	unstarted(error MxSubprocessError)
+	noDistribution(exitCode ExitInt)
+end 'WslReadiness'
+```
+
+What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program. `ready` is a probe that exited 0;
+`unstarted(error)` is a probe that did not run to its end, because `wsl.exe` did not start (WSL is not installed) or ran past the
+probe's deadline; `noDistribution(exitCode)` is a probe `wsl.exe` ran and that exited with another code, as on a host with no
+distribution installed. `WslReadiness.problem()` ([Wsl](#wsl)) gives the fix.
 
 ### WorkingDirectory
 
@@ -848,19 +1350,13 @@ assign the fields you need, then run it.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
+| `Configuration.create(executable MxExecutable, workingDirectory WorkingDirectory = WorkingDirectory.inherit)` | `Configuration` | A configuration with an empty argument list, the given working directory, the inherited environment, no stdin, both output streams collected up to 16 MiB and no deadline. |
 | `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
 | `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program. It belongs to none of this program's runs, so no deadline or `endTree()` of theirs ends it. Where this program is itself of the tree of another program's run, the detach belongs to that tree on Windows and Linux and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)): on Windows through the run's job, and on Linux through the run's reaper even when the detach's parent has exited. On macOS a run's tree is the process groups the run holds, and the detach, which leads a session of its own, is outside it: that run's end leaves it running. Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
 
-`PlatformOptions` has two `bool` fields, `windowsHideWindow` and `windowsCreateNewProcessGroup`;
-`PlatformOptions.defaults()` sets both false. On Windows a child shares this program's console, and Ctrl+C at it reaches the
-child; `windowsHideWindow` gives the child a console of its own, which has no window to show, even when this program has one.
-A child of a program that has no console (a service, a GUI program, an agent's tool) and a detached child always get such a
-console, so no child, and no console program it starts, opens a window. `windowsCreateNewProcessGroup` makes the child lead a
-process group of its own.
-
 `endsTreeAtExit` ends the child's whole process tree the moment the run sees the child exit, before its output has ended, the
 tree a deadline ends (a Linux run's reaper's descendants, the Windows job, the process groups the run holds on macOS:
-[MxSubprocessError](#mxsubprocesserror)). The result's `exitTreeEnd` ([Results](#results)) names each process of the tree that
+[MxSubprocessError](#mxsubprocesserror)). The result's `exitTreeEnd` ([MxCollectedOutput](#mxcollectedoutput)) names each process of the tree that
 still ran then, each ended, so a process the child left holding a pipe of the run ends with it, and the run returns at once,
 naming it, rather than at its deadline. It is Go's `exec.Cmd.Wait` with `WaitDelay`, which closes the pipes a process outside
 the child holds once the child has exited, with no grace: the run ends that process instead of waiting for it, and says which
@@ -868,6 +1364,30 @@ it was. A deadline or `RunEnd` that ended the tree first leaves it nothing to do
 `timeout`. On macOS a process that leads a session of its own is outside the run's tree, so a detach of the child is left
 running and not named. `false` leaves what the child started running, as Go does. `runChildFedAfterLine` takes
 `endsTreeAtExit` too, and its report's `exitTreeEnd` answers it.
+
+### PlatformOptions
+
+Knobs that only one OS reads. On Windows a child shares this program's console, and Ctrl+C at it reaches the child.
+
+| `PlatformOptions` member | Type | Description |
+|--------------------------|------|-------------|
+| `windowsHideWindow` | `bool` | Gives the child a console of its own, which has no window to show, even when this program has one; the child then shares neither this program's console nor Ctrl+C at it. A child of a program that has no console (a service, a GUI program, an agent's tool) and a detached child always get such a console, so no child, and no console program it starts, opens a window. |
+| `windowsCreateNewProcessGroup` | `bool` | Makes the child lead a process group of its own on Windows. |
+| `PlatformOptions.defaults()` | `PlatformOptions` | Both fields false. |
+
+### LauncherRoute
+
+How a run reaches the program of a child whose own process is only the transport to where the program runs (`wsl.exe` for a Linux
+program under WSL): a command, `executable`, and its `arguments`. A run starts it with the verb `dump` or `end` as one more
+argument when its deadline or `endTree()` asks the child for its dump (within `dumpGrace`) or ends its tree. The command does the
+verb where the program runs and exits 0 once it is done, another code where it could not: no dump is then asked, no end is
+complete, and the run's `endTree()` is `survived`. `Wsl.maxonRun` makes the route with the arguments of its launch.
+
+| `LauncherRoute` member | Type | Description |
+|------------------------|------|-------------|
+| `executable` | `MxExecutable` | The command that does the verb. |
+| `arguments` | `StringArray` | Its arguments, before the verb. |
+| `LauncherRoute.create(executable MxExecutable, arguments StringArray)` | `LauncherRoute` | Takes both. |
 
 ### RunEnd
 
@@ -896,7 +1416,7 @@ from the spawn would race the program.
 | `RunEnd.cancelOf(runEnd)` | `PostedMessage` | The message that posts `cancel()` to the `RunEnd` of `runEnd`, which only the library's module can make: `stop.notifyStopped(RunEnd.cancelOf(runEnd))`. |
 
 
-### Environment, input and output
+### Environment
 
 ```maxon
 union Environment
@@ -904,22 +1424,9 @@ union Environment
 	inheritUpdating(overrides EnvMap)
 	custom(vars EnvMap)
 end 'Environment'
-
-union InputSource
-	none
-	inherit
-	bytes(data String)
-	file(path FilePath)
-	hold
-end 'InputSource'
-
-union OutputDestination
-	discard
-	inherit
-	collect(limitBytes ByteLimit)
-	file(path FilePath)
-end 'OutputDestination'
 ```
+
+What environment the child sees.
 
 | Environment | The child sees |
 |-------------|----------------|
@@ -932,6 +1439,20 @@ them, ignoring case: an override replaces the inherited variable of any spelling
 override's spelling, and a map that names one variable in two spellings makes the spawn throw
 `SubprocessError.spawnFailed`.
 
+### InputSource
+
+```maxon
+union InputSource
+	none
+	inherit
+	bytes(data String)
+	file(path FilePath)
+	hold
+end 'InputSource'
+```
+
+What the child's standard input is.
+
 | InputSource | The child's stdin |
 |-------------|-------------------|
 | `none` | Closed; reads see end of input immediately |
@@ -939,6 +1460,19 @@ override's spelling, and a map that names one variable in two spellings makes th
 | `bytes(data)` | `data` whole, NUL bytes included, then end of input. A child that exits or closes its stdin before reading all of it ends the feed, and the run reports the child's own exit status |
 | `file(path)` | The file's contents |
 | `hold` | A pipe that stays open and silent until the child exits, so a read blocks |
+
+### OutputDestination
+
+```maxon
+union OutputDestination
+	discard
+	inherit
+	collect(limitBytes ByteLimit)
+	file(path FilePath)
+end 'OutputDestination'
+```
+
+Where the child's standard output or standard error goes.
 
 | OutputDestination | The stream |
 |-------------------|------------|
@@ -953,21 +1487,23 @@ reads still receives its whole input, and a deadline fires while input is still 
 A child inherits only the three standard streams its own configuration gives it; the files this process
 holds open and the pipes of other spawns in progress at the same moment stay with this process.
 
-### Results
+### MxCollectedOutput
 
-`MxCollectedOutput` has public fields and a factory, `MxCollectedOutput.create(status, stdout:, stderr:, pid:,
-durationMs:, usage:, exitTreeEnd:)`:
+What a run that collected its output gives. It has public fields and a factory.
 
 | Field / method | Type | Description |
 |----------------|------|-------------|
+| `MxCollectedOutput.create(status TerminationStatus, stdout String, stderr String, pid Pid, durationMs DurationMs, usage ProcessUse, exitTreeEnd ExitTreeEnd)` | `MxCollectedOutput` | A result of the given parts. |
 | `status` | `TerminationStatus` | How the child ended |
 | `stdout`, `stderr` | `String` | Collected output (empty unless collected) |
-| `pid` | `int(0 to u64.max)` | The child's process id |
+| `pid` | `Pid` | The child's process id |
 | `durationMs` | `DurationMs` | Wall time the run took |
 | `usage` | `ProcessUse` | What the child used, as the reap that took it measured it: its processor time and its peak resident memory, each `unsupported` where the system gave none |
 | `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`) |
 | `succeeded()` | `bool` | Exited with code 0 |
-| `exitCode()` | `int(0 to u32.max)` | The raw code |
+| `exitCode()` | `ExitInt` | The raw code |
+
+### TerminationStatus
 
 ```maxon
 union TerminationStatus
@@ -975,6 +1511,16 @@ union TerminationStatus
 	signalled(code ExitInt)
 end 'TerminationStatus'
 ```
+
+How the child ended. On Linux and macOS a child that a signal killed is `signalled(signal)`, carrying the signal number; every
+other end is `exited(code)`. A Windows child that ended abnormally is `exited` with its NTSTATUS code.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `isSuccess()` | `bool` | True for `exited(0)`. |
+| `code()` | `ExitInt` | The number either way. |
+
+### ExitTreeEnd
 
 ```maxon
 union ExitTreeEnd
@@ -988,10 +1534,6 @@ end 'ExitTreeEnd'
 of the tree that still ran when the child exited, each ended; `notEnded` names those it ended and why it could not end every one,
 as `Process.endDescendants()` throws: `unlisted` where the host could not list the tree, and `survived(pid)` where one still ran
 five seconds after its kill.
-
-On Linux and macOS a child that a signal killed is `signalled(signal)`, carrying the signal number; every other
-end is `exited(code)`. A Windows child that ended abnormally is `exited` with its NTSTATUS code. `isSuccess()`
-is true for `exited(0)`; `code()` returns the number either way.
 
 ### MxSubprocessError
 
@@ -1099,19 +1641,6 @@ child's tree, as a deadline would, and fails: with `spawnFailed` where that end 
 output, and its reason is
 `the start failed after the child ran, but the child's process tree could not be fully ended: os error <n>`.
 
-```maxon
-union TreeEndCause
-	deadline(elapsedMs DurationMs)
-	start
-end 'TreeEndCause'
-```
-
-`TreeEndCause` is what ended the tree of a `treeNotEnded`: a deadline that passed after `elapsedMs`, or a start that
-failed after its child ran. The end of a run's [`RunEnd`](#runend) is its deadline, whose `elapsedMs` is the time the wait took. Its `displayReason()` is the opening of the error's reason (`timed out after <ms>ms`, or
-`the start failed after the child ran`), and its `deadlineFired()` is true for `deadline`. The error's
-`deadlineFired()` is true for a `treeNotEnded` whose cause is a deadline and false for a start's, and its `timedOut()`
-is false for both.
-
 `detachRefused` is what `runDetached()` throws on Windows when the job this program runs in does not allow
 breakaway. It carries the `GetLastError` code, and its reason says to run the program outside that job or allow
 breakaway on it.
@@ -1125,13 +1654,30 @@ On Linux it is also the answer of a run whose reaper was ended from outside befo
 (the reaper's report of the child's exit comes first, so the answer never depends on timing), and an end of that run's
 tree then reaches only what descends from the child.
 
-`displayReason()` renders any case as one line, such as
-`timed out after 5000ms, and the kill was sent to the child's whole process tree`. `timedOut()` is true for
-`timeout` and `deadlineFired()` for `timeout` and a deadline's `treeNotEnded`, so a caller can test for either without a
-`match`.
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders any case as one line, such as `timed out after 5000ms, and the kill was sent to the child's whole process tree`. |
+| `timedOut()` | `bool` | True for `timeout`. |
+| `deadlineFired()` | `bool` | True for `timeout` and for a `treeNotEnded` whose cause is a deadline, so a caller can test for either without a `match`. |
 
-`SpawnPreparation` — `none`, `standardStream`, `workingDirectory` — names the step of a spawn the runtime
-records a failure at; a not-found code at `none` is what makes a failure `executableNotFound`, and a sharing violation at `none` what makes it `busy`.
+### TreeEndCause
+
+```maxon
+union TreeEndCause
+	deadline(elapsedMs DurationMs)
+	start
+end 'TreeEndCause'
+```
+
+`TreeEndCause` is what ended the tree of a `treeNotEnded`: a deadline that passed after `elapsedMs`, or a start that
+failed after its child ran. The end of a run's [`RunEnd`](#runend) is its deadline, whose `elapsedMs` is the time the wait took.
+The error's `deadlineFired()` is true for a `treeNotEnded` whose cause is a deadline and false for a start's, and its `timedOut()`
+is false for both.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | The opening of the error's reason: `timed out after <ms>ms`, or `the start failed after the child ran`. |
+| `deadlineFired()` | `bool` | True for `deadline`. |
 
 ### RunProcessError
 
@@ -1148,16 +1694,6 @@ nothing the host can start, `statusLost` when the child ended while another proc
 `treeNotEnded` for a start that failed after its child ran and whose end of the child's tree did not finish, as a
 start's `MxSubprocessError.treeNotEnded` (cause `start`).
 A program starts processes through `Subprocess`, which reports its failures as `MxSubprocessError`.
-
-### Spawn records
-
-`SpawnEnvironment` and `StdioRuntimeTriple` are the operands `Subprocess` hands the runtime's spawn contract. A
-program starts processes through `Subprocess` and builds neither.
-
-| Member | Description |
-|--------|-------------|
-| `SpawnEnvironment.create(block String, source EnvSourceValue)` | The environment block and where the child's environment comes from, `EnvSource.parent` or `EnvSource.block`. One value because the two are one decision. Its fields are `block` and `source`. |
-| `StdioRuntimeTriple.create(kind StdioKindValue, data String, limit ByteLimit)` | One stdio stream's kind, its payload and its byte limit. `data` is a path for a `file` stream and empty for a kind that has no payload; `limit` is read only for `collect`. Its fields are `kind`, `data` and `limit`. |
 
 ### StreamingSubprocess
 
@@ -1183,58 +1719,20 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
 | `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
-| `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, [Results](#results)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
+| `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, [ExitTreeEnd](#exittreeend)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `setDumpGrace(grace MxWaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `setLauncherRoute(route Option with LauncherRoute)` | — | `MxSubprocessError` | Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree()` reach the child's program through it, the dump asked within the grace and the tree below the program's launcher ended before the child's own process. Throws what starting the route's command would. Nothing after `release()`. |
 | `setRunEnd(runEnd Option with RunEnd.handle)` | — | — | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. |
+| `usage()` | `ProcessUse` | — | What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the most memory it had committed. It is known once `wait`, `pollExit` or `pollTermination` has taken the child's status; every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status nothing takes. |
+| `details()` | `ProcessDetails` | `ProcessError` | What the host says of the child now, as `ProcessHandle.details` does of any process. Throws `notFound` once the child is released. |
+| `hasEnded()` | `bool` | `ProcessError` | Whether the child has ended, as `ProcessHandle.hasEnded` answers for any process: true once it has, whether or not it has been waited for. It reaps nothing and kills nothing. Throws `notFound` once the child is released. |
+| `waitExit(deadline MxWaitDeadline = MxWaitDeadline.none)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the child has ended or `deadline` has passed, as `ProcessHandle.waitExit` does of any process, with these differences: the exit code of an ended child is the child's own on every host as `wait` reports it (`unsupported` only where its status went to another process), the child is reaped, and a deadline kills nothing and is at least 1 ms. Throws `notFound` once the child is released. |
+| `notifyExit(message PostedMessage)` | `ExitWatch` | `ProcessError` | Arms `message` to be posted to its service once the child has ended, as `ProcessHandle.notifyExit` does of any process, which it shares the cost and the watch of (one parked green thread of the runtime for each armed watch). The child is left for `wait` or `pollExit` to reap, and `release()` drops a watch that is armed, its message never handled. Throws `notFound` once the child is released; the message is dropped then. |
+| `kill()` | — | `ProcessError` | Ends the child alone, as `ProcessHandle.kill` ends any process; `endTree()` ends its whole tree. The child is left for `wait` or `pollExit` to reap. Throws `notFound` once the child is released, and for a child that ended and has not been waited for. |
+| `signal(signal Signal)` | — | `ProcessError` | Sends a signal to the child, as `ProcessHandle.signal` sends one to any process: a signal that ends a POSIX child makes its `wait` give 128 plus the number and `pollTermination` name it (`TerminationStatus.signalled`). Throws `notFound` once the child is released. |
 | `release()` | — | — | Free the OS handle. Idempotent. Forgetting it leaks the handle and a process slot. A reader taken from the child throws `StreamError.closed` afterwards. |
 | `released` | field | — | Whether the handle has been released. |
-
-```maxon
-union ExitPoll
-	running
-	reapedElsewhere
-	exited(code ExitInt)
-end 'ExitPoll'
-
-union TerminationPoll
-	running
-	reapedElsewhere
-	ended(status TerminationStatus)
-end 'TerminationPoll'
-
-union TreeEnd
-	ended
-	survived(osError OsErrorCode)
-	unconfirmed(reason String)
-end 'TreeEnd'
-
-enum StdioStream
-	stdout
-	stderr
-end 'StdioStream'
-```
-
-`ExitPoll.childIsKnownGone()` is true for `exited` alone: a `reapedElsewhere` child may still be running.
-`TreeEnd.displayReason()` renders the answer as one line for a diagnostic.
-
-What a streaming child's standard streams are is chosen by the last three parameters of `spawnTraceable`, each defaulting to `pipe`:
-
-| Parameter | Type | Cases |
-|-----------|------|-------|
-| `standardInput` | `StreamingInput` | `pipe`: a pipe the caller writes with `writeStdin` and closes with `closeStdin`. `none`: the null device, whose first read sees end of input. `inherit`: this process's own standard input. A write to an input that is not a pipe throws `ioFailed`. |
-| `standardOutput` | `StreamingOutput` | `pipe`: a pipe the caller reads. `inherit`: this process's own standard output. |
-| `standardError` | `StreamingErrorOutput` | `pipe`: a pipe the caller reads. `ontoOutput`: a duplicate of the child's standard output, so the two arrive in the order written. `inherit`: this process's own standard error. |
-
-A stream that is not a pipe reads as at its end, and `takeStdout` or `takeStderr` of it throws `ioFailed` naming where it goes.
-
-`ChildPump.of(child, lineCap: LineCap = StreamMessageCap)` reads a streaming child's piped streams a line at a time, and a stream that is not a pipe is not read: it makes no event, not even `closed`. A line longer than `lineCap` is handed out as `said` pieces of at most `lineCap` bytes, each cut at a UTF-8 character boundary (the bytes of a character the cut passes through start the next piece), and the stream is read on, so a child that writes one never blocks on a full pipe. A sink therefore hears such a line through `heard`; no `broke` event reports it.
-
-A read through a reader parks until bytes or the end of the stream arrive. An owner that must stay
-responsive hands each reader to a service of its own, one per stream, and `awaitAny`s over `async` calls
-awaiting the services' reads beside a timer coroutine; a deadline then ends the child's process tree, which
-ends its streams and the reads parked on them.
 
 ```maxon
 function main() returns ExitCode
@@ -1265,7 +1763,266 @@ function main() returns ExitCode
 end 'main'
 ```
 
-With `git` on `PATH`, it prints `true 0 exited 0`.
+With `git` on `PATH`, it prints `true 0 exited 0`. `TreeEnd.displayReason()` renders what `endTree()` answers as one line for a
+diagnostic ([TreeEnd](/docs/stdlib/process-management/#treeend)).
+
+What a streaming child's standard streams are is chosen by the last three parameters of `spawnTraceable`, each defaulting to `pipe`:
+
+| Parameter | Type | Cases |
+|-----------|------|-------|
+| `standardInput` | `StreamingInput` | `pipe`: a pipe the caller writes with `writeStdin` and closes with `closeStdin`. `none`: the null device, whose first read sees end of input. `inherit`: this process's own standard input. A write to an input that is not a pipe throws `ioFailed`. |
+| `standardOutput` | `StreamingOutput` | `pipe`: a pipe the caller reads. `inherit`: this process's own standard output. |
+| `standardError` | `StreamingErrorOutput` | `pipe`: a pipe the caller reads. `ontoOutput`: a duplicate of the child's standard output, so the two arrive in the order written. `inherit`: this process's own standard error. |
+
+A stream that is not a pipe reads as at its end, and `takeStdout` or `takeStderr` of it throws `ioFailed` naming where it goes.
+
+A read through a reader parks until bytes or the end of the stream arrive. An owner that must stay
+responsive hands each reader to a service of its own, one per stream, and `awaitAny`s over `async` calls
+awaiting the services' reads beside a timer coroutine; a deadline then ends the child's process tree, which
+ends its streams and the reads parked on them.
+
+### ExitPoll
+
+```maxon
+union ExitPoll
+	running
+	reapedElsewhere
+	exited(code ExitInt)
+end 'ExitPoll'
+```
+
+What `StreamingSubprocess.pollExit()` found. A child a signal killed on Linux or macOS is `exited(128 + signal)`.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `childIsKnownGone()` | `bool` | True for `exited` alone: a `reapedElsewhere` child may still be running. |
+
+### TerminationPoll
+
+```maxon
+union TerminationPoll
+	running
+	reapedElsewhere
+	ended(status TerminationStatus)
+end 'TerminationPoll'
+```
+
+What `StreamingSubprocess.pollTermination()` found: the child is still running, or how it ended ([TerminationStatus](#terminationstatus)).
+
+### StdioStream
+
+```maxon
+enum StdioStream
+	stdout
+	stderr
+end 'StdioStream'
+```
+
+One of a streaming child's two output streams.
+
+### StreamingInput
+
+```maxon
+enum StreamingInput
+	pipe
+	none
+	inherit
+end 'StreamingInput'
+```
+
+What a streaming child's standard input is: a pipe the caller writes, none (the null device, whose first read sees end of input),
+or this process's own.
+
+### StreamingOutput
+
+```maxon
+enum StreamingOutput
+	pipe
+	inherit
+end 'StreamingOutput'
+```
+
+What a streaming child's standard output is: a pipe the caller reads, or this process's own.
+
+### StreamingErrorOutput
+
+```maxon
+enum StreamingErrorOutput
+	pipe
+	ontoOutput
+	inherit
+end 'StreamingErrorOutput'
+```
+
+What a streaming child's standard error is: a pipe the caller reads, a duplicate of its standard output (one handle, so the order
+the two were written in is kept), or this process's own.
+
+### ChildOutput
+
+One of a streaming child's output pipes as a byte source, which `takeStdout()` and `takeStderr()` wrap in a `ChildOutputReader`.
+
+| `ChildOutput` member | Returns | Throws | Description |
+|----------------------|---------|--------|-------------|
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes that the pipe holds; an empty array is the end of the stream. Throws `failed` when the read failed or answered nothing with the stream still open, and `closed` once the child is released. |
+
+### ChildOutputReader
+
+`StreamReader with ChildOutput`: the reader of a streaming child's output pipe, which `StreamingSubprocess.takeStdout()` and `takeStderr()` give ([Stream](#stream)).
+
+### ChildPump
+
+`ChildPump.of(child, lineCap: LineCap = StreamMessageCap)` reads a streaming child's piped streams a line at a time, and a stream that is not a pipe is not read: it makes no event, not even `closed`. A line longer than `lineCap` is handed out as `said` pieces of at most `lineCap` bytes, each cut at a UTF-8 character boundary (the bytes of a character the cut passes through start the next piece), and the stream is read on, so a child that writes one never blocks on a full pipe. A sink therefore hears such a line through `heard`; no `broke` event reports it.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ChildPump.of(child StreamingSubprocess, lineCap LineCap = StreamMessageCap)` | `ChildPump` | `MxSubprocessError` | Takes the child's piped streams and starts a read of each. Throws what `takeStdout()` and `takeStderr()` throw. |
+| `poll()` | `PumpEvent` | — | The event that has already arrived, without waiting: `silent` when none has, `exhausted` once the end of every stream has been given. |
+| `next(waitMs DurationMs = DefaultPumpWaitMs)` | `PumpEvent` | — | As `poll()`, then waits up to `waitMs` for an event when none had arrived (0 waits for none), and answers `silent` when none comes. |
+| `nextWithin(waitMs DurationMs, started InstantMs, deadlineMs DurationMs)` | `PumpEvent` | — | As `next(waitMs)`, with the wait cut to the time left of `deadlineMs` counted from `started`. |
+| `stop()` | — | — | Consumes the pump and cancels every read that is parked on the child's streams, whether or not they have ended. |
+| `release(child StreamingSubprocess)` | — | — | Consumes the pump, as `stop()`, and releases the child. |
+
+### PumpEvent
+
+```maxon
+union PumpEvent
+	said(stream StdioStream, text String)
+	closed(stream StdioStream)
+	broke(stream StdioStream, reason String)
+	silent
+	exhausted
+end 'PumpEvent'
+```
+
+What a `ChildPump` found: a line, or a piece of one past the cap, of `stream` (`said`); the end of `stream` (`closed`); a read of
+`stream` that failed, with the reason (`broke`); nothing yet (`silent`); or the end of every stream (`exhausted`).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `deliverTo(sink Sink)` | — | Hands `said` to the sink's `heard` and `broke` to its `broken`; every other event is not delivered. `Sink` is any type that implements [`ChildLineSink`](#childlinesink). |
+
+### ChildLineSink
+
+What hears a pump's lines.
+
+| Requirement | Description |
+|-------------|-------------|
+| `heard(stream StdioStream, text String)` | A line, or a piece of one, that `stream` gave. |
+| `broken(stream StdioStream, reason String)` | A read of `stream` that failed. |
+
+### TailEnd
+
+```maxon
+enum TailEnd
+	drained
+	stillOpen
+end 'TailEnd'
+```
+
+How a `PumpTail`'s drain ended: with every stream at its end (`drained`), or while some stream was still open (`stillOpen`).
+
+### PumpTail
+
+What is left to read once the child has ended: `PumpTail.begin(silenceMs, capMs: capMs)` starts the clock, and a drain delivers to a
+sink every event that arrives until every stream has ended, no event comes for `silenceMs`, or `capMs` have passed since the
+begin, and then reads what has already arrived without waiting.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `PumpTail.begin(silenceMs DurationMs, capMs DurationMs)` | `PumpTail` | The tail that starts counting now. |
+| `drainAndRelease(pump ChildPump, child StreamingSubprocess, into Sink)` | `TailEnd` | Drains `pump` into `into`, then releases the pump and the child. |
+
+### CappedRetention
+
+The text of a line stream kept within a byte cap: `keep(line)` retains a line and its newline while they fit, and counts every line
+from the first one that does not fit, which it drops.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `CappedRetention.create(capBytes Count)` | `CappedRetention` | An empty retention that holds at most `capBytes` bytes. |
+| `keep(line String)` | — | Retains `line` and a newline, or counts it as omitted once a line has not fit. |
+| `take()` | `String` | The retained text, followed by a line `(<n> further lines omitted)` when any were dropped, and the retention is empty again. |
+
+### RunEndsWhen
+
+```maxon
+enum RunEndsWhen
+	childExits
+	outputEnds
+end 'RunEndsWhen'
+```
+
+What ends a fed run: the child's exit, or the end of its output.
+
+### WaitRefusal
+
+```maxon
+union WaitRefusal
+	treeNotEnded(osError OsErrorCode)
+	ioFailed(reason String)
+end 'WaitRefusal'
+```
+
+Why a wait on the child failed: its process tree could not be fully ended (`os error <n>`), or the wait's I/O failed.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | The refusal as one line. |
+
+### ChildEnd
+
+```maxon
+union ChildEnd
+	exited(code ExitInt)
+	reapedElsewhere
+	deadline
+	waitFailed(refusal WaitRefusal)
+end 'ChildEnd'
+```
+
+How a fed run's child ended: with its exit code, with its status taken by another process, at the run's deadline (also where a
+`RunEnd` ended the run), or with a wait that failed.
+
+### SurvivorEnd
+
+```maxon
+union SurvivorEnd
+	noneHeld
+	ended(tree TreeEnd)
+end 'SurvivorEnd'
+```
+
+What the run did about processes the child left holding its output: `noneHeld` when the output ended with nothing holding it, and
+`ended(tree)` with the answer of `endTree()` when the run ended the child's tree.
+
+### ChildRunReport
+
+What `runChildFedAfterLine` gives of a run.
+
+| `ChildRunReport` member | Type | Description |
+|-------------------------|------|-------------|
+| `ending` | `ChildEnd` | How the child ended. |
+| `survivors` | `SurvivorEnd` | What became of processes that held the output. |
+| `stdout`, `stderr` | `String` | The lines each stream gave, each ended by a newline. |
+| `elapsedMs` | `DurationMs` | How long the run took. |
+| `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did ([MxCollectedOutput](#mxcollectedoutput)). |
+| `ChildRunReport.create(ending ChildEnd, survivors SurvivorEnd, stdout String, stderr String, elapsedMs DurationMs, exitTreeEnd ExitTreeEnd = ExitTreeEnd.notAsked)` | `ChildRunReport` | A report of the given parts. |
+
+### FedChildOutcome
+
+```maxon
+union FedChildOutcome
+	ran(report ChildRunReport)
+	outputBroken(stream StdioStream, reason String, report ChildRunReport)
+end 'FedChildOutcome'
+```
+
+What `runChildFedAfterLine` gives: the report of a run whose output was read to its end (`ran`), or of one in which a read of
+`stream` failed (`outputBroken`).
+
+| Function | Returns | Throws | Description |
+|----------|---------|--------|-------------|
+| `runChildFedAfterLine(exe MxExecutable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs DurationMs, endsWhen RunEndsWhen, tailSilenceMs DurationMs, tailCapMs DurationMs, anchor String, feed String, dumpGrace MxWaitDeadline = MxWaitDeadline.none, runEnd Option with RunEnd.handle = Option.none, endsTreeAtExit bool = false, launcherRoute Option with LauncherRoute = Option.none)` | `FedChildOutcome` | `MxSubprocessError` | Runs a child, reads its lines, writes `feed` and a newline to its stdin once a line of its stdout is `anchor`, and ends the run as `endsWhen` says or at `deadlineMs` (a `RunEnd` ends it too, where `runEnd` holds one). The output that is still to come once the child has ended is read for `tailSilenceMs` of silence, at most `tailCapMs`, and a process that still holds it is ended with the child's tree. `dumpGrace`, `launcherRoute` and `endsTreeAtExit` are those of `Configuration`. |
 
 ## SharedMemory
 
@@ -1274,11 +2031,13 @@ name, another adopts the same name and sees the same bytes. Available on `x64-wi
 objects), `arm64-macos` (`shm_open` and `mmap`) and both Linux targets (a `/dev/shm` file and `mmap`);
 refused at compile time elsewhere.
 
+### SharedSegment
+
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `SharedSegment.create(name String, bytes SegmentByteCount)` | `SharedSegment` | `SharedMemoryError` | Publish a section of `bytes` bytes under `name` and map it, adopting one already published under that name. |
 | `SharedSegment.publish(name String, bytes SegmentByteCount)` | `SharedSegment` | `SharedMemoryError` | Publish a NEW section of `bytes` bytes under `name` and map it; a name already published is refused with `createFailed`. |
-| `segmentName()` | `String` | — | The name another process maps it by. |
+| `segmentName()` | `borrowed String` | — | The name another process maps it by. |
 | `readWord(offset SegmentOffset)` | `SegmentWord` | `SharedMemoryError` | The 64-bit word `offset` bytes in. |
 | `writeWord(offset SegmentOffset, value SegmentWord)` | — | `SharedMemoryError` | Write a 64-bit word `offset` bytes in. |
 | `copyOut(offset SegmentOffset, byteCount SegmentByteCount)` | `ByteArray` | `SharedMemoryError` | An independent copy of a byte range. |
@@ -1304,6 +2063,8 @@ segment published it**: an adopter's drop leaves the name published for as long 
 | `SegmentOffset` | `int(0 to u32.max)` |
 | `SegmentWord` | `int(i64.min to i64.max)` |
 
+### SharedMemoryError
+
 ```maxon
 union SharedMemoryError implements Error
 	createFailed
@@ -1319,6 +2080,8 @@ end 'SharedMemoryError'
 same on every target (31 bytes is macOS's limit), so a name that works on one host works on all of them.
 `mapFailed`: no address space for the view. `outOfBounds`: a `readWord`, `writeWord` or `copyOut` would
 reach past the end of the section.
+
+### Lifetime
 
 A segment has no `close()`: its drop unmaps the view, closes the handle and, for the segment that published the name,
 withdraws it, so the section goes when its last owner does. End the owner's scope, or pass the segment to a function that
@@ -1349,10 +2112,8 @@ The types compile on every native target; an operation that reaches the debug ch
 `DebugPort` and `ProcessTrace` each own a scratch region they reserve at `create()` (`isReady()` reports whether
 they did) and release at `close()`; an operation after `close()` panics. `MachTask` reserves its region at `attach`.
 
-A transfer through `readMemory` or `writeCode` moves at most `DebugTransferBytes` (512) bytes. A longer one
+A transfer through `readMemory` or `writeCode` moves at most 512 bytes. A longer one
 throws `unreadable` or `unwritable` before the debuggee is touched, and a transfer of 0 bytes returns at once.
-`transferSizeOf(count TransferByteCount)` answers which of the three a count is: a `TransferSize` of
-`nothing`, `withinTheWindow` or `pastTheWindow`.
 
 ```maxon
 enum DebuggeeError implements Error
@@ -1365,6 +2126,12 @@ end 'DebuggeeError'
 `unreadable`: memory or registers the OS refused to read, or a read past the window.
 `unwritable`: a write the debuggee refused, a write past the window, or a register block of the wrong size.
 `outOfBounds`: a `RegisterBlock` offset off a word boundary or past the end.
+
+The built-in `Debuggee` record starts the debuggee the Windows `DebugPort` drives.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Debuggee.launch(executable Executable, arguments StringArray, outputToError bool)` | `Count` | `SubprocessError` | Start `executable arguments...` as this thread's debuggee (`DEBUG_ONLY_THIS_PROCESS`), on Windows only, and give its process id; its output and error are this process's own, or both this process's error where `outputToError` is true. Only the thread that launched it may wait for its events, so the caller pins itself to its machine first. |
 
 ### RegisterBlock
 
@@ -1404,18 +2171,38 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 | `breakIn(process DebugHandle)` | `bool` | — | Make the debuggee raise a breakpoint. |
 | `detach(processId DebuggeeProcessId)` | `bool` | — | Stop debugging the process and let it run. |
 
-`DebugHandle` is an OS handle a `DebugPortEvent` carries. `DebugDisposition` is `handled` or `unhandled`.
+`DebugDisposition` is `handled` or `unhandled`.
+
+### DebugHandle
+
+An OS handle that a `DebugPortEvent` carries and that `DebugPort`'s operations take. A program passes it back and reads nothing
+of it.
+
+### DebugPortEvent
+
+```maxon
+union DebugPortEvent
+	timedOut
+	processCreated(processId DebuggeeProcessId, thread DebuggeeThreadId, process DebugHandle, threadHandle DebugHandle, imageBase DebuggeeAddress)
+	threadCreated(thread DebuggeeThreadId, threadHandle DebugHandle, startAddress DebuggeeAddress)
+	threadExited(thread DebuggeeThreadId)
+	processExited(thread DebuggeeThreadId, exitCode DebuggeeExitCode)
+	libraryLoaded(thread DebuggeeThreadId)
+	exception(thread DebuggeeThreadId, code DebuggeeFaultCode, address DebuggeeAddress)
+	other(thread DebuggeeThreadId)
+end 'DebugPortEvent'
+```
 
 | `DebugPortEvent` case | Meaning |
 |-----------------------|---------|
 | `timedOut` | The budget passed with the debuggee silent. |
-| `processCreated(processId, thread, process, threadHandle, imageBase)` | The debuggee started; `process` and `threadHandle` are its `DebugHandle`s. |
-| `threadCreated(thread, threadHandle, startAddress)` | A thread started. |
-| `threadExited(thread)` | A thread ended. |
-| `processExited(thread, exitCode)` | The debuggee ended with `exitCode` (`DebuggeeExitCode`). |
-| `libraryLoaded(thread)` | A DLL loaded. |
-| `exception(thread, code, address)` | An exception, with its `DebuggeeFaultCode` and address. |
-| `other(thread)` | Any other debug event. |
+| `processCreated` | The debuggee started; `process` and `threadHandle` are its `DebugHandle`s. |
+| `threadCreated` | A thread started. |
+| `threadExited` | A thread ended. |
+| `processExited` | The debuggee ended with `exitCode`. |
+| `libraryLoaded` | A DLL loaded. |
+| `exception` | An exception, with its fault code and address. |
+| `other` | Any other debug event. |
 
 ### ProcessTrace
 
@@ -1428,7 +2215,7 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 | `close()` | — | — | Release the scratch region. |
 | `configure(process DebuggeeProcessId)` | `bool` | — | Trace new threads of `process` too, and kill it when the tracer exits. |
 | `wait(budgetMs DebuggeeWaitMs, target TraceWaitTarget)` | `TraceReport` | — | Wait up to `budgetMs` for the target to report: `TraceWaitTarget.process(id)`, any thread of process `id`, or `TraceWaitTarget.thread(id)`, that thread alone. |
-| `resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool)` | `bool` | — | Continue the thread, or single-step it when `stepping`, delivering `signal`; `NoTraceSignal` (0) resumes it silently. |
+| `resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool)` | `bool` | — | Continue the thread, or single-step it when `stepping`, delivering `signal`; 0 resumes it silently. |
 | `detach(thread DebuggeeThreadId, signal DebuggeeSignal)` | `bool` | — | Stop tracing the thread, delivering `signal`. |
 | `cloneChild(parent DebuggeeThreadId)` | `DebuggeeThreadId` | `DebuggeeError.unreadable` | The id of the thread `parent` started, read while `parent` is stopped at the `cloneEvent` that reported it. The kernel has traced that thread since its birth, before its own first stop is reported. |
 | `threadState(process DebuggeeProcessId, thread DebuggeeThreadId)` | `TraceThreadState` | — | What `/proc` says of one thread of `process`. |
@@ -1457,23 +2244,82 @@ as byte offsets for the architecture the program is built for:
 | `TraceStackPointerOffset` | 248 (`sp`) | 152 (`rsp`) |
 | `TraceProgramCounterOffset` | 256 (`pc`) | 128 (`rip`) |
 
+### TraceReport
+
+```maxon
+union TraceReport
+	nothing
+	exited(thread DebuggeeThreadId, code DebuggeeExitCode)
+	killed(thread DebuggeeThreadId, status DebuggeeExitCode)
+	stopped(thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent)
+end 'TraceReport'
+```
+
+What `ProcessTrace.wait` found.
+
 | `TraceReport` case | Meaning |
 |--------------------|---------|
 | `nothing` | The budget passed with the debuggee silent. |
 | `exited(thread, code)` | The thread exited with `code`. |
 | `killed(thread, status)` | A signal ended the thread; `status` is the raw wait status. |
-| `stopped(thread, signal, event)` | The thread stopped with `signal`; `event` is a `TraceEvent`: `signalStop`, `cloneEvent` (it started a thread) or `otherEvent`. |
+| `stopped(thread, signal, event)` | The thread stopped with `signal`; `event` is a [`TraceEvent`](#traceevent). |
 
-`arrived()` is true for every case but `nothing`.
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `arrived()` | `bool` | True for every case but `nothing`. |
 
-| `TraceThreadState` case | Meaning |
-|-------------------------|---------|
-| `absent` | `/proc` holds no record of the thread. |
-| `present(code)` | The thread's record; `code` starts with its state letter. |
+### TraceEvent
 
-`hasLeft()` is true for `absent` and for a thread that is a zombie (`Z`) or dead (`X`).
-`isIn(state TraceProcessState)` is true for a present thread in that state: `running` (state `R`), `uninterruptible`
-(state `D`) or `traceStopped` (state `t`, a thread stopped for its tracer).
+```maxon
+enum TraceEvent
+	signalStop
+	cloneEvent
+	otherEvent
+end 'TraceEvent'
+```
+
+Why a thread stopped: a signal (`signalStop`), the start of a thread (`cloneEvent`), or any other ptrace event (`otherEvent`).
+
+### TraceThreadState
+
+```maxon
+union TraceThreadState
+	absent
+	present(code String)
+end 'TraceThreadState'
+```
+
+What `/proc` says of one thread: `absent` when it holds no record of the thread, `present(code)` with the thread's record, whose
+`code` starts with its state letter.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `hasLeft()` | `bool` | True for `absent` and for a thread that is a zombie (`Z`) or dead (`X`). |
+| `isIn(state TraceProcessState)` | `bool` | True for a present thread in that state. |
+
+### TraceProcessState
+
+```maxon
+enum TraceProcessState
+	running
+	uninterruptible
+	traceStopped
+end 'TraceProcessState'
+```
+
+A state a thread can be in: `running` (state `R`), `uninterruptible` (state `D`) or `traceStopped` (state `t`, a thread stopped for
+its tracer).
+
+### TraceWaitTarget
+
+```maxon
+union TraceWaitTarget
+	process(id DebuggeeProcessId)
+	thread(id DebuggeeThreadId)
+end 'TraceWaitTarget'
+```
+
+Whom `ProcessTrace.wait` waits for: any thread of process `id` (`process`), or that thread alone (`thread`).
 
 ### MachTask
 
@@ -1505,20 +2351,106 @@ puts the task's exception ports back first. `close()` does the same early.
 | `releaseExceptions()` | — | — | End the claim, if there is one: the exception ports it replaced are put back and every right of the claim given back, while the task stays held. An exception raised to the claim and not yet received is handed on. |
 | `close()` | — | — | End the claim, and give back the task and the scratch region. |
 
-A `MachException` has `thread` (`MachThread`), `kind` (`MachExceptionKind`: `badAccess`, `badInstruction`,
-`arithmetic`, `software` or `breakpoint`, whose `number()` is Mach's `EXC_*` number of it), and the two 64-bit codes `code` and `subcode`. A breakpoint's
-`subcode` is the address of its `brk`, where the thread's `pc` stands; a finished single step's is 0. A
-`MachException` dropped without a `reply` hands the exception on. `MachError` is `refused` (the system refused
-the task), `noScratch` or `unclaimed` (the task's exception ports could not be set).
+### MachError
 
-A `MachExceptionHandler` has `mask` (the `EXC_MASK_*` bits of the exceptions it takes), `portName` (the name in
-this process of the port they are raised to: 0 for none, `0xFFFFFFFF` for a port that has died), `behavior` (an
-`EXCEPTION_*` behavior) and `flavor` (the thread state sent with them); it holds a send right to the port while it is
-held. `machPortNameHeld(name RegisterWord)` returns whether this process's port space holds the name: a right's name
-stays until its last reference is given back, so a name still held once its owner gave everything back is a leaked right.
+```maxon
+enum MachError implements Error
+	refused
+	noScratch
+	unclaimed
+end 'MachError'
+```
+
+Why `MachTask.attach` or `claimExceptions()` failed: `refused` (the system refused the task: the program is not signed with
+`get-task-allow`, or this user may not debug, `DevToolsSecurity -enable` and membership of the `_developer` group), `noScratch` (no
+pages for the scratch region could be reserved) or `unclaimed` (the task's exception ports could not be set, because the program
+has ended).
+
+### MachStateFlavor
+
+```maxon
+enum MachStateFlavor
+	general
+	vector
+	debug
+end 'MachStateFlavor'
+```
+
+A family of a thread's registers, as `MachTask.state` reads them: each a whole number of words, in the layout of its Mach flavor.
+`general` is `ARM_THREAD_STATE64`, `vector` is `ARM_NEON_STATE64` and `debug` is `ARM_DEBUG_STATE64`.
+
+### MachExceptionKind
+
+```maxon
+enum MachExceptionKind
+	badAccess
+	badInstruction
+	arithmetic
+	software
+	breakpoint
+end 'MachExceptionKind'
+```
+
+An exception that a thread of the task raised, as Mach names it: `EXC_BAD_ACCESS` (a load or a store at an address that is not
+mapped so; `code` is the kernel's reason and `subcode` the address), `EXC_BAD_INSTRUCTION`, `EXC_ARITHMETIC`, `EXC_SOFTWARE`, and
+`EXC_BREAKPOINT` (a `brk`, whose `subcode` is its address, or the end of a single step, whose `subcode` is 0).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `number()` | `RegisterWord` | The exception's number, as Mach numbers it (`EXC_*`). |
+
+### MachThread
+
+A thread of the task: a send right to its port, which the last owner gives back.
+
+| `MachThread` member | Returns | Description |
+|---------------------|---------|-------------|
+| `name()` | `RegisterWord` | The name of the thread's port in this process, the same for every right this process holds to it at once. |
+
+### MachThreadIdentity
+
+What the kernel says of a thread: its id, unique and never reused while the system runs, which names it across messages, where
+its port's name in this process may change once no right to it is held; and its handle, the base of its thread-specific data
+(`tpidrro_el0`), 0 until the thread has run libpthread's start.
+
+| `MachThreadIdentity` member | Type | Description |
+|-----------------------------|------|-------------|
+| `threadId` | `DebuggeeThreadId` | The thread's id. |
+| `threadHandle` | `DebuggeeAddress` | The base of its thread-specific data. |
+
+### MachException
+
+An exception a thread raised, held until `MachTask.reply` answers it: the thread stays stopped until then. A breakpoint's `subcode`
+is the address of its `brk`, where the thread's `pc` stands; a finished single step's is 0. One dropped without a `reply` hands the
+exception on.
+
+| `MachException` member | Type | Description |
+|------------------------|------|-------------|
+| `thread` | `MachThread` | The thread that raised it. |
+| `kind` | `MachExceptionKind` | What was raised. |
+| `code`, `subcode` | `RegisterWord` | The two 64-bit codes of the exception. |
+
+### MachExceptionHandler
+
+A handler of some of a task's exceptions, as `MachTask.exceptionPorts()` reads it. It holds a send right to the port while it is
+held.
+
+| `MachExceptionHandler` member | Type | Description |
+|-------------------------------|------|-------------|
+| `mask` | `RegisterWord` | The `EXC_MASK_*` bits of the exceptions it takes. |
+| `portName` | `RegisterWord` | The name in this process of the port they are raised to: 0 for none, `0xFFFFFFFF` for a port that has died. |
+| `behavior` | `RegisterWord` | How they are raised, an `EXCEPTION_*` behavior. |
+| `flavor` | `RegisterWord` | The thread state sent with them. |
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `machPortNameHeld(name RegisterWord)` | `bool` | Whether this process's port space holds the name: a right's name stays until its last reference is given back, so a name still held once its owner gave everything back is a leaked right. |
 
 | Type | Definition |
 |------|------------|
+| `MachThreadArray` | `Array with MachThread` |
+| `MachRegisterWords` | `Array with RegisterWord` |
+| `MachExceptionHandlerArray` | `Array with MachExceptionHandler` |
 | `DebuggeeAddress`, `DebuggeeThreadId`, `DebuggeeProcessId`, `TransferByteCount` | `int(0 to u64.max)` |
 | `DebuggeeByteCount` | `int(0 to 0x40000000)` |
 | `DebuggeeWaitMs` | `int(0 to 0xFFFFFFFF)` |
@@ -1534,6 +2466,8 @@ A sampling profiler's view of another process, on every native target. `SampledP
 briefly, copies its registers and the top of its stack, and lets it run on; `SampleTimer` paces the samples.
 A thread is stopped through its thread handle on `x64-windows`, its Mach thread port on `arm64-macos`, and
 `ptrace` on `arm64-linux` and `x64-linux`.
+
+### SampledProcess
 
 | `SampledProcess` member | Returns | Throws | Description |
 |-------------------------|---------|--------|-------------|
@@ -1554,27 +2488,111 @@ On Linux a thread that cannot be detached within 10 seconds has its process kill
 stopped, and stderr carries one line per process:
 `sampler: thread <tid> of process <pid> could not be detached within 10000 ms, so the process was killed rather than left stopped`.
 
+### SampleCapture
+
+```maxon
+union SampleCapture
+	threadGone
+	unreadable(reservation StackReservation, suspendedCycles RegisterWord)
+	captured(stack SampledStack)
+end 'SampleCapture'
+```
+
+What `SampledProcess.capture` found of one thread.
+
 | `SampleCapture` case | Meaning |
 |----------------------|---------|
 | `threadGone` | The thread exited. |
 | `unreadable(reservation, suspendedCycles)` | The thread was stopped, and its registers were unreadable. |
 | `captured(stack)` | A `SampledStack`. |
 
-A `SampledStack` has `programCounter`, `framePointer` and `stackPointer`; `linkRegister`, a `LinkRegister`
-that `holds(address)` on macOS and is `absent` on Windows and Linux; `reservation`, a
-`StackReservation`; `suspendedCycles`, the thread's CPU time read while it was stopped; and `window`, a
-`StackWindow` holding up to 64 KiB copied from the thread's stack. On x64-windows it also has `savedFrame`, a
-`SavedFrame`. A `StackWindow` owns its bytes, so it stays readable after `close()` and after later captures:
-`byteCount()` is the bytes copied, and `word(offset StackWindowOffset)` is the word `offset` bytes in, throwing
-`SamplerError.outOfWindow` outside the copy.
+### SampledStack
+
+One sampled stack: the registers a frame-pointer walk starts from, and a copy of the top of the stack.
+
+| `SampledStack` member | Type | Description |
+|-----------------------|------|-------------|
+| `programCounter`, `framePointer`, `stackPointer` | `RegisterWord` | The thread's registers when it was stopped. |
+| `linkRegister` | `LinkRegister` | The thread's link register: `holds(address)` on macOS and `absent` on Windows and Linux. |
+| `reservation` | `StackReservation` | The reservation the stack lives in, where the host reports one. |
+| `suspendedCycles` | `RegisterWord` | The thread's CPU time read while it was stopped. |
+| `window` | `StackWindow` | Up to 64 KiB copied from the thread's stack. |
+| `savedFrame` | `SavedFrame` | On x64-windows only: the last Maxon frame recorded before a call into a system DLL. |
+
+### SampledThread
+
+A thread of a sampled process, which `SampledProcess.threads()` opens and `release(thread)` or `close()` closes.
+
+| `SampledThread` member | Type | Description |
+|------------------------|------|-------------|
+| `id` | `SampledThreadId` | The thread's id. |
+
+### SampledModule
+
+A module loaded in a sampled process, which `SampledProcess.modules()` lists. On Windows each UTF-16 unit above ASCII in the name
+reads as `?`, and `fileType` is 0; on macOS the name is the last component of the image's path and `fileType` is its Mach-O
+header's file type (2 for the executable).
+
+| `SampledModule` member | Type | Description |
+|------------------------|------|-------------|
+| `base`, `limit` | `RegisterWord` | The address range the module occupies. |
+| `name` | `String` | The module's name. |
+| `fileType` | `RegisterWord` | The module's file type. |
+
+### StackWindow
+
+The stack bytes one `capture` copied. A `StackWindow` owns its bytes, so it stays readable after `close()` and after later captures.
+
+| `StackWindow` member | Returns | Throws | Description |
+|----------------------|---------|--------|-------------|
+| `byteCount()` | `RegisterWord` | — | The bytes copied. |
+| `word(offset StackWindowOffset)` | `RegisterWord` | `SamplerError.outOfWindow` | The word `offset` bytes in; throws outside the copy. |
+
+### StackReservation
+
+```maxon
+union StackReservation
+	unreported
+	base(address RegisterWord)
+end 'StackReservation'
+```
+
+The base of the reservation a sampled stack lives in, unique to each live stack, where the host reports one (Windows); `unreported`
+elsewhere.
+
+| `StackReservation` case | Meaning |
+|-------------------------|---------|
+| `base(address)` | The base of the reservation the stack lives in, unique to each live stack. Windows reports it. |
+| `unreported` | The reservation is unknown, as on macOS and Linux. |
+
+### SavedFrame
 
 `SavedFrame` and `SavedFrameLocation` exist on x64-windows only. A `SavedFrame` is the last Maxon frame the
 sampled program's runtime recorded before a call into a system DLL, whose code keeps no frame-pointer chain.
+
+```maxon
+union SavedFrame
+	absent
+	saved(programCounter RegisterWord, framePointer RegisterWord, stackPointer RegisterWord, window StackWindow)
+end 'SavedFrame'
+```
 
 | `SavedFrame` case | Meaning |
 |-------------------|---------|
 | `saved(programCounter, framePointer, stackPointer, window)` | The thread was stopped outside the program's code inside a recorded call. `programCounter` is the return address into the Maxon caller, `stackPointer` and `framePointer` are the caller's, and `window` holds up to 64 KiB copied from `stackPointer`. |
 | `absent` | The sampler is `untracked`, the thread was stopped inside the program's code, or no call was recorded. |
+
+### SavedFrameLocation
+
+```maxon
+union SavedFrameLocation
+	untracked
+	recordedAt(codeBase RegisterWord, codeBytes RegisterWord, slotBase RegisterWord, recordField RegisterWord)
+	fixedAt(codeBase RegisterWord, codeBytes RegisterWord, record RegisterWord)
+end 'SavedFrameLocation'
+```
+
+Where the sampled program's runtime records its last Maxon frame (x64-windows only), which `SampledProcess.trackSavedFrames` takes.
 
 | `SavedFrameLocation` case | Meaning |
 |---------------------------|---------|
@@ -1582,10 +2600,17 @@ sampled program's runtime recorded before a call into a system DLL, whose code k
 | `fixedAt(codeBase, codeBytes, record)` | A program without a scheduler, which has one Maxon thread: the record is the three words at `record`. |
 | `untracked` | No record is read. |
 
-| `StackReservation` case | Meaning |
-|-------------------------|---------|
-| `base(address)` | The base of the reservation the stack lives in, unique to each live stack. Windows reports it. |
-| `unreported` | The reservation is unknown, as on macOS and Linux. |
+### SignalTrampoline
+
+```maxon
+union SignalTrampoline
+	absent
+	unplaced
+	spanning(start RegisterWord, limit RegisterWord)
+end 'SignalTrampoline'
+```
+
+The code a thread runs while a signal is delivered to it.
 
 | `SignalTrampoline` case | Meaning |
 |-------------------------|---------|
@@ -1593,20 +2618,35 @@ sampled program's runtime recorded before a call into a system DLL, whose code k
 | `unplaced` | The process has a trampoline that could not be located. |
 | `absent` | Every answer on Windows and Linux, and on macOS until libSystem has initialised. |
 
-`contains(address RegisterWord)` is true when `address` lies in a `spanning` trampoline. `placed()` returns the
-trampoline, throwing `SamplerError.signalTrampolineUnavailable` when it is `unplaced`. `LinkRegister`'s
-`isWithin(code SignalTrampoline)` is true when it `holds` an address `code` contains.
+| Method | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `contains(address RegisterWord)` | `bool` | — | True when `address` lies in a `spanning` trampoline. |
+| `placed()` | `SignalTrampoline` | `SamplerError.signalTrampolineUnavailable` | The trampoline itself, throwing when it is `unplaced`. |
 
-`SampledThread` has a public `id` (`SampledThreadId`). `SampledModule` has `base`, `limit`, `name` and
-`fileType`. On Windows each UTF-16 unit above ASCII in the name reads as `?`, and `fileType` is 0; on macOS
-the name is the last component of the image's path and `fileType` is its Mach-O header's file type (2 for
-the executable).
+### LinkRegister
+
+```maxon
+union LinkRegister
+	absent
+	holds(address RegisterWord)
+end 'LinkRegister'
+```
+
+A sampled thread's link register: `holds` on macOS, `absent` on Windows and Linux.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `isWithin(code SignalTrampoline)` | `bool` | True when it `holds` an address that `code` contains. |
+
+### SampleTimer
 
 | `SampleTimer` member | Returns | Throws | Description |
 |----------------------|---------|--------|-------------|
 | `SampleTimer.create(interval SampleIntervalNanos)` | `SampleTimer` | — | A periodic timer on the clock of `Clock.nowNanos()`, whose first deadline is `interval` after `create`. |
 | `wait()` | — | — | Park the calling green thread until the next deadline, as `sleep` parks it, so the other coroutines of its strand (a drain of the sampled child's output started with `async`) run meanwhile: each deadline is the previous one plus the interval, so the samples keep their rate, and a deadline already passed yields to them instead. Panics after `close()`. |
 | `close()` | — | — | Mark the timer closed. |
+
+### SamplerError
 
 ```maxon
 enum SamplerError implements Error
@@ -1622,7 +2662,18 @@ enum SamplerError implements Error
 end 'SamplerError'
 ```
 
-`SampleCycles`, `SampledThreadId` are `int(0 to u64.max)`; `SampleIntervalNanos` is `int(1 to u64.max)`;
-`StackWindowOffset` is `int(0 to i64.max)`; `SampledThreadArray` and `SampledModuleArray` are arrays of
-`SampledThread` and `SampledModule`. The module is declared under `#if not os(Wasi)`, so its names exist on
-every native target.
+What the sampler refuses: a process that does not exist (`noSuchProcess`), scratch pages that could not be reserved
+(`noScratch`), a thread that `threads()` did not hand out or `release` let go (`unknownThread`), a `StackWindow` offset outside the
+copy (`outOfWindow`), a module list the loader never finished (`moduleListUnavailable`), a macOS stop that needs an `unplaced`
+trampoline (`signalTrampolineUnavailable`), the thread that makes the call (`callingThread`), a process the OS will not let the
+sampler trace (`accessDenied`), and a calling green thread that could not be pinned to its machine (`threadNotPinned`).
+
+| Type | Definition |
+|------|------------|
+| `SampleCycles`, `SampledThreadId` | `int(0 to u64.max)` |
+| `SampleIntervalNanos` | `int(1 to u64.max)` |
+| `StackWindowOffset` | `int(0 to i64.max)` |
+| `SampledThreadArray` | `Array with SampledThread` |
+| `SampledModuleArray` | `Array with SampledModule` |
+
+The module is declared under `#if not os(Wasi)`, so its names exist on every native target.

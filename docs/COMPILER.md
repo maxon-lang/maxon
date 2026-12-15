@@ -375,6 +375,23 @@ after the fence. The blocks are those that the library's `MarkdownDocument.scan`
 line closes, or one that holds a fence with a tag that would close it, naming the document and the line, since either way the block's
 extent is not what its author meant.
 
+**The library reference** (`docs/STDLIB_REFERENCE.md`) is held to the library's public surface by a test of `selftest`,
+`maxon-bin/driver/stdlibreference.maxtest`, as Go's `cmd/api` holds a release to its API. The surface (`stdlibSurface` in
+`maxon-bin/driver/surface.maxon`) is every declaration of `stdlib/` that a program can name, kept by a compile for any target
+the compiler knows: each `public` top-level declaration, and each `public` member, field, static, requirement and case of a public type,
+an extension's members belonging to the type its target resolves to; a raw type that `E3185` keeps from programs is no part of it,
+with its members. The reference is read by a grammar of the markdown alone, whose only knowledge of the program is which names are
+declared. An **entry table** is one whose first header cell is a word of a closed set (`Name`, `Member`, `Method`, `Function`,
+`Field`, `Field / method`, `Case`, `Type`, `Enum`, `Error enum`, `Constant`, `Iterator`, `Interface`, `Requirement`, `Matcher`) or
+reads "`` `T` member ``" or "`` `T` case ``"; the rows of any other table are prose. Each backticked span of an entry's first
+cell is an **entry**, named by the identifier path it starts with. An **owner heading** is a `##` to `####` heading whose whole text
+names a declared type. An entry's owner is the qualifier of `Owner.member`, else the type a "`` `T` member ``" header names, else
+the nearest owner heading above it when that type has a member of its name; otherwise it is a top-level entry. A top-level
+declaration is documented by its owner heading or a top-level entry, and a member only by an entry its own type owns; an enum's
+or a union's cases are also documented by a ` ```maxon ` block under its owner heading that declares the type. An entry, or a case
+of such a block, that names nothing the library or the compiler's built-in tables declare is **stale**. The test fails with every
+missing declaration, at its file and line, and every stale entry, at the reference's line, each with its fix.
+
 **The duplication ledger** (the step `duplication ledger`, `tools/gate/dupes/`) holds the duplicated code of the repository to a
 ledger. The compiler being checked runs `dupescan --json maxon-bin runtime stdlib tools` in the repository's root, and each group it
 finds goes to an area: `convert` (`tools/convert/`), `scripts` (`tools/scripts/`, `tools/benchrun/`,
@@ -460,7 +477,7 @@ generators, which fail on a stale generated file, and the generators' tests;
 `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`, the check that the library's one generated file,
 `stdlib/crypto/curves/CombTables.maxon`, is what `gate stdlib` writes; a `.maxon`, `.maxtest` or `.maxonignore` file under
 `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/`, adds the duplication ledger (above); any path under
-`maxon-bin/` adds `selftest`, the compiler's tests, which load and check its own source with the library as its build does and which
+`maxon-bin/` or `stdlib/`, or `docs/STDLIB_REFERENCE.md`, adds `selftest`, the compiler's tests, which load and check its own source with the library as its build does, hold the library reference to the library's public declarations, and which
 its build and the chain do not test; a `.maxon` file, or a `.maxtest` file but a manual one (a deleted one too), of a module of `stdlib/`
 whose directory holds files of tests adds `stdlib's tests`, run as `test stdlib/<module>` for each such module, the library's base
 (`core`, `_helpers`) as any other: a module's files of tests hold its own code, and one whose files declare no test (helpers that its
@@ -480,7 +497,7 @@ the lock does not mark optional, fails the step, naming the package, both versio
 checks against the dependencies the lock has moved on from. No other step of the gate compiles the extension: CI type-checks it within the extension's end-to-end suite
 ("Continuous integration"), on the lanes that run that suite. A changed `docs/*.md` adds `samples`, of the changed documents alone.
 
-Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the changed cases, the spec step under
+Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the changed cases, the spec step under
 the interpreter and the unshared spec step and every spec file the change does not touch, the behaviours, `benchmarks compile`, the
 debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every
 module the change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`), the generators' tests
@@ -1119,11 +1136,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `http/HttpClient.maxon`: `urlsyntax/urlHelpers.maxon` (maxon's `helpers/url/urlHelpers.maxon`), `url/URL.maxon` (whose parse, hosts and origin forms are in `urlsyntax/urlSyntax.maxon`, which throws its own `UrlSyntaxError` that `URL` throws as the `URLError` of the same name),
   `net/TcpClient.maxon`, `net/TcpListener.maxon` and `http/httpHelpers.maxon` (maxon's `helpers/http/httpHelpers.maxon`),
   5 files, each with every name of maxon's file but `httpHelpers.maxon`'s `TokenMarkBytes`, whose bytes are those of the server
-  parser's `isTokenByte`, which `isToken` calls. `httpHelpers.maxon` is the HTTP codec: its `public` names that nothing
-  outside the library names are `export`, as the conversion made them, and the parsers and what they give that a program
-  calls (`HttpUrlScheme`, `HttpConnectTarget`, `HttpRequestHead`, `HttpResponseStatus`, `httpConnectTargetOf`,
-  `httpBuildRequest`, `httpResponseStatusOf`, `httpParseRequestHead`, `httpDeclaredBodyLength` and `httpBuildResponseHead`,
-  which maxon's HTTP spec tests and `bench/http` call) stay `public`. The files that existed only because those were
+  parser's `isTokenByte`, which `isToken` calls. `httpHelpers.maxon` is the HTTP codec: its names that nothing outside
+  the library names are unexported, and `httpBuildResponseHead`, which `bench/http` calls, is `public`. The files that existed only because those were
   regenerated are folded into them, every declaration and comment kept: `net/keepalive.maxon` (`setKeepAlivePeriod`) and
   `net/sending.maxon` (the read into a lent buffer, the vectored send and `sendFile`) are in `TcpClient.maxon`, and
   `net/readiness.maxon` is split between `TcpClient.maxon` (`notifyReadable`, `notifyWritable`, `readAvailable`, `trySend` and
@@ -2029,17 +2043,20 @@ In the library an `export` is a name another directory of the library writes: th
 modules with every file of tests of theirs, those run by hand too, as Go's `unused` analyses `_test.go` files (`lint --tests` reads an
 application's the same way): they are parsed and checked, never lowered or run, their uses count, and a helper of theirs that nothing live
 names is E3219. It also reads each spec case that a `<!-- tier: stdlib/<module> -->` line stages in one of its modules and that the
-runner compiles on the target expecting no compile error (`loadStagedCases`), as a file of that module, so that what the case names is a
-use of the module's declarations; no audit judges the case itself (`ast.ModuleTier.addsUsesOnly`). It reads no program of
+runner compiles on the target expecting no compile error (`loadStagedCases`), as a file of that module, parsed and checked and never
+lowered, so that what the case names is a use of the module's declarations; no audit judges the case itself (`ast.ModuleTier.addsUsesOnly`). It reads no program of
 `tests/library`. A test that reaches what a module keeps to itself is staged in that module, as Go compiles an
 in-package `_test.go` file in its package: its line `// tier: stdlib/<module>` (the spelling of a spec case's `tier`, read by the same
 `project.tierPlaceOf`) names a module that `stdlib/files.txt` lists. A library declaration that the compiler calls in place of a built-in is
 entered, never named (`ast.reachedThroughBuiltin`). A library that a program gives in place of the shipped one (a spec case's
 `stdlib-overlay:` section) is audited whole: the compile takes every module of its tier, reached from `main` or not, so each module's
-names are read, and its modules name each other qualified, as any two modules do. A name in a branch of `#if` that the target leaves out
+names are read, with every file of tests of its modules and the spec cases staged in them, which every compile that judges the library
+tier whole reads as the library's lint does (`judgesLibraryWhole`, through `stageDiscovered`); its copy holds the library's files of
+tests, and its modules name each other qualified, as any two modules do. A name in a branch of `#if` that the target leaves out
 credits what it names, a qualified name and one inside a string's interpolation included, so that every target gives one verdict, and
 `maxon lint` checks the program for every target that `fix` checks and reports what any of them finds. The language server publishes
-E3092 and E3219 from its check of the project, which reads every file; it checks no file alone. The repair of an unread local is chosen
+E3092 and E3219 from its check of the project, which reads every file, and the uses of a library it judges whole as every compile does
+(`stageDiscovered`); it checks no file alone. The repair of an unread local is chosen
 by the verdict on its value as a discard of it is judged: the check records the value a `let` or a `var` binds as a site of the effect facts
 (`ast.DiscardDoor.bound`), keeps those of the locals nothing reads, and `opt.judgeDiscards` gives each its verdict before the audits run.
 A value that runs no call (E3067 refuses `_ = ` of it) or a call free of effects (E3064) has its statement's lines deleted, where the
@@ -2502,7 +2519,9 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   modules before it in the order made of it) to the one it was checked under. Where one changed, the compile ends at that
   order and the store checks once more with those modules, and every module that reaches them, compiled too: a re-check is
   one compile, or two. A module's tables are indexed by `NodeID`, which depends only on its text, so a kept module's results
-  stay valid beside a compiled neighbour's.
+  stay valid beside a compiled neighbour's. The modules that a check of a library it judges whole adds for the uses it reads
+  (`stageDiscovered`: the files of tests and the staged spec cases) are kept as any module is, and the spec files are listed
+  through the same record of the disk as the modules' files, so a spec file added since a check makes the project due.
 - **A check only waits on the session's strand.** A check is a coroutine of the session's strand that coordinates it
   (`CheckStore.check`): its file work and its compile's preparation run in a service of the store spawned for the check
   (`StoreWork`), its compile in the compile's services, and the coroutine waits for each. The load is a step machine of that service (`loadStep`): its first

@@ -20,7 +20,7 @@ word-aligned byte offset:
 - on a Windows CONTEXT, `programCounter()`, `stackPointer()`, `flags()`, `gpr(index)` and `xmmLane(index)` read the
   named register, and `withProgramCounter` and `withFlags` replace it; a block of any other size throws
   `outOfBounds`;
-- a transfer through `readMemory` or `writeCode` moves at most `DebugTransferBytes` (512) bytes, and a longer one
+- a transfer through `readMemory` or `writeCode` moves at most 512 bytes, and a longer one
   throws `unreadable` or `unwritable` before the target is touched;
 - an index typed `Win64GprIndex` or `HeapBucketIndex` is range-checked where the value is made, so one past the last
   is a panic at the cast.

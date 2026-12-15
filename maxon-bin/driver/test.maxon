@@ -1467,11 +1467,11 @@ function runFixTest(file String, expected String, given Options) returns TestRes
 		prog.qualifies = code.isSome() and spansDirectories(prog.files)
 		let built = fixProgram(prog, libraries: noFixLibraries(), expected: code, watches: ast.StringList.create(0), only: Option.none, choices: code.isSome())
 		print(built.said)
-		return fixedResult(built, expected: expected, leaves: leftCode(code), wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built)))
+		return fixedResult(built, expected: expected, leaves: code, wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built)))
 	end 'project'
 	let outcome = fixSource(file, text: text, given: given, choices: false)
 	print(outcome.said)
-	return fixedResult(outcome, expected: expected, leaves: leftCode(caseCode(text, prefix: expectErrorPrefix)), wanted: wanted, actual: outcome.fileAt(0).text)
+	return fixedResult(outcome, expected: expected, leaves: caseCode(text, prefix: expectErrorPrefix), wanted: wanted, actual: outcome.fileAt(0).text)
 end 'runFixTest'
 
 // caseCode is the code that the first line of a fix case names after prefix, or nothing where its first line is no such line.
@@ -1483,19 +1483,12 @@ function caseCode(text String, prefix String) returns Option with String
 	return Option.none
 end 'caseCode'
 
-// leftCode is the code of the error that fix leaves first in a case that names one, and no code, a clean program, for one that
-// names none.
-function leftCode(code Option with String) returns String
-	return match code 'left'
-		some(named) gives named.clone()
-		none gives ""
+// fixedResult is whether the fixed program has the error that leaves names first, or checks clean where it names none, in at
+// most fixCaseRounds rounds, and its text is the wanted text of the file named expected.
+function fixedResult(outcome FixOutcome, expected String, leaves Option with String, wanted String, actual String) returns TestResult
+	if not outcome.leaves(leaves) 'left'
+		return TestResult.failed("fixed, it leaves {outcome.leftReport()} first, not {heldText(leaves, absent: cleanReport)}")
 	end 'left'
-end 'leftCode'
-
-// fixedResult is whether the fixed program checks clean, or has the error that leaves names first, in at most fixCaseRounds
-// rounds, and its text is the wanted text of the file named expected.
-function fixedResult(outcome FixOutcome, expected String, leaves String, wanted String, actual String) returns TestResult
-	if outcome.left != leaves then return TestResult.failed("fixed, it still has an error {outcome.left}")
 	if outcome.rounds > fixCaseRounds 'slow'
 		return TestResult.failed("fixed in {outcome.rounds} rounds, more than {fixCaseRounds}")
 	end 'slow'

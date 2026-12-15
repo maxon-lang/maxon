@@ -45,6 +45,7 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `toByteArray()` | `ByteArray` | The UTF-8 bytes as a new, independent array. |
 | `cstr()` | `cstring` | Library tier (E3185 elsewhere): a NUL-terminated view of the bytes, for an intrinsic that takes `cstring`. Valid while the string is alive and unmodified. |
 | `clone()` | `String` | An independent copy; writes to either never show through the other. |
+| `toString()` | `String` | The string's own text, a copy: what `Stringable` asks of every type. |
 
 ### Properties
 
@@ -56,6 +57,7 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `isAscii()` | `bool` | True when every byte is below 128. |
 | `hash()` | `HashValue` | The [`Hasher`](/docs/stdlib/data/#hasher) fold of the string's UTF-8 bytes, so it differs between processes. |
 | `equals(other String)` | `bool` | Byte-wise equality; `==` calls it. |
+| `compare(other String)` | `Ordering` | Orders by the bytes, a shorter string that the other starts with first; `<`, `<=`, `>` and `>=` call it. |
 | `readWord64(at)`, `readWord32(at)`, `readWord16(at)` | `Word64`, `Word32`, `Word16` | The 8, 4 or 2 bytes from byte `at` on as one word. The word is little-endian on every target: the byte at `at` is its least significant byte. A `ByteArray` has the same reads, and `writeWord64(at, value:)`, `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` for writing. |
 
 ### Search
@@ -80,15 +82,14 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `charAt(idx StringIndex)` | `Character` | The grapheme at `idx`. |
 | `slice(start StringIndex, endIndex StringIndex)` | `borrowed String` | A view of the graphemes in `[start, endIndex)`. |
 | `sliceLength(start StringIndex, length GraphemeIndex)` | `borrowed String` | A view of `length` graphemes starting at `start`. |
-| `sliceBytes(start StringIndex, endPos BytePos)` | `borrowed String` | A view of the bytes from `start` to `endPos`. |
+| `sliceBytes(start Count, endPos Count)` | `borrowed String` | A view of the bytes from byte `start` to byte `endPos`. |
 
 A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is E3901 (E3900 from a `let`); copy it with `.clone()` first.
 
 `StringIndex` implements `Equatable` and `Comparable`:
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `StringIndex.create(charIndex GraphemeIndex, bytePos BytePos)` | `StringIndex` | Build an index from both coordinates. |
+| `StringIndex` member | Returns | Description |
+|----------------------|---------|-------------|
 | `charIndex()` | `GraphemeIndex` | Grapheme position. |
 | `bytePos()` | `BytePos` | UTF-8 byte offset. |
 | `equals(other StringIndex)` | `bool` | True when both have the same grapheme index. |
@@ -147,8 +148,12 @@ Trimming walks grapheme clusters, so
 
 Each view has `count()` and `createIterator()`, and works in `for`-`in`. A `ByteView`'s `count()` is a
 `BytePos`; a `CodepointView`'s and a `UTF16View`'s is a `Count`. A view reads the string's own bytes in place.
-`StringIterator` implements `Iterator with Character`: `StringIterator.create(s)`, `current()`,
-`advance()`.
+`StringIterator` implements `Iterator with String`, each element a view of the string's next grapheme cluster:
+
+| `StringIterator` member | Returns | Throws | Description |
+|-------------------------|---------|--------|-------------|
+| `current()` | `borrowed String` | — | The grapheme cluster at the position, lent as a view of the string. |
+| `advance()` | — | `IterationError` | Moves to the next cluster; `exhausted` at the last. |
 
 ### Building a String
 
@@ -194,7 +199,7 @@ end 'StringError'
 | `bytes()` | `ByteView` | The UTF-8 bytes. |
 | `asciiValue()` | `AsciiValue` | The value 0–127 of a single-byte ASCII character. Throws `CharacterError.notAscii` otherwise. |
 | `advanceBy(n CodepointDelta)` | `Character` | The character `n` scalar values away, in either direction; the surrogate block U+D800 to U+DFFF is not counted. |
-| `toString()` | `String` | The cluster as a string. |
+| `Character.fromString(input String)` | `Character` | The character the text is, when the text is exactly one grapheme cluster; an empty text, or one of several clusters, throws `ParseError.invalidFormat`. |
 | `clone()` | `Character` | An independent copy. |
 | `equals(other Character)`, `compare(other Character)`, `hash()` | | Interface conformances. `hash()` is the `String.hash()` of the cluster's UTF-8 bytes. |
 
@@ -248,6 +253,14 @@ Output: `true false true true`.
 | `Unicode.isWhitespace(cp Codepoint)` | `bool` | True for every codepoint with the Unicode `White_Space` property: tab through carriage return, space, NEL, no-break space, the U+2000 space block, line and paragraph separators, and the other spaces. |
 | `Unicode.isPrint(cp Codepoint)` | `bool` | True for a codepoint that prints, as Go's `unicode.IsPrint` decides it: a letter, mark, number, punctuation or symbol by Unicode 16's general categories, or the space U+0020. No other space, no control or format character, surrogate, private-use or unassigned codepoint prints. |
 
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `unicodeGeneralCategory(cp Codepoint)` | `GeneralCategory` | The Unicode 16 General_Category of `cp`, the number of its category in the table below. A free function, not a member of `Unicode`. |
+
+| Name | Definition | Description |
+|------|------------|-------------|
+| `GeneralCategory` | `int(0 to 29)` | A general category's number: 0 `Cn` (unassigned); 1 `Lu`, 2 `Ll`, 3 `Lt`, 4 `Lm`, 5 `Lo`; 6 `Mn`, 7 `Mc`, 8 `Me`; 9 `Nd`, 10 `Nl`, 11 `No`; 12 `Pc`, 13 `Pd`, 14 `Pe`, 15 `Pf`, 16 `Pi`, 17 `Po`, 18 `Ps`; 19 `Sc`, 20 `Sk`, 21 `Sm`, 22 `So`; 23 `Zs`, 24 `Zl`, 25 `Zp`; 26 `Cc`, 27 `Cf`, 28 `Co`, 29 `Cs`. |
+
 ```maxon
 function main() returns ExitCode
 	print("{Unicode.isWhitespace(32)} {Unicode.isWhitespace(160)} {Unicode.isWhitespace(65)}\n")
@@ -264,7 +277,7 @@ A `CharacterSet` is a set of characters defined by Unicode general categories, e
 It is what the `String` trimming methods take. The presets below are `public static let` constants: constant
 data, read as `CharacterSet.letters` with no call. `from` builds a set of exactly the characters given.
 
-| Preset | Contents |
+| Member | Contents |
 |--------|----------|
 | `CharacterSet.whitespaces` | Space separators (Zs) and tab — no newlines |
 | `CharacterSet.newlines` | LF, CR, CRLF, VT, FF, NEL, line and paragraph separators |
@@ -334,6 +347,12 @@ end 'main'
 
 Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.
 
+### Maxon source text
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `writeLineIfs(text String)` | `String` | Maxon text in the formatter's layout with every block `if` that the single-line form says the same written in that form: an `if` with no `else` whose block is one statement that the form takes, with no comment on its lines, none of them inside a byte string or a block comment, no `break` or `continue` in it that names its label, and a single-line form at most 120 columns wide, a tab of its indent taking four. Programs that write Maxon as text (the converter, the generators) put what they write through it. |
+
 ## Markdown
 
 `Markdown` reads the structure of a Markdown document (its fenced blocks, the cases of a spec file and its comment
@@ -359,6 +378,8 @@ fence's tag means stays with each reader. A comment line is a line that opens wi
 | `Markdown.startsWithAt(text String, at Count, until Count, prefix String)` | `bool` | Whether the text from `at` until `until` starts with `prefix`. |
 | `Markdown.indexOfByte(text String, c Byte, at Count, until Count)` | `Count` | Where the first byte `c` of the text from `at` until `until` is, or `until` when there is none. |
 
+### MarkdownComment
+
 A `MarkdownComment` is what `commentAt` finds:
 
 | Member | Type | Description |
@@ -382,6 +403,8 @@ end 'main'
 
 Output: `test: counts in order|true|true|counts in order` and `<!-- env -->`.
 
+### MarkdownDocument
+
 `MarkdownDocument.scan(text String)` reads a document's structure. A fence of three or more backticks after the
 line's indent, then the block's tag, which holds no backtick, opens a fenced block (a line such as
 ` ```x ``` and more ` is prose with inline code), and a line of at least as many backticks and nothing
@@ -392,10 +415,26 @@ and lines are counted from 1.
 
 | Member | Type | Description |
 |--------|------|-------------|
+| `MarkdownDocument.scan(text String)` | `MarkdownDocument` | The structure of the document `text`. |
 | `blocks` | `Array with FencedBlock` | The document's fenced blocks, in text order. |
 | `cases` | `Array with SpecCase` | The spec cases of the `## Tests` section, in text order. |
 | `tests` | `Option with Count` | The line of the document's first `## Tests` heading, or none where it has none. |
 | `loose` | `Array with PlacedComment` | The comment lines that no case holds: in the Tests section every one, and above it the markers of a case. |
+
+```maxon
+function main() returns ExitCode
+	let doc = MarkdownDocument.scan("## Tests\n<!-- test: one -->\n  ```maxon\n  main\n  ```\n```stdout\nx\n")
+	for block in doc.blocks 'blocks'
+		print("{block.tag}|[{block.indent}]|{block.line}|{block.closeLine}|{block.closed}\n")
+	end 'blocks'
+	print("{doc.cases.count()}\n")
+	return 0
+end 'main'
+```
+
+Output: `maxon|[  ]|3|5|true`, `stdout|[]|6|8|false` (the file ends inside it) and `1`.
+
+### FencedBlock
 
 A `FencedBlock`:
 
@@ -413,34 +452,37 @@ A `FencedBlock`:
 | `inCase` | `bool` | Whether the block belongs to a spec case. |
 | `inner` | `Option with Count` | The line of the first fence inside the block that has a tag and as many backticks as would close it, one its author meant to open a block of its own; none when the block holds none. |
 
+### SpecCase
+
 A `SpecCase` is a `<!-- test: name -->` line of the `## Tests` section, with the comment lines and the fenced blocks
 that follow it up to the next marker or heading:
 
 | Member | Type | Description |
 |--------|------|-------------|
-| `name` | `Option with String` | The marker's value: the text after its `test:`, or none where the marker has no `:`. |
-| `closed` | `bool` | Whether the marker's line ends its comment with `-->`. |
-| `line` | `Count` | The marker's line. |
+| `marker` | `PlacedComment` | The marker's comment line, whose `caseName()` names the case. |
 | `next` | `Count` | Where the line after the marker starts. |
-| `comments` | `Array with PlacedComment` | The case's comment lines. |
+| `comments` | `Array with PlacedComment` | The comment lines between the marker and the next marker or heading. |
 | `firstBlock`, `untilBlock` | `Count` | The case's blocks are those of the document's `blocks` from `firstBlock` until `untilBlock`. |
 
-A `PlacedComment` is a comment line, `comment` (a `MarkdownComment`), and its `line`. A `LineShape`, from
-`LineShape.at(text String, at Count)`, is the line of `text` that starts at `at` as a fence reads it: `first`, where
-its content starts after its indent; `contentEnd`, where its content ends before its trailing white space; `ticks`,
-how many backticks its content starts with; `opensFence`, whether the line opens a fenced block (three or more
-backticks and no other backtick on the line); `next`, where the next line starts; and `afterTicks()`, where its run of
-backticks ends. `CaseBlockRole` is `source`, `prose` or `result`.
+### PlacedComment
+
+A `PlacedComment` is a comment line of a document and its line, counted from 1:
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `comment` | `MarkdownComment` | The comment. |
+| `line` | `Count` | Its line. |
+
+### CaseBlockRole
+
+`CaseBlockRole` is what `Markdown.caseBlockRole` answers for a fenced block of a spec case:
 
 ```maxon
-function main() returns ExitCode
-	let doc = MarkdownDocument.scan("## Tests\n<!-- test: one -->\n  ```maxon\n  main\n  ```\n```stdout\nx\n")
-	for block in doc.blocks 'blocks'
-		print("{block.tag}|[{block.indent}]|{block.line}|{block.closeLine}|{block.closed}\n")
-	end 'blocks'
-	print("{doc.cases.count()}\n")
-	return 0
-end 'main'
+enum CaseBlockRole
+	source
+	prose
+	result
+end 'CaseBlockRole'
 ```
 
-Output: `maxon|[  ]|3|5|true`, `stdout|[]|6|8|false` (the file ends inside it) and `1`.
+`source` is the program the test runs, a block tagged `maxon`; `prose` holds nothing of the test; `result` says by its tag what the run must print, exit with or be refused with.

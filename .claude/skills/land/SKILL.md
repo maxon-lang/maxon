@@ -177,8 +177,8 @@ file that declares no test runs its directory, or its project, unfiltered. A cas
 **By the paths changed** (the landing commits their output, or they test the gate or the compiler): a generator change, a path of
 `tools/gen/`, a generator's input or a `*_gen.*` file, adds `generators`, which fail on a stale generated file, and `generators' tests`;
 `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`,
-`runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; any path under `maxon-bin/` adds `selftest` (the
-compiler's tests, which the build and the chain do not hold it to); a `.maxon` file, or a `.maxtest` file but a manual one (a deleted
+`runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; any path under `maxon-bin/` or `stdlib/`, or `docs/STDLIB_REFERENCE.md`, adds `selftest` (the
+compiler's tests, which the build and the chain do not hold it to, and which hold the library reference to the library's public declarations); a `.maxon` file, or a `.maxtest` file but a manual one (a deleted
 one too), of a module of `stdlib/` whose directory holds files of tests adds `stdlib's tests`, run as `test stdlib/<module>` for each
 such module, the library's base (`core`, `_helpers`) as any other (a module whose files of tests declare no test, helpers its spec
 tests compile with, is named and runs none); `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`,
@@ -195,7 +195,7 @@ a dependency).
 **On a rebased tip** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.
 
-**Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the changed cases, both spec steps (the
+**Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the changed cases, both spec steps (the
 whole run under the interpreter, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks
 compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module the
 change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`), `generators' tests` but for a

@@ -27,8 +27,9 @@ reach the caller as `StreamError`: `timedOut`, `closed`, `failed(reason)` or `se
 
 The sources are a child process's output stream (`ChildOutput`, from `StreamingSubprocess.takeStdout()` and
 `takeStderr()`), a file (`FileSource`, from `File.openRead`), `TcpClient`, `TlsStream` and standard input
-(`StdinSource`, from `Console.stdin()`). Each has a public alias for its reader: `ChildOutputReader`,
-`FileStreamReader`, `TcpStreamReader`, `TlsStreamReader` and `StdinReader`.
+(`StdinSource`, from `Console.stdin()`). The readers of three have a public alias: `ChildOutputReader`,
+`FileStreamReader` and `StdinReader`; a program names a reader of the other two as `StreamReader with TcpClient` and
+`StreamReader with TlsStream`.
 
 A read through a reader parks until bytes or the end arrive. An owner that must stay responsive hands each
 reader to a service of its own, one per stream, and `awaitAny`s over `async` calls awaiting the services'
@@ -437,6 +438,7 @@ child exited, streams closed before the release: 0
 ```
 
 <!-- test: a-stdin-feed-whose-childs-stdin-the-owner-closed-settles-without-writing -->
+<!-- tier: stdlib/system/subprocess -->
 A `StdinFeed` waits for an anchor line on the child's stdout and then queues its own line for the child's stdin. The
 owner may close that stdin first, which it is free to do at any time. The feed then has nothing it can deliver: the
 anchor settles it as spent, nothing is written, and the program goes on.
@@ -511,6 +513,7 @@ ready
 ```
 
 <!-- test: a-tail-reads-the-output-that-is-left-when-the-stdin-watch-finishes-first -->
+<!-- tier: stdlib/system/subprocess -->
 A feed the child never reads leaves the owner watching for the pipe to become writable. The watch finishes
 long before the child, which exits without reading, writes its last line. The tail that follows must keep
 reading until both streams end, so the line arrives and the tail reports `drained`: a finished watch is not a
@@ -769,7 +772,7 @@ function serve(mutates listener TcpListener) returns String
 	return shown(request)
 end 'serve'
 
-function heard(mutates reader TcpStreamReader) returns String throws StreamError
+function heard(mutates reader StreamReader with TcpClient) returns String throws StreamError
 	let header = shown(try reader.readLine())
 	let body = String.from(try reader.readBytes(5))
 	let rest = shown(try reader.readLine())
@@ -1066,6 +1069,7 @@ hi|ended
 ```
 
 <!-- test: a-stream-capture-keeps-the-first-failure-it-was-told-of -->
+<!-- tier: stdlib/system/subprocess -->
 A `StreamCapture` starts `intact`, and the first stream failure it is told of is the health it keeps: a second failure, on the same stream or the other, changes neither the stream nor the reason, and the lines heard before and after still land in their own stream's text.
 ```maxon
 function shown(health OutputHealth) returns String

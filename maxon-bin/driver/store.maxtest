@@ -290,3 +290,98 @@ test 'a module kept by a settled stamp that agrees keeps the text it was checked
 	let underlined = text.sliceBytes(finding.begin, endPos: finding.until)
 	if underlined != keptWord then panic("the kept error underlines '{underlined}' of the text it was checked in, not '{keptWord}'")
 end 'a module kept by a settled stamp that agrees keeps the text it was checked in, and its error is placed there, whatever the disk holds now'
+
+test 'the store loads the library with every use its lint counts, its files of tests and its staged spec cases, each read and compiled'
+	var process = TestProcess.start()
+	let home = checkoutHome()
+	let library = match home.library 'library'
+		some(path) gives path.clone()
+		none panic("the checkout has no library")
+	end 'library'
+	let store = CheckStore.make(lsp.ProjectRoot.directory(library), options: process.options(checkoutHome()), gates: project.WorkGates.none())
+	let view = project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none())
+	var lap = LoadLap.make(store.root.path(), options: store.options.clone(), gates: project.WorkGates.none(), files: project.SourceFiles.disk(), basis: Basis.of(HeldCheck.none), added: project.CountList.create(0), stale: project.CountList.create(0), view: view)
+	var loaded = false
+	while not loaded 'steps'
+		loaded = lap.stepped()
+	end 'steps'
+	process.ended()
+	var cases = 0 as Count
+	var tested = 0 as Count
+	for m in 0 upto lap.p.moduleCount() 'modules'
+		if not lap.p.moduleAt(m).tier.usesOnlyFiles.isEmpty() then tested = table.successor(tested)
+		if not lap.p.moduleAt(m).tier.addsUsesOnly then continue 'modules'
+		cases = table.successor(cases)
+		let path = lap.p.moduleAt(m).path.clone()
+		let source = try lap.sources.get(m) otherwise panic("sources: index out of range")
+		if source.equals(table.Digest.none()) then panic("the store's files hold no staged case {path}")
+		let compiles = try lap.marks.get(m) otherwise panic("marks: index out of range")
+		if not compiles then panic("the store does not compile the staged case {path}")
+	end 'modules'
+	if tested == 0 then panic("the store's load of the library adds no module's files of tests")
+	if cases == 0 then panic("the store's load of the library stages no spec case")
+end 'the store loads the library with every use its lint counts, its files of tests and its staged spec cases, each read and compiled'
+
+let stagedLibraryText = "public function one() returns Count\n\treturn 1\nend 'one'\n"
+
+// stagedSpecText is a spec file of one case, named name, staged in the library's module core.
+function stagedSpecText(name String) returns String
+	return "---\nfeature: staged\n---\n# Staged\n\n## Tests\n\n<!-- test: {name} -->\n<!-- {project.tierDirective}: stdlib/core -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0 if one() == 1 else 1\nend 'main'\n```\n```exitcode\n0\n```\n"
+end 'stagedSpecText'
+
+// StagedCases are the paths of the spec cases that a check of the store staged, and of those it checked again.
+type StagedCases
+	var staged as String
+	var rechecked as String
+	var errors as String
+
+	static function of(snapshot frozen with lsp.Snapshot) returns StagedCases
+		var staged = StringArray.create(0)
+		var rechecked = StringArray.create(0)
+		for m in 0 upto snapshot.project.moduleCount() 'modules'
+			if snapshot.project.moduleAt(m).tier.addsUsesOnly then staged.push(snapshot.project.moduleAt(m).path.clone())
+		end 'modules'
+		for m in snapshot.rechecked 'rechecked'
+			if snapshot.project.moduleAt(m).tier.addsUsesOnly then rechecked.push(snapshot.project.moduleAt(m).path.clone())
+		end 'rechecked'
+		return StagedCases{staged: listed(staged), rechecked: listed(rechecked), errors: formattedErrors(snapshot.errors)}
+	end 'of'
+end 'StagedCases'
+
+// stagedHome is the checkout's home with a library of its own, whose module core declares one, and a directory of specs that holds
+// first.md, a case staged in core that calls it, both made in made.
+function stagedHome(made TestDirectory) returns ast.Home
+	let library = made.root.join("stdlib")
+	let specs = made.root.join("specs")
+	table.madeDirectory(library.join("core"))
+	table.madeDirectory(specs)
+	try File.writeText(library.join("core").join("Core.maxon"), content: stagedLibraryText) otherwise panic("the library cannot be written")
+	try File.writeText(specs.join("first.md"), content: stagedSpecText("first")) otherwise panic("the first spec file cannot be written")
+	var home = checkoutHome()
+	home.library = Option.some(library.path.clone())
+	home.specs = Option.some(specs.path.clone())
+	return home
+end 'stagedHome'
+
+test 'the store keeps the staged spec cases of a library it judges whole as any module, and sees a spec file added since its check'
+	var made = TestDirectory.make("store", of: "staged-cases")
+	let home = stagedHome(made)
+	let specs = made.root.join("specs")
+	var store = CheckStore.make(lsp.ProjectRoot.directory(made.root.join("stdlib").path.clone()), options: made.process.options(home), gates: project.WorkGates.none())
+	let records = spawn lsp.DiskRecords.create(project.WorkGates.none())
+	let first = StagedCases.of(checkedThrough(store, files: project.SourceFiles.disk(), version: 1, records: records.handle))
+	let second = StagedCases.of(checkedThrough(store, files: project.SourceFiles.disk(), version: 2, records: records.handle))
+	let unmoved = store.readFilesMoved(records.handle, event: 1)
+	try File.writeText(specs.join("second.md"), content: stagedSpecText("second")) otherwise panic("the second spec file cannot be written")
+	let moved = store.readFilesMoved(records.handle, event: 2)
+	let third = StagedCases.of(checkedThrough(store, files: project.SourceFiles.disk(), version: 3, records: records.handle))
+	records.handle.shutdown()
+	records.wait()
+	made.ended()
+	if first.staged == "" or first.rechecked != first.staged or first.errors != "" then panic("the first check stages [{first.staged}] and checks [{first.rechecked}] of them, not one case checked clean, and reports\n{first.errors}")
+	if second.staged != first.staged then panic("the second check stages [{second.staged}], not [{first.staged}]")
+	if second.rechecked != "" then panic("the second check, of texts unchanged, checks the staged cases [{second.rechecked}] again")
+	if unmoved then panic("a file the store read moved though none was written")
+	if not moved then panic("a spec file added beside those the store read moves nothing it read")
+	if not third.staged.contains("{first.staged}, ") then panic("the check after a spec file was added stages [{third.staged}], not the first case and the added one")
+end 'the store keeps the staged spec cases of a library it judges whole as any module, and sees a spec file added since its check'

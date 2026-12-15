@@ -18,6 +18,7 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `Json.stringify(doc JsonDoc)` | `String` | — | Compact output of the tree at `doc.root`. NaN and infinities are written as `null`. |
 | `Json.stringifyPrettyNode(doc JsonDoc, root JsonNodeId)` | `String` | — | Indented output (two spaces per level) of the subtree at `root`. |
 | `Json.quote(text String)` | `String` | — | `text` as one quoted JSON string value, with `"`, `\` and control characters escaped. |
+| `Json.appendQuoted(text String, mutates into ByteArray)` | — | — | `Json.quote(text)` written after the bytes of `into`, with no `String` made. |
 
 ### JsonDoc
 
@@ -54,15 +55,76 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `JsonNode.arrayNode(consumes children JsonNodeIdArray)` | An array of already-added nodes |
 | `JsonNode.objectNode(consumes keys StringArray, consumes children JsonNodeIdArray)` | An object; the key at index `i` names the child at index `i` |
 
-### Kinds and errors
+### JsonKind
 
-| Enum | Cases |
-|------|-------|
-| `JsonKind` | `jsonNull`, `jsonBool`, `jsonNumber`, `jsonString`, `jsonArray`, `jsonObject` |
-| `JsonError` (from `parse`) | `unexpectedChar`, `unexpectedEof`, `invalidEscape`, `invalidNumber`, `invalidSurrogate`, `trailingContent` |
-| `JsonAccessError` (from accessors) | `notObject`, `notArray`, `missingKey`, `wrongType`, `outOfBounds` |
+`JsonKind` tells which payload field of a `JsonNode` holds its value; `match` on it before reading one.
 
-`JsonNodeId` is `int(0 to u64.max)` and `JsonNodeIdArray` is `Array with JsonNodeId`.
+```maxon
+enum JsonKind
+	jsonNull
+	jsonBool
+	jsonNumber
+	jsonString
+	jsonArray
+	jsonObject
+end 'JsonKind'
+```
+
+### JsonError
+
+`JsonError` is what `Json.parse` throws.
+
+```maxon
+enum JsonError implements Error
+	unexpectedChar
+	unexpectedEof
+	invalidEscape
+	invalidNumber
+	invalidSurrogate
+	trailingContent
+end 'JsonError'
+```
+
+### JsonAccessError
+
+`JsonAccessError` is what the typed accessors of `JsonDoc` throw.
+
+```maxon
+enum JsonAccessError implements Error
+	notObject
+	notArray
+	missingKey
+	wrongType
+	outOfBounds
+end 'JsonAccessError'
+```
+
+### Aliases
+
+| Name | Definition |
+|------|------------|
+| `JsonNodeId` | `int(0 to u64.max)`, implementing `ElementIndex` |
+| `JsonNodeIdArray` | `Array with JsonNodeId` |
+| `JsonInt` | `int(i64.min to i64.max)` |
+| `JsonFloat` | `float(f64.min to f64.max)` |
+| `IndentDepth` | `int(0 to u64.max)` |
+
+### UTF-8 helpers
+
+The text scanners of the library are public so that a program scanning a `String` by byte steps by the same rule.
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `utf8SequenceWidth(s String, pos BytePos)` | `Utf8SequenceWidth` | The number of bytes of the well-formed UTF-8 sequence (RFC 3629) that starts at the byte `pos` of `s`, 1 to 4, or 0 where none does: a continuation byte, a lead no sequence starts with, an overlong form, a surrogate, a value past U+10FFFF, or a sequence the string ends inside. |
+| `utf8ByteLengthAt(s String, pos BytePos)` | `ByteWidth`, 1 to 4 | The width `utf8SequenceWidth` gives, and 1 where it gives 0, so a scan that steps by it moves past a malformed byte alone. |
+| `utf8DecodeAt(s String, pos BytePos)` | `Codepoint` | The code point of the sequence that starts at `pos`, and for a byte that starts no well-formed sequence that byte itself. |
+| `utf8AppendCodepoint(codepoint Codepoint, mutates out ByteArray)` | — | Appends the UTF-8 encoding of `codepoint` to `out`. A surrogate (U+D800 to U+DFFF) has no encoding and panics. |
+
+| Name | Definition |
+|------|------------|
+| `Utf8SequenceWidth` | `int(0 to 4)` |
+
+### Parsing and building a document
 
 ```maxon
 function main() returns ExitCode
@@ -101,7 +163,9 @@ section 4).
 | `Base64.encode(data ByteArray)` | `String` | — | The canonical encoding: padded to a multiple of 4 characters, on one line, with the unused bits of the last symbol zero. |
 | `Base64.decode(text String)` | `ByteArray` | `Base64Error` | The bytes `text` encodes. It accepts exactly the strings `encode` produces. |
 
-Decoding is strict, and its checks run in a fixed order, so every input has exactly one error:
+### Base64Error
+
+`Base64Error` is what `Base64.decode` throws. Decoding is strict, and its checks run in a fixed order, so every input has exactly one error:
 
 | `Base64Error` case | When |
 |--------------------|------|
@@ -135,6 +199,10 @@ Output: `TWF4b24= Maxon` and `invalidLength`.
 | `Hex.encode(data ByteArray)` | `String` | — | The digits of `data`, two to a byte, in lower case. |
 | `Hex.decode(text String)` | `ByteArray` | `HexError` | The bytes `text` spells, each digit in either case. |
 
+### HexError
+
+`HexError` is what `Hex.decode` throws.
+
 | `HexError` case | When |
 |-----------------|------|
 | `invalidSymbol` | A byte that is no hexadecimal digit, wherever it stands, whitespace and a `0x` prefix included. |
@@ -166,8 +234,22 @@ certificates and keys, each a label and a base64 body.
 | `Pem.decode(text String)` | `PemBlocks` | `PemError` | Every block in `text`, in order, duplicate labels kept. A text with no blocks gives an empty list. |
 | `Pem.encode(label String, data ByteArray)` | `String` | `PemError` | One block: the BEGIN line, the base64 of `data` in lines of 64 characters, and the END line, each ending in LF. |
 
-A `PemBlock` has `label`, the text between `-----BEGIN ` and `-----` (such as `CERTIFICATE`), and
-`bytes`, the decoded body. `PemBlocks` is `Array with PemBlock`.
+### PemBlock
+
+A `PemBlock` is one block of PEM text.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `label` | field, `String` | The text between `-----BEGIN ` and `-----`, such as `CERTIFICATE`. |
+| `bytes` | field, `ByteArray` | The decoded body. |
+
+| Name | Definition |
+|------|------------|
+| `PemBlocks` | `Array with PemBlock` |
+
+### PemError
+
+`PemError` is what `Pem.decode` and `Pem.encode` throw.
 
 `decode` accepts LF and CRLF line endings and a last line with no line break. Text before, between and
 after blocks is skipped, including a stray END line and a malformed BEGIN line. Trailing spaces and tabs
@@ -180,6 +262,8 @@ decoded with `Base64.decode`.
 | `labelMismatch` | A line inside a block that starts with `-----END ` and names anything but the block's exact label. |
 | `invalidBody` | A body that fails strict base64 decoding once whitespace is removed. |
 | `invalidLabel` | `encode` only: a label RFC 7468 refuses. A label is empty, or printable ASCII characters joined by single spaces or hyphens. |
+
+### Writing and reading a block
 
 ```maxon
 function main() returns ExitCode
@@ -208,6 +292,8 @@ PUBLIC KEY: key bytes
 keys use, one element at a time. Each read consumes the next element, checks its tag, and checks it against
 the DER rules; a constructed element is entered as a new reader over its content.
 
+### DerReader
+
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `DerReader.create(bytes ByteArray)` | `DerReader` | — | A reader positioned at the first element of `bytes`. |
@@ -232,16 +318,48 @@ the DER rules; a constructed element is entered as a new reader over its content
 | `readImplicitBitString(tagNumber DerTagNumber)` | `DerBitString` | `DerError` | A primitive context-specific `[tagNumber]` holding an implicitly tagged BIT STRING. |
 | `readImplicitSignedInteger(tagNumber DerTagNumber)` | `ByteArray` | `DerError` | A primitive context-specific `[tagNumber]` holding an implicitly tagged INTEGER, as `readSignedInteger` answers it. |
 
-A `DerHeader` has `tagClass`, a `DerTagClass` (`universal`, `application`, `contextSpecific` or
-`private`), `isConstructed()`, `tagNumber` and `length`, the number of content octets. A `DerBitString`
-has `bytes()`, the octets after the unused-bits octet, and `unusedBits`, how many low bits of the last
-octet are not part of the string.
+### DerHeader
+
+A `DerHeader` is the identifier and length octets of one element, as `peekHeader` returns them.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `tagClass` | field, `DerTagClass` | The class of the tag. |
+| `tagNumber` | field, `DerTagNumber` | The tag number within its class. |
+| `length` | field, `DerLength` | The number of content octets. |
+| `isConstructed()` | `bool` | Whether the element holds further elements rather than content octets. |
+
+### DerBitString
+
+A `DerBitString` is a BIT STRING's content: whole octets, the last of which may carry unused low bits, always zero.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `bytes()` | `ByteArray` | The octets after the unused-bits octet. |
+| `unusedBits` | field, `DerUnusedBits` | How many low bits of the last octet are not part of the string. |
+
+### DerTagClass
+
+`DerTagClass` is the class bits of an identifier octet (X.690 section 8.1.2.2).
+
+```maxon
+enum DerTagClass
+	universal
+	application
+	contextSpecific
+	private
+end 'DerTagClass'
+```
 
 | Name | Definition |
 |------|------------|
 | `DerTagNumber` | `int(0 to u32.max)` |
 | `DerLength` | `int(0 to u64.max)`, implementing `Count` |
 | `DerUnusedBits` | `int(0 to 7)` |
+
+### DerError
+
+`DerError` is what a `DerReader` throws when the element it was asked to read breaks the rules.
 
 | `DerError` case | When |
 |-----------------|------|
@@ -261,6 +379,8 @@ octet are not part of the string.
 | `invalidTime` | A time not in the form above, or a date or clock time that does not exist. |
 | `invalidBoolean` | A BOOLEAN that is not one octet of `00` or `ff`. |
 | `invalidString` | Text outside its string type: malformed UTF-8, a PrintableString character outside `A-Z a-z 0-9`, space and `' ( ) + , - . / : = ?`, an IA5String octet above `7f`, a BMPString or UniversalString of partial units, or a surrogate or a value above U+10FFFF. |
+
+### Reading a SEQUENCE
 
 ```maxon
 function main() returns ExitCode
@@ -287,12 +407,23 @@ either way.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `sha256(data ByteArray)` | `ByteArray` | The 32-byte SHA-256 digest. |
-| `sha384(data ByteArray)` | `ByteArray` | The 48-byte SHA-384 digest. |
-| `sha512(data ByteArray)` | `ByteArray` | The 64-byte SHA-512 digest. |
+| `sha256(data ArrayView with Byte)` | `ByteArray` | The 32-byte SHA-256 digest. |
+| `sha384(data ArrayView with Byte)` | `ByteArray` | The 48-byte SHA-384 digest. |
+| `sha512(data ArrayView with Byte)` | `ByteArray` | The 64-byte SHA-512 digest. |
+| `sha1(data ArrayView with Byte)` | `ByteArray` | The 20-byte SHA-1 digest. SHA-1 is broken: two messages with one digest can be made, so it is here only to work with what names things by it (git's object names, old protocols), never to protect anything; use `sha256` there. |
 
-`HashAlgorithm` names one of them — `sha256`, `sha384` or `sha512` — for `Digest`, [`hmac`](#hmac) and
-the [HKDF](#hkdf) functions.
+### HashAlgorithm
+
+`HashAlgorithm` names one of the SHA-2 functions for `Digest`, [`hmac`](#hmac) and the [HKDF](#hkdf)
+functions.
+
+```maxon
+enum HashAlgorithm
+	sha256
+	sha384
+	sha512
+end 'HashAlgorithm'
+```
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -304,13 +435,16 @@ the [HKDF](#hkdf) functions.
 | `HashBlockBytes` | `int(64 to 128)`, implementing `Count` |
 | `HashDigestBytes` | `int(32 to 64)`, implementing `Count` |
 
+### Digest
+
 A `Digest` hashes a message fed in chunks. The digest depends only on the bytes passed to `update`, so
 every way of splitting a message gives its one-call digest.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Digest.create(algorithm HashAlgorithm)` | `Digest` | A new hash of the empty message, sharing nothing with any other. |
-| `update(data ByteArray)` | — | Feed `data` into the hash. An empty `data` leaves it unchanged. |
+| `Digest.createSha1()` | `Digest` | A new SHA-1 hash of the empty message; see `sha1` for why SHA-1 is only for work that names things by it. |
+| `update(data ArrayView with Byte)` | — | Feed `data` into the hash. An empty `data` leaves it unchanged. |
 | `finalize()` | `ByteArray` | The digest of every byte passed to `update`, in order. |
 
 `finalize` ends a `Digest`: a later `update` or `finalize` on it panics.
@@ -367,8 +501,23 @@ both.
 | `hkdf(algorithm HashAlgorithm, salt ByteArray, inputKeyMaterial ByteArray, info ByteArray, length HkdfOutputLength)` | `ByteArray` | `HkdfError` | `hkdfExpand` of `hkdfExtract`, with `length` checked before anything is derived. |
 
 `length` reaches 255 times `algorithm.digestBytes()`: 8160 bytes for SHA-256, 12240 for SHA-384 and
-16320 for SHA-512. A longer one throws `HkdfError.outputTooLong`, the one case of `HkdfError`.
-`HkdfOutputLength` is `int(0 to 16321)`, implementing `Count`.
+16320 for SHA-512. A longer one throws `HkdfError.outputTooLong`.
+
+| Name | Definition |
+|------|------------|
+| `HkdfOutputLength` | `int(0 to 16321)`, implementing `Count` |
+
+### HkdfError
+
+`HkdfError` is what `hkdfExpand` and `hkdf` throw.
+
+```maxon
+enum HkdfError implements Error
+	outputTooLong
+end 'HkdfError'
+```
+
+### Deriving a key
 
 ```maxon
 function main() returns ExitCode
@@ -406,7 +555,9 @@ the same modulus and exponent rules whose values agree: `p * q == n`, `e * d == 
 `q - 1`, `dP` and `dQ` are `d` reduced modulo `p - 1` and `q - 1`, and `qInv * q == 1` modulo `p`. PEM keys
 are decoded with [`Pem`](#pem) first.
 
-The checks run in order and the first that fails is thrown:
+### RsaError
+
+`RsaError` is what the `Rsa` functions throw. The checks run in order and the first that fails is thrown:
 
 | `RsaError` case | When |
 |-----------------|------|
@@ -453,6 +604,15 @@ zero-filled up to it. It throws the errors `seal` throws, and leaves `output` as
 hardware path `sealInto` allocates nothing when `output` already has the sealed length. `nonce`, `plaintext` and
 `additionalData` are read as they were at the call, including when one of them is `output` itself.
 
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `AesGcm.create(key ByteArray)` | `AesGcm` | `AeadError` | The cipher for a 16-, 24- or 32-byte `key`; any other length is `invalidKeyLength`. |
+| `seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The ciphertext of `plaintext` followed by the 16-byte tag over it and `additionalData`; a nonce of any size but 12 bytes is `invalidNonceLength`. |
+| `sealInto(mutates output ByteArray, at ElementIndex, nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | What `seal` returns, written into `output` from index `at`, as described above. |
+| `open(nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The plaintext of what `seal` returned, or `authenticationFailed` when the tag does not match; no plaintext is released on failure. |
+| `sealInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Encrypts `buffer`'s bytes from `from` to `until` where they are and writes the 16-byte tag into the 16 bytes from `until`; the buffer is never grown. On any error `buffer` is exactly as given. |
+| `openInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Decrypts the ciphertext in `buffer`'s bytes from `from` to `until` - 16 where it is, checking the 16-byte tag that follows it. A tag that does not match zeroes that range before `authenticationFailed` is thrown. |
+
 ### Aes
 
 `Aes` is the AES block cipher (FIPS 197) under one key. `Aes.create(key ByteArray)` takes a 16-, 24- or 32-byte
@@ -463,6 +623,7 @@ on either path the time taken is independent of the key and the data.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
+| `Aes.create(key ByteArray)` | `Aes` | `AesError` | The cipher for a 16-, 24- or 32-byte `key` (AES-128, AES-192 or AES-256); any other length is `invalidKeyLength`. |
 | `encryptBlock(block ByteArray)` | `ByteArray` | `AesError` | The encryption of one block. |
 | `decryptBlock(block ByteArray)` | `ByteArray` | `AesError` | The decryption of one block. |
 | `encryptBlockInto(block ByteArray, output ByteArray, at ElementIndex)` | nothing | `AesError` | Writes the encryption of `block` into `output` at index `at`. |
@@ -474,9 +635,36 @@ shorter, keep the bytes outside the block, and leave `output` as it was when the
 
 The `Into` forms of `encryptBlock`, `decryptBlock` and `xorKeyStream` write the caller's array.
 
-`AesCounter` is the 32-bit big-endian block counter of counter mode, `int(0 to u32.max)`.
-`AesKeyStreamError` has two cases: `invalidNonceLength` for a nonce of a size other than 12 bytes, and `counterOverflow`
-when the stream would carry the counter past 2^32 − 1.
+| Name | Definition |
+|------|------------|
+| `AesCounter` | `int(0 to u32.max)`, the 32-bit big-endian block counter of counter mode |
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `aesHardwareAvailable()` | `bool` | Whether the CPU has the AES instructions `Aes` and `AesGcm` then run on (AES-NI on x64, the ARMv8 Crypto extension on arm64); `false` on every other target. |
+
+### AesError
+
+```maxon
+enum AesError implements Error
+	invalidKeyLength
+	invalidBlockLength
+end 'AesError'
+```
+
+`AesError` is what `Aes` throws for a key or a block of the wrong size.
+
+### AesKeyStreamError
+
+```maxon
+enum AesKeyStreamError implements Error
+	invalidNonceLength
+	counterOverflow
+end 'AesKeyStreamError'
+```
+
+`invalidNonceLength` is a nonce of a size other than 12 bytes, and `counterOverflow` is a stream that would carry the
+counter past 2^32 − 1.
 
 ### Aead
 
@@ -487,8 +675,25 @@ the work takes the same time whatever the key and the data hold.
 
 | Requirement | Returns | Throws | Description |
 |-------------|---------|--------|-------------|
-| `seal(nonce ByteArray, plaintext ByteArray, additionalData ByteArray)` | `ByteArray` | `AeadError` | The ciphertext of `plaintext`, as long as it, followed by the tag. `additionalData` is authenticated and not encrypted. |
-| `open(nonce ByteArray, sealed ByteArray, additionalData ByteArray)` | `ByteArray` | `AeadError` | The plaintext of what `seal` returned, given the same nonce and associated data. |
+| `seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The ciphertext of `plaintext`, as long as it, followed by the tag. `additionalData` is authenticated and not encrypted. |
+| `open(nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The plaintext of what `seal` returned, given the same nonce and associated data. |
+| `sealInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Encrypts `buffer`'s bytes from `from` to `until` where they are and writes the 16-byte tag over them and `additionalData` into the 16 bytes from `until`. The buffer is never grown; on any error it is exactly as given. |
+| `openInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Decrypts the ciphertext in the bytes from `from` to `until` - 16 where it is, checking the tag in the last 16. A tag that does not match zeroes that range before `authenticationFailed` is thrown, so no unauthenticated plaintext is given back. |
+
+The range of an offset form, `from` to `until` and for a seal the 16 bytes after it, must lie in the buffer; that is the
+caller's obligation, stated by the requirements `from <= until` and `until <= buffer.count() - 16` (`until <= buffer.count()`
+for `openInPlace`), which every call proves at compile time, and not an error the cipher reports.
+
+### AeadError
+
+```maxon
+enum AeadError implements Error
+	invalidKeyLength
+	invalidNonceLength
+	plaintextTooLong
+	authenticationFailed
+end 'AeadError'
+```
 
 `AeadError` has four cases: `invalidKeyLength` and `invalidNonceLength` for a key or a 12-byte nonce of
 the wrong size, `plaintextTooLong` from `seal` past the cipher's limit, and `authenticationFailed` from
@@ -523,6 +728,59 @@ ChaCha20-Poly1305 (RFC 8439) with a 12-byte nonce and a 16-byte tag, implementin
 `ChaCha20Poly1305.create(key ByteArray)` takes a 32-byte key, keeping its own copy, and throws
 `AeadError.invalidKeyLength` for any other. `seal` accepts up to 2^38 − 64 bytes of plaintext.
 
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ChaCha20Poly1305.create(key ByteArray)` | `ChaCha20Poly1305` | `AeadError` | The cipher for a copy of a 32-byte `key`; any other length is `invalidKeyLength`. |
+| `seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The ciphertext of `plaintext` followed by the 16-byte tag over it and `additionalData`; a nonce of any size but 12 bytes is `invalidNonceLength`. |
+| `open(nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The plaintext of what `seal` returned, or `authenticationFailed` when the tag does not match; no plaintext is released on failure. |
+| `sealInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Encrypts `buffer`'s bytes from `from` to `until` where they are and writes the 16-byte tag into the 16 bytes from `until`; the buffer is never grown. On any error `buffer` is exactly as given. |
+| `openInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Decrypts the ciphertext in `buffer`'s bytes from `from` to `until` - 16 where it is, checking the 16-byte tag that follows it. A tag that does not match zeroes that range before `authenticationFailed` is thrown. |
+
+### ChaCha20
+
+`ChaCha20` is the ChaCha20 stream cipher (RFC 8439) with a 12-byte nonce and a 32-bit block counter.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ChaCha20.xorKeyStream(key ByteArray, nonce ArrayView with Byte, counter ChaCha20Counter, data ArrayView with Byte)` | `ByteArray` | `ChaCha20Error` | `data` XORed with the key stream of a 32-byte `key` and a 12-byte `nonce`, starting at block `counter`. Encryption and decryption are the same call. |
+
+| Name | Definition |
+|------|------------|
+| `ChaCha20Counter` | `int(0 to u32.max)`, the ChaCha20 block counter |
+
+### ChaCha20Error
+
+`ChaCha20Error` is what `ChaCha20.xorKeyStream` throws.
+
+```maxon
+enum ChaCha20Error implements Error
+	invalidKeyLength
+	invalidNonceLength
+	counterOverflow
+end 'ChaCha20Error'
+```
+
+`invalidKeyLength` is a key of a size other than 32 bytes, `invalidNonceLength` a nonce of a size other than 12 bytes, and
+`counterOverflow` a stream that would carry the counter past 2^32 − 1.
+
+### Poly1305
+
+`Poly1305` is the Poly1305 one-time authenticator (RFC 8439): a 16-byte tag under a 32-byte key used for one message.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Poly1305.mac(key ByteArray, message ByteArray)` | `ByteArray` | `Poly1305Error` | The 16-byte tag of `message` under a 32-byte one-time `key`. A key must never tag two messages. |
+
+### Poly1305Error
+
+`Poly1305Error` is what `Poly1305.mac` throws.
+
+```maxon
+enum Poly1305Error implements Error
+	invalidKeyLength
+end 'Poly1305Error'
+```
+
 ## X25519
 
 X25519 Diffie-Hellman key agreement (RFC 7748). Keys and the shared secret are 32 bytes, little-endian.
@@ -531,6 +789,15 @@ X25519 Diffie-Hellman key agreement (RFC 7748). Keys and the shared secret are 3
 |----------|---------|--------|-------------|
 | `X25519.publicKey(privateKey ByteArray)` | `ByteArray` | `X25519Error` | The public key of a 32-byte private key: the clamped key times the base point `u = 9`. |
 | `X25519.sharedSecret(privateKey ByteArray, peerPublicKey ByteArray)` | `ByteArray` | `X25519Error` | The secret shared by a private key and a peer's public key. |
+
+### X25519Error
+
+```maxon
+enum X25519Error implements Error
+	invalidLength
+	allZeroSharedSecret
+end 'X25519Error'
+```
 
 `X25519Error` is `invalidLength` when a key is not exactly 32 bytes, or `allZeroSharedSecret` when the
 secret is 32 zero bytes, which a low-order public key forces (TLS 1.3 requires the check). The private key
@@ -547,6 +814,14 @@ Ed25519 key derivation, signing and signature verification (RFC 8032).
 | `Ed25519.verify(publicKey ByteArray, message ByteArray, signature ByteArray)` | `bool` | `Ed25519Error` | Whether a 64-byte signature of `message` is valid under a 32-byte public key. |
 | `Ed25519.publicKey(privateKey ByteArray)` | `ByteArray` | `Ed25519Error` | The 32-byte public key of a 32-byte private key. |
 | `Ed25519.sign(privateKey ByteArray, message ByteArray)` | `ByteArray` | `Ed25519Error` | The 64-byte signature `R ‖ S` of `message` under a 32-byte private key. |
+
+### Ed25519Error
+
+```maxon
+enum Ed25519Error implements Error
+	invalidLength
+end 'Ed25519Error'
+```
 
 `Ed25519Error` has one case, `invalidLength`, for a private or public key that is not 32 bytes or a
 signature that is not 64; a 64-byte expanded private key is refused. Any other input to `verify` is
@@ -570,6 +845,15 @@ cofactor 1, as the TLS 1.3 `secp256r1` key share uses it.
 |----------|---------|--------|-------------|
 | `EcdhP256.publicKey(privateKey ByteArray)` | `ByteArray` | `EcdhError` | The 65-byte uncompressed SEC 1 point `04 ‖ x ‖ y` of `d · G`, for a 32-byte big-endian private key `d`. |
 | `EcdhP256.sharedSecret(privateKey ByteArray, peerPublicKey ByteArray)` | `ByteArray` | `EcdhError` | The shared secret: the 32-byte big-endian x-coordinate of `d · Q`, leading zero bytes kept. |
+
+### EcdhError
+
+```maxon
+enum EcdhError implements Error
+	invalidPrivateKey
+	invalidPublicKey
+end 'EcdhError'
+```
 
 `EcdhError` is `invalidPrivateKey` for a key that is not 32 bytes or whose value is 0 or at least the group
 order `n` (it is never reduced), or `invalidPublicKey` for a peer key that is not 65 bytes starting with
@@ -610,7 +894,26 @@ ECDSA signature verification (FIPS 186-5) for the two pairs TLS 1.3 uses, `ecdsa
 |----------|---------|--------|-------------|
 | `Ecdsa.verify(curve EcdsaCurve, publicKey ByteArray, message ByteArray, signature ByteArray)` | `bool` | `EcdsaError` | Whether `signature`, a DER `ECDSA-Sig-Value`, is valid for `message` under the uncompressed point `publicKey`. The message is hashed with the curve's hash. |
 
+### EcdsaCurve
+
 `EcdsaCurve` is `p256` (P-256 with SHA-256, 65-byte keys) or `p384` (P-384 with SHA-384, 97-byte keys).
+
+```maxon
+enum EcdsaCurve
+	p256
+	p384
+end 'EcdsaCurve'
+```
+
+### EcdsaError
+
+```maxon
+enum EcdsaError implements Error
+	invalidPublicKey
+	invalidSignatureEncoding
+end 'EcdsaError'
+```
+
 `EcdsaError` is the first failure of, in order:
 
 1. `invalidPublicKey`: the key is not `04 ‖ x ‖ y` at the curve's size, has a coordinate at least `p`, or
@@ -629,6 +932,14 @@ signs `CertificateVerify`.
 | Function | Returns | Throws | Description |
 |----------|---------|--------|-------------|
 | `EcdsaP256.sign(privateKey ByteArray, message ByteArray)` | `ByteArray` | `EcdsaSignError` | The DER signature of `message` under a 32-byte big-endian private key, with the nonce of RFC 6979 section 3.2 over HMAC-SHA-256. |
+
+### EcdsaSignError
+
+```maxon
+enum EcdsaSignError implements Error
+	invalidPrivateKey
+end 'EcdsaSignError'
+```
 
 `EcdsaSignError` has one case, `invalidPrivateKey`: a key that is not 32 bytes or whose value is 0 or at
 least `n`. The signature is a function of the key and the message alone; `s` is not normalized to the low
@@ -671,6 +982,10 @@ address literal a client connected to, and `X509VerifyHost.none` is the absence 
 v3), the serial, the signature algorithm (the TBSCertificate's copy must equal the outer one byte for
 byte), issuer, validity, subject, the public key, the unique identifiers, the extensions, and the signature.
 
+### X509Error
+
+`X509Error` is what `X509.parse` throws: the first failing step of its decoding.
+
 | `X509Error` case | When |
 |------------------|------|
 | `invalidEncoding` | Anything that is not strict DER (definite minimal lengths, single-octet tags, minimal INTEGERs, no encoded DEFAULT, a SET OF in order), an OBJECT IDENTIFIER arc above 2^63 - 1, or not the RFC 5280 structure. RSASSA-PSS parameters are read whole first, so an encoded DEFAULT there is `invalidEncoding` even when the parameters are also unsupported. |
@@ -679,11 +994,45 @@ byte), issuer, validity, subject, the public key, the unique identifiers, the ex
 | `unhandledCriticalExtension` | A critical extension not listed below, or a critical nameConstraints holding a subtree that is neither a dNSName nor an iPAddress. |
 | `duplicateExtension` | Two extensions with the same OID. |
 
-The signature algorithms are `X509SignatureAlgorithm` cases: `ecdsaWithSha256`, `ecdsaWithSha384`,
+### X509SignatureAlgorithm
+
+A certificate's signature algorithm. The supported ones are `ecdsaWithSha256`, `ecdsaWithSha384`,
 `sha256WithRsaEncryption`, `sha384WithRsaEncryption`, `sha512WithRsaEncryption` (with NULL or absent
-parameters), `rsassaPssSha256`, `rsassaPssSha384`, `rsassaPssSha512` and `ed25519`. The keys are
-`X509KeyAlgorithm` cases: `rsa`, `ecP256` and `ecP384` (an uncompressed point) and `ed25519`. Key sizes and
-whether a point is on its curve are not checked by `parse`.
+parameters), `rsassaPssSha256`, `rsassaPssSha384`, `rsassaPssSha512` and `ed25519`. `sha1WithRsaEncryption` and
+`unknown`, any other algorithm, parse, as in Go, so a certificate is not refused for an algorithm until its signature
+is checked, which refuses both (`X509VerifyError.unsupportedAlgorithm`): a trust anchor's own signature is never checked.
+
+```maxon
+enum X509SignatureAlgorithm
+	ecdsaWithSha256
+	ecdsaWithSha384
+	sha256WithRsaEncryption
+	sha384WithRsaEncryption
+	sha512WithRsaEncryption
+	rsassaPssSha256
+	rsassaPssSha384
+	rsassaPssSha512
+	ed25519
+	sha1WithRsaEncryption
+	unknown
+end 'X509SignatureAlgorithm'
+```
+
+### X509KeyAlgorithm
+
+The algorithm of a certificate's public key: `rsa`, `ecP256` and `ecP384` (an uncompressed point) and `ed25519`. Key
+sizes and whether a point is on its curve are not checked by `parse`.
+
+```maxon
+enum X509KeyAlgorithm
+	rsa
+	ecP256
+	ecP384
+	ed25519
+end 'X509KeyAlgorithm'
+```
+
+### Certificate
 
 A `Certificate` answers each field. `raw`, `version`, `serialNumber`, `signatureAlgorithm`, `issuer`, `notBefore`, `notAfter`, `tbsCertificate` and `signature` are fields, read without parentheses; the rest are functions:
 
@@ -693,20 +1042,133 @@ A `Certificate` answers each field. `raw`, `version`, `serialNumber`, `signature
 | `version` | `CertificateVersion` | — | 1 or 3. |
 | `serialNumber` | `ByteArray` | — | The serial's content octets as encoded: two's complement, of any sign and length. |
 | `signatureAlgorithm` | `X509SignatureAlgorithm` | — | The algorithm the issuer signed with. |
-| `issuer`, `subject()` | `X509Name` | — | `der()`, the whole Name DER names are compared by, and `attributes`, an `X509Attributes` in encoded order, each with `oid` (dotted decimal), `value` (the decoded text) and `shortName()` (`CN`, `O`, `OU` or `C`, throwing `X509FieldError.absent` for other types). |
-| `notBefore`, `notAfter` | `UnixSeconds` | — | The validity period, both ends inclusive. |
-| `publicKey()` | `X509PublicKey` | — | `algorithm`, `der()` (the SubjectPublicKeyInfo, the form `Rsa` takes) and `keyBytes()` (the point, the Ed25519 key or the `RSAPublicKey` DER). |
-| `basicConstraints()` | `X509BasicConstraints` | `X509FieldError` | `isCertificateAuthority` and `pathLength()`, an `X509PathLength` that throws `absent` when there is none. |
-| `keyUsage()` | `X509KeyUsages` | `X509FieldError` | The `X509KeyUsage` bits that are set, in bit order: `digitalSignature`, `contentCommitment`, `keyEncipherment`, `dataEncipherment`, `keyAgreement`, `keyCertSign`, `crlSign`, `encipherOnly`, `decipherOnly`. |
+| `issuer` | `X509Name` | — | The issuer's name. |
+| `subject()` | `X509Name` | — | The subject's name. |
+| `notBefore` | `UnixSeconds` | — | The start of the validity period, inclusive. |
+| `notAfter` | `UnixSeconds` | — | The end of the validity period, inclusive. |
+| `publicKey()` | `X509PublicKey` | — | The subject's public key. |
+| `basicConstraints()` | `X509BasicConstraints` | `X509FieldError` | The basicConstraints extension. |
+| `keyUsage()` | `X509KeyUsages` | `X509FieldError` | The `X509KeyUsage` bits that are set, in bit order. |
 | `extendedKeyUsage()` | `StringArray` | `X509FieldError` | The purposes, dotted decimal, in encoded order. |
-| `subjectAltName()` | `X509SubjectAltName` | `X509FieldError` | `dnsNames()`, a `StringArray`, and `ipAddresses()`, 4- or 16-byte `ByteArrays`. Other name forms are skipped. |
-| `authorityKeyId()`, `subjectKeyId()` | `ByteArray` | `X509FieldError` | The key identifiers. |
-| `nameConstraints()` | `X509NameConstraints` | `X509FieldError` | `permittedDnsNames()` and `excludedDnsNames()`, the dNSName subtrees as encoded, and `permittedIpRanges()` and `excludedIpRanges()`, each an address followed by its mask. |
-| `tbsCertificate` | `ByteArray` | — | The whole TBSCertificate DER: the signed message. |
-| `signature` | `ByteArray` | — | The signature octets. |
+| `subjectAltName()` | `X509SubjectAltName` | `X509FieldError` | The subjectAltName extension. Other name forms than a dNSName and an iPAddress are skipped. |
+| `authorityKeyId()` | `ByteArray` | `X509FieldError` | The keyIdentifier of the authorityKeyIdentifier extension. |
+| `subjectKeyId()` | `ByteArray` | `X509FieldError` | The subjectKeyIdentifier extension. |
+| `nameConstraints()` | `X509NameConstraints` | `X509FieldError` | The nameConstraints extension. |
+| `tbsCertificate` | `ByteArray` | — | The whole TBSCertificate DER, tag and length included: the signed message. |
+| `signature` | `ByteArray` | — | The signatureValue BIT STRING's octets. |
 
 An extension-backed member throws `X509FieldError.absent` when the certificate does not carry the
 extension.
+
+### X509Name
+
+An issuer or subject name.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `attributes` | field, `X509Attributes` | — | Every attribute, its RDNs flattened in encoded order. |
+| `der()` | `ByteArray` | — | The whole Name DER, tag and length included: what names are compared by. |
+
+### X509Attribute
+
+One AttributeTypeAndValue of a name.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `oid` | field, `String` | — | The attribute type, dotted decimal, such as `2.5.4.3`. |
+| `value` | field, `String` | — | The decoded text. |
+| `shortName()` | `String` | `X509FieldError` | `CN`, `O`, `OU` or `C` for 2.5.4.3, 2.5.4.10, 2.5.4.11 and 2.5.4.6; `absent` for any other type. |
+
+### X509PublicKey
+
+A certificate's SubjectPublicKeyInfo.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `algorithm` | field, `X509KeyAlgorithm` | The key's algorithm. |
+| `der()` | `ByteArray` | The whole SubjectPublicKeyInfo DER, the form `Rsa` takes. |
+| `keyBytes()` | `ByteArray` | The subjectPublicKey: an uncompressed point, 32 Ed25519 bytes or an `RSAPublicKey` DER. |
+
+### X509BasicConstraints
+
+A basicConstraints extension.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `isCertificateAuthority` | field, `bool` | — | Whether `cA` is true. |
+| `pathLength()` | `X509PathLength` | `X509FieldError` | The pathLenConstraint; `absent` when there is none. |
+
+### X509KeyUsage
+
+A keyUsage bit, in bit order.
+
+```maxon
+enum X509KeyUsage
+	digitalSignature
+	contentCommitment
+	keyEncipherment
+	dataEncipherment
+	keyAgreement
+	keyCertSign
+	crlSign
+	encipherOnly
+	decipherOnly
+end 'X509KeyUsage'
+```
+
+### X509SubjectAltName
+
+A subjectAltName extension's DNS names and IP addresses.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `dnsNames()` | `StringArray` | The dNSName entries, in encoded order. |
+| `ipAddresses()` | `ByteArrays` | The iPAddress entries, 4 or 16 bytes each, in encoded order. |
+
+### X509NameConstraints
+
+A nameConstraints extension's dNSName and iPAddress subtrees.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `permittedDnsNames()` | `StringArray` | The dNSName bases of permittedSubtrees, as encoded. |
+| `excludedDnsNames()` | `StringArray` | The dNSName bases of excludedSubtrees, as encoded. |
+| `permittedIpRanges()` | `ByteArrays` | The iPAddress bases of permittedSubtrees: an address then a mask, 8 or 32 bytes. |
+| `excludedIpRanges()` | `ByteArrays` | The iPAddress bases of excludedSubtrees: an address then a mask, 8 or 32 bytes. |
+
+### X509FieldError
+
+An optional field the certificate does not carry.
+
+```maxon
+enum X509FieldError implements Error
+	absent
+end 'X509FieldError'
+```
+
+### X509Purpose
+
+Whom `X509.verify` checks a chain for: a TLS server, `serverAuth`, or a client, `clientAuth`.
+
+```maxon
+enum X509Purpose
+	serverAuth
+	clientAuth
+end 'X509Purpose'
+```
+
+### X509VerifyHost
+
+The name `X509.verify` matches: the DNS name or IP address a client connected to, or `none`.
+
+```maxon
+union X509VerifyHost
+	named(name String)
+	none
+end 'X509VerifyHost'
+```
+
+### Verifying a chain
 
 `verify` first checks the leaf: it parses (otherwise `invalidCertificate`, or `unsupportedAlgorithm` when
 that is why), is valid at `now`, its extended key usage allows `purpose`, and, with `serverAuth`, one of its
@@ -726,6 +1188,10 @@ is returned; when none does, the first candidate's error is thrown. Every candid
 considers counts against a budget of 100, as Go's `maxChainSignatureChecks` does, so a pool of same-named
 intermediates cannot make the search exponential; each signature is verified at most once per call.
 
+### X509VerifyError
+
+`X509VerifyError` is what `X509.verify` throws when it refuses a chain.
+
 | `X509VerifyError` case | When |
 |------------------------|------|
 | `invalidCertificate` | The leaf does not parse. |
@@ -740,6 +1206,9 @@ intermediates cannot make the search exponential; each signature is verified at 
 | `badSignature` | A signature does not verify under its issuer's key. |
 | `signatureCheckLimitExceeded` | The search considered more than 100 candidate issuers before a chain passed. |
 | `invalidArgument` | `host` and `purpose` disagree: `none` with `serverAuth`, or `named` with `clientAuth`. |
+| `platformRefused` | A platform's verifier (the system's trust settings) refused the chain for a status this enum does not name, a revocation among them. No path of the library throws it yet. |
+
+### Name constraints
 
 Name constraints apply to every dNSName and iPAddress of the leaf's subjectAltName and, with `serverAuth`, to
 `host`, from every CA in the chain, the root included. A DNS name matches a subtree when its last labels equal the subtree's; a subtree with a
@@ -750,6 +1219,8 @@ bits it shares. A CA with only dNSName subtrees leaves addresses unconstrained, 
 `verify` does not check revocation, certificate policies or Certificate Transparency. Pass the wall clock as
 `now` in production; `X509.verify` takes the trusted roots as an argument.
 
+### X509 aliases
+
 | Name | Definition |
 |------|------------|
 | `ByteArrays` | `Array with ByteArray` |
@@ -757,6 +1228,8 @@ bits it shares. A CA with only dNSName subtrees leaves addresses unconstrained, 
 | `X509PathLength` | `int(0 to i64.max)` |
 | `X509KeyUsages` | `Array with X509KeyUsage` |
 | `X509Attributes` | `Array with X509Attribute` |
+
+### A refused chain
 
 ```maxon
 function main() returns ExitCode
@@ -865,3 +1338,13 @@ Every `KeyedHasher` fold starts from a `HashSeed`.
 A seed written with `toBytes` and read back with `fromBytes` is the same seed, so a seed stored beside the
 digests it made keys them in a later process on the same tier. The compiler's
 build cache keeps its seed this way.
+
+### HashSeedError
+
+`HashSeedError` is what `HashSeed.fromBytes` throws for a count of bytes other than 8.
+
+```maxon
+enum HashSeedError implements Error
+	wrongByteCount
+end 'HashSeedError'
+```

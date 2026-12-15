@@ -35,13 +35,32 @@ lines, asks that one nameserver only, and waits on it for as long as it takes to
 | `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a send that waits longer than this throw `timedOut`. A send goes to the OS in 1 MiB slices, so the deadline also ends a large send to a peer that has stopped reading. |
 | `shutdownWrite()` | — | `NetworkError` | Stop sending: the peer reads end-of-stream while this side can still read. |
 | `close(destructs self)` | — | `NetworkError` | Close the connection and end the value. |
+| `setKeepAlivePeriod(milliseconds KeepAlivePeriodMs)` | — | `NetworkError` | Probe the peer once the connection has been idle for `milliseconds`, rounded up to a whole second, and then every 15 s, ending the connection after 9 probes go unanswered; `0` turns keepalive off. `connectionClosed` where the system refuses the option. |
+| `sendPair(head String, body String)` | `BytePos` | `NetworkError` | Send all of `head` and then all of `body`, in one vectored send where the socket takes them, and give the byte count. `timedOut` once the write deadline passes, `connectionClosed` where the peer is gone. |
+| `sendFile(consumes reader FileStreamReader, deadlineMs SocketDeadlineMs)` | `BytePos` | `NetworkError` | Send the rest of an open file, what its reader holds unread and then the file from where it is, by the system's file send, a slice at a time, each under a write deadline of `deadlineMs` (`0` for none); the file is closed whether or not the send succeeds. `timedOut` past a slice's deadline, `connectionClosed` where the peer is gone, `sendFailed` otherwise. |
 
 A deadline setter and `shutdownWrite` throw `connectionClosed` when the socket is already closed.
+
+A service reads and writes a connection by readiness, without a green thread of its own: it arms the socket with a message that the service's handle posts, handles the message by calling the members that never wait, and arms the socket again when one would. An edge that came before the arm posts the message at once, a message may arrive when there is nothing to take, and a call that waits (`readSome`, `send`) ends the arm of its mode first. A `close` ends the arm, and its message is never handled.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `notifyReadable(consumes message PostedMessage)` | — | — | Post `message` to its service once the connection may have bytes to read, or has ended: once, until it is armed again. |
+| `notifyWritable(consumes message PostedMessage)` | — | — | Post `message` to its service once the connection may take bytes again: once, until it is armed again. |
+| `readAvailable(most ReadCapacity)` | `ReadAttempt` | `StreamError` | Read up to `most` bytes that have come, never waiting: `wouldBlock` where none have, `ended` once the peer has ended its sending. |
+| `readAvailableInto(mutates buffer ByteArray, most ReadCapacity)` | `ReadInto` | `StreamError` | `readAvailable` into `buffer`, after the bytes it holds: it grows to hold them where it must, and otherwise nothing is allocated. `read(count)` gives the bytes added. |
+| `trySend(data String)` | `BytePos` | `NetworkError` | Send what the connection takes of `data` now, never waiting, and give the count: `0` where it takes none, which `notifyWritable` waits out. |
+
+| Type | Definition |
+|------|------------|
+| `KeepAlivePeriodMs` | `int(0 to 32767000)`: the idle time before the first keepalive probe, in milliseconds, `0` meaning no keepalive; 32767 s is the most Linux takes. |
 
 `NetworkPort` is `int(0 to 65535)`. Port `0` asks `TcpListener.bind` for any free port; a live connection
 always has a nonzero one. `SocketDeadlineMs` is `int(0 to 4294967295)`, the milliseconds a deadline setter takes.
 `ReadCapacity` is `int(1 to i64.max)`: an empty read is how a closed peer is reported, so a read asks for at
 least one byte.
+
+### NetworkError
 
 ```maxon
 enum NetworkError implements Error
@@ -72,6 +91,30 @@ variant of the next operation that would wait on a far end rather than starting 
 [Cancellation and Dropped Promises](/docs/language/async/#cancellation-and-dropped-promises). `close()` is
 unaffected.
 
+### ReadAttempt
+
+What a read that never waits found: bytes, nothing yet, or the end of the peer's sending.
+
+```maxon
+union ReadAttempt
+	bytes(data ByteArray)
+	wouldBlock
+	ended
+end 'ReadAttempt'
+```
+
+### ReadInto
+
+What a read into a lent buffer found: the count of bytes added after the buffer's own, nothing yet, or the end of the peer's sending.
+
+```maxon
+union ReadInto
+	read(count Count)
+	wouldBlock
+	ended
+end 'ReadInto'
+```
+
 ## TcpListener
 
 `TcpListener` is a listening socket. It has no `send` or `readSome`; `accept()` returns a `TcpClient` for each
@@ -85,6 +128,8 @@ thread. It is ended by `close()`, as a `TcpClient` is. Same targets as `TcpClien
 | `accept()` | `TcpClient` | `NetworkError` | The next connection. Throws `timedOut` past the accept deadline, `acceptInterrupted` when the OS refused one connection, and `acceptFailed` when the listener is closed or has failed. |
 | `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make an `accept()` still waiting `milliseconds` after this call throw `timedOut`; `0` clears it. Throws `acceptFailed` when the listener is closed. |
 | `close(destructs self)` | — | `NetworkError` | Stop listening, release the port and end the value. |
+| `notifyAcceptable(consumes message PostedMessage)` | — | — | Post `message` to its service once a connection may be waiting to be accepted: once, until it is armed again, as [`TcpClient`](#tcpclient) arms a read. |
+| `tryAccept()` | `AcceptAttempt` | `NetworkError` | The next connection, never waiting: `wouldBlock` where none is waiting. `acceptFailed` when the listener can accept nothing more. |
 
 `SO_REUSEADDR` is not set, so binding a port a live listener holds throws `bindFailed`.
 
@@ -113,6 +158,17 @@ end 'main'
 ```
 
 Output: `ping`.
+
+### AcceptAttempt
+
+What an accept that never waits found: a connection, or none yet.
+
+```maxon
+union AcceptAttempt
+	accepted(client TcpClient)
+	wouldBlock
+end 'AcceptAttempt'
+```
 
 ## TlsClient
 
@@ -143,6 +199,7 @@ nothing and replaces what the option held. A configuration that no handshake cou
 | `setTrustedRoots(roots RootCertificates)` | `TlsError` | The DER roots a server's chain must end in, in place of the system's. An empty list is `invalidConfiguration`. |
 | `setServerName(name String)` | `TlsError` | The name to verify and to send, in place of the host. An empty name is `invalidConfiguration`. |
 | `setProtocols(protocols TlsProtocolArray)` | `TlsError` | The versions to offer, `TlsProtocol.tls13` and `TlsProtocol.tls12`. An empty array is `invalidConfiguration`. |
+| `setCipherSuites(suites TlsCipherSuiteArray)` | `TlsError` | The cipher suites to offer, in order of preference, in place of the defaults. An empty array is `invalidConfiguration`; a suite of a version that is not offered is not sent. |
 | `setApplicationProtocols(names StringArray)` | `TlsError` | The ALPN protocol names to offer, in order. A name of no bytes or of more than 255 is `invalidConfiguration`. |
 | `setIdentity(identity TlsIdentity)` | — | The certificate chain and key to present when the server asks for a client certificate. |
 | `setHandshakeDeadline(milliseconds SocketDeadlineMs)` | — | How long the handshake may take, from when `connect` starts it, before `connect` throws `handshakeTimedOut`; `0` waits with no deadline. |
@@ -193,6 +250,7 @@ clients meanwhile.
 |--------|--------|-------------|
 | `TlsServerOptions.create(identity TlsIdentity)` | — | The chain and key the server presents, TLS 1.3 and TLS 1.2, no ALPN protocol, no client authentication, a 30 s handshake deadline, the current time. |
 | `setProtocols(protocols TlsProtocolArray)` | `TlsError` | The versions to accept. An empty array is `invalidConfiguration`. |
+| `setCipherSuites(suites TlsCipherSuiteArray)` | `TlsError` | The cipher suites to accept, in order of preference, in place of the defaults. An empty array is `invalidConfiguration`. |
 | `setApplicationProtocols(names StringArray)` | `TlsError` | The ALPN protocols, in order of preference. A client that offers ALPN and none of them is refused with `no_application_protocol`; a client that offers none is accepted without one. |
 | `requestClientCertificates(roots RootCertificates)` | `TlsError` | Ask clients for a certificate. One that is presented must chain to `roots` for the client authentication purpose, or the handshake ends; a client that presents none is accepted. |
 | `requireClientCertificates(roots RootCertificates)` | `TlsError` | The same, and a client that presents none is refused with `certificate_required` (TLS 1.3) or `handshake_failure` (TLS 1.2). No roots is `invalidConfiguration`. |
@@ -252,12 +310,7 @@ bytes are the application data, and a write is split into records of at most 16 
 | `shutdownWrite()` | — | `TlsError` | Send close_notify and stop sending: the peer reads the end of the stream while this side can still read. The close_notify is written under a write deadline of 5 seconds, which replaces the one set; a peer that has stopped reading ends it with `timedOut`. |
 | `close(destructs self)` | — | — | Send close_notify, under a write deadline of 5 seconds, close the connection and end the stream; a stream whose write side has failed sends none. It never throws, since the peer may already be gone. |
 
-`TlsApplicationProtocol` is a union: `unnegotiated`, or `negotiated(name String)`. `TlsProtocol` is `tls13` or `tls12`.
-`TlsCipherSuite` is a union of the two suite enums: `Tls13CipherSuite` is `aes128GcmSha256` (0x1301),
-`aes256GcmSha384` (0x1302) or `chaCha20Poly1305Sha256` (0x1303), and `Tls12CipherSuite` is
-`ecdheEcdsaAes128GcmSha256` (0xC02B), `ecdheRsaAes128GcmSha256` (0xC02F), `ecdheEcdsaAes256GcmSha384` (0xC02C),
-`ecdheRsaAes256GcmSha384` (0xC030), `ecdheEcdsaChaCha20Poly1305Sha256` (0xCCA9) or
-`ecdheRsaChaCha20Poly1305Sha256` (0xCCA8), each with its code point as the raw value. A `TlsStream` has a destructor, so it cannot be dropped: `close()` ends it, and sends the close_notify that tells a peer the
+A `TlsStream` has a destructor, so it cannot be dropped: `close()` ends it, and sends the close_notify that tells a peer the
 data is complete (a connection that ends without one the peer reads as `truncated`). A fatal alert, from the peer
 or found by this side, ends the stream: the error is thrown once and every later call, the deadline setters included, throws `closed`.
 
@@ -275,6 +328,151 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
+
+### TlsApplicationProtocol
+
+The ALPN protocol a handshake settled on.
+
+```maxon
+union TlsApplicationProtocol
+	unnegotiated
+	negotiated(name String)
+end 'TlsApplicationProtocol'
+```
+
+### TlsProtocol
+
+A TLS version, which `protocol()` answers and `setProtocols` takes in a `TlsProtocolArray`.
+
+```maxon
+enum TlsProtocol
+	tls13
+	tls12
+end 'TlsProtocol'
+```
+
+| Type | Definition |
+|------|------------|
+| `TlsProtocolArray` | `Array with TlsProtocol`: the TLS versions a client or server enables. |
+| `TlsCipherSuiteArray` | `Array with TlsCipherSuite`: cipher suites in order of preference, as `setCipherSuites` takes them. |
+| `TlsVersionCode` | `int(0 to u16.max)`: a protocol version code point, carried as sent; `0x0304` is TLS 1.3. |
+| `TlsKeyBytes` | `int(16 to 32)`: the size of a cipher suite's AEAD key. |
+| `TlsIvBytes` | `int(4 to 12)`: the size of a cipher suite's IV, 12, or the 4-byte implicit part of a TLS 1.2 AES-GCM nonce. |
+| `TlsSequenceNumber` | `int(0 to u64.max)`: the number of a record in one direction, the next one a record protection seals or opens. |
+| `TlsPaddingLength` | `int(0 to u32.max)`: how many zero bytes of padding a TLS 1.3 record carries after its content type. |
+
+### TlsCipherSuite
+
+The cipher suite a handshake negotiated, of either version.
+
+```maxon
+union TlsCipherSuite
+	tls13(suite Tls13CipherSuite)
+	tls12(suite Tls12CipherSuite)
+end 'TlsCipherSuite'
+```
+
+### Tls13CipherSuite
+
+A TLS 1.3 cipher suite, with its code point as the raw value.
+
+```maxon
+enum Tls13CipherSuite
+	aes128GcmSha256 = 0x1301
+	aes256GcmSha384 = 0x1302
+	chaCha20Poly1305Sha256 = 0x1303
+end 'Tls13CipherSuite'
+```
+
+| `Tls13CipherSuite` member | Returns | Description |
+|---------------------------|---------|-------------|
+| `hashAlgorithm()` | `HashAlgorithm` | The hash of the suite's key schedule and transcript: SHA-256, or SHA-384 for `aes256GcmSha384`. |
+| `keyBytes()` | `TlsKeyBytes` | The size of the suite's AEAD key: 16, or 32. |
+| `ivBytes()` | `TlsIvBytes` | The size of the suite's IV, always 12. |
+
+### Tls12CipherSuite
+
+A TLS 1.2 ECDHE cipher suite with an AEAD, with its code point as the raw value.
+
+```maxon
+enum Tls12CipherSuite
+	ecdheEcdsaAes128GcmSha256 = 0xC02B
+	ecdheRsaAes128GcmSha256 = 0xC02F
+	ecdheEcdsaAes256GcmSha384 = 0xC02C
+	ecdheRsaAes256GcmSha384 = 0xC030
+	ecdheEcdsaChaCha20Poly1305Sha256 = 0xCCA9
+	ecdheRsaChaCha20Poly1305Sha256 = 0xCCA8
+end 'Tls12CipherSuite'
+```
+
+| `Tls12CipherSuite` member | Returns | Description |
+|---------------------------|---------|-------------|
+| `hashAlgorithm()` | `HashAlgorithm` | The hash of the suite's PRF and transcript: SHA-256, or SHA-384 for the AES-256 suites. |
+| `keyBytes()` | `TlsKeyBytes` | The size of the suite's AEAD key: 16, or 32. |
+| `ivBytes()` | `TlsIvBytes` | The size of the suite's implicit IV: 4 for AES-GCM, 12 for ChaCha20-Poly1305. |
+
+### Tls13RecordProtection
+
+One direction's TLS 1.3 record protection (RFC 8446 section 5): it seals or opens one record at a time and numbers the records itself, so a program that speaks the record layer over a transport of its own drives one for each direction.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Tls13RecordProtection.create(suite Tls13CipherSuite, key ByteArray, iv ByteArray, sequenceNumber TlsSequenceNumber = 0)` | `Tls13RecordProtection` | `TlsRecordError` | A protection for `key` and the 12-byte `iv`, whose first record is number `sequenceNumber`. `invalidKeyLength` or `invalidIvLength` where they are not the suite's sizes. |
+| `seal(contentType TlsContentType, plaintext ArrayView with Byte, paddingLength TlsPaddingLength = 0)` | `ByteArray` | `TlsRecordError` | The protected record of `plaintext`, with `paddingLength` zero bytes after the inner content type; `invalidContentType` for `changeCipherSpec`, `emptyFragment` for an empty handshake or alert, `recordOverflow` past a record's size, `sequenceNumberExhausted` after the last number. |
+| `open(record ByteArray)` | `TlsOpenedRecord` | `TlsRecordError` | The content type and plaintext of one whole protected record. `badRecordMac` where it does not authenticate, `decodeError` where its length field is not its size, `recordOverflow` where it is longer than a record can be, `unexpectedMessage` where its outer or inner type is none a protection holds. |
+
+### TlsOpenedRecord
+
+The content type and plaintext of one opened record.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `contentType` | `TlsContentType` | The record's content type; for TLS 1.3, the inner one. |
+| `plaintext()` | `ByteArray` | The record's plaintext, the TLS 1.3 padding removed; borrowed from the record. |
+
+### TlsContentType
+
+A record's content type, with its wire value as the raw value. `changeCipherSpec` is never protected.
+
+```maxon
+enum TlsContentType
+	changeCipherSpec = 20
+	alert = 21
+	handshake = 22
+	applicationData = 23
+end 'TlsContentType'
+```
+
+### TlsRecordError
+
+Why a record protection refused a key, a record or a plaintext: the first check that failed.
+
+```maxon
+enum TlsRecordError implements Error
+	invalidKeyLength
+	invalidIvLength
+	invalidContentType
+	emptyFragment
+	recordOverflow
+	decodeError
+	unexpectedMessage
+	protocolVersion
+	badRecordMac
+	sequenceNumberExhausted
+end 'TlsRecordError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidKeyLength`, `invalidIvLength` | The key or the IV is not the size its suite takes. |
+| `invalidContentType` | A record of `changeCipherSpec` was asked to be protected. |
+| `emptyFragment` | A handshake or alert record of no bytes. |
+| `recordOverflow` | A record, or the plaintext of one, is longer than a record can be. |
+| `decodeError` | A record whose length field is not the size of its body, or that is shorter than its header. |
+| `unexpectedMessage` | A protected record whose outer or inner content type is not one a protection holds, or whose plaintext is all padding. |
+| `protocolVersion` | A TLS 1.2 record whose version is not TLS 1.2. |
+| `badRecordMac` | The record does not authenticate. |
+| `sequenceNumberExhausted` | The direction has sealed or opened the last record number. |
 
 ## TlsError
 
@@ -327,15 +525,6 @@ end 'TlsError'
 | `peerAlert(alert)` | The peer sent a fatal alert, or close_notify before the handshake finished. In TLS 1.3 a server decides about a client certificate after the client's handshake is complete, so the client reads that alert from its first `readSome`. |
 | `peerAlertUnrecognised(code)` | The peer sent an alert whose code `TlsAlert` does not name. |
 
-`TlsAlert` is every alert description of RFC 8446 section 6, with its code point as the raw value: `closeNotify` (0),
-`unexpectedMessage` (10), `badRecordMac` (20), `recordOverflow` (22), `handshakeFailure` (40), `badCertificate` (42),
-`unsupportedCertificate` (43), `certificateRevoked` (44), `certificateExpired` (45), `certificateUnknown` (46),
-`illegalParameter` (47), `unknownCa` (48), `accessDenied` (49), `decodeError` (50), `decryptError` (51),
-`protocolVersion` (70), `insufficientSecurity` (71), `internalError` (80), `inappropriateFallback` (86),
-`userCanceled` (90), `noRenegotiation` (100), `missingExtension` (109), `unsupportedExtension` (110),
-`unrecognizedName` (112), `badCertificateStatusResponse` (113), `unknownPskIdentity` (115),
-`certificateRequired` (116) and `noApplicationProtocol` (120).
-
 A record header is checked as it is read: content type, version and length are bounded before any body is waited for,
 so input that is not TLS, or a header that declares more than a record holds, ends with `protocolError` at once.
 A handshake message is bounded the same way: one that announces more than 65536 bytes, or more than 262144 for a
@@ -343,6 +532,43 @@ Certificate, ends with `protocolError(internalError)` as soon as its 4-byte head
 connection buffer megabytes. An alert or application data that arrives inside an unfinished handshake message, and more
 than 16 records in a row that change nothing (a dropped `change_cipher_spec`, an ignored alert, a skipped TLS 1.2
 HelloRequest), end with `protocolError(unexpectedMessage)`.
+
+### TlsAlert
+
+A TLS alert description (RFC 8446 section 6), with its code point as the raw value.
+
+```maxon
+enum TlsAlert
+	closeNotify = 0
+	unexpectedMessage = 10
+	badRecordMac = 20
+	recordOverflow = 22
+	handshakeFailure = 40
+	badCertificate = 42
+	unsupportedCertificate = 43
+	certificateRevoked = 44
+	certificateExpired = 45
+	certificateUnknown = 46
+	illegalParameter = 47
+	unknownCa = 48
+	accessDenied = 49
+	decodeError = 50
+	decryptError = 51
+	protocolVersion = 70
+	insufficientSecurity = 71
+	internalError = 80
+	inappropriateFallback = 86
+	userCanceled = 90
+	noRenegotiation = 100
+	missingExtension = 109
+	unsupportedExtension = 110
+	unrecognizedName = 112
+	badCertificateStatusResponse = 113
+	unknownPskIdentity = 115
+	certificateRequired = 116
+	noApplicationProtocol = 120
+end 'TlsAlert'
+```
 
 ## HttpClient
 
@@ -490,14 +716,8 @@ field.
 | `set(name String, value String)` | — | Set a header. |
 | `get(name String)` | `String` | Throws `HttpError` when absent. |
 | `has(name String)` | `bool` | Presence test. |
-
-### Enums
-
-| Enum | Cases |
-|------|-------|
-| `HttpMethod` | `get`, `post`, `put`, `delete`, `head`, `patch`, `options` |
-| `HttpError` | A union: `invalidUrl`, `connectFailed`, `sendFailed`, `recvFailed`, `invalidResponse`, `unsupportedScheme`, `timedOut`, `bodyTooLarge`, and `tlsFailed(error TlsError)`. Unions are matched, not compared with `==`. |
-| `StatusCode` | A union; `number()` gives the code as an `HttpStatusNumber` (`int(100 to 999)`). Any status without a named case is `other(code HttpStatusNumber)`. Named cases: `ok` 200, `created` 201, `accepted` 202, `noContent` 204, `movedPermanently` 301, `found` 302, `notModified` 304, `badRequest` 400, `unauthorized` 401, `forbidden` 403, `notFound` 404, `methodNotAllowed` 405, `requestTimeout` 408, `conflict` 409, `gone` 410, `lengthRequired` 411, `payloadTooLarge` 413, `tooManyRequests` 429, `headerFieldsTooLarge` 431, `internalServerError` 500, `notImplemented` 501, `badGateway` 502, `serviceUnavailable` 503, `httpVersionNotSupported` 505 |
+| `CaseInsensitiveHeaders` | — | The type of the `headers` field: `Map with String, String`. |
+| `headers` | `CaseInsensitiveHeaders` | The map itself, keyed by lowercased name. |
 
 ```maxon
 function serveOnce(mutates listener TcpListener)
@@ -526,6 +746,106 @@ end 'main'
 ```
 
 Output: `200 OK hi yes`.
+
+### HttpMethod
+
+A request's method; each case is the method of its name in capitals.
+
+```maxon
+enum HttpMethod
+	get
+	post
+	put
+	delete
+	head
+	patch
+	options
+end 'HttpMethod'
+```
+
+### HttpError
+
+A union, matched and not compared with `==`. `tlsFailed` carries the `TlsError` of a handshake or a TLS session that failed.
+
+```maxon
+union HttpError
+	invalidUrl
+	connectFailed
+	sendFailed
+	recvFailed
+	invalidResponse
+	unsupportedScheme
+	timedOut
+	bodyTooLarge
+	tlsFailed(error TlsError)
+end 'HttpError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidUrl` | The URL does not parse, or has no host. |
+| `unsupportedScheme` | The URL's scheme is neither `http` nor `https`. |
+| `connectFailed` | The connection could not be made: the host did not resolve, or the connection was refused. |
+| `sendFailed` | The request could not be sent: the peer closed the connection or the transport failed. |
+| `recvFailed` | Reading the response failed. |
+| `invalidResponse` | The response is malformed or ends before its body is complete; also what `HttpHeaders.get` and `HttpResponse.header` throw for a header that is absent. |
+| `timedOut` | The exchange outlasted `HttpClientLimits.timeoutMs`. |
+| `bodyTooLarge` | The body is longer than `HttpClientLimits.maxBodyBytes`. |
+| `tlsFailed(error)` | A TLS failure other than a timeout; `error` is the `TlsError`. |
+
+### StatusCode
+
+A response's status. `number()` gives the code as an `HttpStatusNumber`, and a status with no named case is `other(code HttpStatusNumber)`.
+
+```maxon
+union StatusCode
+	ok
+	created
+	accepted
+	noContent
+	movedPermanently
+	found
+	notModified
+	badRequest
+	unauthorized
+	forbidden
+	notFound
+	methodNotAllowed
+	requestTimeout
+	conflict
+	gone
+	lengthRequired
+	payloadTooLarge
+	tooManyRequests
+	headerFieldsTooLarge
+	internalServerError
+	notImplemented
+	badGateway
+	serviceUnavailable
+	httpVersionNotSupported
+	other(code HttpStatusNumber)
+end 'StatusCode'
+```
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `number()` | `HttpStatusNumber` | The status number: `ok` 200, `created` 201, `accepted` 202, `noContent` 204, `movedPermanently` 301, `found` 302, `notModified` 304, `badRequest` 400, `unauthorized` 401, `forbidden` 403, `notFound` 404, `methodNotAllowed` 405, `requestTimeout` 408, `conflict` 409, `gone` 410, `lengthRequired` 411, `payloadTooLarge` 413, `tooManyRequests` 429, `headerFieldsTooLarge` 431, `internalServerError` 500, `notImplemented` 501, `badGateway` 502, `serviceUnavailable` 503, `httpVersionNotSupported` 505, and the number of `other`. |
+
+| Type | Definition |
+|------|------------|
+| `HttpStatusNumber` | `int(200 to 999)`: a status code's three-digit number; an informational status (1xx) is never a response's. |
+| `HttpExchangeDeadlineMs` | `int(1 to 4294967295)`: the milliseconds of an exchange's deadline. |
+
+### HttpBodyCap
+
+The largest response body `HttpClient.send` accepts.
+
+```maxon
+union HttpBodyCap
+	unbounded
+	atMost(bytes HttpByteCap)
+end 'HttpBodyCap'
+```
 
 ### Free functions
 
@@ -623,6 +943,10 @@ An `HttpServing` holds the owner of the server's accept loop, so it cannot be dr
 `ServerConfig.create()` gives the defaults, sized for clients that misbehave by bug, not for attackers; its fields are
 public and `var`.
 
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ServerConfig.create()` | `ServerConfig` | The defaults of the fields below. |
+
 | Field | Type | Default | Meaning |
 |-------|------|---------|---------|
 | `headDeadlineMs` | `SocketDeadlineMs` | 10000 | A request's head must have arrived this long after the connection opened, or after its first byte past an idle wait: 408 and a close otherwise. |
@@ -635,6 +959,17 @@ public and `var`.
 | `idleTimeoutMs` | `SocketDeadlineMs` | 75000 | A kept-alive connection with no request coming is closed after this long. |
 | `lingerMs`, `lingerBytes` | `SocketDeadlineMs`, `HttpByteCap` | 500, 262144 | A connection closed with bytes still coming reads and drops them for at most this long and this many bytes first, so the close does not reset the answer. |
 | `maxConnections` | `ConnectionCap` | `unlimited` | `unlimited` or `atMost(connections)`: at the cap the server accepts no more until one ends, and the kernel's backlog holds the rest. |
+
+### ConnectionCap
+
+How many connections a server keeps open at once. At the cap it accepts no more until one ends, and the kernel's backlog holds the rest.
+
+```maxon
+union ConnectionCap
+	unlimited
+	atMost(connections Count)
+end 'ConnectionCap'
+```
 
 ### HTTPS server
 
@@ -652,6 +987,10 @@ than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` be
 the handler as it was sent, in `exchange.request.target()`; an absolute-form target and the `Host` are each handed as sent.
 Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 
+### RequestHead
+
+A request's head, over its bytes: the handler reads it from `exchange.request`.
+
 | `RequestHead` member | Returns | Description |
 |----------------------|---------|-------------|
 | `method` | `HttpMethod` | The method. |
@@ -664,12 +1003,54 @@ Up to four empty lines ahead of the request line are skipped. Header lines follo
 | `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. |
 | `hasField(name HttpFieldName)` | `bool` | Whether the head has a field of that name; allocates nothing. |
 
+### BodyFraming
+
+How a request's body is framed: none, a length, or chunks (RFC 9112 section 7.1), whose length is known once the last has come.
+
+```maxon
+union BodyFraming
+	none
+	length(bytes Count)
+	chunked
+end 'BodyFraming'
+```
+
+### FieldLookup
+
+What looking a field up found: its value, the values of its lines joined by `, ` where it has several, or nothing.
+
+```maxon
+union FieldLookup
+	found(value String)
+	absent
+end 'FieldLookup'
+```
+
+### HeadParse
+
+What reading a head out of the bytes that have come found: the head and the count of bytes it took, more to wait for, or a request to refuse with a status.
+
+```maxon
+union HeadParse
+	parsed(head RequestHead, through Count)
+	needsMore
+	refused(status StatusCode)
+end 'HeadParse'
+```
+
 The server reads each head with `parseRequestHead`, which a program can call on bytes of its own:
 
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count, mutates fields HeadFields)` | `HeadParse` | Read a request's head out of `bytes` from `from`, the bytes before it being those of requests already read: `parsed(head, through)`, where `through` is where the head ends; `needsMore`; or `refused(status)`, a 431 past `maxHead` bytes of head, `maxLine` of request line or `maxFields` field lines. Its field lines are read into `fields`, whose room each parse into it reuses, and the head keeps a copy of its own. |
-| `HeadFields.create()` | `HeadFields` | The fields a connection reads every head into, kept from one request to the next: `var fields = HeadFields.create()`, then `parseRequestHead(bytes, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields)` for each request. |
+
+### HeadFields
+
+The fields of a request's head as `parseRequestHead` reads them, kept from one request to the next: a connection holds one, so their room is made once, and each head read into it keeps a copy of its own.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `HeadFields.create()` | `HeadFields` | None yet, with room for a few field lines: `var fields = HeadFields.create()`, then `parseRequestHead(bytes, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields)` for each request. |
 
 ### HttpExchange
 
@@ -688,11 +1069,123 @@ throws nothing.
 | `abandon(consumes self)` | `HttpAnswered` | Close the connection with no answer. |
 | `respondLater(consumes self)` | `(HttpResponder, HttpAnswered)` | Defer the answer: the handler returns the `HttpAnswered`, and whoever holds the `HttpResponder` answers later. The connection reads nothing more until then. |
 
-An `HttpAnswer` is `HttpAnswer.create(status StatusCode, fields HttpFields, body String)`. `HttpFields.create()` makes the
-fields and `add(name HttpFieldName, value HttpFieldValue)` throws `HttpFieldError`. A field name is an `HttpFieldName`, a
-common name written by its case or `custom` with its text, and a value is an `HttpFieldValue`, `HttpFieldValue.plainText`
-and the other common ones or `text` with its text; `HttpFieldName.of(name)` and `HttpFieldValue.of(value)` make them from
-text and throw `HttpFieldError` for text that is not a field name or value.
+### HttpAnswer
+
+A server's answer to a request: a final status, its fields and its body. Its reason is the status's own (`reasonPhraseOf`), its length and `Connection` field are the connection's to state, and a body on a status that has none (204, 304) is not sent, so every answer can be sent as it is.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `HttpAnswer.create(status StatusCode, fields HttpFields, body String)` | `HttpAnswer` | An answer of `status` with `fields` and `body`. |
+| `status` | `StatusCode` | The answer's status. |
+| `fields` | `HttpFields` | The answer's fields. |
+| `body` | `String` | The answer's body. |
+
+### HttpFields
+
+The fields of an answer, in the order they were added, each sent as one line.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `HttpFields.create()` | `HttpFields` | — | No fields. |
+| `add(mutates self, name HttpFieldName, value HttpFieldValue)` | — | `HttpFieldError` | Add a field after those added before it; `statedByTheConnection` for `Content-Length`, `Connection`, `Transfer-Encoding` and `Date`, which the connection states as the answer, its keep-alive and its clock say. |
+
+### HttpFieldError
+
+Why a part of an answer cannot be made.
+
+```maxon
+enum HttpFieldError implements Error
+	invalidName
+	invalidValue
+	statedByTheConnection
+end 'HttpFieldError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidName` | A field's name holds a byte that is no token's (RFC 9110 section 5.1), or none. |
+| `invalidValue` | A field's value holds a CR, an LF or a NUL, which would end its line or the head (RFC 9110 section 5.5). |
+| `statedByTheConnection` | The field is one the connection states itself: `Content-Length`, `Connection`, `Transfer-Encoding` or `Date`. |
+
+### HttpFieldName
+
+A field's name (RFC 9110 section 5.1): a common one, or `custom` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`, so `HttpFieldName from "X-Made-By"` is the door of a literal, which is not checked. Either door gives the common case for text that spells one in any case, so `HttpFieldName from "content-type"` is `HttpFieldName.contentType`, and a custom name equals another and hashes as it does whatever their case.
+
+```maxon fragment
+union HttpFieldName implements Equatable, Hashable, InitableFromStringLiteral
+	accept
+	acceptEncoding
+	acceptLanguage
+	authorization
+	cacheControl
+	connection
+	contentDisposition
+	contentEncoding
+	contentLength
+	contentType
+	cookie
+	date
+	etag
+	expires
+	host
+	ifModifiedSince
+	ifNoneMatch
+	lastModified
+	location
+	origin
+	range
+	referer
+	server
+	setCookie
+	transferEncoding
+	userAgent
+	vary
+	xForwardedFor
+	custom(name HttpCustomName)
+end 'HttpFieldName'
+```
+
+Each common case is the field of its name as RFC 9110 spells it: `accept` is `Accept`, `etag` is `ETag`, `ifModifiedSince` is `If-Modified-Since`, `referer` is `Referer`, `xForwardedFor` is `X-Forwarded-For`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `HttpFieldName.of(name String)` | `HttpFieldName` | `HttpFieldError` | The name `name`, or `invalidName` where it is empty or holds a byte that is no token's; the common case where it spells a common name, in any case. |
+| `name()` | `String` | — | The name as it is sent: a common one's usual spelling, a custom one's text. |
+| `equals(other HttpFieldName)` | `bool` | — | Whether `other` is the same name: the same common case, or two custom names whose text is the same without regard to case. |
+| `hash()` | `HashValue` | — | A hash that equal names share. |
+
+### HttpFieldValue
+
+A field's value (RFC 9110 section 5.5): a common one, the content types each with its usual charset, or `text` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`; `HttpFieldValue from "max-age=60"` is the door of a literal, which is not checked, and either door gives the common case for text that is a common value exactly.
+
+```maxon fragment
+union HttpFieldValue implements Equatable, Hashable, InitableFromStringLiteral
+	plainText
+	html
+	css
+	javascript
+	json
+	octetStream
+	formUrlEncoded
+	noCache
+	noStore
+	text(value HttpCustomValue)
+end 'HttpFieldValue'
+```
+
+The common cases are the values `text/plain; charset=utf-8`, `text/html; charset=utf-8`, `text/css; charset=utf-8`, `text/javascript; charset=utf-8`, `application/json`, `application/octet-stream`, `application/x-www-form-urlencoded`, `no-cache` and `no-store`, in that order.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `HttpFieldValue.of(value String)` | `HttpFieldValue` | `HttpFieldError` | The value `value`, or `invalidValue` where it holds a CR, an LF or a NUL; the common case where it is a common value. |
+| `value()` | `String` | — | The value as it is sent. |
+| `equals(other HttpFieldValue)` | `bool` | — | Whether `other` is the same value: the same common case, or two values of the same text. |
+| `hash()` | `HashValue` | — | A hash that equal values share. |
+
+| Type | Definition |
+|------|------------|
+| `HttpCustomName` | The text of a field's name that is no common one: token bytes only, as it is sent, compared and hashed without regard to case. Only `HttpFieldName.of` and `HttpFieldName from` make one. |
+| `HttpCustomValue` | The text of a field's value that is no common one: no CR, LF or NUL. Only `HttpFieldValue.of` and `HttpFieldValue from` make one. |
 
 ### HttpResponder
 
@@ -700,6 +1193,13 @@ text and throw `HttpFieldError` for text that is not a field name or value.
 each of `respond(answer)`, `respondWith(code, body:, contentType:)`, `fail(code)` and `abandon()` ends it, once, so dropping
 it unanswered is refused at compile time. An answer is a message to the connection that keeps no reply, so it never waits
 and any message may send it. An answer to a connection that has ended goes nowhere.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `respond(destructs self, answer HttpAnswer)` | — | Answer with `answer`, as `HttpExchange.respond` does. |
+| `respondWith(destructs self, code StatusCode, body String, contentType HttpFieldValue)` | — | Answer with `code`, its reason phrase, and `body` of the type `contentType`, as `HttpExchange.respondWith` does. |
+| `fail(destructs self, code StatusCode)` | — | Answer with `code` and its reason phrase, and no body. |
+| `abandon(destructs self)` | — | Close the connection with no answer. |
 
 ### HttpHandler
 
@@ -709,6 +1209,43 @@ and any message may send it. An answer to a connection that has ended goes nowhe
 
 `HttpHandler` requires `service`, so a connection may call it: `handle` waits on no other service. A handler is shared,
 frozen, by every connection of its server, and is read only.
+
+### HttpServerError
+
+The failure of `httpBuildResponseHead`, and the cases of a server's connections that a handler's own code may name.
+
+```maxon
+union HttpServerError implements Error
+	acceptFailed
+	malformedRequest
+	headersTooLarge
+	bodyTooLarge
+	unsupportedTransferEncoding
+	readTimedOut
+	connectionClosed
+	sendFailed
+	listenerClosed
+	acceptTimedOut
+	alreadyResponded
+	unsupportedMethod
+	unsupportedVersion
+	acceptInterrupted
+	invalidResponse
+	deferralUnavailable
+	tlsFailed(error TlsError)
+end 'HttpServerError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidResponse` | A response that cannot be sent: a body on a status that has none, or a reason phrase or header that holds a byte that would end its line. |
+| `acceptFailed`, `malformedRequest`, `headersTooLarge`, `bodyTooLarge`, `unsupportedTransferEncoding`, `readTimedOut`, `connectionClosed`, `sendFailed`, `listenerClosed`, `acceptTimedOut`, `alreadyResponded`, `unsupportedMethod`, `unsupportedVersion`, `acceptInterrupted`, `deferralUnavailable`, `tlsFailed(error)` | The failures of a server's connections and of reading a request. No public function throws them. |
+
+The head of a response, for a program that serves HTTP over a transport of its own:
+
+| Function | Returns | Throws | Description |
+|----------|---------|--------|-------------|
+| `httpBuildResponseHead(response HttpResponse)` | `String` | `HttpServerError` | The head of `response` as it is sent: `HTTP/1.1`, its status and reason, `Content-Length` where the status has a body, `Connection: close`, and its fields, then the empty line. `invalidResponse` where it cannot be sent. |
 
 ## URL
 
@@ -730,8 +1267,23 @@ frozen, by every connection of its server, and is read only.
 | `toString()` | `String` | — | The serialized URL. |
 | `equals(other URL)` | `bool` | — | Component-wise equality. |
 
-| URLError | Meaning |
-|----------|---------|
+### URLError
+
+```maxon
+enum URLError implements Error
+	invalidScheme
+	invalidHost
+	invalidPort
+	invalidEncoding
+	emptyInput
+	relativeWithoutBase
+	fieldNotPresent
+	invalidPath
+end 'URLError'
+```
+
+| Case | Meaning |
+|------|---------|
 | `emptyInput` | The input is empty or only whitespace |
 | `invalidScheme` | The scheme does not start with a letter or has invalid characters |
 | `invalidHost` | A host outside RFC 3986's grammar: a character a host cannot hold (a space, say), an empty host before `:port`, an IP literal that is unclosed or an invalid IPv6 or IPvFuture address, or text between `]` and the port |

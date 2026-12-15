@@ -32,7 +32,7 @@ FAIL split.maxtest:20: Expect.equal
 
 The `message:` line appears only when a message was given.
 
-## Matchers
+## Expect
 
 Every matcher also takes `message String = ""`, `file String = __file__` and
 `line SourceLineNumber = __line__`; only `fail` requires its message.
@@ -66,6 +66,10 @@ at the call. NaN satisfies no comparison, so it fails `close` and every ordering
 `isTrue` is the general form for any predicate:
 `Expect.isTrue(a == b, message: "expected {b}, got {a}")`.
 
+## TestFailure
+
+The error every matcher throws when it does not hold.
+
 ```maxon
 enum TestFailure implements Error
 	assertion
@@ -91,6 +95,10 @@ its physical path, every symbolic link along it resolved.
 
 Both throw `unavailable` in a process `maxon test` did not start, where the variable is unset, empty or unparseable as
 a path.
+
+## TestScratchError
+
+The error `TestScratch` and `TestCompiler` throw in a process `maxon test` did not start.
 
 ```maxon
 enum TestScratchError implements Error

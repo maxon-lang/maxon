@@ -76,7 +76,6 @@ end 'main'
 | `NanosOfSecond` | `int(0 to 999999999)` | File |
 | `DurationMs`, `InstantMs`, `DurationNanos`, `InstantNanos` | `int(0 to u64.max)` | Clock |
 | `UnixSeconds`, `UnixNanos`, `UnixDays` | `int(i64.min to i64.max)` | Clock |
-| `SchedulerProcessorCount` | `int(1 to u64.max)` | Scheduler |
 | `NetworkPort` | `int(0 to 65535)` | TcpClient; also `URL.port()` |
 | `EnvMap` | `Map with String, String` | Subprocess |
 | `JsonNodeId` / `JsonNodeIdArray` | `int(0 to u64.max)` / `Array with JsonNodeId` | Json |
@@ -90,8 +89,8 @@ different name. A file reads its own directory's declaration of a name bare; two
 
 ### Names a library signature asks for
 
-A signature may not name a type less visible than the function itself, so every alias and type a `public`
-library signature mentions is `public` too and can be written down in your own code — as a cast target, or
+A signature may not name a type less visible than the function itself, so every type a `public`
+library signature mentions, and each top-level alias below, is `public` too and can be written down in your own code — as a cast target, or
 to declare a value you are about to pass in. They are listed here because they are part of the surface, not
 because a program normally spells them: a value cast to the alias the signature asks for is the usual reason
 to name one. Float aliases are distinct types as integer aliases are, so a value of a program's own float
@@ -101,12 +100,10 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 |------|------------|-------------|
 | `ElementIndex` | `int(0 to u64.max)` | Array |
 | `ReportedCapacity` | `int(i64.min to i64.max)` | Array |
+| `Radix` | `int(2 to 36)` — a base an integer's `fromString` reads | Core Functions |
 | `EntryCount` | `int(0 to 9223372036854775808)` | Map |
 | `MemberCount` | `int(0 to 9223372036854775808)` | Set |
 | `IterPos` | `int(0 to u64.max)` | Range |
-| `ElementTransform`, `ElementPredicate` | `function(Element) returns Element` / `returns bool`, on the `Iterable` extension | Interfaces |
-| `TableCapacity` | `int(0 to 9223372036854775808)` | Map, Set |
-| `GreenThreadHandle` | `int(0 to u64.max)` — the handle a `Promise` holds | Builtins |
 | `JsonInt` | `int(i64.min to i64.max)` | Json |
 | `JsonFloat` | `float(f64.min to f64.max)` | Json |
 | `Milliseconds` | `int(0 to u64.max)` | Sleep |
@@ -117,20 +114,17 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `ReadCapacity` | `int(1 to i64.max)` — the most bytes one `readSome` returns | Stream |
 | `LineCap` | `int(0 to u64.max)`, implementing `BytePos` — the longest line a read takes | Stream |
 | `HttpByteCap` | `int(0 to 1099511627776)` | HttpServer |
-| `HttpAcceptRetryMs` | `int(0 to 1000)` | HttpServer |
 | `Pid`, `ByteLimit` | `int(0 to u64.max)` | Subprocess |
 | `ExitInt` | `int(0 to u32.max)` | Subprocess |
 | `WaitDeadlineMs` | `int(1 to u64.max)` — the milliseconds a `WaitDeadline.within` allows | Subprocess |
 | `OsErrorCode` | `int(0 to u32.max)` — the Windows error code a `SubprocessError` case carries: `GetLastError` on Windows; on Linux and macOS the errno mapped onto its Windows equivalent, 31 when it has none | Subprocess |
 | `EnvSourceValue` | `int(0 to 1)` | Subprocess |
 | `StdioKindValue` | `int(0 to 4)` | Subprocess |
-| `SpawnEnvironment`, `StdioRuntimeTriple` | the records `Subprocess` hands the runtime | Subprocess |
 | `AssertedReal` | `float(f64.min to f64.max)` | Testing |
 | `Tolerance` | `float(0.0 to f64.max)` | Testing |
 
 `Byte` and `BytePos` are declared once, in `String` (see the table above). `BytePos`, `GraphemeIndex`,
-`JsonNodeId` and `Count` implement `ElementIndex`; `EntryCount`, `TableCapacity` and
-`SchedulerProcessorCount` implement `Count`; and `MemberCount` implements `EntryCount`. So each indexes an
+`JsonNodeId` and `Count` implement `ElementIndex`; `EntryCount` implements `Count`; and `MemberCount` implements `EntryCount`. So each indexes an
 `Array` with no cast, and any two of them compare with no cast through their common ancestor; an index of
 any other alias, or of a non-integer type, is **E3005** (see
 [Subtypes With `implements`](LANGUAGE_REFERENCE.md#subtypes-with-implements)). An `ElementIndex` goes where
@@ -140,11 +134,10 @@ a `Count` is declared only by cast.
 string's codepoint and UTF-16 views return `Count`. `String.count()` returns a `GraphemeIndex` and a byte
 view's `count()` a `BytePos`.
 
-The inner typealiases a library type's `public` members name are `public` as well and can be written
-qualified: `Array.ElementIterator`, `Array.ElementMemory`, `Map.Entry`, `List.ListIter`, `Set.SetIter`,
-`FixedArray.FixedArrayIter` and the like. The others are `Array.ElementIterable`, `Array.ArrayIter`, `Array.ElementArray`,
-`HttpHeaders.CaseInsensitiveHeaders`, `Iterable.WithIterSelf`, `List.EManagedList`,
-`Map.IterKeyArray`, `Map.IterValueArray`, `Map.IterStateArray`, `Set.IterElementArray` and `String.ByteMemory`.
+The inner typealiases that a program may write qualified are `Array.ElementArray`, `List.ElementArray`,
+`Iterable.ElementArray` (each `Array with Element`) and `HttpHeaders.CaseInsensitiveHeaders`. The other inner typealiases of
+the library's collections and iterators (`Map.Entry`, `Array.ElementKeep`, `List.ListIter` and the like) belong to the
+library: a program passes a function or a tuple where one is asked, and it holds an iterator by inference.
 
 ### Target support
 
@@ -310,6 +303,28 @@ number even for a type with no negative member (`"-0"` is 0 there). `fromDigits(
 Go's `strconv.ParseUint` does, so a `-` is `ParseError.invalidFormat` even before a zero: it is how a chunk size or a
 group of an IP address is read.
 
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `bool.fromString(input String)` | `bool` | `ParseError` | `true` for exactly the text `true` and `false` for exactly `false`, in lower case with nothing around it; any other text is `invalidFormat`. |
+| `float.fromString(input String)` | `float` | `ParseError` | The double the text is, correctly rounded, in the type the call names: an optional `-`, digits with `_` between them, at most one `.` and an exponent `e` or `E` with an optional sign, as a float literal is written. Other text is `invalidFormat`; a magnitude past `f64.max`, or a number outside the range of the type, is `outOfRange`. |
+| `float.bitsFromText(text String)` | `__FloatTextResult` | — | The 64 bits of the double the text is, read as `fromString` reads it, as the signed integer whose sign is the double's: `bits(value)` for a float literal, `overflow` for a magnitude past `f64.max`, `malformed` for other text. The result is matched by its cases; a program cannot name its type. |
+| `float.textFromBits(bits FullRangeInt)` | `String` | — | The shortest text that reads back as the double of the 64 bits: no point a whole number does not need (`100`), the sign of a negative zero (`-0`), and an exponent where the first digit would stand more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`). An infinity or a NaN is its bits in hexadecimal. |
+
+### ParseError
+
+Every `fromString` throws `ParseError`; `Parsable.fromString` is the requirement a type of your own implements to offer the same shape.
+
+```maxon
+enum ParseError implements Error
+	invalidFormat
+	outOfRange
+end 'ParseError'
+```
+
+`invalidFormat`: the text is not written as the type's values are. `outOfRange`: the text is a number that the type, which may be an alias with a narrower range, cannot hold.
+
+### Format specifiers
+
 Interpolation also takes format specifiers — `"{255:x}"` is `ff`, `"{7:04}"` is `0007`, `"{3.14159:.2}"`
 is `3.14`, and `"{name:q}"` prints a `String` or `Character` between quotes with the escapes of a literal. See string
 interpolation in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md).
@@ -354,6 +369,7 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `toByteArray()` | `ByteArray` | The UTF-8 bytes as a new, independent array. |
 | `cstr()` | `cstring` | Library tier (E3185 elsewhere): a NUL-terminated view of the bytes, for an intrinsic that takes `cstring`. Valid while the string is alive and unmodified. |
 | `clone()` | `String` | An independent copy; writes to either never show through the other. |
+| `toString()` | `String` | The string's own text, a copy: what `Stringable` asks of every type. |
 
 ### Properties
 
@@ -365,6 +381,7 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `isAscii()` | `bool` | True when every byte is below 128. |
 | `hash()` | `HashValue` | The [`Hasher`](#hasher) fold of the string's UTF-8 bytes, so it differs between processes. |
 | `equals(other String)` | `bool` | Byte-wise equality; `==` calls it. |
+| `compare(other String)` | `Ordering` | Orders by the bytes, a shorter string that the other starts with first; `<`, `<=`, `>` and `>=` call it. |
 | `readWord64(at)`, `readWord32(at)`, `readWord16(at)` | `Word64`, `Word32`, `Word16` | The 8, 4 or 2 bytes from byte `at` on as one word. The word is little-endian on every target: the byte at `at` is its least significant byte. A `ByteArray` has the same reads, and `writeWord64(at, value:)`, `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` for writing. |
 
 ### Search
@@ -389,15 +406,14 @@ Output: `4`, `x+y+z x+y-z`, `5 Hello Hello`, `[h][é][l][l][o]`, `padded|HELLO`.
 | `charAt(idx StringIndex)` | `Character` | The grapheme at `idx`. |
 | `slice(start StringIndex, endIndex StringIndex)` | `borrowed String` | A view of the graphemes in `[start, endIndex)`. |
 | `sliceLength(start StringIndex, length GraphemeIndex)` | `borrowed String` | A view of `length` graphemes starting at `start`. |
-| `sliceBytes(start StringIndex, endPos BytePos)` | `borrowed String` | A view of the bytes from `start` to `endPos`. |
+| `sliceBytes(start Count, endPos Count)` | `borrowed String` | A view of the bytes from byte `start` to byte `endPos`. |
 
 A slice, like `trim`, `trimStart` and `trimEnd`, is a view of the receiver's bytes made with no allocation and no copy. A view is read, compared, interpolated and sliced again, and a `let` or `var` that holds one keeps the receiver alive and unchanged until its last use (a change to the receiver first is E3186). Storing a view in a field or an element, returning it or passing it `consumes` is E3901 (E3900 from a `let`); copy it with `.clone()` first.
 
 `StringIndex` implements `Equatable` and `Comparable`:
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `StringIndex.create(charIndex GraphemeIndex, bytePos BytePos)` | `StringIndex` | Build an index from both coordinates. |
+| `StringIndex` member | Returns | Description |
+|----------------------|---------|-------------|
 | `charIndex()` | `GraphemeIndex` | Grapheme position. |
 | `bytePos()` | `BytePos` | UTF-8 byte offset. |
 | `equals(other StringIndex)` | `bool` | True when both have the same grapheme index. |
@@ -456,8 +472,12 @@ Trimming walks grapheme clusters, so
 
 Each view has `count()` and `createIterator()`, and works in `for`-`in`. A `ByteView`'s `count()` is a
 `BytePos`; a `CodepointView`'s and a `UTF16View`'s is a `Count`. A view reads the string's own bytes in place.
-`StringIterator` implements `Iterator with Character`: `StringIterator.create(s)`, `current()`,
-`advance()`.
+`StringIterator` implements `Iterator with String`, each element a view of the string's next grapheme cluster:
+
+| `StringIterator` member | Returns | Throws | Description |
+|-------------------------|---------|--------|-------------|
+| `current()` | `borrowed String` | — | The grapheme cluster at the position, lent as a view of the string. |
+| `advance()` | — | `IterationError` | Moves to the next cluster; `exhausted` at the last. |
 
 ### Building a String
 
@@ -503,7 +523,7 @@ end 'StringError'
 | `bytes()` | `ByteView` | The UTF-8 bytes. |
 | `asciiValue()` | `AsciiValue` | The value 0–127 of a single-byte ASCII character. Throws `CharacterError.notAscii` otherwise. |
 | `advanceBy(n CodepointDelta)` | `Character` | The character `n` scalar values away, in either direction; the surrogate block U+D800 to U+DFFF is not counted. |
-| `toString()` | `String` | The cluster as a string. |
+| `Character.fromString(input String)` | `Character` | The character the text is, when the text is exactly one grapheme cluster; an empty text, or one of several clusters, throws `ParseError.invalidFormat`. |
 | `clone()` | `Character` | An independent copy. |
 | `equals(other Character)`, `compare(other Character)`, `hash()` | | Interface conformances. `hash()` is the `String.hash()` of the cluster's UTF-8 bytes. |
 
@@ -557,6 +577,14 @@ Output: `true false true true`.
 | `Unicode.isWhitespace(cp Codepoint)` | `bool` | True for every codepoint with the Unicode `White_Space` property: tab through carriage return, space, NEL, no-break space, the U+2000 space block, line and paragraph separators, and the other spaces. |
 | `Unicode.isPrint(cp Codepoint)` | `bool` | True for a codepoint that prints, as Go's `unicode.IsPrint` decides it: a letter, mark, number, punctuation or symbol by Unicode 16's general categories, or the space U+0020. No other space, no control or format character, surrogate, private-use or unassigned codepoint prints. |
 
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `unicodeGeneralCategory(cp Codepoint)` | `GeneralCategory` | The Unicode 16 General_Category of `cp`, the number of its category in the table below. A free function, not a member of `Unicode`. |
+
+| Name | Definition | Description |
+|------|------------|-------------|
+| `GeneralCategory` | `int(0 to 29)` | A general category's number: 0 `Cn` (unassigned); 1 `Lu`, 2 `Ll`, 3 `Lt`, 4 `Lm`, 5 `Lo`; 6 `Mn`, 7 `Mc`, 8 `Me`; 9 `Nd`, 10 `Nl`, 11 `No`; 12 `Pc`, 13 `Pd`, 14 `Pe`, 15 `Pf`, 16 `Pi`, 17 `Po`, 18 `Ps`; 19 `Sc`, 20 `Sk`, 21 `Sm`, 22 `So`; 23 `Zs`, 24 `Zl`, 25 `Zp`; 26 `Cc`, 27 `Cf`, 28 `Co`, 29 `Cs`. |
+
 ```maxon
 function main() returns ExitCode
 	print("{Unicode.isWhitespace(32)} {Unicode.isWhitespace(160)} {Unicode.isWhitespace(65)}\n")
@@ -573,7 +601,7 @@ A `CharacterSet` is a set of characters defined by Unicode general categories, e
 It is what the `String` trimming methods take. The presets below are `public static let` constants: constant
 data, read as `CharacterSet.letters` with no call. `from` builds a set of exactly the characters given.
 
-| Preset | Contents |
+| Member | Contents |
 |--------|----------|
 | `CharacterSet.whitespaces` | Space separators (Zs) and tab — no newlines |
 | `CharacterSet.newlines` | LF, CR, CRLF, VT, FF, NEL, line and paragraph separators |
@@ -643,6 +671,12 @@ end 'main'
 
 Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.
 
+### Maxon source text
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `writeLineIfs(text String)` | `String` | Maxon text in the formatter's layout with every block `if` that the single-line form says the same written in that form: an `if` with no `else` whose block is one statement that the form takes, with no comment on its lines, none of them inside a byte string or a block comment, no `break` or `continue` in it that names its label, and a single-line form at most 120 columns wide, a tab of its indent taking four. Programs that write Maxon as text (the converter, the generators) put what they write through it. |
+
 ## Markdown
 
 `Markdown` reads the structure of a Markdown document (its fenced blocks, the cases of a spec file and its comment
@@ -668,6 +702,8 @@ fence's tag means stays with each reader. A comment line is a line that opens wi
 | `Markdown.startsWithAt(text String, at Count, until Count, prefix String)` | `bool` | Whether the text from `at` until `until` starts with `prefix`. |
 | `Markdown.indexOfByte(text String, c Byte, at Count, until Count)` | `Count` | Where the first byte `c` of the text from `at` until `until` is, or `until` when there is none. |
 
+### MarkdownComment
+
 A `MarkdownComment` is what `commentAt` finds:
 
 | Member | Type | Description |
@@ -691,6 +727,8 @@ end 'main'
 
 Output: `test: counts in order|true|true|counts in order` and `<!-- env -->`.
 
+### MarkdownDocument
+
 `MarkdownDocument.scan(text String)` reads a document's structure. A fence of three or more backticks after the
 line's indent, then the block's tag, which holds no backtick, opens a fenced block (a line such as
 ` ```x ``` and more ` is prose with inline code), and a line of at least as many backticks and nothing
@@ -701,10 +739,26 @@ and lines are counted from 1.
 
 | Member | Type | Description |
 |--------|------|-------------|
+| `MarkdownDocument.scan(text String)` | `MarkdownDocument` | The structure of the document `text`. |
 | `blocks` | `Array with FencedBlock` | The document's fenced blocks, in text order. |
 | `cases` | `Array with SpecCase` | The spec cases of the `## Tests` section, in text order. |
 | `tests` | `Option with Count` | The line of the document's first `## Tests` heading, or none where it has none. |
 | `loose` | `Array with PlacedComment` | The comment lines that no case holds: in the Tests section every one, and above it the markers of a case. |
+
+```maxon
+function main() returns ExitCode
+	let doc = MarkdownDocument.scan("## Tests\n<!-- test: one -->\n  ```maxon\n  main\n  ```\n```stdout\nx\n")
+	for block in doc.blocks 'blocks'
+		print("{block.tag}|[{block.indent}]|{block.line}|{block.closeLine}|{block.closed}\n")
+	end 'blocks'
+	print("{doc.cases.count()}\n")
+	return 0
+end 'main'
+```
+
+Output: `maxon|[  ]|3|5|true`, `stdout|[]|6|8|false` (the file ends inside it) and `1`.
+
+### FencedBlock
 
 A `FencedBlock`:
 
@@ -722,37 +776,40 @@ A `FencedBlock`:
 | `inCase` | `bool` | Whether the block belongs to a spec case. |
 | `inner` | `Option with Count` | The line of the first fence inside the block that has a tag and as many backticks as would close it, one its author meant to open a block of its own; none when the block holds none. |
 
+### SpecCase
+
 A `SpecCase` is a `<!-- test: name -->` line of the `## Tests` section, with the comment lines and the fenced blocks
 that follow it up to the next marker or heading:
 
 | Member | Type | Description |
 |--------|------|-------------|
-| `name` | `Option with String` | The marker's value: the text after its `test:`, or none where the marker has no `:`. |
-| `closed` | `bool` | Whether the marker's line ends its comment with `-->`. |
-| `line` | `Count` | The marker's line. |
+| `marker` | `PlacedComment` | The marker's comment line, whose `caseName()` names the case. |
 | `next` | `Count` | Where the line after the marker starts. |
-| `comments` | `Array with PlacedComment` | The case's comment lines. |
+| `comments` | `Array with PlacedComment` | The comment lines between the marker and the next marker or heading. |
 | `firstBlock`, `untilBlock` | `Count` | The case's blocks are those of the document's `blocks` from `firstBlock` until `untilBlock`. |
 
-A `PlacedComment` is a comment line, `comment` (a `MarkdownComment`), and its `line`. A `LineShape`, from
-`LineShape.at(text String, at Count)`, is the line of `text` that starts at `at` as a fence reads it: `first`, where
-its content starts after its indent; `contentEnd`, where its content ends before its trailing white space; `ticks`,
-how many backticks its content starts with; `opensFence`, whether the line opens a fenced block (three or more
-backticks and no other backtick on the line); `next`, where the next line starts; and `afterTicks()`, where its run of
-backticks ends. `CaseBlockRole` is `source`, `prose` or `result`.
+### PlacedComment
+
+A `PlacedComment` is a comment line of a document and its line, counted from 1:
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `comment` | `MarkdownComment` | The comment. |
+| `line` | `Count` | Its line. |
+
+### CaseBlockRole
+
+`CaseBlockRole` is what `Markdown.caseBlockRole` answers for a fenced block of a spec case:
 
 ```maxon
-function main() returns ExitCode
-	let doc = MarkdownDocument.scan("## Tests\n<!-- test: one -->\n  ```maxon\n  main\n  ```\n```stdout\nx\n")
-	for block in doc.blocks 'blocks'
-		print("{block.tag}|[{block.indent}]|{block.line}|{block.closeLine}|{block.closed}\n")
-	end 'blocks'
-	print("{doc.cases.count()}\n")
-	return 0
-end 'main'
+enum CaseBlockRole
+	source
+	prose
+	result
+end 'CaseBlockRole'
 ```
 
-Output: `maxon|[  ]|3|5|true`, `stdout|[]|6|8|false` (the file ends inside it) and `1`.
+`source` is the program the test runs, a block tagged `maxon`; `prose` holds nothing of the test; `result` says by its tag what the run must print, exit with or be refused with.
 
 ## Array
 
@@ -801,6 +858,7 @@ Output: `1 5 9` and `4 9 -1 true`.
 | `[a, b, c]` | `Array` | A literal; its element type is inferred from context or from the first element. |
 | `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141, here and at `slice` and `append`. |
 | `Array.from(source Iterable)` | `Array` | Collect every element of an iterable, called through an alias (`ScoreArray.from(range)`). The iterable must bind `Element` to the alias's own element (E3127). |
+| `Array.ElementArray` | alias | `Array with Element`, the array of the same element; declared where `Element` is `Equatable`. A program's extension of `Array` may name it bare. |
 | `Array.init(managed)` | `Array` | Wrap raw compiler-managed storage; used by the compiler and the library. |
 | `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is E3185. |
 
@@ -865,8 +923,11 @@ An array grows by doubling while small and eases toward 1.25x once it is large.
 |--------|---------|-------------|
 | `createIterator()` | `ArrayIterator` | Positioned at the first element. Throws `IterationError.exhausted` when empty. |
 | `cursor()` | `ArrayIterator` | The same as `createIterator()`. |
+| `filter(consumes self, keep function(Element) returns bool)` | `Array` | The elements `keep` holds for, in order: the array is consumed, each kept element is moved into the result and the rest are dropped, so nothing is copied and an element of any type is kept. Requires `Element implements Droppable`. |
+| `swap(mutates self, i ElementIndex, j ElementIndex)` | — | Exchanges the elements at `i` and `j` in place, moving them between their slots; an index at or past `count()` panics. |
+| `hash()` | `HashValue` | The array's hash, where its element is `Hashable` and `Equatable`: a [`Hasher`](#hasher) fold, so it differs between processes. |
 
-`map`, `filter`, and `containsWhere(predicate)` come from [Iterable](#interfaces).
+`map` and `containsWhere(predicate)` come from [Iterable](#interfaces), and so does `filter` for an array that is borrowed rather than consumed: it copies each kept element.
 
 ### ArrayError
 
@@ -879,6 +940,28 @@ end 'ArrayError'
 
 `indexOutOfBounds`: the index was outside `[0, count())`. `emptySlot`: the index was inside and the slot
 there was never filled.
+
+### ArraySearchError
+
+```maxon
+enum ArraySearchError implements Error
+	notFound
+end 'ArraySearchError'
+```
+
+`notFound`: `findFirst` found no element equal to the one it was given, or `findFirstWhere` no element a test holds for.
+
+### ArrayView
+
+A view that `Array.slice` returns searches as the array does, over the run it sees, and its indexes are in the view:
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `findFirst(element Element)` | `ElementIndex` | `ArraySearchError` | The index in the view of its first element equal to `element`. Requires `Element implements Equatable`. |
+| `findFirstWhere(keep function(Element) returns bool)` | `ElementIndex` | `ArraySearchError` | The index in the view of its first element that `keep` holds for, as Go's `slices.IndexFunc` finds it. |
+| `containsWhere(keep function(Element) returns bool)` | `bool` | — | Whether `keep` holds for an element of the view, as Go's `slices.ContainsFunc` tests. |
+| `binarySearch(target Element)` | `(ElementIndex, bool)` | — | Where `target` is in the view, which is sorted, or would go to keep it sorted, and whether it is there, as Go's `slices.BinarySearch` answers. Requires `Element implements Comparable`. |
+| `binarySearchBy(probe function(Element) returns Ordering)` | `(ElementIndex, bool)` | — | `binarySearch` for a view sorted by what `probe` compares, as Go's `slices.BinarySearchFunc`. |
 
 ## List
 
@@ -904,8 +987,14 @@ and removal in the middle, which move the elements on the nearer side of the ind
 | `dropEmpty(consumes self)` | — | O(1) | End an empty list of values that have destructors. |
 | `clone()` | `List` | O(n) | The built-in deep copy, as of every `Copyable` type. A copy of an element that is or holds a promise is E3141. |
 | `createIterator()` | `ListIterator` | O(1) | Throws `IterationError.exhausted` when empty. |
+| `List.ElementArray` | alias | — | `Array with Element`, the array of the list's element. |
 
-`ListIterator` implements `Iterator with Element`: `current()`, which lends the element, and `advance()`.
+`ListIterator` implements `Iterator with Element`:
+
+| `ListIterator` member | Returns | Throws | Description |
+|-----------------------|---------|--------|-------------|
+| `current()` | `borrowed Element` | — | Lends the element at the position; the list keeps it. |
+| `advance()` | — | `IterationError` | Moves to the next element, wrapping round the ring; `exhausted` after the last. |
 
 The list's throwing methods throw `ArrayError`.
 
@@ -952,7 +1041,13 @@ resizes when it is three-quarters full.
 | `clone()` | `Map` | The built-in independent copy of every key and value; writing either map leaves the other unchanged. A map whose values are or hold promises is E3141. |
 | `createIterator()` | `MapIterator` | Throws `IterationError.exhausted` when empty. |
 
-`MapIterator` implements `Iterator with (Key, Value)`: `current()` and `advance()`.
+`MapIterator` implements `Iterator with (Key, Value)`:
+
+| `MapIterator` member | Returns | Throws | Description |
+|----------------------|---------|--------|-------------|
+| `current()` | `borrowed (Key, Value)` | — | The entry at the position, a pair of lent key and value. |
+| `key()` | `borrowed Key` | — | The key of the current entry alone, which a `Set` walks. |
+| `advance()` | — | `IterationError` | Moves to the next entry in table order; `exhausted` after the last. |
 
 `insert` and `upsert` take the key and the value `consumes`: a value built for the call moves in with no copy, and a caller
 that goes on using its key writes `key.clone()`. A key that is an element of a collection is E3901, and one used after the
@@ -960,12 +1055,18 @@ call is E3102. A frozen value given for a key or value of the type it holds is E
 table owns its keys, which it never writes, so a key's hash stays the one it was filed under. `insert`, `upsert` and `remove`
 need a `Key` and a `Value` that can be dropped.
 
+### MapError
+
 ```maxon
 enum MapError implements Error
 	keyNotFound
 	keyAlreadyExists
 end 'MapError'
 ```
+
+`keyNotFound`: `get` was given a key the map does not hold. `keyAlreadyExists`: `insert` was given a key the map holds.
+
+### Using a Map
 
 ```maxon
 typealias Age = int(0 to 150)
@@ -1010,7 +1111,12 @@ with [`Hasher`](#hasher); integer and float elements hash without it.
 | `clone()` | `Set` | The built-in independent copy of every element; changing either set leaves the other unchanged. |
 | `createIterator()` | `SetIterator` | Throws `IterationError.exhausted` when empty. |
 
-`SetIterator` implements `Iterator with Element`: `current()` and `advance()`.
+`SetIterator` implements `Iterator with Element`:
+
+| `SetIterator` member | Returns | Throws | Description |
+|----------------------|---------|--------|-------------|
+| `current()` | `borrowed Element` | — | The element at the position. |
+| `advance()` | — | `IterationError` | Moves to the next element in table order; `exhausted` after the last. |
 
 `insert` takes the element `consumes`, as `Map.insert` takes a key: an element built for the call moves in with no copy, and a
 caller that goes on using it writes `element.clone()`. The set owns its elements, which it never writes.
@@ -1069,6 +1175,60 @@ Output: `true 3` and `3 true`.
 | `take(mutates self)` | `T` | Moves the value out. Panics naming the cell when it is empty. |
 | `clear(mutates self)` | — | Empties the cell, dropping what it held; an empty cell stays empty. `T` is `Droppable`. |
 
+### Slots
+
+`Slots with T` is a fixed number of slots, each holding one `T` or none, at indexes that never move. `put` fills an empty slot, `take` moves a value out and leaves its slot empty, and `get` lends the value in place; each misuse is a `SlotError` the caller handles. Whether a slot is filled is a flag of its own, never read off the value, which may be 0.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Slots.create(count ElementIndex)` | `Slots` | — | `count` empty slots. |
+| `Slots.from(consumes values Array with T)` | `Slots` | — | A slot for each of `values`, in their order, every one filled: how slots of values that cannot be dropped, which `put` does not take, are filled. |
+| `count()` | `Count` | — | How many slots there are, filled or empty. |
+| `isEmpty(at ElementIndex)` | `bool` | — | Whether the slot at `at` holds nothing; a slot past the last holds nothing, so it answers true there rather than failing. |
+| `put(mutates self, at ElementIndex, consumes value T)` | — | `SlotError` | Puts `value` in the empty slot at `at`; `full` where the slot holds a value, `outOfRange` past the last slot, dropping `value` either way. `T` is `Droppable`. |
+| `replace(mutates self, at ElementIndex, consumes value T)` | — | `SlotError` | Puts `value` in the slot at `at`, dropping what it held; `outOfRange` past the last slot, dropping `value`. `T` is `Droppable`. |
+| `take(mutates self, at ElementIndex)` | `T` | `SlotError` | Moves the value at `at` out, leaving its slot empty; `empty` where the slot holds none, `outOfRange` past the last slot. |
+| `get(at ElementIndex)` | `borrowed T` | `SlotError` | Lends the value at `at`, which stays in its slot; `empty` where the slot holds none, `outOfRange` past the last slot. |
+| `awaitAny()` | `ElementIndex` | — | Waits until the promise of a slot has finished and gives that slot's index, consuming none, as an array's `awaitAny` does: each is still awaited after, the winner too. A slot that holds no promise is skipped. `T` is `Awaitable`. |
+| `drain(mutates self)` | `Array with T` | — | Moves every value out, in the order of their slots, and leaves every slot empty. |
+
+### SlotError
+
+```maxon
+enum SlotError implements Error
+	full
+	empty
+	outOfRange
+end 'SlotError'
+```
+
+`full`: `put` met a filled slot. `empty`: `take` or `get` met an empty one. `outOfRange`: the index is past the last slot.
+
+### SlotMap
+
+`SlotMap with T` is a keyed store of elements, unordered, that replaces pointers: `insert` gives the key of the element it stores, and the key finds the element until `remove` takes it out. A graph, a tree or a linked structure is a `SlotMap` of nodes that name each other by key. A key finds its element only while its slot holds that element: `remove` makes every key of it stale, and a slot that `remove` freed is reused by a later `insert` under a new generation, which the old key does not match. `insert` never makes a key stale, but it may move the elements' storage, which is why a place `get` lends does not outlive a change of the map. A `SlotMap` implements `Iterable with (T, SlotMapIterator)`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `SlotMap.create()` | `SlotMap` | — | An empty map. |
+| `count()` | `Count` | — | How many elements the map holds. |
+| `isEmpty()` | `bool` | — | Whether the map holds none. |
+| `contains(key SlotKey with T)` | `bool` | — | Whether the key names an element of this map. |
+| `insert(mutates self, consumes value T)` | `SlotKey with T` | — | Stores the value and gives its key. A key the map gave before stays valid. |
+| `get(key SlotKey with T)` | `borrowed T` | `ArrayError` | Lends the element the key names, to read or to change; `emptySlot` where the key names none, as a key of a removed element does. |
+| `remove(mutates self, key SlotKey with T)` | `T` | `ArrayError` | Takes the element the key names out of the map, which makes every key of it stale; `emptySlot` where the key names none. |
+| `dropEmpty(consumes self)` | — | — | Ends the map, which must hold no element, so a map of values with destructors ends; a map that holds one panics. |
+| `createIterator()` | `SlotMapIterator` | `IterationError` | Walks the elements in the order of their slots, which no program may rely on. |
+
+### SlotMapIterator
+
+A `SlotMapIterator` yields each element lent, skipping the free slots:
+
+| `SlotMapIterator` member | Returns | Throws | Description |
+|--------------------------|---------|--------|-------------|
+| `current()` | `borrowed T` | — | The element at the position. |
+| `advance()` | — | `IterationError` | Moves to the next element that a key names; `exhausted` after the last. |
+
 ## Option
 
 `Option with T` is a value that may be missing: `some(value)` holds one, `none` holds nothing. It is a union of the library, and a
@@ -1079,6 +1239,13 @@ program's own `Option` hides it. Use it through an alias that names the element 
 | `isSome()` | `bool` | Whether the option holds a value. |
 | `unwrap(consumes self)` | `T` | The value the option holds, which it gives up. Panics on `none`. |
 | `holds(value T)` | `bool` | Whether the option holds a value equal to `value`: false for `none`. `T` is `Equatable`. |
+
+```maxon
+union Option uses T
+	some(value T)
+	none
+end 'Option'
+```
 
 ```maxon
 typealias MaybeCount = Option with Count
@@ -1119,7 +1286,6 @@ implements `Iterable`. The growable array is [`Array`](#array).
 | `set(index, value Element)` | — | Throws `ArrayError.indexOutOfBounds` at or past the fixed size, unless the index is proven inside it. |
 | `refill(value Element)` | — | Writes `value` into every element in place; the length is unchanged. |
 | `clone()` | `FixedArray` | An independent copy. A fixed array of scalars shares its storage copy-on-write, which separates on the first write to either; a fixed array of managed elements clones each element. |
-| `createIterator()` | `ArrayIterator` | Throws `IterationError.exhausted` when the fixed array is empty. |
 
 A fixed array's length is set when it is built, by the count its type states or by `create(n)`, and holds for
 its whole life; the members above are all it has.
@@ -1171,19 +1337,24 @@ Anywhere else they are values:
 
 Both implement `Iterable with (RangeBound, RangeIterator)`; `RangeBound` is `int(i64.min to i64.max)`.
 
+### OpenRange
+
+`OpenRange` is the half-open range, and `Range` the inclusive one; their members:
+
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Range.create(start RangeBound, finish RangeBound)` | `Range` | The same as `start to finish`. |
 | `OpenRange.create(start RangeBound, endExclusive RangeBound)` | `OpenRange` | The same as `start upto endExclusive`. |
-| `createIterator()` | `RangeIterator` | Throws `IterationError.exhausted` for an empty range (`finish < start`, or `endExclusive <= start`). |
+| `Range.createIterator()` | `RangeIterator` | Throws `IterationError.exhausted` for an empty range (`finish < start`). |
+| `OpenRange.createIterator()` | `RangeIterator` | Throws `IterationError.exhausted` for an empty range (`endExclusive <= start`). |
 
 `RangeIterator` implements `BidirectionalIterator with RangeBound`, and so `Iterator with RangeBound`:
 
-| Member | Returns | Description |
-|--------|---------|-------------|
+| `RangeIterator` member | Returns | Description |
+|------------------------|---------|-------------|
 | `RangeIterator.create(first RangeBound, last RangeBound)` | `RangeIterator` | Both inclusive. Throws `exhausted` when `last < first`. |
 | `current()` | `RangeBound` | The current value. |
-| `index()` | `int(0 to u64.max)` | Steps taken from `first`. |
+| `index()` | `IterPos` | Steps taken from `first`. |
 | `advance()` | — | Throws `exhausted` at `last`. |
 | `retreat()` | — | Throws `atStart` at `first`. |
 
@@ -1222,7 +1393,7 @@ leaves the position unchanged.
 
 ### ArrayIterator
 
-`ArrayIterator` (what `Array.createIterator()`, `Array.cursor()` and `FixedArray.createIterator()` return)
+`ArrayIterator` (what `Array.createIterator()` and `Array.cursor()` return)
 implements `BidirectionalIterator with Element` and adds random access:
 
 | Member | Returns | Throws | Description |
@@ -1234,14 +1405,13 @@ implements `BidirectionalIterator with Element` and adds random access:
 | `retreat()` | — | `IterationError` | Back one; `atStart` at position 0. |
 | `seek(index)` | — | `IterationError` | Jump to an absolute position; `exhausted` when out of bounds. |
 | `peek(ahead)` | `Element` | `IterationError` | The element `ahead` positions on, without moving. |
-| `advanceBy(n IterStep)` | — | `IterationError` | Forward `n` (from `Iterator`). |
-| `retreatBy(n IterStep)` | — | `IterationError` | Back `n` (from `BidirectionalIterator`). |
 
-`advanceBy` and `retreatBy` step one at a time, so a move that fails part-way leaves the iterator where the
+`advanceBy(n)` and `retreatBy(n)` come from `Iterator` and `BidirectionalIterator` (see [Default methods](#default-methods)).
+They step one at a time, so a move that fails part-way leaves the iterator where the
 throw happened. `IterStep` is unsigned: the direction is the method you call, so a negative step is refused
 at the argument door rather than read as a move the other way.
 
-`ArrayIterator.ElementMemory` is the raw array storage that `create` takes.
+`create` takes the raw array storage of an array, which library code holds.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
@@ -1276,14 +1446,9 @@ Output: `1 20 40` and `50 -1`.
 | `StringIterator` | `String.createIterator()` | `Character` |
 | `RangeIterator` | `Range`/`OpenRange.createIterator()` | `RangeBound` |
 
-Each has a static `create`, `current()` and `advance()`. The storage types an iterator's signatures name are
-public aliases of it:
-
-| Iterator | Public aliases |
-|----------|----------------|
-| `ListIterator` | `EManagedList`, the list's raw chain, which `create` takes |
-| `MapIterator` | `Entry`, the `(Key, Value)` pair `current()` returns; `IterKeyArray`, `IterValueArray` and `IterStateArray`, the arrays of keys, values and slot states it scans |
-| `SetIterator` | `IterElementArray` and `IterStateArray`, the arrays of elements and slot states it scans |
+Each has `current()` and `advance()`, listed with its collection ([List](#list), [Map](#map), [Set](#set),
+[String](#string), [Range](#range)). A program takes one from its collection's `createIterator()`; an iterator
+built over a collection's storage is the library's own.
 
 ## Interfaces
 
@@ -1302,6 +1467,23 @@ The protocols the library and the language are built on.
 | `BidirectionalIterator with Element` | extends `Iterator with Element`; `retreat(mutates self) throws IterationError` | reversible iterators |
 | `Iterable with (Element, Iter)` | `createIterator() returns Iter throws IterationError` | `for`-`in` |
 | `Parsable` | `static fromString(input String) returns Self throws Error` | `int.fromString` and friends |
+| `InitableFromArrayLiteral with Element` | `static function init(value Array with Element) returns Self`, which the literal is handed to, its elements moved into the array | `Type from [a, b, c]`: `List`, `Set` |
+
+Each requirement, as the interface declares it:
+
+| Requirement | Returns | Description |
+|-------------|---------|-------------|
+| `Equatable.equals(other Self)` | `bool` | Whether the two values are equal; `==` and `!=` call it. |
+| `Comparable.compare(other Self)` | `Ordering` | Where the value orders against `other`. |
+| `Hashable.hash()` | `HashValue` | The value's hash; two equal values hash equal. |
+| `Cloneable.clone()` | `Self` | An independent copy. |
+| `Stringable.toString()` | `String` | The text `"{value}"` writes. |
+| `FormattedStringable.toString(format String)` | `String` | The text `"{value:format}"` writes, `format` being the text after the colon. |
+| `Iterator.current()` | `borrowed Element` | The element at the position; it cannot fail, because a live iterator points at a valid element. |
+| `Iterator.advance(mutates self)` | — | Moves to the next element; throws `IterationError.exhausted` on the last one and leaves the position unchanged. |
+| `BidirectionalIterator.retreat(mutates self)` | — | Moves to the previous element; throws `IterationError.atStart` on the first. |
+| `Iterable.createIterator()` | `Iter` | A fresh iterator at the first element, each call independent; throws `IterationError.exhausted` when empty. |
+| `Parsable.fromString(input String)` | `Self` | The value the text is; throws `ParseError`. |
 
 The literal-initialization interfaces (`InitableFromStringLiteral`, `InitableFromCharLiteral`,
 `InitableFromArrayLiteral`, `InitableFromDictionaryLiteral`) let a type be written as `MyType from <literal>`;
@@ -1309,7 +1491,7 @@ see Initializing From Literals in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md)
 
 A type declares `toString` once, so it implements `Stringable` or `FormattedStringable`, not both.
 
-### Supporting types
+### Ordering
 
 ```maxon
 enum Ordering
@@ -1319,6 +1501,8 @@ enum Ordering
 end 'Ordering'
 ```
 
+### Supporting types
+
 `HashValue` is `int(0 to u32.max)`; `IterStep` is `int(0 to u64.max)`.
 
 | Function | Returns | Description |
@@ -1327,13 +1511,14 @@ end 'Ordering'
 
 ### Default methods
 
-| On | Method | Returns | Description |
-|----|--------|---------|-------------|
-| `Iterator` | `advanceBy(n IterStep)` | — | Call `advance()` `n` times. |
-| `BidirectionalIterator` | `retreatBy(n IterStep)` | — | Call `retreat()` `n` times. |
-| `Iterable` | `map(transform function(Element) returns Element)` | `Array with Element` | Each element transformed. |
-| `Iterable` | `filter(keep function(Element) returns bool)` | `Array with Element` | The elements `keep` accepts. |
-| `Iterable` | `containsWhere(predicate function(Element) returns bool)` | `bool` | True when any element matches. |
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `Iterator.advanceBy(n IterStep)` | — | Call `advance()` `n` times; throws `IterationError` where one of them does. |
+| `BidirectionalIterator.retreatBy(n IterStep)` | — | Call `retreat()` `n` times; throws `IterationError` where one of them does. |
+| `Iterable.map(transform function(Element) returns Element)` | `Array with Element` | Each element transformed. |
+| `Iterable.filter(keep function(Element) returns bool)` | `Array with Element` | The elements `keep` accepts. |
+| `Iterable.containsWhere(predicate function(Element) returns bool)` | `bool` | True when any element matches. |
+| `Iterable.ElementArray` | alias | `Array with Element`, what `map` and `filter` return. |
 
 `filter` needs `Element` to be `Copyable`, since it keeps a clone of each element. `for (i, x) in xs.enumerated()` is a form of the `for`, not a method: it binds each element's `ElementIndex` to `i`.
 
@@ -1398,6 +1583,7 @@ Output: `EUR 250 | USD 250 | true greaterThan 1`.
 | `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
 | `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link names, as Go's `os.Stat` reads them. |
 | `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link itself, as Go's `os.Lstat` reads them. |
+| `File.readLink(path FilePath)` | `String` | `FileLinkError` | The text a symbolic link holds, as Go's `os.Readlink` reads it; on Windows a mount point's too. A path that is no link throws `notALink`. |
 | `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileAccessError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
 ### Types
@@ -1410,8 +1596,13 @@ Output: `EUR 250 | USD 250 | true greaterThan 1`.
 | `FileStamp` | a union: `absent`, or `present(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime)`; `FileStamp.of(path)` reads it with `File.info`, a missing file or a directory `absent`, and throws `FileAccessError`; `exists()` is whether it is `present`, `changedSince(read)` whether it differs from an earlier stamp |
 | `ByteArray` | `Array with Byte` |
 
-`FileInfo` has read-only fields and a factory, `FileInfo.create(size, modifiedTime:, createdTime:,
-accessedTime:, isDirectory:, isReadOnly:)`:
+### FileInfo
+
+`FileInfo` has read-only fields and a factory:
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `FileInfo.create(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime, accessedTime Timestamp, isDirectory bool, isReadOnly bool)` | `FileInfo` | The metadata of a file. |
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -1432,8 +1623,8 @@ about 292 years from 1970.
 
 Reading, deleting and inspecting a file throw `FileAccessError`; writing and renaming throw enums of their own. They share these cases:
 
-| Case | Thrown when |
-|------|-------------|
+| `FileAccessError` case | Thrown when |
+|------------------------|-------------|
 | `notFound` | The file, or a directory on its path, does not exist |
 | `accessDenied` | The operating system refuses access to the path |
 | `busy` | Another process holds the file open in a way that excludes this operation |
@@ -1452,6 +1643,10 @@ file that is not there, and the file named by the bytes before the NUL is left a
 `File.createText`. Every one of these enums has
 `failure()`, which returns the cause as a `FileFailure` — `notFound`, `accessDenied`, `alreadyExists`, `busy`
 or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the causes of any file operation.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `FileAccessError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
 
 ```maxon
 function main() returns ExitCode
@@ -1473,6 +1668,133 @@ end 'main'
 ```
 
 Output: `hello 5 false`, `false true`, `no such file`.
+
+### FileFailure
+
+```maxon
+enum FileFailure
+	notFound
+	accessDenied
+	alreadyExists
+	busy
+	failed
+end 'FileFailure'
+```
+
+Why a file operation failed, whichever operation it was: every `File` error answers it through `failure()`.
+
+### FileKind
+
+```maxon
+enum FileKind
+	regular
+	directory
+	symbolicLink
+	namedPipe
+	socket
+	device
+	characterDevice
+	irregular
+end 'FileKind'
+```
+
+What kind of file a path names, as `File.mode` and `File.linkMode` read it: a regular file, a directory, a symbolic link (only
+`linkMode` sees one, since `mode` follows it), a named pipe, a socket, a block device, a character device, or something none of these is
+(a Windows mount point or reparse point of another tag).
+
+### FilePermissions
+
+```maxon fragment
+union FilePermissions
+	bits(value PermissionBits)
+	notReported
+end 'FilePermissions'
+```
+
+A file's permission bits where the system keeps them (Linux, macOS), and `notReported` where it has none (Windows, whose read-only attribute
+is `FileInfo.isReadOnly`).
+
+| Type | Definition |
+|------|------------|
+| `PermissionBits` | `int(0 to 4095)` — the twelve permission bits of a POSIX mode: read, write and execute for the owner, the group and others, with set-user-ID, set-group-ID and sticky above them (`0o7777`) |
+
+### FileMode
+
+The kind and the permissions of a file, as Go's `os.FileMode` holds them.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `FileMode.make(kind FileKind, consumes permissions FilePermissions)` | `FileMode` | The mode of a kind and permissions. |
+| `kind` | `FileKind` | What the path names. |
+| `permissions` | `FilePermissions` | Its permission bits, where the system reports them. |
+| `isExecutableByOwner()` | `bool` | Whether the owner may execute the file: `false` where the system reports no permission bits. |
+
+### FileStamp
+
+```maxon fragment
+union FileStamp
+	absent
+	present(size FileSize, modifiedTime Timestamp, createdTime FileCreatedTime)
+end 'FileStamp'
+```
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `FileStamp.of(path FilePath)` | `FileStamp` | `FileAccessError` | Reads the stamp with `File.info`: a missing file or a directory is `absent`. |
+| `exists()` | `bool` | — | Whether the stamp is `present`. |
+| `changedSince(read FileStamp)` | `bool` | — | Whether the stamp differs from an earlier one: another size, modification time or creation time, or presence. |
+
+### FileWriter
+
+A file open for writing, linear as an open file is: `close()` and the `writeAll` functions consume it.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `FileWriter.open(path FilePath, mode FilePermission = FilePermission.normal)` | `FileWriter` | `FileWriteError` | Create the file or truncate it, and open it for writing. |
+| `FileWriter.openNew(path FilePath)` | `FileWriter` | `FileWriteError` | Create a file that must not exist yet; an existing one is `alreadyExists`. |
+| `FileWriter.openAppend(path FilePath)` | `FileWriter` | `FileWriteError` | Open the file to append, made where it is not there: every write goes at its end, whatever else writes the file, as Go's `os.OpenFile(path, O_WRONLY\|O_CREATE\|O_APPEND, 0666)` opens it. |
+| `write(mutates self, content ByteArray)` | — | `FileWriteError` | Write the bytes. |
+| `writeAll(destructs self, content ByteArray)` | — | `FileWriteError` | Write the bytes and close the file, which is closed where the write fails too. |
+| `writeAllText(destructs self, content String)` | — | `FileWriteError` | Write the text and close the file, as `writeAll` does. |
+| `sync(mutates self)` | — | `FileWriteError` | Force the file's data to its device, as Go's `File.Sync` does; throws `failed` where the system refuses or fails it. |
+| `close(destructs self)` | — | `FileWriteError` | Close the file. |
+
+### FileLock
+
+An advisory lock of the whole file at a path, held until `release()` or the end of the process. The file is made where it is not there and
+never emptied or deleted. A lock keeps out the locks of other processes and of other `FileLock`s of the same file in this process; a program
+that does not lock the file can still read and write it. It is taken as Go's `cmd/go/internal/lockedfile` takes one: `LockFileEx` of every
+byte of the file on Windows, and `flock` on Linux and macOS. A lock is a value with one destructor, `release`, so every path that takes one
+releases it or moves it on (E3919), and the system gives it up besides when the process ends however it ends.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `FileLock.acquire(path FilePath, kind FileLockKind)` | `FileLock` | `FileWriteError` | Take the lock, waiting while another holds one that keeps it out; the other green threads run meanwhile. |
+| `FileLock.tryAcquire(path FilePath, kind FileLockKind)` | `FileLockAttempt` | `FileWriteError` | Take the lock if no other holds one that keeps it out, without waiting. |
+| `FileLock.acquireAnnouncing(path FilePath, kind FileLockKind, line String, stream LogStream)` | `FileLock` | `FileWriteError` | Take the lock as `acquire` does; where another holds one, write `line` and a newline once to `stream` before waiting, so a caller that finds the lock free says nothing. |
+| `release(destructs self)` | — | `FileWriteError` | Give the lock up and close the file. The lock is given up whether or not this throws. |
+
+### FileLockKind
+
+```maxon
+enum FileLockKind
+	exclusive
+	shared
+end 'FileLockKind'
+```
+
+Whether a lock keeps every other lock of the file out (`exclusive`), or only an exclusive one (`shared`).
+
+### FileLockAttempt
+
+```maxon fragment
+union FileLockAttempt
+	acquired(lock FileLock)
+	heldByAnother
+end 'FileLockAttempt'
+```
+
+What `FileLock.tryAcquire` found: the lock, or that another holds a lock that keeps it out.
 
 ## FilePath
 
@@ -1547,6 +1869,8 @@ enum FilePathError implements Error
 end 'FilePathError'
 ```
 
+### PathResolveError
+
 ```maxon
 enum PathResolveError implements Error
 	notFound
@@ -1554,6 +1878,8 @@ enum PathResolveError implements Error
 	failed
 end 'PathResolveError'
 ```
+
+### Example
 
 ```maxon
 function main() returns ExitCode
@@ -1618,8 +1944,41 @@ end 'DirectoryDeleteError'
 | `TemporaryDirectoryError` | `badPattern` | The pattern of `createTemporary` holds a path separator |
 | `TemporaryDirectoryError` | `createFailed` | `createTemporary` could not make a directory in `parent` |
 
+### DirectoryCreateError
+
+```maxon fragment
+union DirectoryCreateError implements Error
+	notADirectory(path FilePath)
+	createFailed(path FilePath)
+end 'DirectoryCreateError'
+```
+
+### TemporaryDirectoryError
+
+```maxon
+enum TemporaryDirectoryError implements Error
+	unnamed
+	badPattern
+	createFailed
+end 'TemporaryDirectoryError'
+```
+
+### DoublingPause
+
+A pause that doubles at each take up to a longest one, the schedule of a wait that asks again: `Directory.removeTree` asks a busy entry
+again after pauses that start at 1 ms and double up to 100 ms.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `DoublingPause.from(firstMs DurationMs, longestMs DurationMs)` | `DoublingPause` | A pause whose first take is `firstMs`, or `longestMs` where that is shorter. |
+| `take(mutates self)` | `DurationMs` | The pause to make now, and doubles the next one, capped at `longestMs`. |
+
+### Paths with a NUL byte
+
 On every target a path holding a NUL byte is a missing directory: `Directory.createAll` throws `createFailed`, and the
 other methods answer as they do for a directory that is not there.
+
+### Example
 
 ```maxon
 function main() returns ExitCode
@@ -1682,6 +2041,8 @@ Given `one\r\ntwo\nthree` on stdin, it prints `[one]`, `[two]`, `[three]`, `3 li
 source's own operations (`send` on a `TcpClient`, `close()` on a `FileSource`), and the bytes read from it but
 not yet handed out.
 
+### ByteSource
+
 ```maxon fragment
 interface ByteSource
 	function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
@@ -1693,8 +2054,15 @@ type StreamReader uses Source where Source implements ByteSource
 A source's `readSome` answers between one and `most` bytes, parking the calling green thread until one
 arrives, and an empty array only at the end of the stream.
 
+| Requirement | Returns | Throws | Description |
+|-------------|---------|--------|-------------|
+| `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes, parking until one arrives; empty only at the end of the stream. |
+
+### StreamReader
+
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
+| `source` | `Source` | — | The public field that holds the source, for its own operations. |
 | `StreamReader.over(source Source)` | `StreamReader` | — | A reader over `source` with nothing buffered. |
 | `readLine()` | `LineOrEnd` | `StreamError` | `line(text)` without its LF or a CR before it, however long, a last line with no LF included; `ended` at the end of the stream. |
 | `readLineWithin(cap LineCap)` | `LineRead` | `StreamError` | `line(text)` and `ended` as `readLine`; `pastTheCap` when no LF arrives within `cap` bytes. |
@@ -1704,21 +2072,34 @@ arrives, and an empty array only at the end of the stream.
 | `unreadBytes()` | `BytePos` | — | The bytes read from the source and not yet handed out. |
 | `readContentLengthFrame()` | `String` | `FrameError` | One message framed by `Content-Length` headers, as the Language Server Protocol and the Debug Adapter Protocol frame theirs: its header block (field lines up to an empty line), then exactly as many bytes of body as the header announces, which the call returns as text. See below. |
 
-`pastTheCap` consumes nothing: the bytes stay buffered and the next read sees them. `StreamMessageCap`, 64 MiB,
-is the cap for a line that carries a whole protocol message.
+`pastTheCap` consumes nothing: the bytes stay buffered and the next read sees them.
+
+| Constant | Type | Description |
+|----------|------|-------------|
+| `StreamMessageCap` | `LineCap` | 64 MiB, the cap for a line that carries a whole protocol message. |
+
+### LineOrEnd
 
 ```maxon
 union LineOrEnd
 	line(text String)
 	ended
 end 'LineOrEnd'
+```
 
+### LineRead
+
+```maxon
 union LineRead
 	line(text String)
 	ended
 	pastTheCap
 end 'LineRead'
+```
 
+### StreamError
+
+```maxon
 union StreamError implements Error
 	timedOut
 	closed
@@ -1727,16 +2108,20 @@ union StreamError implements Error
 end 'StreamError'
 ```
 
-| Case | Meaning |
-|------|---------|
+| `StreamError` case | Meaning |
+|--------------------|---------|
 | `timedOut` | A read deadline set on the source passed |
 | `closed` | The source was closed: a `TlsStream` after `close()`, or a child released while its reader was out |
 | `failed(reason)` | The read failed, for `reason` |
 | `secure(error)` | The TLS session failed, its handshake included, with its `TlsError`: `truncated` for a connection that ended without a close_notify |
 
-`displayReason()` renders any case as one line.
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders any case as one line. |
 
-**Content-Length framing.** `readContentLengthFrame()` reads header lines, each of at most 8192 bytes and the block of at most
+### Content-Length framing
+
+`readContentLengthFrame()` reads header lines, each of at most 8192 bytes and the block of at most
 64 KiB, until the empty line. A header name is read without regard to case; the `Content-Length` field's value is a run of decimal
 digits between any spaces and tabs, no larger than `StreamMessageCap`, and a message that repeats the field is well formed only
 if every copy gives the same count. Any other header is ignored. The body is the next `Content-Length` bytes. The functions
@@ -1748,6 +2133,8 @@ below write the same framing.
 | `writeContentLengthFrame(body String)` | — | Writes `contentLengthFrame(body)` to standard output. |
 | `writeLineFrame(body String)` | — | Writes `body` and a line feed to standard output in one write: the framing of a protocol that sends one message per line, as the Model Context Protocol does on standard input and output. Panics when `body` holds a line feed. |
 
+### FrameError
+
 `readContentLengthFrame()` throws a `FrameError`:
 
 ```maxon fragment
@@ -1757,24 +2144,52 @@ union FrameError implements Error
 end 'FrameError'
 ```
 
-| Case | Meaning |
-|------|---------|
+| `FrameError` case | Meaning |
+|-------------------|---------|
 | `ended` | The stream ended before the message's headers did |
 | `malformed(detail)` | The header block ran past its limits, a field line is not `name: value` or is folded, there is no `Content-Length`, its value is not a byte count or is past `StreamMessageCap`, two copies of it differ, a read failed, or the stream ended before the body did; `detail` says which |
 
-`displayReason()` renders either case as one line.
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders either case as one line. |
+
+### Sources and their readers
 
 | Source | Reader | From |
 |--------|--------|------|
 | `ChildOutput` | `ChildOutputReader` | `StreamingSubprocess.takeStdout()`, `takeStderr()` ([StreamingSubprocess](#streamingsubprocess)) |
 | `FileSource` | `FileStreamReader` | `File.openRead(path)` ([File](#file)) |
-| `TcpClient` | `TcpStreamReader` | `StreamReader.over(client)` ([TcpClient](#tcpclient)) |
-| `TlsStream` | `TlsStreamReader` | `StreamReader.over(stream)` ([TlsStream](#tlsstream)) |
+| `TcpClient` | `StreamReader with TcpClient` | `StreamReader.over(client)` ([TcpClient](#tcpclient)) |
+| `TlsStream` | `StreamReader with TlsStream` | `StreamReader.over(stream)` ([TlsStream](#tlsstream)) |
 | `StdinSource` | `StdinReader` | `Console.stdin()` ([Console](#console)) |
 
-Each source's `readSome(most ReadCapacity)` is public. `FileSource.close()` closes its file. A `TcpClient` and
+Each source's `readSome(most ReadCapacity)` is public. A `TcpClient` and
 a `TlsStream` are noncopyable, so `StreamReader.over` moves one into the reader, and the program sends through
 `reader.source`.
+
+| Type | Definition |
+|------|------------|
+| `FileStreamReader` | `StreamReader with FileSource` — what `File.openRead` gives |
+| `StdinReader` | `StreamReader with StdinSource` — what `Console.stdin()` gives |
+
+### FileSource
+
+The `ByteSource` of an open file.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the file, an empty array at its end; a read that fails throws `StreamError.failed`. |
+| `close(destructs self)` | — | `FileAccessError` | Closes the file. |
+
+### StdinSource
+
+Standard input as a `ByteSource`; `Console.stdin()` reads it through a `StreamReader`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of standard input, an empty array at its end. |
+
+### Example
 
 ```maxon
 function main() returns ExitCode
@@ -1867,14 +2282,16 @@ writes one object per line, and a float that JSON cannot hold as a string.
 Each writer takes `lazy message String`, then `lazy attrs LogAttrs` (default empty), then `file String` and
 `line SourceLineNumber`, which default to the caller's location and feed the `source` output.
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `Logger.console(level, stream, format, options)` | `Logger` | A logger that writes to a standard stream. The defaults are `LogLevel.info`, `LogStream.standardOutput`, `LogLineFormat.text` and `LogOptions.standard()`. |
-| `Logger.file(path FilePath, level, format, options)` | `Logger` | A logger that appends to a file, made where it is not there. Throws `FileWriteError` where the open fails. The file stays open for the life of the process, one descriptor and one lock for every logger of it. |
-| `trace`, `debug`, `info`, `warn`, `error` | — | Log `message` at that level. |
-| `log(level LogLevel, message, attrs, file, line)` | — | Log at any level, a custom one included. |
+#### Logger
+
+| `Logger` member | Returns | Description |
+|-----------------|---------|-------------|
+| `Logger.console(level LogLevel, stream LogStream, format LogLineFormat, options LogOptions)` | `Logger` | A logger that writes to a standard stream. The defaults are `LogLevel.info`, `LogStream.standardOutput`, `LogLineFormat.text` and `LogOptions.standard()`. |
+| `Logger.file(path FilePath, level LogLevel, format LogLineFormat, options LogOptions)` | `Logger` | A logger that appends to a file, made where it is not there. Throws `FileWriteError` where the open fails. The file stays open for the life of the process, one descriptor and one lock for every logger of it. |
+| `trace(lazy message String, lazy attrs LogAttrs, file String, line SourceLineNumber)`, `debug`, `info`, `warn`, `error` | — | Log `message` at that level. |
+| `log(level LogLevel, lazy message String, lazy attrs LogAttrs, file String, line SourceLineNumber)` | — | Log at any level, a custom one included. |
 | `enabled(level LogLevel)` | `bool` | True when this logger writes `level`: a guard for work that only a record needs. |
-| `droppedRecords()` | `Count` | How many records the sinks of this logger dropped. |
+| `droppedRecords()` | `Count` | How many records the sinks of this logger dropped, by any logger: a failed write, one after the root's end, or one that a writer made to its own sink. |
 
 A lazy argument holds no `try`, `await` or closure (E3984) and moves nothing of the caller's (E3983), so a `String` put in an
 attribute is copied: `LogAttr.string("path", value: path.clone())`. Bind a value that needs a `try` before the call, or
@@ -1885,19 +2302,34 @@ program passes the `Logger` itself and does not put it behind an interface of it
 
 A `LogLevel` is a rank; a record is written when its rank is at or above the logger's floor.
 
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `LogLevel.trace`, `.debug`, `.info`, `.warn`, `.error` | `LogLevel` | Ranks -8, -4, 0, 4 and 8. |
+#### LogLevel
+
+| `LogLevel` member | Returns | Description |
+|-------------------|---------|-------------|
+| `LogLevel.trace`, `LogLevel.debug`, `LogLevel.info`, `LogLevel.warn`, `LogLevel.error` | `LogLevel` | Ranks -8, -4, 0, 4 and 8. |
 | `LogLevel.create(rank LogRank)` | `LogLevel` | A custom level, named relative to a standard level near it: rank 2 prints `INFO+2`, rank -6 `DEBUG-2`, rank 12 `ERROR+4`. |
 | `LogLevel.named(name String, rank LogRank)` | `LogLevel` | A custom level that prints `name`. |
 | `rank` | `LogRank` | The rank. |
 | `name()` | `String` | The printed name. |
 
-`LogLevels` is the immutable value of a sink's floor with its overrides by level group: `LogLevels.minimum(level)`, then
-`level()`, `groupLevel(group)`, `enables(level)`, and the copies `withLevel(level)`, `withGroupLevel(group, level:)` and
-`withoutGroupLevel(group)`. The most specific group wins: an override for `db.pool`, else `db`, else the minimum.
+#### LogLevels
+
+`LogLevels` is the immutable value of a sink's floor with its overrides by level group. The most specific group wins: an override for
+`db.pool`, else `db`, else the minimum.
+
+| `LogLevels` member | Returns | Description |
+|--------------------|---------|-------------|
+| `LogLevels.minimum(level LogLevel)` | `LogLevels` | Levels with the floor `level` and no override. |
+| `level()` | `LogLevel` | The floor. |
+| `groupLevel(group String)` | `LogLevel` | The floor of the group: its override where it has one, else the floor. |
+| `enables(level LogLevel)` | `bool` | True when `level` is at or above the floor. |
+| `withLevel(level LogLevel)` | `LogLevels` | A copy with another floor. |
+| `withGroupLevel(group String, level LogLevel)` | `LogLevels` | A copy with an override for the group. |
+| `withoutGroupLevel(group String)` | `LogLevels` | A copy without the group's override. |
 
 ### Attributes
+
+#### LogAttr
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -1908,20 +2340,24 @@ A `LogLevel` is a rank; a record is written when its rank is at or above the log
 | `LogAttr.bool(key String, value bool)` | `LogAttr` | A boolean attribute. |
 | `LogAttr.group(name String, attrs LogAttrs)` | `LogAttr` | `attrs` nested under `name`: `req.method` in text, `"req":{"method":…}` in JSON. |
 
-`LogAttrs` is `Array with LogAttr`, written as an array literal at the call. There is no `LogField`, `LogValue` or frozen
-record.
+| Type | Definition |
+|------|------------|
+| `LogAttrs` | `Array with LogAttr`, written as an array literal at the call |
+
+There is no `LogField`, `LogValue` or frozen record.
 
 ### Loggers
 
 A `Logger` carries its own copy of its floor, and attributes and a group to every record it writes.
 
-| Member | Returns | Description |
-|--------|---------|-------------|
+| `Logger` member | Returns | Description |
+|-----------------|---------|-------------|
 | `withAttrs(attrs LogAttrs)` | `Logger` | A logger that adds `attrs` before each record's own, under the logger's current group. |
 | `withGroup(name String)` | `Logger` | A logger whose later attributes are nested under `name`. It nests attributes only; level groups are the root's. |
 | `level()` | `LogLevel` | The floor. |
 | `setLevel(level LogLevel)` | — | Change this logger's floor, never below its group's least, so an admitted call always has a sink. |
 | `withLevel(level LogLevel)` | `Logger` | A copy of this logger with another floor. |
+| `applyLevels(table frozen with LogLevelTable)` | — | Take a level table that the logger's root sent, copying its group's least floor as the logger's own; a table of another root is ignored. |
 
 ### A root and its sinks
 
@@ -1952,43 +2388,167 @@ level=WARN msg=slow seconds=1.5
 0
 ```
 
-| Member | Returns | Throws | Description |
-|--------|---------|--------|-------------|
+#### LogRoot
+
+| `LogRoot` member | Returns | Throws | Description |
+|------------------|---------|--------|-------------|
 | `LogRoot.create()` | `LogRoot` | — | A root with no sink. |
-| `addConsole(name, stream, level, format)` | — | `LogError` | A sink that writes to a standard stream. |
-| `addFile(name, path FilePath, level, format)` | — | `LogError` | A sink that appends to a file; `openFailed` when it cannot open. |
-| `addWriter(name, consumes writer LogWriter, level, format)` | — | `LogError` | A sink over a writer of the program's own. |
+| `addConsole(name String, stream LogStream, level LogLevel, format LogFormat)` | — | `LogError` | A sink that writes to a standard stream. |
+| `addFile(name String, path FilePath, level LogLevel, format LogFormat)` | — | `LogError` | A sink that appends to a file; `openFailed` when it cannot open. |
+| `addWriter(name String, consumes writer LogWriter, level LogLevel, format LogFormat)` | — | `LogError` | A sink over a writer of the program's own. |
 | `logger(group String = "")` | `Logger` | — | A logger of a level group, whose floor is the least of its sinks' floors for the group. |
-| `setLevel(sink, level)` | — | `LogError` | Change a sink's floor. |
-| `setGroupLevel(sink, group, level)` | — | `LogError` | Give a level group its own floor on a sink. |
-| `clearGroupLevel(sink, group)` | — | `LogError` | Return a group to the sink's floor. |
+| `setLevel(sink String, level LogLevel)` | — | `LogError` | Change a sink's floor. |
+| `setGroupLevel(sink String, group String, level LogLevel)` | — | `LogError` | Give a level group its own floor on a sink. |
+| `clearGroupLevel(sink String, group String)` | — | `LogError` | Return a group to the sink's floor. |
 | `subscribe(listener LogLevelListener.handle)` | — | — | Send each later level change to a service. |
-| `dropped(sink)` | `Count` | `LogError` | What a sink dropped: a failed write, or a write after `end`. |
+| `dropped(sink String)` | `Count` | `LogError` | What a sink dropped: a failed write, or a write after `end`. |
 | `end(destructs self)` | `Count` | `LogEndError` | Ends the root and gives how many sinks it ended. The console sinks are not ended, since the streams are the process's. Every sink is ended even where one fails, and the first failure is `closeFailed(sink)`. |
 
-`LogError` has the cases `noSuchSink(name)`, `duplicateSink(name)` and `openFailed(name, cause)`. `LogFormat` is
-`text(options)`, `json(options)` or `custom(formatter)`; `LogOptions.create(addTime, addSource)` says whether a line carries its
-time (RFC 3339, UTC, to the millisecond in text and the nanosecond in JSON) and its `file:line`, and `LogOptions.standard()` is
-the time on and the source off. `LogLineFormat` has the cases `text` and `json`, and `LogStream` the cases `standardOutput` and
-`standardError`. `Logger.console` writes to standard output by default.
+`Logger.console` writes to standard output by default.
+
+### Log errors
+
+#### LogError
+
+```maxon fragment
+union LogError implements Error
+	noSuchSink(name String)
+	duplicateSink(name String)
+	openFailed(name String, cause FileWriteError)
+end 'LogError'
+```
+
+A root refuses a call with a sink name it does not have, one it already has, or a file it could not open.
+
+#### LogEndError
+
+```maxon fragment
+union LogEndError implements Error
+	closeFailed(sink String)
+end 'LogEndError'
+```
+
+`closeFailed` names the first sink whose close the system reported an error for; every sink is closed all the same.
+
+### Formats and options
+
+#### LogStream
+
+```maxon
+enum LogStream
+	standardOutput
+	standardError
+end 'LogStream'
+```
+
+The standard stream a console sink writes to.
+
+#### LogLineFormat
+
+```maxon
+enum LogLineFormat
+	text
+	json
+end 'LogLineFormat'
+```
+
+The line format of `Logger.console` and `Logger.file`.
+
+#### LogFormat
+
+```maxon fragment
+union LogFormat
+	text(options LogOptions)
+	json(options LogOptions)
+	custom(formatter LogFormatter)
+end 'LogFormat'
+```
+
+A sink writes a record as a line of `key=value` pairs, as a JSON object per line, or as a program's own formatter writes it.
+
+#### LogOptions
+
+| `LogOptions` member | Returns | Description |
+|---------------------|---------|-------------|
+| `LogOptions.create(addTime bool = true, addSource bool = false)` | `LogOptions` | Options that say whether a line carries its time (RFC 3339, UTC, to the millisecond in text and the nanosecond in JSON) and its `file:line`. |
+| `LogOptions.standard()` | `LogOptions` | The time on and the source off. |
+| `addTime`, `addSource` | `bool` | Whether a line carries its time, and whether it carries the `file:line` that logged it. |
 
 ### Changing levels at run time
 
 No word is shared between threads: each logger carries its own copy of its floor, and a change reaches it by a new logger or
 by a message. A root's change makes a new frozen `LogLevelTable` and sends it to each service that subscribed. A service
-implements `LogLevelListener` with `setLogLevels(mutates self, levels frozen with LogLevelTable)`, which hands the table to its
+implements `LogLevelListener`, which hands the table to its
 logger's `applyLevels`; declare that message `@policy Latest`, so only the newest table is handled. A service that has stopped
 is dropped at the first send it fails. A service that did not subscribe, or code that holds a logger and is given no new one,
 keeps the floor it had.
 
+#### LogLevelTable
+
+| Type | Definition |
+|------|------------|
+| `LogLevelTable` | The levels of one root's sinks at one change, frozen and shared by every logger made from it then; it has no members of its own that a program calls |
+
+#### LogLevelListener
+
+```maxon fragment
+interface LogLevelListener
+	function setLogLevels(mutates self, levels frozen with LogLevelTable)
+end 'LogLevelListener'
+```
+
+| Requirement | Description |
+|-------------|-------------|
+| `setLogLevels(mutates self, levels frozen with LogLevelTable)` | Receives the root's new table, which the service hands to its logger's `applyLevels`. |
+
 ### Formats and writers of your own
 
-`LogFormatter` (`format(record, into:)` and `formatBound(attrs, group:, into:)`) and `LogWriter` (`write(mutates self, bytes
-ByteArray)` and `finish(consumes self)`) require `service`, since they run on whatever thread logs. A writer is moved into its
+`LogFormatter` and `LogWriter` require `service`, since they run on whatever thread logs. A writer is moved into its
 sink and called under the sink's lock, one record whole at a time, so it keeps its state with no lock of its own. It must be
-droppable to be an interface value, so an open file is no writer: `addFile` is the file sink. A custom formatter is lent a
-`LogRecord` with `time`, `level`, `message`, `attrs`, `bound` (the bytes of the logger's bound attributes as the formatter wrote
-them), `group`, `file` and `line`.
+droppable to be an interface value, so an open file is no writer: `addFile` is the file sink.
+
+#### LogFormatter
+
+```maxon fragment
+interface LogFormatter extends Copyable requires service
+	function format(record LogRecord, mutates into ByteArray)
+	function formatBound(attrs LogAttrs, group String, mutates into ByteArray)
+end 'LogFormatter'
+```
+
+| Requirement | Description |
+|-------------|-------------|
+| `format(record LogRecord, mutates into ByteArray)` | Writes a whole record, which holds the bytes of `formatBound` as `bound`. |
+| `formatBound(attrs LogAttrs, group String, mutates into ByteArray)` | Writes the attributes that `Logger.withAttrs` binds, once, at that call, under the dotted group path that `withGroup` has named so far. |
+
+#### LogWriter
+
+```maxon fragment
+interface LogWriter requires service
+	function write(mutates self, bytes ByteArray)
+	function finish(consumes self)
+end 'LogWriter'
+```
+
+| Requirement | Description |
+|-------------|-------------|
+| `write(mutates self, bytes ByteArray)` | Takes one record whole, called under the sink's lock. |
+| `finish(consumes self)` | Takes the writer back when `LogRoot.end` ends its sink. |
+
+#### LogRecord
+
+A custom formatter is lent a `LogRecord`: a record as the logger made it.
+
+| `LogRecord` member | Type | Description |
+|--------------------|------|-------------|
+| `time` | `UnixNanos` | When the record was made. |
+| `level` | `LogLevel` | Its level. |
+| `message` | `String` | Its message. |
+| `attrs` | `LogAttrs` | Its own attributes. |
+| `bound` | `ByteArray` | The bytes of the logger's bound attributes as the formatter wrote them. |
+| `group` | `String` | The group path that the bound and the record's attributes sit under. |
+| `file` | `String` | The file that logged it. |
+| `line` | `SourceLineNumber` | The line that logged it. |
 
 ## Process
 
@@ -2006,6 +2566,7 @@ and WASI, matching what each platform can report.
 | `Process.executablePath()` | `FilePath` | `ProcessIntrospectionError.pathUnavailable` | Absolute path of the running executable. |
 | `Process.id()` | `Pid` | — | This process's id. |
 | `Process.namespace()` | `String` | — | The pid space this process belongs to: on Linux the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the kernel's boot id, the one part a reboot changes), `/` and the `/proc/self/ns/pid` link target; the boot session's UUID (`kern.bootsessionuuid`) on macOS; the machine's `MachineGuid` on Windows. Two processes may probe each other's ids when their namespaces are equal: both draw ids from one space on one machine, and on Linux and Windows, where a reboot keeps the name, an id may name a later process that reused it, after a reboot as within one boot. `""` when the host withholds it: the process may then judge no id it read from elsewhere. |
+| `Process.hostname()` | `String` | `HostnameError.unavailable` | The name of the machine, in UTF-8, as Go's `os.Hostname` gives it: `uname`'s nodename on Linux, or the first read of `/proc/sys/kernel/hostname` where that is empty or 64 bytes or more, `kern.hostname` on macOS, and the physical DNS host name on Windows. Throws `unavailable` where the host gives none. |
 | `Process.isAlive(pid Pid)` | `bool` | — | True while the process with id `pid` is running; `false` once its exit has begun or it has ended, whether or not its parent has reaped it, and for an id no host hands out (0, or one past 32 bits). |
 | `Process.endDescendants()` | `DescendantProcessArray` | `DescendantsEndError.unlisted`, `.survived(pid)` | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out, and so is a Linux run's reaper: that of a run of this program is left, and any other is ended with the rest. On Windows the system's console host (`conhost.exe`) of a descendant's console is ended with it and not answered: no process started it. On macOS, which keeps no record of a process's descendants past its parent's end, a descendant is a live member of a process group this process holds (each child it starts leads a group of its own, held while the child is unreaped or an anchor of this process is in the group, [MxSubprocessError](#mxsubprocesserror)), so a process this one started is found, and so is what a child starts in its group whatever became of its parent; a process that leaves its group (a detach, or the child of another Maxon program's run, which leads a group of its own) is found while this process is its parent, and not once its parent has ended. Throws `unlisted` when the host cannot list every descendant, and `survived` with the id of the first that has not ended five seconds after its kill; either way it has ended every other descendant it found. Panics when the answer needs more than 64 KiB, which it reports after ending them all. An end takes its last look only when no start of this process is on its way, so the child of a start that has begun is ended too. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](CLI_REFERENCE.md#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
 | `Process.endDescendantsForExit()` | `DescendantProcessArray` | `DescendantsEndError.unlisted`, `.survived(pid)` | The end of the descendants that a process makes as it is about to exit, which answers and throws as `Process.endDescendants()` does: it first closes the process to new starts, so that every start after it waits until the process exits and never begins, then waits until no start is on its way, so that every child already started is found, and ends them all within the one bound of five seconds. A `maxon` command given `--exit-on-stdin-eof` makes it when its standard input ends (see [CLI_REFERENCE](CLI_REFERENCE.md#commands)). |
@@ -2020,6 +2581,8 @@ and WASI, matching what each platform can report.
 | `Process.envNameKey(name String)` | `String` | — | The key a variable name is compared by: lower-cased on Windows, `name` as given elsewhere. Two names with equal keys are one variable. |
 | `EnvNameValueSeparator` | `Byte` | — | The separator byte, `=` (61). |
 
+### ProcessIntrospectionError
+
 ```maxon
 enum ProcessIntrospectionError implements Error
 	pathUnavailable
@@ -2028,6 +2591,8 @@ enum ProcessIntrospectionError implements Error
 end 'ProcessIntrospectionError'
 ```
 
+### ProcessEnvironmentError
+
 ```maxon
 enum ProcessEnvironmentError implements Error
 	invalidName
@@ -2035,6 +2600,52 @@ enum ProcessEnvironmentError implements Error
 	changeFailed
 end 'ProcessEnvironmentError'
 ```
+
+### ProcessPriority
+
+```maxon
+enum ProcessPriority
+	idle
+	background
+	normal
+	high
+end 'ProcessPriority'
+```
+
+`idle` is below everything else, `background` below the programs a user runs, `normal` theirs, and `high` above them.
+
+### ProcessPriorityError
+
+```maxon
+enum ProcessPriorityError implements Error
+	notPermitted
+	refused
+	unsettled
+	unexplained
+end 'ProcessPriorityError'
+```
+
+### PriorityReading
+
+```maxon fragment
+union PriorityReading
+	level(priority ProcessPriority)
+	other(raw FullRangeInt)
+end 'PriorityReading'
+```
+
+`level` is the host's value where it is one of the levels of `ProcessPriority`; `other` carries the host's raw value (a Windows priority class,
+or a nice value on Linux and macOS) that no level is.
+
+### HostnameError
+
+```maxon
+enum HostnameError implements Error
+	unavailable
+end 'HostnameError'
+```
+
+### Example
 
 ```maxon
 function main() returns ExitCode
@@ -2048,9 +2659,21 @@ end 'main'
 
 Output: `true unset` and `A b=c`.
 
-`DescendantProcess` is one process `Process.endDescendants()` ended: `pid` (`Pid`) and `name` (`String`),
-the name the host gives its executable with every byte outside printable ASCII shown as `?`.
-`DescendantProcess.create(pid, name:)` makes one. `DescendantProcessArray` is `Array with DescendantProcess`.
+### DescendantProcess
+
+`DescendantProcess` is one process `Process.endDescendants()` ended.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `DescendantProcess.create(pid Pid, name String)` | `DescendantProcess` | A description of an ended process. |
+| `pid` | `Pid` | The process's id. |
+| `name` | `String` | The name the host gives its executable, with every byte outside printable ASCII shown as `?`. |
+
+| Type | Definition |
+|------|------------|
+| `DescendantProcessArray` | `Array with DescendantProcess` — what `Process.endDescendants()` answers |
+
+### DescendantsEndError
 
 ```maxon
 union DescendantsEndError implements Error
@@ -2071,17 +2694,39 @@ Every program that lists, opens, waits or signals is `// native-only`: the inter
 |--------|---------|--------|-------------|
 | `Process.list()` | `ProcessEntryArray` | `ProcessError.failed` | Every process the host lists, as it was at the moment of the call. One buffer holds the whole listing and every entry reads its figures from it, so a listing of hundreds of processes copies no name. |
 | `Process.entry(pid)` | `ProcessEntry` | `ProcessError.notFound`, `.failed` | The process of a listing taken now that has the id `pid`. |
-| `entry.pid`, `entry.parent` | `Pid` | — | The process's id and its parent's. |
-| `entry.name()` | `borrowed String` | — | The name the host gives the executable. It views the listing's buffer and is valid while the entry lives; `.clone()` keeps it longer. |
-| `entry.startTime()` | `Reading with Timestamp` | — | When the process started, in UTC. |
-| `entry.cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |
-| `entry.resident()` | `Reading with ByteCount` | — | The memory the process holds resident, in bytes. |
-| `entry.open()` | `ProcessHandle` | `ProcessError` | Opens the process of the entry, held to the start the listing gave: an id that another process has taken since is `notFound`. An entry whose host gave no start is opened by its id alone. |
+
+`ProcessEntryArray` is `Array with ProcessEntry`:
+
+| Type | Definition |
+|------|------------|
+| `ProcessEntryArray` | `Array with ProcessEntry` — what `Process.list()` gives |
+
+### ProcessEntry
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `pid`, `parent` | `Pid` | — | The process's id and its parent's. |
+| `name()` | `borrowed String` | — | The name the host gives the executable. It views the listing's buffer and is valid while the entry lives; `.clone()` keeps it longer. |
+| `startTime()` | `Reading with Timestamp` | — | When the process started, in UTC. |
+| `cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |
+| `resident()` | `Reading with ByteCount` | — | The memory the process holds resident, in bytes. |
+| `open()` | `ProcessHandle` | `ProcessError` | Opens the process of the entry, held to the start the listing gave: an id that another process has taken since is `notFound`. An entry whose host gave no start is opened by its id alone. |
 
 An entry is a value that is never refreshed and stays good after the call that gave it. The identity of a process is its id with its start
 time, since an id is used again once its process has ended.
 
-`ProcessError` is `notFound`, `notPermitted`, `unsupported` and `failed`. `unsupported` is a wait or a watch of a process that still runs on a
+### ProcessError
+
+```maxon fragment
+enum ProcessError implements Error
+	notFound
+	notPermitted
+	unsupported
+	failed
+end 'ProcessError'
+```
+
+`unsupported` is a wait or a watch of a process that still runs on a
 host that has no way to be told of its end (a Linux whose kernel has no `pidfd_open`, a Windows whose system has no wait completion packets),
 or the signal a host has no number for.
 
@@ -2089,8 +2734,8 @@ or the signal a host has no number for.
 
 A figure that a host may not give is a `Reading with T`, never a 0 and never an `Option`, because the cause stays:
 
-| Case | Meaning |
-|------|---------|
+| `Reading` case | Meaning |
+|----------------|---------|
 | `value(figure)` | The host gave the figure. |
 | `unsupported` | The host has no such figure, or this kind of process gives none. |
 | `denied` | The host has it and keeps it from this user. |
@@ -2117,15 +2762,36 @@ function main() returns ExitCode
 end 'main'
 ```
 
-`CpuTime` has `user` and `system` in `DurationNanos` and `total()`, which saturates at the largest duration. `ProcessUse`, which
-`MxCollectedOutput.usage` and `StreamingSubprocess.usage()` give for a child, holds `cpu`, `peakResident` and `peakCommit`, each a `Reading`.
+### CpuTime
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `CpuTime.create(user DurationNanos, system DurationNanos)` | `CpuTime` | The processor time of a process in two parts. |
+| `user`, `system` | `DurationNanos` | The time in the process's own code, and the time in the system on its behalf. |
+| `total()` | `DurationNanos` | The two parts added, saturating at the largest duration. |
+
+### ProcessUse
+
+`ProcessUse` is what `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` give for a child: each figure is a `Reading`, absent
+rather than 0 where the host does not give it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ProcessUse.create(consumes cpu Reading with CpuTime, consumes peakResident Reading with ByteCount, consumes peakCommit Reading with ByteCount)` | `ProcessUse` | A use of the three figures. |
+| `cpu` | `Reading with CpuTime` | The processor time the process used. |
+| `peakResident`, `peakCommit` | `Reading with ByteCount` | The most memory the process held resident at once, and the most it had committed at once. |
+
+| Type | Definition |
+|------|------------|
+| `ByteCount` | `int(0 to u64.max)` — a count of bytes of memory |
 
 ### The machine's processor time
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Process.machineCpu()` | `Reading with MachineCpu` | — | The processor time of the whole machine since it started, summed over all its processors: on Windows from `GetSystemTimes` (busy is the kernel's and the user's time without the idle time), on Linux from the first line of `/proc/stat` in its clock ticks (idle is idle and iowait, busy the rest of user, nice, system, irq, softirq and steal), on macOS from each processor's ticks of `host_processor_info`, summed. `unsupported` where the host does not say. Both figures only grow, so the machine's use between two readings is the difference of their `busy`. The interpreter models it on the clock that `Clock.nowNanos` reads: one processor, idle while the clock skips to a timer because no thread can run and busy for the rest of the clock. |
-| `MachineCpu.busy`, `MachineCpu.idle` | `DurationNanos` | — | The time the processors ran anything, and the time they were idle. |
+
+The reading's type is described under [MachineCpu](#machinecpu).
 
 ### ProcessHandle
 
@@ -2207,9 +2873,6 @@ function main() returns ExitCode
 end 'main'
 ```
 
-`Signal` is one enum: `interrupt`, `hangup`, `terminate`, `quit`, `kill`, `stop`, `resume`, `user1`, `user2` and `windowChange`. `number()` is the
-host's number of it, a `Reading with SignalNumber` (`unsupported` where the host has none), and `Signal.fromNumber(raw)` is the inverse.
-
 ```maxon
 function endTree(handle ProcessHandle) returns bool
 	let result = try handle.killTree() otherwise return false
@@ -2225,6 +2888,102 @@ function interrupt(handle ProcessHandle) returns bool
 	return true
 end 'interrupt'
 ```
+
+### ProcessDetails
+
+What the host said of a process at the moment `details()` asked: a value, never refreshed. Each figure is a `Reading`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `startTime` | `Reading with Timestamp` | When the process started. |
+| `cpu` | `Reading with CpuTime` | The processor time it has used. |
+| `resident` | `Reading with ByteCount` | The memory it holds resident. |
+| `peakResident` | `Reading with ByteCount` | The most memory it has held resident. |
+| `virtualSize` | `Reading with ByteCount` | The size of its address space. |
+| `peakCommit` | `Reading with ByteCount` | The most memory it has had committed. |
+| `owner` | `Reading with ProcessOwner` | The user that owns it. |
+| `path` | `Reading with FilePath` | The path of its executable. |
+
+### ProcessOwner
+
+```maxon fragment
+union ProcessOwner
+	uid(id UserId)
+	sid(text String)
+end 'ProcessOwner'
+```
+
+`uid` is how Linux and macOS name the owner, and `sid` the text of the security identifier of the user of the process's token on Windows
+(`S-1-5-21-...`).
+
+| Type | Definition |
+|------|------------|
+| `UserId` | `int(0 to u32.max)` — a user number, as a POSIX host names the owner of a process |
+
+### ProcessWait
+
+```maxon fragment
+union ProcessWait
+	ended(code Reading with ProcessExitCode)
+	stillRunning
+end 'ProcessWait'
+```
+
+`ended` carries the exit code where the host gives one; `stillRunning` is a deadline that passed first.
+
+| Type | Definition |
+|------|------------|
+| `ProcessExitCode` | `int(0 to u32.max)` — a Windows process's whole `DWORD`; an abnormal end is an NTSTATUS such as `0xC0000005` |
+
+### TreeEnd
+
+```maxon fragment
+union TreeEnd
+	ended
+	survived(osError OsErrorCode)
+	unconfirmed(reason String)
+end 'TreeEnd'
+```
+
+`ended` means the process and everything it left running are gone. `survived` means the process is gone but part of its tree could not be
+ended, with the operating-system code of the refusal. `unconfirmed`, which only `StreamingSubprocess.endTree` gives, means the kill was
+refused and no wait saw the child end within five seconds, or the handle was released, with the reason.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | One line that describes the case. |
+
+### ExitWatch
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `cancel(destructs self)` | `bool` | Ends the watch and says whether its message was dropped: `true` where the message was never handled, `false` where it had started. A cancel before the process ends never posts. |
+
+### Signal
+
+```maxon fragment
+enum Signal
+	interrupt
+	hangup
+	terminate
+	quit
+	kill
+	stop
+	resume
+	user1
+	user2
+	windowChange
+end 'Signal'
+```
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `number()` | `Reading with SignalNumber` | The host's number of the signal, `unsupported` where the host has none. |
+| `Signal.fromNumber(raw SignalNumber)` | `Reading with Signal` | The inverse of `number()`, `unsupported` for a number that names none of the cases. |
+
+| Type | Definition |
+|------|------------|
+| `SignalNumber` | `int(0 to u32.max)` — a host's number of a signal |
 
 ### Differences between hosts
 
@@ -2265,8 +3024,23 @@ beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP, and a program that use
 | `rearm(message:)` | — | — | Arms the watch again, posting at once where a signal is pending. A message it was armed with and that has not started is dropped. |
 | `cancel()` | — | — | Ends the watch: nothing is given to it or posted by it. The last cancel of a signal gives it the action its first watch found. |
 
-`InterruptError` is `notSubscribable(signal)` for `kill` or `stop`, which no program may take, and `unsupported(signal)` for a signal the host never
+| Type | Definition |
+|------|------------|
+| `Signals` | `Array with Signal` — the signals of a watch in the order of the set given to it, or the lowest number first in what a watch gives |
+
+### InterruptError
+
+```maxon fragment
+union InterruptError implements Error
+	unsupported(signal Signal)
+	notSubscribable(signal Signal)
+end 'InterruptError'
+```
+
+`notSubscribable(signal)` is for `kill` or `stop`, which no program may take, and `unsupported(signal)` for a signal the host never
 gives a program. It names the first refused in the set's order, and a refused set watches nothing.
+
+### Pending signals
 
 A signal that comes again before it is taken is still one pending signal, and every watch of a signal gets its own copy. The watch is linear, as a
 `Timer` is: only `cancel()` ends it, forgetting it is `E3919`, and a service's state that holds one implements `Ends` and its `finish` cancels it.
@@ -2329,7 +3103,7 @@ comes. It costs a service, one posted message per signal and one held reply per 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `InterruptAlarm.start(signals)` | `InterruptAlarm.owner` | Watches the signals and starts the alarm in one call. Throws `InterruptError` as `watch` does, with nothing watched and nothing started. |
-| `spawn InterruptAlarm.create(watch)` | `InterruptAlarm.owner` | The alarm over a watch the program made. A signal that came between the watch and the alarm is posted at once, never lost. |
+| `InterruptAlarm.create(consumes watch InterruptWatch)` | `Self` | The alarm's state over a watch the program made, which `spawn InterruptAlarm.create(watch)` starts as an `InterruptAlarm.owner`. A signal that came between the watch and the alarm is posted at once, never lost. |
 | `whenSignalled()` | `Promise with (Signal, ReplyStopped)` | Answered at once with the lowest pending signal, taken, or else with the next signal to come, which answers every request then waiting. |
 | `take()` | `Signals` | Takes the pending signals without waiting. |
 
@@ -2423,6 +3197,15 @@ end 'main'
 
 With `git` on `PATH`, it prints `true 0 true`.
 
+The built-in `Subprocess` runs a child with no `Configuration`, collects what it writes to standard output and error into the
+built-in `CollectedOutput`, and throws the built-in `SubprocessError`.
+
+| Method | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Subprocess.run(executable Executable, arguments StringArray)` | `CollectedOutput` | `SubprocessError` | Run `executable arguments...` in this process's working directory, and wait for it. |
+| `Subprocess.runWithDeadline(executable Executable, arguments StringArray, deadline WaitDeadline)` | `CollectedOutput` | `SubprocessError` | `run`, terminating a child still running when `deadline` passes, and then throwing `timeout`. |
+| `Subprocess.runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadline)` | `CollectedOutput` | `SubprocessError` | `runWithDeadline`, with the child started in `directory`, relative to this process's working directory. |
+
 ### MxSubprocess
 
 `dumpGrace` asks a Maxon program for the dump of its runtime's state before the deadline ends it: with `within(ms)`, the
@@ -2482,7 +3265,16 @@ one is tried with each `PATHEXT` extension in turn.
 | `resolve()` | `FilePath` | The arm as a path, without searching `PATH`. Throws `ExecutableError.notFound` only for a name that is not a valid path; it is not an "is this installed" check. |
 | `displayName()` | `String` | A readable form for messages. |
 
-`ExecutableError` has one case, `notFound`.
+### ExecutableError
+
+```maxon
+enum ExecutableError implements Error
+	notFound
+end 'ExecutableError'
+```
+
+What `MxExecutable.resolve()` throws for a name that is not a well-formed path. A missing executable is not this error: the
+spawn reports it as `MxSubprocessError.executableNotFound`.
 
 ### Wsl
 
@@ -2517,6 +3309,52 @@ function main() returns ExitCode
 	end 'status'
 end 'main'
 ```
+
+### WslError
+
+```maxon
+enum WslError implements Error
+	noDrive
+end 'WslError'
+```
+
+What `Wsl.path` and `Wsl.maxonRun` throw for a Windows path that names no drive, which WSL would find it on.
+
+### WslRun
+
+A Maxon program's run through WSL, which `Wsl.maxonRun` makes: the arguments of `wsl.exe` that start it, and the route that a run
+takes with them. No launch line is built without the route that matches it.
+
+| `WslRun` member | Type | Description |
+|-----------------|------|-------------|
+| `arguments` | `StringArray` | The arguments of `wsl.exe` that start the program. |
+| `route` | [`LauncherRoute`](#launcherroute) | The route that reaches the program's Linux tree for the run's deadline and `endTree()`. |
+| `WslRun.create(arguments StringArray, route LauncherRoute)` | `WslRun` | Takes both. |
+
+### WslLeftRunning
+
+What `Wsl.leftRunning` found in the standard error of a program whose tree WSL's launcher ended.
+
+| `WslLeftRunning` member | Type | Description |
+|-------------------------|------|-------------|
+| `stderr` | `String` | The program's standard error without the launcher's frames. |
+| `left` | `DescendantProcessArray` | Each process the launcher ended once the program had ended. |
+| `WslLeftRunning.create(stderr String, left DescendantProcessArray)` | `WslLeftRunning` | Takes both. |
+
+### WslReadiness
+
+```maxon
+union WslReadiness
+	ready
+	unstarted(error MxSubprocessError)
+	noDistribution(exitCode ExitInt)
+end 'WslReadiness'
+```
+
+What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program. `ready` is a probe that exited 0;
+`unstarted(error)` is a probe that did not run to its end, because `wsl.exe` did not start (WSL is not installed) or ran past the
+probe's deadline; `noDistribution(exitCode)` is a probe `wsl.exe` ran and that exited with another code, as on a host with no
+distribution installed. `WslReadiness.problem()` ([Wsl](#wsl)) gives the fix.
 
 ### WorkingDirectory
 
@@ -2557,19 +3395,13 @@ assign the fields you need, then run it.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
+| `Configuration.create(executable MxExecutable, workingDirectory WorkingDirectory = WorkingDirectory.inherit)` | `Configuration` | A configuration with an empty argument list, the given working directory, the inherited environment, no stdin, both output streams collected up to 16 MiB and no deadline. |
 | `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
 | `runDetached()` | `Pid` | Start without waiting and return the process id. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program. It belongs to none of this program's runs, so no deadline or `endTree()` of theirs ends it. Where this program is itself of the tree of another program's run, the detach belongs to that tree on Windows and Linux and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)): on Windows through the run's job, and on Linux through the run's reaper even when the detach's parent has exited. On macOS a run's tree is the process groups the run holds, and the detach, which leads a session of its own, is outside it: that run's end leaves it running. Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
 
-`PlatformOptions` has two `bool` fields, `windowsHideWindow` and `windowsCreateNewProcessGroup`;
-`PlatformOptions.defaults()` sets both false. On Windows a child shares this program's console, and Ctrl+C at it reaches the
-child; `windowsHideWindow` gives the child a console of its own, which has no window to show, even when this program has one.
-A child of a program that has no console (a service, a GUI program, an agent's tool) and a detached child always get such a
-console, so no child, and no console program it starts, opens a window. `windowsCreateNewProcessGroup` makes the child lead a
-process group of its own.
-
 `endsTreeAtExit` ends the child's whole process tree the moment the run sees the child exit, before its output has ended, the
 tree a deadline ends (a Linux run's reaper's descendants, the Windows job, the process groups the run holds on macOS:
-[MxSubprocessError](#mxsubprocesserror)). The result's `exitTreeEnd` ([Results](#results)) names each process of the tree that
+[MxSubprocessError](#mxsubprocesserror)). The result's `exitTreeEnd` ([MxCollectedOutput](#mxcollectedoutput)) names each process of the tree that
 still ran then, each ended, so a process the child left holding a pipe of the run ends with it, and the run returns at once,
 naming it, rather than at its deadline. It is Go's `exec.Cmd.Wait` with `WaitDelay`, which closes the pipes a process outside
 the child holds once the child has exited, with no grace: the run ends that process instead of waiting for it, and says which
@@ -2577,6 +3409,30 @@ it was. A deadline or `RunEnd` that ended the tree first leaves it nothing to do
 `timeout`. On macOS a process that leads a session of its own is outside the run's tree, so a detach of the child is left
 running and not named. `false` leaves what the child started running, as Go does. `runChildFedAfterLine` takes
 `endsTreeAtExit` too, and its report's `exitTreeEnd` answers it.
+
+### PlatformOptions
+
+Knobs that only one OS reads. On Windows a child shares this program's console, and Ctrl+C at it reaches the child.
+
+| `PlatformOptions` member | Type | Description |
+|--------------------------|------|-------------|
+| `windowsHideWindow` | `bool` | Gives the child a console of its own, which has no window to show, even when this program has one; the child then shares neither this program's console nor Ctrl+C at it. A child of a program that has no console (a service, a GUI program, an agent's tool) and a detached child always get such a console, so no child, and no console program it starts, opens a window. |
+| `windowsCreateNewProcessGroup` | `bool` | Makes the child lead a process group of its own on Windows. |
+| `PlatformOptions.defaults()` | `PlatformOptions` | Both fields false. |
+
+### LauncherRoute
+
+How a run reaches the program of a child whose own process is only the transport to where the program runs (`wsl.exe` for a Linux
+program under WSL): a command, `executable`, and its `arguments`. A run starts it with the verb `dump` or `end` as one more
+argument when its deadline or `endTree()` asks the child for its dump (within `dumpGrace`) or ends its tree. The command does the
+verb where the program runs and exits 0 once it is done, another code where it could not: no dump is then asked, no end is
+complete, and the run's `endTree()` is `survived`. `Wsl.maxonRun` makes the route with the arguments of its launch.
+
+| `LauncherRoute` member | Type | Description |
+|------------------------|------|-------------|
+| `executable` | `MxExecutable` | The command that does the verb. |
+| `arguments` | `StringArray` | Its arguments, before the verb. |
+| `LauncherRoute.create(executable MxExecutable, arguments StringArray)` | `LauncherRoute` | Takes both. |
 
 ### RunEnd
 
@@ -2605,7 +3461,7 @@ from the spawn would race the program.
 | `RunEnd.cancelOf(runEnd)` | `PostedMessage` | The message that posts `cancel()` to the `RunEnd` of `runEnd`, which only the library's module can make: `stop.notifyStopped(RunEnd.cancelOf(runEnd))`. |
 
 
-### Environment, input and output
+### Environment
 
 ```maxon
 union Environment
@@ -2613,22 +3469,9 @@ union Environment
 	inheritUpdating(overrides EnvMap)
 	custom(vars EnvMap)
 end 'Environment'
-
-union InputSource
-	none
-	inherit
-	bytes(data String)
-	file(path FilePath)
-	hold
-end 'InputSource'
-
-union OutputDestination
-	discard
-	inherit
-	collect(limitBytes ByteLimit)
-	file(path FilePath)
-end 'OutputDestination'
 ```
+
+What environment the child sees.
 
 | Environment | The child sees |
 |-------------|----------------|
@@ -2641,6 +3484,20 @@ them, ignoring case: an override replaces the inherited variable of any spelling
 override's spelling, and a map that names one variable in two spellings makes the spawn throw
 `SubprocessError.spawnFailed`.
 
+### InputSource
+
+```maxon
+union InputSource
+	none
+	inherit
+	bytes(data String)
+	file(path FilePath)
+	hold
+end 'InputSource'
+```
+
+What the child's standard input is.
+
 | InputSource | The child's stdin |
 |-------------|-------------------|
 | `none` | Closed; reads see end of input immediately |
@@ -2648,6 +3505,19 @@ override's spelling, and a map that names one variable in two spellings makes th
 | `bytes(data)` | `data` whole, NUL bytes included, then end of input. A child that exits or closes its stdin before reading all of it ends the feed, and the run reports the child's own exit status |
 | `file(path)` | The file's contents |
 | `hold` | A pipe that stays open and silent until the child exits, so a read blocks |
+
+### OutputDestination
+
+```maxon
+union OutputDestination
+	discard
+	inherit
+	collect(limitBytes ByteLimit)
+	file(path FilePath)
+end 'OutputDestination'
+```
+
+Where the child's standard output or standard error goes.
 
 | OutputDestination | The stream |
 |-------------------|------------|
@@ -2662,21 +3532,23 @@ reads still receives its whole input, and a deadline fires while input is still 
 A child inherits only the three standard streams its own configuration gives it; the files this process
 holds open and the pipes of other spawns in progress at the same moment stay with this process.
 
-### Results
+### MxCollectedOutput
 
-`MxCollectedOutput` has public fields and a factory, `MxCollectedOutput.create(status, stdout:, stderr:, pid:,
-durationMs:, usage:, exitTreeEnd:)`:
+What a run that collected its output gives. It has public fields and a factory.
 
 | Field / method | Type | Description |
 |----------------|------|-------------|
+| `MxCollectedOutput.create(status TerminationStatus, stdout String, stderr String, pid Pid, durationMs DurationMs, usage ProcessUse, exitTreeEnd ExitTreeEnd)` | `MxCollectedOutput` | A result of the given parts. |
 | `status` | `TerminationStatus` | How the child ended |
 | `stdout`, `stderr` | `String` | Collected output (empty unless collected) |
-| `pid` | `int(0 to u64.max)` | The child's process id |
+| `pid` | `Pid` | The child's process id |
 | `durationMs` | `DurationMs` | Wall time the run took |
 | `usage` | `ProcessUse` | What the child used, as the reap that took it measured it: its processor time and its peak resident memory, each `unsupported` where the system gave none |
 | `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`) |
 | `succeeded()` | `bool` | Exited with code 0 |
-| `exitCode()` | `int(0 to u32.max)` | The raw code |
+| `exitCode()` | `ExitInt` | The raw code |
+
+### TerminationStatus
 
 ```maxon
 union TerminationStatus
@@ -2684,6 +3556,16 @@ union TerminationStatus
 	signalled(code ExitInt)
 end 'TerminationStatus'
 ```
+
+How the child ended. On Linux and macOS a child that a signal killed is `signalled(signal)`, carrying the signal number; every
+other end is `exited(code)`. A Windows child that ended abnormally is `exited` with its NTSTATUS code.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `isSuccess()` | `bool` | True for `exited(0)`. |
+| `code()` | `ExitInt` | The number either way. |
+
+### ExitTreeEnd
 
 ```maxon
 union ExitTreeEnd
@@ -2697,10 +3579,6 @@ end 'ExitTreeEnd'
 of the tree that still ran when the child exited, each ended; `notEnded` names those it ended and why it could not end every one,
 as `Process.endDescendants()` throws: `unlisted` where the host could not list the tree, and `survived(pid)` where one still ran
 five seconds after its kill.
-
-On Linux and macOS a child that a signal killed is `signalled(signal)`, carrying the signal number; every other
-end is `exited(code)`. A Windows child that ended abnormally is `exited` with its NTSTATUS code. `isSuccess()`
-is true for `exited(0)`; `code()` returns the number either way.
 
 ### MxSubprocessError
 
@@ -2808,19 +3686,6 @@ child's tree, as a deadline would, and fails: with `spawnFailed` where that end 
 output, and its reason is
 `the start failed after the child ran, but the child's process tree could not be fully ended: os error <n>`.
 
-```maxon
-union TreeEndCause
-	deadline(elapsedMs DurationMs)
-	start
-end 'TreeEndCause'
-```
-
-`TreeEndCause` is what ended the tree of a `treeNotEnded`: a deadline that passed after `elapsedMs`, or a start that
-failed after its child ran. The end of a run's [`RunEnd`](#runend) is its deadline, whose `elapsedMs` is the time the wait took. Its `displayReason()` is the opening of the error's reason (`timed out after <ms>ms`, or
-`the start failed after the child ran`), and its `deadlineFired()` is true for `deadline`. The error's
-`deadlineFired()` is true for a `treeNotEnded` whose cause is a deadline and false for a start's, and its `timedOut()`
-is false for both.
-
 `detachRefused` is what `runDetached()` throws on Windows when the job this program runs in does not allow
 breakaway. It carries the `GetLastError` code, and its reason says to run the program outside that job or allow
 breakaway on it.
@@ -2834,13 +3699,30 @@ On Linux it is also the answer of a run whose reaper was ended from outside befo
 (the reaper's report of the child's exit comes first, so the answer never depends on timing), and an end of that run's
 tree then reaches only what descends from the child.
 
-`displayReason()` renders any case as one line, such as
-`timed out after 5000ms, and the kill was sent to the child's whole process tree`. `timedOut()` is true for
-`timeout` and `deadlineFired()` for `timeout` and a deadline's `treeNotEnded`, so a caller can test for either without a
-`match`.
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | Renders any case as one line, such as `timed out after 5000ms, and the kill was sent to the child's whole process tree`. |
+| `timedOut()` | `bool` | True for `timeout`. |
+| `deadlineFired()` | `bool` | True for `timeout` and for a `treeNotEnded` whose cause is a deadline, so a caller can test for either without a `match`. |
 
-`SpawnPreparation` — `none`, `standardStream`, `workingDirectory` — names the step of a spawn the runtime
-records a failure at; a not-found code at `none` is what makes a failure `executableNotFound`, and a sharing violation at `none` what makes it `busy`.
+### TreeEndCause
+
+```maxon
+union TreeEndCause
+	deadline(elapsedMs DurationMs)
+	start
+end 'TreeEndCause'
+```
+
+`TreeEndCause` is what ended the tree of a `treeNotEnded`: a deadline that passed after `elapsedMs`, or a start that
+failed after its child ran. The end of a run's [`RunEnd`](#runend) is its deadline, whose `elapsedMs` is the time the wait took.
+The error's `deadlineFired()` is true for a `treeNotEnded` whose cause is a deadline and false for a start's, and its `timedOut()`
+is false for both.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | The opening of the error's reason: `timed out after <ms>ms`, or `the start failed after the child ran`. |
+| `deadlineFired()` | `bool` | True for `deadline`. |
 
 ### RunProcessError
 
@@ -2857,16 +3739,6 @@ nothing the host can start, `statusLost` when the child ended while another proc
 `treeNotEnded` for a start that failed after its child ran and whose end of the child's tree did not finish, as a
 start's `MxSubprocessError.treeNotEnded` (cause `start`).
 A program starts processes through `Subprocess`, which reports its failures as `MxSubprocessError`.
-
-### Spawn records
-
-`SpawnEnvironment` and `StdioRuntimeTriple` are the operands `Subprocess` hands the runtime's spawn contract. A
-program starts processes through `Subprocess` and builds neither.
-
-| Member | Description |
-|--------|-------------|
-| `SpawnEnvironment.create(block String, source EnvSourceValue)` | The environment block and where the child's environment comes from, `EnvSource.parent` or `EnvSource.block`. One value because the two are one decision. Its fields are `block` and `source`. |
-| `StdioRuntimeTriple.create(kind StdioKindValue, data String, limit ByteLimit)` | One stdio stream's kind, its payload and its byte limit. `data` is a path for a `file` stream and empty for a kind that has no payload; `limit` is read only for `collect`. Its fields are `kind`, `data` and `limit`. |
 
 ### StreamingSubprocess
 
@@ -2892,58 +3764,20 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
 | `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
-| `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, [Results](#results)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
+| `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, [ExitTreeEnd](#exittreeend)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `setDumpGrace(grace MxWaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `setLauncherRoute(route Option with LauncherRoute)` | — | `MxSubprocessError` | Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree()` reach the child's program through it, the dump asked within the grace and the tree below the program's launcher ended before the child's own process. Throws what starting the route's command would. Nothing after `release()`. |
 | `setRunEnd(runEnd Option with RunEnd.handle)` | — | — | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. |
+| `usage()` | `ProcessUse` | — | What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the most memory it had committed. It is known once `wait`, `pollExit` or `pollTermination` has taken the child's status; every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status nothing takes. |
+| `details()` | `ProcessDetails` | `ProcessError` | What the host says of the child now, as `ProcessHandle.details` does of any process. Throws `notFound` once the child is released. |
+| `hasEnded()` | `bool` | `ProcessError` | Whether the child has ended, as `ProcessHandle.hasEnded` answers for any process: true once it has, whether or not it has been waited for. It reaps nothing and kills nothing. Throws `notFound` once the child is released. |
+| `waitExit(deadline MxWaitDeadline = MxWaitDeadline.none)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the child has ended or `deadline` has passed, as `ProcessHandle.waitExit` does of any process, with these differences: the exit code of an ended child is the child's own on every host as `wait` reports it (`unsupported` only where its status went to another process), the child is reaped, and a deadline kills nothing and is at least 1 ms. Throws `notFound` once the child is released. |
+| `notifyExit(message PostedMessage)` | `ExitWatch` | `ProcessError` | Arms `message` to be posted to its service once the child has ended, as `ProcessHandle.notifyExit` does of any process, which it shares the cost and the watch of (one parked green thread of the runtime for each armed watch). The child is left for `wait` or `pollExit` to reap, and `release()` drops a watch that is armed, its message never handled. Throws `notFound` once the child is released; the message is dropped then. |
+| `kill()` | — | `ProcessError` | Ends the child alone, as `ProcessHandle.kill` ends any process; `endTree()` ends its whole tree. The child is left for `wait` or `pollExit` to reap. Throws `notFound` once the child is released, and for a child that ended and has not been waited for. |
+| `signal(signal Signal)` | — | `ProcessError` | Sends a signal to the child, as `ProcessHandle.signal` sends one to any process: a signal that ends a POSIX child makes its `wait` give 128 plus the number and `pollTermination` name it (`TerminationStatus.signalled`). Throws `notFound` once the child is released. |
 | `release()` | — | — | Free the OS handle. Idempotent. Forgetting it leaks the handle and a process slot. A reader taken from the child throws `StreamError.closed` afterwards. |
 | `released` | field | — | Whether the handle has been released. |
-
-```maxon
-union ExitPoll
-	running
-	reapedElsewhere
-	exited(code ExitInt)
-end 'ExitPoll'
-
-union TerminationPoll
-	running
-	reapedElsewhere
-	ended(status TerminationStatus)
-end 'TerminationPoll'
-
-union TreeEnd
-	ended
-	survived(osError OsErrorCode)
-	unconfirmed(reason String)
-end 'TreeEnd'
-
-enum StdioStream
-	stdout
-	stderr
-end 'StdioStream'
-```
-
-`ExitPoll.childIsKnownGone()` is true for `exited` alone: a `reapedElsewhere` child may still be running.
-`TreeEnd.displayReason()` renders the answer as one line for a diagnostic.
-
-What a streaming child's standard streams are is chosen by the last three parameters of `spawnTraceable`, each defaulting to `pipe`:
-
-| Parameter | Type | Cases |
-|-----------|------|-------|
-| `standardInput` | `StreamingInput` | `pipe`: a pipe the caller writes with `writeStdin` and closes with `closeStdin`. `none`: the null device, whose first read sees end of input. `inherit`: this process's own standard input. A write to an input that is not a pipe throws `ioFailed`. |
-| `standardOutput` | `StreamingOutput` | `pipe`: a pipe the caller reads. `inherit`: this process's own standard output. |
-| `standardError` | `StreamingErrorOutput` | `pipe`: a pipe the caller reads. `ontoOutput`: a duplicate of the child's standard output, so the two arrive in the order written. `inherit`: this process's own standard error. |
-
-A stream that is not a pipe reads as at its end, and `takeStdout` or `takeStderr` of it throws `ioFailed` naming where it goes.
-
-`ChildPump.of(child, lineCap: LineCap = StreamMessageCap)` reads a streaming child's piped streams a line at a time, and a stream that is not a pipe is not read: it makes no event, not even `closed`. A line longer than `lineCap` is handed out as `said` pieces of at most `lineCap` bytes, each cut at a UTF-8 character boundary (the bytes of a character the cut passes through start the next piece), and the stream is read on, so a child that writes one never blocks on a full pipe. A sink therefore hears such a line through `heard`; no `broke` event reports it.
-
-A read through a reader parks until bytes or the end of the stream arrive. An owner that must stay
-responsive hands each reader to a service of its own, one per stream, and `awaitAny`s over `async` calls
-awaiting the services' reads beside a timer coroutine; a deadline then ends the child's process tree, which
-ends its streams and the reads parked on them.
 
 ```maxon
 function main() returns ExitCode
@@ -2974,7 +3808,266 @@ function main() returns ExitCode
 end 'main'
 ```
 
-With `git` on `PATH`, it prints `true 0 exited 0`.
+With `git` on `PATH`, it prints `true 0 exited 0`. `TreeEnd.displayReason()` renders what `endTree()` answers as one line for a
+diagnostic ([TreeEnd](#treeend)).
+
+What a streaming child's standard streams are is chosen by the last three parameters of `spawnTraceable`, each defaulting to `pipe`:
+
+| Parameter | Type | Cases |
+|-----------|------|-------|
+| `standardInput` | `StreamingInput` | `pipe`: a pipe the caller writes with `writeStdin` and closes with `closeStdin`. `none`: the null device, whose first read sees end of input. `inherit`: this process's own standard input. A write to an input that is not a pipe throws `ioFailed`. |
+| `standardOutput` | `StreamingOutput` | `pipe`: a pipe the caller reads. `inherit`: this process's own standard output. |
+| `standardError` | `StreamingErrorOutput` | `pipe`: a pipe the caller reads. `ontoOutput`: a duplicate of the child's standard output, so the two arrive in the order written. `inherit`: this process's own standard error. |
+
+A stream that is not a pipe reads as at its end, and `takeStdout` or `takeStderr` of it throws `ioFailed` naming where it goes.
+
+A read through a reader parks until bytes or the end of the stream arrive. An owner that must stay
+responsive hands each reader to a service of its own, one per stream, and `awaitAny`s over `async` calls
+awaiting the services' reads beside a timer coroutine; a deadline then ends the child's process tree, which
+ends its streams and the reads parked on them.
+
+### ExitPoll
+
+```maxon
+union ExitPoll
+	running
+	reapedElsewhere
+	exited(code ExitInt)
+end 'ExitPoll'
+```
+
+What `StreamingSubprocess.pollExit()` found. A child a signal killed on Linux or macOS is `exited(128 + signal)`.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `childIsKnownGone()` | `bool` | True for `exited` alone: a `reapedElsewhere` child may still be running. |
+
+### TerminationPoll
+
+```maxon
+union TerminationPoll
+	running
+	reapedElsewhere
+	ended(status TerminationStatus)
+end 'TerminationPoll'
+```
+
+What `StreamingSubprocess.pollTermination()` found: the child is still running, or how it ended ([TerminationStatus](#terminationstatus)).
+
+### StdioStream
+
+```maxon
+enum StdioStream
+	stdout
+	stderr
+end 'StdioStream'
+```
+
+One of a streaming child's two output streams.
+
+### StreamingInput
+
+```maxon
+enum StreamingInput
+	pipe
+	none
+	inherit
+end 'StreamingInput'
+```
+
+What a streaming child's standard input is: a pipe the caller writes, none (the null device, whose first read sees end of input),
+or this process's own.
+
+### StreamingOutput
+
+```maxon
+enum StreamingOutput
+	pipe
+	inherit
+end 'StreamingOutput'
+```
+
+What a streaming child's standard output is: a pipe the caller reads, or this process's own.
+
+### StreamingErrorOutput
+
+```maxon
+enum StreamingErrorOutput
+	pipe
+	ontoOutput
+	inherit
+end 'StreamingErrorOutput'
+```
+
+What a streaming child's standard error is: a pipe the caller reads, a duplicate of its standard output (one handle, so the order
+the two were written in is kept), or this process's own.
+
+### ChildOutput
+
+One of a streaming child's output pipes as a byte source, which `takeStdout()` and `takeStderr()` wrap in a `ChildOutputReader`.
+
+| `ChildOutput` member | Returns | Throws | Description |
+|----------------------|---------|--------|-------------|
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes that the pipe holds; an empty array is the end of the stream. Throws `failed` when the read failed or answered nothing with the stream still open, and `closed` once the child is released. |
+
+### ChildOutputReader
+
+`StreamReader with ChildOutput`: the reader of a streaming child's output pipe, which `StreamingSubprocess.takeStdout()` and `takeStderr()` give ([Stream](#stream)).
+
+### ChildPump
+
+`ChildPump.of(child, lineCap: LineCap = StreamMessageCap)` reads a streaming child's piped streams a line at a time, and a stream that is not a pipe is not read: it makes no event, not even `closed`. A line longer than `lineCap` is handed out as `said` pieces of at most `lineCap` bytes, each cut at a UTF-8 character boundary (the bytes of a character the cut passes through start the next piece), and the stream is read on, so a child that writes one never blocks on a full pipe. A sink therefore hears such a line through `heard`; no `broke` event reports it.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ChildPump.of(child StreamingSubprocess, lineCap LineCap = StreamMessageCap)` | `ChildPump` | `MxSubprocessError` | Takes the child's piped streams and starts a read of each. Throws what `takeStdout()` and `takeStderr()` throw. |
+| `poll()` | `PumpEvent` | — | The event that has already arrived, without waiting: `silent` when none has, `exhausted` once the end of every stream has been given. |
+| `next(waitMs DurationMs = DefaultPumpWaitMs)` | `PumpEvent` | — | As `poll()`, then waits up to `waitMs` for an event when none had arrived (0 waits for none), and answers `silent` when none comes. |
+| `nextWithin(waitMs DurationMs, started InstantMs, deadlineMs DurationMs)` | `PumpEvent` | — | As `next(waitMs)`, with the wait cut to the time left of `deadlineMs` counted from `started`. |
+| `stop()` | — | — | Consumes the pump and cancels every read that is parked on the child's streams, whether or not they have ended. |
+| `release(child StreamingSubprocess)` | — | — | Consumes the pump, as `stop()`, and releases the child. |
+
+### PumpEvent
+
+```maxon
+union PumpEvent
+	said(stream StdioStream, text String)
+	closed(stream StdioStream)
+	broke(stream StdioStream, reason String)
+	silent
+	exhausted
+end 'PumpEvent'
+```
+
+What a `ChildPump` found: a line, or a piece of one past the cap, of `stream` (`said`); the end of `stream` (`closed`); a read of
+`stream` that failed, with the reason (`broke`); nothing yet (`silent`); or the end of every stream (`exhausted`).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `deliverTo(sink Sink)` | — | Hands `said` to the sink's `heard` and `broke` to its `broken`; every other event is not delivered. `Sink` is any type that implements [`ChildLineSink`](#childlinesink). |
+
+### ChildLineSink
+
+What hears a pump's lines.
+
+| Requirement | Description |
+|-------------|-------------|
+| `heard(stream StdioStream, text String)` | A line, or a piece of one, that `stream` gave. |
+| `broken(stream StdioStream, reason String)` | A read of `stream` that failed. |
+
+### TailEnd
+
+```maxon
+enum TailEnd
+	drained
+	stillOpen
+end 'TailEnd'
+```
+
+How a `PumpTail`'s drain ended: with every stream at its end (`drained`), or while some stream was still open (`stillOpen`).
+
+### PumpTail
+
+What is left to read once the child has ended: `PumpTail.begin(silenceMs, capMs: capMs)` starts the clock, and a drain delivers to a
+sink every event that arrives until every stream has ended, no event comes for `silenceMs`, or `capMs` have passed since the
+begin, and then reads what has already arrived without waiting.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `PumpTail.begin(silenceMs DurationMs, capMs DurationMs)` | `PumpTail` | The tail that starts counting now. |
+| `drainAndRelease(pump ChildPump, child StreamingSubprocess, into Sink)` | `TailEnd` | Drains `pump` into `into`, then releases the pump and the child. |
+
+### CappedRetention
+
+The text of a line stream kept within a byte cap: `keep(line)` retains a line and its newline while they fit, and counts every line
+from the first one that does not fit, which it drops.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `CappedRetention.create(capBytes Count)` | `CappedRetention` | An empty retention that holds at most `capBytes` bytes. |
+| `keep(line String)` | — | Retains `line` and a newline, or counts it as omitted once a line has not fit. |
+| `take()` | `String` | The retained text, followed by a line `(<n> further lines omitted)` when any were dropped, and the retention is empty again. |
+
+### RunEndsWhen
+
+```maxon
+enum RunEndsWhen
+	childExits
+	outputEnds
+end 'RunEndsWhen'
+```
+
+What ends a fed run: the child's exit, or the end of its output.
+
+### WaitRefusal
+
+```maxon
+union WaitRefusal
+	treeNotEnded(osError OsErrorCode)
+	ioFailed(reason String)
+end 'WaitRefusal'
+```
+
+Why a wait on the child failed: its process tree could not be fully ended (`os error <n>`), or the wait's I/O failed.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | The refusal as one line. |
+
+### ChildEnd
+
+```maxon
+union ChildEnd
+	exited(code ExitInt)
+	reapedElsewhere
+	deadline
+	waitFailed(refusal WaitRefusal)
+end 'ChildEnd'
+```
+
+How a fed run's child ended: with its exit code, with its status taken by another process, at the run's deadline (also where a
+`RunEnd` ended the run), or with a wait that failed.
+
+### SurvivorEnd
+
+```maxon
+union SurvivorEnd
+	noneHeld
+	ended(tree TreeEnd)
+end 'SurvivorEnd'
+```
+
+What the run did about processes the child left holding its output: `noneHeld` when the output ended with nothing holding it, and
+`ended(tree)` with the answer of `endTree()` when the run ended the child's tree.
+
+### ChildRunReport
+
+What `runChildFedAfterLine` gives of a run.
+
+| `ChildRunReport` member | Type | Description |
+|-------------------------|------|-------------|
+| `ending` | `ChildEnd` | How the child ended. |
+| `survivors` | `SurvivorEnd` | What became of processes that held the output. |
+| `stdout`, `stderr` | `String` | The lines each stream gave, each ended by a newline. |
+| `elapsedMs` | `DurationMs` | How long the run took. |
+| `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did ([MxCollectedOutput](#mxcollectedoutput)). |
+| `ChildRunReport.create(ending ChildEnd, survivors SurvivorEnd, stdout String, stderr String, elapsedMs DurationMs, exitTreeEnd ExitTreeEnd = ExitTreeEnd.notAsked)` | `ChildRunReport` | A report of the given parts. |
+
+### FedChildOutcome
+
+```maxon
+union FedChildOutcome
+	ran(report ChildRunReport)
+	outputBroken(stream StdioStream, reason String, report ChildRunReport)
+end 'FedChildOutcome'
+```
+
+What `runChildFedAfterLine` gives: the report of a run whose output was read to its end (`ran`), or of one in which a read of
+`stream` failed (`outputBroken`).
+
+| Function | Returns | Throws | Description |
+|----------|---------|--------|-------------|
+| `runChildFedAfterLine(exe MxExecutable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs DurationMs, endsWhen RunEndsWhen, tailSilenceMs DurationMs, tailCapMs DurationMs, anchor String, feed String, dumpGrace MxWaitDeadline = MxWaitDeadline.none, runEnd Option with RunEnd.handle = Option.none, endsTreeAtExit bool = false, launcherRoute Option with LauncherRoute = Option.none)` | `FedChildOutcome` | `MxSubprocessError` | Runs a child, reads its lines, writes `feed` and a newline to its stdin once a line of its stdout is `anchor`, and ends the run as `endsWhen` says or at `deadlineMs` (a `RunEnd` ends it too, where `runEnd` holds one). The output that is still to come once the child has ended is read for `tailSilenceMs` of silence, at most `tailCapMs`, and a process that still holds it is ended with the child's tree. `dumpGrace`, `launcherRoute` and `endsTreeAtExit` are those of `Configuration`. |
 
 ## SharedMemory
 
@@ -2983,11 +4076,13 @@ name, another adopts the same name and sees the same bytes. Available on `x64-wi
 objects), `arm64-macos` (`shm_open` and `mmap`) and both Linux targets (a `/dev/shm` file and `mmap`);
 refused at compile time elsewhere.
 
+### SharedSegment
+
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `SharedSegment.create(name String, bytes SegmentByteCount)` | `SharedSegment` | `SharedMemoryError` | Publish a section of `bytes` bytes under `name` and map it, adopting one already published under that name. |
 | `SharedSegment.publish(name String, bytes SegmentByteCount)` | `SharedSegment` | `SharedMemoryError` | Publish a NEW section of `bytes` bytes under `name` and map it; a name already published is refused with `createFailed`. |
-| `segmentName()` | `String` | — | The name another process maps it by. |
+| `segmentName()` | `borrowed String` | — | The name another process maps it by. |
 | `readWord(offset SegmentOffset)` | `SegmentWord` | `SharedMemoryError` | The 64-bit word `offset` bytes in. |
 | `writeWord(offset SegmentOffset, value SegmentWord)` | — | `SharedMemoryError` | Write a 64-bit word `offset` bytes in. |
 | `copyOut(offset SegmentOffset, byteCount SegmentByteCount)` | `ByteArray` | `SharedMemoryError` | An independent copy of a byte range. |
@@ -3013,6 +4108,8 @@ segment published it**: an adopter's drop leaves the name published for as long 
 | `SegmentOffset` | `int(0 to u32.max)` |
 | `SegmentWord` | `int(i64.min to i64.max)` |
 
+### SharedMemoryError
+
 ```maxon
 union SharedMemoryError implements Error
 	createFailed
@@ -3028,6 +4125,8 @@ end 'SharedMemoryError'
 same on every target (31 bytes is macOS's limit), so a name that works on one host works on all of them.
 `mapFailed`: no address space for the view. `outOfBounds`: a `readWord`, `writeWord` or `copyOut` would
 reach past the end of the section.
+
+### Lifetime
 
 A segment has no `close()`: its drop unmaps the view, closes the handle and, for the segment that published the name,
 withdraws it, so the section goes when its last owner does. End the owner's scope, or pass the segment to a function that
@@ -3058,10 +4157,8 @@ The types compile on every native target; an operation that reaches the debug ch
 `DebugPort` and `ProcessTrace` each own a scratch region they reserve at `create()` (`isReady()` reports whether
 they did) and release at `close()`; an operation after `close()` panics. `MachTask` reserves its region at `attach`.
 
-A transfer through `readMemory` or `writeCode` moves at most `DebugTransferBytes` (512) bytes. A longer one
+A transfer through `readMemory` or `writeCode` moves at most 512 bytes. A longer one
 throws `unreadable` or `unwritable` before the debuggee is touched, and a transfer of 0 bytes returns at once.
-`transferSizeOf(count TransferByteCount)` answers which of the three a count is: a `TransferSize` of
-`nothing`, `withinTheWindow` or `pastTheWindow`.
 
 ```maxon
 enum DebuggeeError implements Error
@@ -3074,6 +4171,12 @@ end 'DebuggeeError'
 `unreadable`: memory or registers the OS refused to read, or a read past the window.
 `unwritable`: a write the debuggee refused, a write past the window, or a register block of the wrong size.
 `outOfBounds`: a `RegisterBlock` offset off a word boundary or past the end.
+
+The built-in `Debuggee` record starts the debuggee the Windows `DebugPort` drives.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Debuggee.launch(executable Executable, arguments StringArray, outputToError bool)` | `Count` | `SubprocessError` | Start `executable arguments...` as this thread's debuggee (`DEBUG_ONLY_THIS_PROCESS`), on Windows only, and give its process id; its output and error are this process's own, or both this process's error where `outputToError` is true. Only the thread that launched it may wait for its events, so the caller pins itself to its machine first. |
 
 ### RegisterBlock
 
@@ -3113,18 +4216,38 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 | `breakIn(process DebugHandle)` | `bool` | — | Make the debuggee raise a breakpoint. |
 | `detach(processId DebuggeeProcessId)` | `bool` | — | Stop debugging the process and let it run. |
 
-`DebugHandle` is an OS handle a `DebugPortEvent` carries. `DebugDisposition` is `handled` or `unhandled`.
+`DebugDisposition` is `handled` or `unhandled`.
+
+### DebugHandle
+
+An OS handle that a `DebugPortEvent` carries and that `DebugPort`'s operations take. A program passes it back and reads nothing
+of it.
+
+### DebugPortEvent
+
+```maxon
+union DebugPortEvent
+	timedOut
+	processCreated(processId DebuggeeProcessId, thread DebuggeeThreadId, process DebugHandle, threadHandle DebugHandle, imageBase DebuggeeAddress)
+	threadCreated(thread DebuggeeThreadId, threadHandle DebugHandle, startAddress DebuggeeAddress)
+	threadExited(thread DebuggeeThreadId)
+	processExited(thread DebuggeeThreadId, exitCode DebuggeeExitCode)
+	libraryLoaded(thread DebuggeeThreadId)
+	exception(thread DebuggeeThreadId, code DebuggeeFaultCode, address DebuggeeAddress)
+	other(thread DebuggeeThreadId)
+end 'DebugPortEvent'
+```
 
 | `DebugPortEvent` case | Meaning |
 |-----------------------|---------|
 | `timedOut` | The budget passed with the debuggee silent. |
-| `processCreated(processId, thread, process, threadHandle, imageBase)` | The debuggee started; `process` and `threadHandle` are its `DebugHandle`s. |
-| `threadCreated(thread, threadHandle, startAddress)` | A thread started. |
-| `threadExited(thread)` | A thread ended. |
-| `processExited(thread, exitCode)` | The debuggee ended with `exitCode` (`DebuggeeExitCode`). |
-| `libraryLoaded(thread)` | A DLL loaded. |
-| `exception(thread, code, address)` | An exception, with its `DebuggeeFaultCode` and address. |
-| `other(thread)` | Any other debug event. |
+| `processCreated` | The debuggee started; `process` and `threadHandle` are its `DebugHandle`s. |
+| `threadCreated` | A thread started. |
+| `threadExited` | A thread ended. |
+| `processExited` | The debuggee ended with `exitCode`. |
+| `libraryLoaded` | A DLL loaded. |
+| `exception` | An exception, with its fault code and address. |
+| `other` | Any other debug event. |
 
 ### ProcessTrace
 
@@ -3137,7 +4260,7 @@ The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
 | `close()` | — | — | Release the scratch region. |
 | `configure(process DebuggeeProcessId)` | `bool` | — | Trace new threads of `process` too, and kill it when the tracer exits. |
 | `wait(budgetMs DebuggeeWaitMs, target TraceWaitTarget)` | `TraceReport` | — | Wait up to `budgetMs` for the target to report: `TraceWaitTarget.process(id)`, any thread of process `id`, or `TraceWaitTarget.thread(id)`, that thread alone. |
-| `resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool)` | `bool` | — | Continue the thread, or single-step it when `stepping`, delivering `signal`; `NoTraceSignal` (0) resumes it silently. |
+| `resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool)` | `bool` | — | Continue the thread, or single-step it when `stepping`, delivering `signal`; 0 resumes it silently. |
 | `detach(thread DebuggeeThreadId, signal DebuggeeSignal)` | `bool` | — | Stop tracing the thread, delivering `signal`. |
 | `cloneChild(parent DebuggeeThreadId)` | `DebuggeeThreadId` | `DebuggeeError.unreadable` | The id of the thread `parent` started, read while `parent` is stopped at the `cloneEvent` that reported it. The kernel has traced that thread since its birth, before its own first stop is reported. |
 | `threadState(process DebuggeeProcessId, thread DebuggeeThreadId)` | `TraceThreadState` | — | What `/proc` says of one thread of `process`. |
@@ -3166,23 +4289,82 @@ as byte offsets for the architecture the program is built for:
 | `TraceStackPointerOffset` | 248 (`sp`) | 152 (`rsp`) |
 | `TraceProgramCounterOffset` | 256 (`pc`) | 128 (`rip`) |
 
+### TraceReport
+
+```maxon
+union TraceReport
+	nothing
+	exited(thread DebuggeeThreadId, code DebuggeeExitCode)
+	killed(thread DebuggeeThreadId, status DebuggeeExitCode)
+	stopped(thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent)
+end 'TraceReport'
+```
+
+What `ProcessTrace.wait` found.
+
 | `TraceReport` case | Meaning |
 |--------------------|---------|
 | `nothing` | The budget passed with the debuggee silent. |
 | `exited(thread, code)` | The thread exited with `code`. |
 | `killed(thread, status)` | A signal ended the thread; `status` is the raw wait status. |
-| `stopped(thread, signal, event)` | The thread stopped with `signal`; `event` is a `TraceEvent`: `signalStop`, `cloneEvent` (it started a thread) or `otherEvent`. |
+| `stopped(thread, signal, event)` | The thread stopped with `signal`; `event` is a [`TraceEvent`](#traceevent). |
 
-`arrived()` is true for every case but `nothing`.
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `arrived()` | `bool` | True for every case but `nothing`. |
 
-| `TraceThreadState` case | Meaning |
-|-------------------------|---------|
-| `absent` | `/proc` holds no record of the thread. |
-| `present(code)` | The thread's record; `code` starts with its state letter. |
+### TraceEvent
 
-`hasLeft()` is true for `absent` and for a thread that is a zombie (`Z`) or dead (`X`).
-`isIn(state TraceProcessState)` is true for a present thread in that state: `running` (state `R`), `uninterruptible`
-(state `D`) or `traceStopped` (state `t`, a thread stopped for its tracer).
+```maxon
+enum TraceEvent
+	signalStop
+	cloneEvent
+	otherEvent
+end 'TraceEvent'
+```
+
+Why a thread stopped: a signal (`signalStop`), the start of a thread (`cloneEvent`), or any other ptrace event (`otherEvent`).
+
+### TraceThreadState
+
+```maxon
+union TraceThreadState
+	absent
+	present(code String)
+end 'TraceThreadState'
+```
+
+What `/proc` says of one thread: `absent` when it holds no record of the thread, `present(code)` with the thread's record, whose
+`code` starts with its state letter.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `hasLeft()` | `bool` | True for `absent` and for a thread that is a zombie (`Z`) or dead (`X`). |
+| `isIn(state TraceProcessState)` | `bool` | True for a present thread in that state. |
+
+### TraceProcessState
+
+```maxon
+enum TraceProcessState
+	running
+	uninterruptible
+	traceStopped
+end 'TraceProcessState'
+```
+
+A state a thread can be in: `running` (state `R`), `uninterruptible` (state `D`) or `traceStopped` (state `t`, a thread stopped for
+its tracer).
+
+### TraceWaitTarget
+
+```maxon
+union TraceWaitTarget
+	process(id DebuggeeProcessId)
+	thread(id DebuggeeThreadId)
+end 'TraceWaitTarget'
+```
+
+Whom `ProcessTrace.wait` waits for: any thread of process `id` (`process`), or that thread alone (`thread`).
 
 ### MachTask
 
@@ -3214,20 +4396,106 @@ puts the task's exception ports back first. `close()` does the same early.
 | `releaseExceptions()` | — | — | End the claim, if there is one: the exception ports it replaced are put back and every right of the claim given back, while the task stays held. An exception raised to the claim and not yet received is handed on. |
 | `close()` | — | — | End the claim, and give back the task and the scratch region. |
 
-A `MachException` has `thread` (`MachThread`), `kind` (`MachExceptionKind`: `badAccess`, `badInstruction`,
-`arithmetic`, `software` or `breakpoint`, whose `number()` is Mach's `EXC_*` number of it), and the two 64-bit codes `code` and `subcode`. A breakpoint's
-`subcode` is the address of its `brk`, where the thread's `pc` stands; a finished single step's is 0. A
-`MachException` dropped without a `reply` hands the exception on. `MachError` is `refused` (the system refused
-the task), `noScratch` or `unclaimed` (the task's exception ports could not be set).
+### MachError
 
-A `MachExceptionHandler` has `mask` (the `EXC_MASK_*` bits of the exceptions it takes), `portName` (the name in
-this process of the port they are raised to: 0 for none, `0xFFFFFFFF` for a port that has died), `behavior` (an
-`EXCEPTION_*` behavior) and `flavor` (the thread state sent with them); it holds a send right to the port while it is
-held. `machPortNameHeld(name RegisterWord)` returns whether this process's port space holds the name: a right's name
-stays until its last reference is given back, so a name still held once its owner gave everything back is a leaked right.
+```maxon
+enum MachError implements Error
+	refused
+	noScratch
+	unclaimed
+end 'MachError'
+```
+
+Why `MachTask.attach` or `claimExceptions()` failed: `refused` (the system refused the task: the program is not signed with
+`get-task-allow`, or this user may not debug, `DevToolsSecurity -enable` and membership of the `_developer` group), `noScratch` (no
+pages for the scratch region could be reserved) or `unclaimed` (the task's exception ports could not be set, because the program
+has ended).
+
+### MachStateFlavor
+
+```maxon
+enum MachStateFlavor
+	general
+	vector
+	debug
+end 'MachStateFlavor'
+```
+
+A family of a thread's registers, as `MachTask.state` reads them: each a whole number of words, in the layout of its Mach flavor.
+`general` is `ARM_THREAD_STATE64`, `vector` is `ARM_NEON_STATE64` and `debug` is `ARM_DEBUG_STATE64`.
+
+### MachExceptionKind
+
+```maxon
+enum MachExceptionKind
+	badAccess
+	badInstruction
+	arithmetic
+	software
+	breakpoint
+end 'MachExceptionKind'
+```
+
+An exception that a thread of the task raised, as Mach names it: `EXC_BAD_ACCESS` (a load or a store at an address that is not
+mapped so; `code` is the kernel's reason and `subcode` the address), `EXC_BAD_INSTRUCTION`, `EXC_ARITHMETIC`, `EXC_SOFTWARE`, and
+`EXC_BREAKPOINT` (a `brk`, whose `subcode` is its address, or the end of a single step, whose `subcode` is 0).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `number()` | `RegisterWord` | The exception's number, as Mach numbers it (`EXC_*`). |
+
+### MachThread
+
+A thread of the task: a send right to its port, which the last owner gives back.
+
+| `MachThread` member | Returns | Description |
+|---------------------|---------|-------------|
+| `name()` | `RegisterWord` | The name of the thread's port in this process, the same for every right this process holds to it at once. |
+
+### MachThreadIdentity
+
+What the kernel says of a thread: its id, unique and never reused while the system runs, which names it across messages, where
+its port's name in this process may change once no right to it is held; and its handle, the base of its thread-specific data
+(`tpidrro_el0`), 0 until the thread has run libpthread's start.
+
+| `MachThreadIdentity` member | Type | Description |
+|-----------------------------|------|-------------|
+| `threadId` | `DebuggeeThreadId` | The thread's id. |
+| `threadHandle` | `DebuggeeAddress` | The base of its thread-specific data. |
+
+### MachException
+
+An exception a thread raised, held until `MachTask.reply` answers it: the thread stays stopped until then. A breakpoint's `subcode`
+is the address of its `brk`, where the thread's `pc` stands; a finished single step's is 0. One dropped without a `reply` hands the
+exception on.
+
+| `MachException` member | Type | Description |
+|------------------------|------|-------------|
+| `thread` | `MachThread` | The thread that raised it. |
+| `kind` | `MachExceptionKind` | What was raised. |
+| `code`, `subcode` | `RegisterWord` | The two 64-bit codes of the exception. |
+
+### MachExceptionHandler
+
+A handler of some of a task's exceptions, as `MachTask.exceptionPorts()` reads it. It holds a send right to the port while it is
+held.
+
+| `MachExceptionHandler` member | Type | Description |
+|-------------------------------|------|-------------|
+| `mask` | `RegisterWord` | The `EXC_MASK_*` bits of the exceptions it takes. |
+| `portName` | `RegisterWord` | The name in this process of the port they are raised to: 0 for none, `0xFFFFFFFF` for a port that has died. |
+| `behavior` | `RegisterWord` | How they are raised, an `EXCEPTION_*` behavior. |
+| `flavor` | `RegisterWord` | The thread state sent with them. |
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `machPortNameHeld(name RegisterWord)` | `bool` | Whether this process's port space holds the name: a right's name stays until its last reference is given back, so a name still held once its owner gave everything back is a leaked right. |
 
 | Type | Definition |
 |------|------------|
+| `MachThreadArray` | `Array with MachThread` |
+| `MachRegisterWords` | `Array with RegisterWord` |
+| `MachExceptionHandlerArray` | `Array with MachExceptionHandler` |
 | `DebuggeeAddress`, `DebuggeeThreadId`, `DebuggeeProcessId`, `TransferByteCount` | `int(0 to u64.max)` |
 | `DebuggeeByteCount` | `int(0 to 0x40000000)` |
 | `DebuggeeWaitMs` | `int(0 to 0xFFFFFFFF)` |
@@ -3243,6 +4511,8 @@ A sampling profiler's view of another process, on every native target. `SampledP
 briefly, copies its registers and the top of its stack, and lets it run on; `SampleTimer` paces the samples.
 A thread is stopped through its thread handle on `x64-windows`, its Mach thread port on `arm64-macos`, and
 `ptrace` on `arm64-linux` and `x64-linux`.
+
+### SampledProcess
 
 | `SampledProcess` member | Returns | Throws | Description |
 |-------------------------|---------|--------|-------------|
@@ -3263,27 +4533,111 @@ On Linux a thread that cannot be detached within 10 seconds has its process kill
 stopped, and stderr carries one line per process:
 `sampler: thread <tid> of process <pid> could not be detached within 10000 ms, so the process was killed rather than left stopped`.
 
+### SampleCapture
+
+```maxon
+union SampleCapture
+	threadGone
+	unreadable(reservation StackReservation, suspendedCycles RegisterWord)
+	captured(stack SampledStack)
+end 'SampleCapture'
+```
+
+What `SampledProcess.capture` found of one thread.
+
 | `SampleCapture` case | Meaning |
 |----------------------|---------|
 | `threadGone` | The thread exited. |
 | `unreadable(reservation, suspendedCycles)` | The thread was stopped, and its registers were unreadable. |
 | `captured(stack)` | A `SampledStack`. |
 
-A `SampledStack` has `programCounter`, `framePointer` and `stackPointer`; `linkRegister`, a `LinkRegister`
-that `holds(address)` on macOS and is `absent` on Windows and Linux; `reservation`, a
-`StackReservation`; `suspendedCycles`, the thread's CPU time read while it was stopped; and `window`, a
-`StackWindow` holding up to 64 KiB copied from the thread's stack. On x64-windows it also has `savedFrame`, a
-`SavedFrame`. A `StackWindow` owns its bytes, so it stays readable after `close()` and after later captures:
-`byteCount()` is the bytes copied, and `word(offset StackWindowOffset)` is the word `offset` bytes in, throwing
-`SamplerError.outOfWindow` outside the copy.
+### SampledStack
+
+One sampled stack: the registers a frame-pointer walk starts from, and a copy of the top of the stack.
+
+| `SampledStack` member | Type | Description |
+|-----------------------|------|-------------|
+| `programCounter`, `framePointer`, `stackPointer` | `RegisterWord` | The thread's registers when it was stopped. |
+| `linkRegister` | `LinkRegister` | The thread's link register: `holds(address)` on macOS and `absent` on Windows and Linux. |
+| `reservation` | `StackReservation` | The reservation the stack lives in, where the host reports one. |
+| `suspendedCycles` | `RegisterWord` | The thread's CPU time read while it was stopped. |
+| `window` | `StackWindow` | Up to 64 KiB copied from the thread's stack. |
+| `savedFrame` | `SavedFrame` | On x64-windows only: the last Maxon frame recorded before a call into a system DLL. |
+
+### SampledThread
+
+A thread of a sampled process, which `SampledProcess.threads()` opens and `release(thread)` or `close()` closes.
+
+| `SampledThread` member | Type | Description |
+|------------------------|------|-------------|
+| `id` | `SampledThreadId` | The thread's id. |
+
+### SampledModule
+
+A module loaded in a sampled process, which `SampledProcess.modules()` lists. On Windows each UTF-16 unit above ASCII in the name
+reads as `?`, and `fileType` is 0; on macOS the name is the last component of the image's path and `fileType` is its Mach-O
+header's file type (2 for the executable).
+
+| `SampledModule` member | Type | Description |
+|------------------------|------|-------------|
+| `base`, `limit` | `RegisterWord` | The address range the module occupies. |
+| `name` | `String` | The module's name. |
+| `fileType` | `RegisterWord` | The module's file type. |
+
+### StackWindow
+
+The stack bytes one `capture` copied. A `StackWindow` owns its bytes, so it stays readable after `close()` and after later captures.
+
+| `StackWindow` member | Returns | Throws | Description |
+|----------------------|---------|--------|-------------|
+| `byteCount()` | `RegisterWord` | — | The bytes copied. |
+| `word(offset StackWindowOffset)` | `RegisterWord` | `SamplerError.outOfWindow` | The word `offset` bytes in; throws outside the copy. |
+
+### StackReservation
+
+```maxon
+union StackReservation
+	unreported
+	base(address RegisterWord)
+end 'StackReservation'
+```
+
+The base of the reservation a sampled stack lives in, unique to each live stack, where the host reports one (Windows); `unreported`
+elsewhere.
+
+| `StackReservation` case | Meaning |
+|-------------------------|---------|
+| `base(address)` | The base of the reservation the stack lives in, unique to each live stack. Windows reports it. |
+| `unreported` | The reservation is unknown, as on macOS and Linux. |
+
+### SavedFrame
 
 `SavedFrame` and `SavedFrameLocation` exist on x64-windows only. A `SavedFrame` is the last Maxon frame the
 sampled program's runtime recorded before a call into a system DLL, whose code keeps no frame-pointer chain.
+
+```maxon
+union SavedFrame
+	absent
+	saved(programCounter RegisterWord, framePointer RegisterWord, stackPointer RegisterWord, window StackWindow)
+end 'SavedFrame'
+```
 
 | `SavedFrame` case | Meaning |
 |-------------------|---------|
 | `saved(programCounter, framePointer, stackPointer, window)` | The thread was stopped outside the program's code inside a recorded call. `programCounter` is the return address into the Maxon caller, `stackPointer` and `framePointer` are the caller's, and `window` holds up to 64 KiB copied from `stackPointer`. |
 | `absent` | The sampler is `untracked`, the thread was stopped inside the program's code, or no call was recorded. |
+
+### SavedFrameLocation
+
+```maxon
+union SavedFrameLocation
+	untracked
+	recordedAt(codeBase RegisterWord, codeBytes RegisterWord, slotBase RegisterWord, recordField RegisterWord)
+	fixedAt(codeBase RegisterWord, codeBytes RegisterWord, record RegisterWord)
+end 'SavedFrameLocation'
+```
+
+Where the sampled program's runtime records its last Maxon frame (x64-windows only), which `SampledProcess.trackSavedFrames` takes.
 
 | `SavedFrameLocation` case | Meaning |
 |---------------------------|---------|
@@ -3291,10 +4645,17 @@ sampled program's runtime recorded before a call into a system DLL, whose code k
 | `fixedAt(codeBase, codeBytes, record)` | A program without a scheduler, which has one Maxon thread: the record is the three words at `record`. |
 | `untracked` | No record is read. |
 
-| `StackReservation` case | Meaning |
-|-------------------------|---------|
-| `base(address)` | The base of the reservation the stack lives in, unique to each live stack. Windows reports it. |
-| `unreported` | The reservation is unknown, as on macOS and Linux. |
+### SignalTrampoline
+
+```maxon
+union SignalTrampoline
+	absent
+	unplaced
+	spanning(start RegisterWord, limit RegisterWord)
+end 'SignalTrampoline'
+```
+
+The code a thread runs while a signal is delivered to it.
 
 | `SignalTrampoline` case | Meaning |
 |-------------------------|---------|
@@ -3302,20 +4663,35 @@ sampled program's runtime recorded before a call into a system DLL, whose code k
 | `unplaced` | The process has a trampoline that could not be located. |
 | `absent` | Every answer on Windows and Linux, and on macOS until libSystem has initialised. |
 
-`contains(address RegisterWord)` is true when `address` lies in a `spanning` trampoline. `placed()` returns the
-trampoline, throwing `SamplerError.signalTrampolineUnavailable` when it is `unplaced`. `LinkRegister`'s
-`isWithin(code SignalTrampoline)` is true when it `holds` an address `code` contains.
+| Method | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `contains(address RegisterWord)` | `bool` | — | True when `address` lies in a `spanning` trampoline. |
+| `placed()` | `SignalTrampoline` | `SamplerError.signalTrampolineUnavailable` | The trampoline itself, throwing when it is `unplaced`. |
 
-`SampledThread` has a public `id` (`SampledThreadId`). `SampledModule` has `base`, `limit`, `name` and
-`fileType`. On Windows each UTF-16 unit above ASCII in the name reads as `?`, and `fileType` is 0; on macOS
-the name is the last component of the image's path and `fileType` is its Mach-O header's file type (2 for
-the executable).
+### LinkRegister
+
+```maxon
+union LinkRegister
+	absent
+	holds(address RegisterWord)
+end 'LinkRegister'
+```
+
+A sampled thread's link register: `holds` on macOS, `absent` on Windows and Linux.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `isWithin(code SignalTrampoline)` | `bool` | True when it `holds` an address that `code` contains. |
+
+### SampleTimer
 
 | `SampleTimer` member | Returns | Throws | Description |
 |----------------------|---------|--------|-------------|
 | `SampleTimer.create(interval SampleIntervalNanos)` | `SampleTimer` | — | A periodic timer on the clock of `Clock.nowNanos()`, whose first deadline is `interval` after `create`. |
 | `wait()` | — | — | Park the calling green thread until the next deadline, as `sleep` parks it, so the other coroutines of its strand (a drain of the sampled child's output started with `async`) run meanwhile: each deadline is the previous one plus the interval, so the samples keep their rate, and a deadline already passed yields to them instead. Panics after `close()`. |
 | `close()` | — | — | Mark the timer closed. |
+
+### SamplerError
 
 ```maxon
 enum SamplerError implements Error
@@ -3331,10 +4707,21 @@ enum SamplerError implements Error
 end 'SamplerError'
 ```
 
-`SampleCycles`, `SampledThreadId` are `int(0 to u64.max)`; `SampleIntervalNanos` is `int(1 to u64.max)`;
-`StackWindowOffset` is `int(0 to i64.max)`; `SampledThreadArray` and `SampledModuleArray` are arrays of
-`SampledThread` and `SampledModule`. The module is declared under `#if not os(Wasi)`, so its names exist on
-every native target.
+What the sampler refuses: a process that does not exist (`noSuchProcess`), scratch pages that could not be reserved
+(`noScratch`), a thread that `threads()` did not hand out or `release` let go (`unknownThread`), a `StackWindow` offset outside the
+copy (`outOfWindow`), a module list the loader never finished (`moduleListUnavailable`), a macOS stop that needs an `unplaced`
+trampoline (`signalTrampolineUnavailable`), the thread that makes the call (`callingThread`), a process the OS will not let the
+sampler trace (`accessDenied`), and a calling green thread that could not be pinned to its machine (`threadNotPinned`).
+
+| Type | Definition |
+|------|------------|
+| `SampleCycles`, `SampledThreadId` | `int(0 to u64.max)` |
+| `SampleIntervalNanos` | `int(1 to u64.max)` |
+| `StackWindowOffset` | `int(0 to i64.max)` |
+| `SampledThreadArray` | `Array with SampledThread` |
+| `SampledModuleArray` | `Array with SampledModule` |
+
+The module is declared under `#if not os(Wasi)`, so its names exist on every native target.
 
 ## TcpClient
 
@@ -3366,13 +4753,32 @@ lines, asks that one nameserver only, and waits on it for as long as it takes to
 | `setWriteDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make a send that waits longer than this throw `timedOut`. A send goes to the OS in 1 MiB slices, so the deadline also ends a large send to a peer that has stopped reading. |
 | `shutdownWrite()` | — | `NetworkError` | Stop sending: the peer reads end-of-stream while this side can still read. |
 | `close(destructs self)` | — | `NetworkError` | Close the connection and end the value. |
+| `setKeepAlivePeriod(milliseconds KeepAlivePeriodMs)` | — | `NetworkError` | Probe the peer once the connection has been idle for `milliseconds`, rounded up to a whole second, and then every 15 s, ending the connection after 9 probes go unanswered; `0` turns keepalive off. `connectionClosed` where the system refuses the option. |
+| `sendPair(head String, body String)` | `BytePos` | `NetworkError` | Send all of `head` and then all of `body`, in one vectored send where the socket takes them, and give the byte count. `timedOut` once the write deadline passes, `connectionClosed` where the peer is gone. |
+| `sendFile(consumes reader FileStreamReader, deadlineMs SocketDeadlineMs)` | `BytePos` | `NetworkError` | Send the rest of an open file, what its reader holds unread and then the file from where it is, by the system's file send, a slice at a time, each under a write deadline of `deadlineMs` (`0` for none); the file is closed whether or not the send succeeds. `timedOut` past a slice's deadline, `connectionClosed` where the peer is gone, `sendFailed` otherwise. |
 
 A deadline setter and `shutdownWrite` throw `connectionClosed` when the socket is already closed.
+
+A service reads and writes a connection by readiness, without a green thread of its own: it arms the socket with a message that the service's handle posts, handles the message by calling the members that never wait, and arms the socket again when one would. An edge that came before the arm posts the message at once, a message may arrive when there is nothing to take, and a call that waits (`readSome`, `send`) ends the arm of its mode first. A `close` ends the arm, and its message is never handled.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `notifyReadable(consumes message PostedMessage)` | — | — | Post `message` to its service once the connection may have bytes to read, or has ended: once, until it is armed again. |
+| `notifyWritable(consumes message PostedMessage)` | — | — | Post `message` to its service once the connection may take bytes again: once, until it is armed again. |
+| `readAvailable(most ReadCapacity)` | `ReadAttempt` | `StreamError` | Read up to `most` bytes that have come, never waiting: `wouldBlock` where none have, `ended` once the peer has ended its sending. |
+| `readAvailableInto(mutates buffer ByteArray, most ReadCapacity)` | `ReadInto` | `StreamError` | `readAvailable` into `buffer`, after the bytes it holds: it grows to hold them where it must, and otherwise nothing is allocated. `read(count)` gives the bytes added. |
+| `trySend(data String)` | `BytePos` | `NetworkError` | Send what the connection takes of `data` now, never waiting, and give the count: `0` where it takes none, which `notifyWritable` waits out. |
+
+| Type | Definition |
+|------|------------|
+| `KeepAlivePeriodMs` | `int(0 to 32767000)`: the idle time before the first keepalive probe, in milliseconds, `0` meaning no keepalive; 32767 s is the most Linux takes. |
 
 `NetworkPort` is `int(0 to 65535)`. Port `0` asks `TcpListener.bind` for any free port; a live connection
 always has a nonzero one. `SocketDeadlineMs` is `int(0 to 4294967295)`, the milliseconds a deadline setter takes.
 `ReadCapacity` is `int(1 to i64.max)`: an empty read is how a closed peer is reported, so a read asks for at
 least one byte.
+
+### NetworkError
 
 ```maxon
 enum NetworkError implements Error
@@ -3403,6 +4809,30 @@ variant of the next operation that would wait on a far end rather than starting 
 [Cancellation and Dropped Promises](LANGUAGE_REFERENCE.md#cancellation-and-dropped-promises). `close()` is
 unaffected.
 
+### ReadAttempt
+
+What a read that never waits found: bytes, nothing yet, or the end of the peer's sending.
+
+```maxon
+union ReadAttempt
+	bytes(data ByteArray)
+	wouldBlock
+	ended
+end 'ReadAttempt'
+```
+
+### ReadInto
+
+What a read into a lent buffer found: the count of bytes added after the buffer's own, nothing yet, or the end of the peer's sending.
+
+```maxon
+union ReadInto
+	read(count Count)
+	wouldBlock
+	ended
+end 'ReadInto'
+```
+
 ## TcpListener
 
 `TcpListener` is a listening socket. It has no `send` or `readSome`; `accept()` returns a `TcpClient` for each
@@ -3416,6 +4846,8 @@ thread. It is ended by `close()`, as a `TcpClient` is. Same targets as `TcpClien
 | `accept()` | `TcpClient` | `NetworkError` | The next connection. Throws `timedOut` past the accept deadline, `acceptInterrupted` when the OS refused one connection, and `acceptFailed` when the listener is closed or has failed. |
 | `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make an `accept()` still waiting `milliseconds` after this call throw `timedOut`; `0` clears it. Throws `acceptFailed` when the listener is closed. |
 | `close(destructs self)` | — | `NetworkError` | Stop listening, release the port and end the value. |
+| `notifyAcceptable(consumes message PostedMessage)` | — | — | Post `message` to its service once a connection may be waiting to be accepted: once, until it is armed again, as [`TcpClient`](#tcpclient) arms a read. |
+| `tryAccept()` | `AcceptAttempt` | `NetworkError` | The next connection, never waiting: `wouldBlock` where none is waiting. `acceptFailed` when the listener can accept nothing more. |
 
 `SO_REUSEADDR` is not set, so binding a port a live listener holds throws `bindFailed`.
 
@@ -3444,6 +4876,17 @@ end 'main'
 ```
 
 Output: `ping`.
+
+### AcceptAttempt
+
+What an accept that never waits found: a connection, or none yet.
+
+```maxon
+union AcceptAttempt
+	accepted(client TcpClient)
+	wouldBlock
+end 'AcceptAttempt'
+```
 
 ## TlsClient
 
@@ -3474,6 +4917,7 @@ nothing and replaces what the option held. A configuration that no handshake cou
 | `setTrustedRoots(roots RootCertificates)` | `TlsError` | The DER roots a server's chain must end in, in place of the system's. An empty list is `invalidConfiguration`. |
 | `setServerName(name String)` | `TlsError` | The name to verify and to send, in place of the host. An empty name is `invalidConfiguration`. |
 | `setProtocols(protocols TlsProtocolArray)` | `TlsError` | The versions to offer, `TlsProtocol.tls13` and `TlsProtocol.tls12`. An empty array is `invalidConfiguration`. |
+| `setCipherSuites(suites TlsCipherSuiteArray)` | `TlsError` | The cipher suites to offer, in order of preference, in place of the defaults. An empty array is `invalidConfiguration`; a suite of a version that is not offered is not sent. |
 | `setApplicationProtocols(names StringArray)` | `TlsError` | The ALPN protocol names to offer, in order. A name of no bytes or of more than 255 is `invalidConfiguration`. |
 | `setIdentity(identity TlsIdentity)` | — | The certificate chain and key to present when the server asks for a client certificate. |
 | `setHandshakeDeadline(milliseconds SocketDeadlineMs)` | — | How long the handshake may take, from when `connect` starts it, before `connect` throws `handshakeTimedOut`; `0` waits with no deadline. |
@@ -3524,6 +4968,7 @@ clients meanwhile.
 |--------|--------|-------------|
 | `TlsServerOptions.create(identity TlsIdentity)` | — | The chain and key the server presents, TLS 1.3 and TLS 1.2, no ALPN protocol, no client authentication, a 30 s handshake deadline, the current time. |
 | `setProtocols(protocols TlsProtocolArray)` | `TlsError` | The versions to accept. An empty array is `invalidConfiguration`. |
+| `setCipherSuites(suites TlsCipherSuiteArray)` | `TlsError` | The cipher suites to accept, in order of preference, in place of the defaults. An empty array is `invalidConfiguration`. |
 | `setApplicationProtocols(names StringArray)` | `TlsError` | The ALPN protocols, in order of preference. A client that offers ALPN and none of them is refused with `no_application_protocol`; a client that offers none is accepted without one. |
 | `requestClientCertificates(roots RootCertificates)` | `TlsError` | Ask clients for a certificate. One that is presented must chain to `roots` for the client authentication purpose, or the handshake ends; a client that presents none is accepted. |
 | `requireClientCertificates(roots RootCertificates)` | `TlsError` | The same, and a client that presents none is refused with `certificate_required` (TLS 1.3) or `handshake_failure` (TLS 1.2). No roots is `invalidConfiguration`. |
@@ -3583,12 +5028,7 @@ bytes are the application data, and a write is split into records of at most 16 
 | `shutdownWrite()` | — | `TlsError` | Send close_notify and stop sending: the peer reads the end of the stream while this side can still read. The close_notify is written under a write deadline of 5 seconds, which replaces the one set; a peer that has stopped reading ends it with `timedOut`. |
 | `close(destructs self)` | — | — | Send close_notify, under a write deadline of 5 seconds, close the connection and end the stream; a stream whose write side has failed sends none. It never throws, since the peer may already be gone. |
 
-`TlsApplicationProtocol` is a union: `unnegotiated`, or `negotiated(name String)`. `TlsProtocol` is `tls13` or `tls12`.
-`TlsCipherSuite` is a union of the two suite enums: `Tls13CipherSuite` is `aes128GcmSha256` (0x1301),
-`aes256GcmSha384` (0x1302) or `chaCha20Poly1305Sha256` (0x1303), and `Tls12CipherSuite` is
-`ecdheEcdsaAes128GcmSha256` (0xC02B), `ecdheRsaAes128GcmSha256` (0xC02F), `ecdheEcdsaAes256GcmSha384` (0xC02C),
-`ecdheRsaAes256GcmSha384` (0xC030), `ecdheEcdsaChaCha20Poly1305Sha256` (0xCCA9) or
-`ecdheRsaChaCha20Poly1305Sha256` (0xCCA8), each with its code point as the raw value. A `TlsStream` has a destructor, so it cannot be dropped: `close()` ends it, and sends the close_notify that tells a peer the
+A `TlsStream` has a destructor, so it cannot be dropped: `close()` ends it, and sends the close_notify that tells a peer the
 data is complete (a connection that ends without one the peer reads as `truncated`). A fatal alert, from the peer
 or found by this side, ends the stream: the error is thrown once and every later call, the deadline setters included, throws `closed`.
 
@@ -3606,6 +5046,151 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
+
+### TlsApplicationProtocol
+
+The ALPN protocol a handshake settled on.
+
+```maxon
+union TlsApplicationProtocol
+	unnegotiated
+	negotiated(name String)
+end 'TlsApplicationProtocol'
+```
+
+### TlsProtocol
+
+A TLS version, which `protocol()` answers and `setProtocols` takes in a `TlsProtocolArray`.
+
+```maxon
+enum TlsProtocol
+	tls13
+	tls12
+end 'TlsProtocol'
+```
+
+| Type | Definition |
+|------|------------|
+| `TlsProtocolArray` | `Array with TlsProtocol`: the TLS versions a client or server enables. |
+| `TlsCipherSuiteArray` | `Array with TlsCipherSuite`: cipher suites in order of preference, as `setCipherSuites` takes them. |
+| `TlsVersionCode` | `int(0 to u16.max)`: a protocol version code point, carried as sent; `0x0304` is TLS 1.3. |
+| `TlsKeyBytes` | `int(16 to 32)`: the size of a cipher suite's AEAD key. |
+| `TlsIvBytes` | `int(4 to 12)`: the size of a cipher suite's IV, 12, or the 4-byte implicit part of a TLS 1.2 AES-GCM nonce. |
+| `TlsSequenceNumber` | `int(0 to u64.max)`: the number of a record in one direction, the next one a record protection seals or opens. |
+| `TlsPaddingLength` | `int(0 to u32.max)`: how many zero bytes of padding a TLS 1.3 record carries after its content type. |
+
+### TlsCipherSuite
+
+The cipher suite a handshake negotiated, of either version.
+
+```maxon
+union TlsCipherSuite
+	tls13(suite Tls13CipherSuite)
+	tls12(suite Tls12CipherSuite)
+end 'TlsCipherSuite'
+```
+
+### Tls13CipherSuite
+
+A TLS 1.3 cipher suite, with its code point as the raw value.
+
+```maxon
+enum Tls13CipherSuite
+	aes128GcmSha256 = 0x1301
+	aes256GcmSha384 = 0x1302
+	chaCha20Poly1305Sha256 = 0x1303
+end 'Tls13CipherSuite'
+```
+
+| `Tls13CipherSuite` member | Returns | Description |
+|---------------------------|---------|-------------|
+| `hashAlgorithm()` | `HashAlgorithm` | The hash of the suite's key schedule and transcript: SHA-256, or SHA-384 for `aes256GcmSha384`. |
+| `keyBytes()` | `TlsKeyBytes` | The size of the suite's AEAD key: 16, or 32. |
+| `ivBytes()` | `TlsIvBytes` | The size of the suite's IV, always 12. |
+
+### Tls12CipherSuite
+
+A TLS 1.2 ECDHE cipher suite with an AEAD, with its code point as the raw value.
+
+```maxon
+enum Tls12CipherSuite
+	ecdheEcdsaAes128GcmSha256 = 0xC02B
+	ecdheRsaAes128GcmSha256 = 0xC02F
+	ecdheEcdsaAes256GcmSha384 = 0xC02C
+	ecdheRsaAes256GcmSha384 = 0xC030
+	ecdheEcdsaChaCha20Poly1305Sha256 = 0xCCA9
+	ecdheRsaChaCha20Poly1305Sha256 = 0xCCA8
+end 'Tls12CipherSuite'
+```
+
+| `Tls12CipherSuite` member | Returns | Description |
+|---------------------------|---------|-------------|
+| `hashAlgorithm()` | `HashAlgorithm` | The hash of the suite's PRF and transcript: SHA-256, or SHA-384 for the AES-256 suites. |
+| `keyBytes()` | `TlsKeyBytes` | The size of the suite's AEAD key: 16, or 32. |
+| `ivBytes()` | `TlsIvBytes` | The size of the suite's implicit IV: 4 for AES-GCM, 12 for ChaCha20-Poly1305. |
+
+### Tls13RecordProtection
+
+One direction's TLS 1.3 record protection (RFC 8446 section 5): it seals or opens one record at a time and numbers the records itself, so a program that speaks the record layer over a transport of its own drives one for each direction.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Tls13RecordProtection.create(suite Tls13CipherSuite, key ByteArray, iv ByteArray, sequenceNumber TlsSequenceNumber = 0)` | `Tls13RecordProtection` | `TlsRecordError` | A protection for `key` and the 12-byte `iv`, whose first record is number `sequenceNumber`. `invalidKeyLength` or `invalidIvLength` where they are not the suite's sizes. |
+| `seal(contentType TlsContentType, plaintext ArrayView with Byte, paddingLength TlsPaddingLength = 0)` | `ByteArray` | `TlsRecordError` | The protected record of `plaintext`, with `paddingLength` zero bytes after the inner content type; `invalidContentType` for `changeCipherSpec`, `emptyFragment` for an empty handshake or alert, `recordOverflow` past a record's size, `sequenceNumberExhausted` after the last number. |
+| `open(record ByteArray)` | `TlsOpenedRecord` | `TlsRecordError` | The content type and plaintext of one whole protected record. `badRecordMac` where it does not authenticate, `decodeError` where its length field is not its size, `recordOverflow` where it is longer than a record can be, `unexpectedMessage` where its outer or inner type is none a protection holds. |
+
+### TlsOpenedRecord
+
+The content type and plaintext of one opened record.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `contentType` | `TlsContentType` | The record's content type; for TLS 1.3, the inner one. |
+| `plaintext()` | `ByteArray` | The record's plaintext, the TLS 1.3 padding removed; borrowed from the record. |
+
+### TlsContentType
+
+A record's content type, with its wire value as the raw value. `changeCipherSpec` is never protected.
+
+```maxon
+enum TlsContentType
+	changeCipherSpec = 20
+	alert = 21
+	handshake = 22
+	applicationData = 23
+end 'TlsContentType'
+```
+
+### TlsRecordError
+
+Why a record protection refused a key, a record or a plaintext: the first check that failed.
+
+```maxon
+enum TlsRecordError implements Error
+	invalidKeyLength
+	invalidIvLength
+	invalidContentType
+	emptyFragment
+	recordOverflow
+	decodeError
+	unexpectedMessage
+	protocolVersion
+	badRecordMac
+	sequenceNumberExhausted
+end 'TlsRecordError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidKeyLength`, `invalidIvLength` | The key or the IV is not the size its suite takes. |
+| `invalidContentType` | A record of `changeCipherSpec` was asked to be protected. |
+| `emptyFragment` | A handshake or alert record of no bytes. |
+| `recordOverflow` | A record, or the plaintext of one, is longer than a record can be. |
+| `decodeError` | A record whose length field is not the size of its body, or that is shorter than its header. |
+| `unexpectedMessage` | A protected record whose outer or inner content type is not one a protection holds, or whose plaintext is all padding. |
+| `protocolVersion` | A TLS 1.2 record whose version is not TLS 1.2. |
+| `badRecordMac` | The record does not authenticate. |
+| `sequenceNumberExhausted` | The direction has sealed or opened the last record number. |
 
 ## TlsError
 
@@ -3658,15 +5243,6 @@ end 'TlsError'
 | `peerAlert(alert)` | The peer sent a fatal alert, or close_notify before the handshake finished. In TLS 1.3 a server decides about a client certificate after the client's handshake is complete, so the client reads that alert from its first `readSome`. |
 | `peerAlertUnrecognised(code)` | The peer sent an alert whose code `TlsAlert` does not name. |
 
-`TlsAlert` is every alert description of RFC 8446 section 6, with its code point as the raw value: `closeNotify` (0),
-`unexpectedMessage` (10), `badRecordMac` (20), `recordOverflow` (22), `handshakeFailure` (40), `badCertificate` (42),
-`unsupportedCertificate` (43), `certificateRevoked` (44), `certificateExpired` (45), `certificateUnknown` (46),
-`illegalParameter` (47), `unknownCa` (48), `accessDenied` (49), `decodeError` (50), `decryptError` (51),
-`protocolVersion` (70), `insufficientSecurity` (71), `internalError` (80), `inappropriateFallback` (86),
-`userCanceled` (90), `noRenegotiation` (100), `missingExtension` (109), `unsupportedExtension` (110),
-`unrecognizedName` (112), `badCertificateStatusResponse` (113), `unknownPskIdentity` (115),
-`certificateRequired` (116) and `noApplicationProtocol` (120).
-
 A record header is checked as it is read: content type, version and length are bounded before any body is waited for,
 so input that is not TLS, or a header that declares more than a record holds, ends with `protocolError` at once.
 A handshake message is bounded the same way: one that announces more than 65536 bytes, or more than 262144 for a
@@ -3674,6 +5250,43 @@ Certificate, ends with `protocolError(internalError)` as soon as its 4-byte head
 connection buffer megabytes. An alert or application data that arrives inside an unfinished handshake message, and more
 than 16 records in a row that change nothing (a dropped `change_cipher_spec`, an ignored alert, a skipped TLS 1.2
 HelloRequest), end with `protocolError(unexpectedMessage)`.
+
+### TlsAlert
+
+A TLS alert description (RFC 8446 section 6), with its code point as the raw value.
+
+```maxon
+enum TlsAlert
+	closeNotify = 0
+	unexpectedMessage = 10
+	badRecordMac = 20
+	recordOverflow = 22
+	handshakeFailure = 40
+	badCertificate = 42
+	unsupportedCertificate = 43
+	certificateRevoked = 44
+	certificateExpired = 45
+	certificateUnknown = 46
+	illegalParameter = 47
+	unknownCa = 48
+	accessDenied = 49
+	decodeError = 50
+	decryptError = 51
+	protocolVersion = 70
+	insufficientSecurity = 71
+	internalError = 80
+	inappropriateFallback = 86
+	userCanceled = 90
+	noRenegotiation = 100
+	missingExtension = 109
+	unsupportedExtension = 110
+	unrecognizedName = 112
+	badCertificateStatusResponse = 113
+	unknownPskIdentity = 115
+	certificateRequired = 116
+	noApplicationProtocol = 120
+end 'TlsAlert'
+```
 
 ## HttpClient
 
@@ -3821,14 +5434,8 @@ field.
 | `set(name String, value String)` | — | Set a header. |
 | `get(name String)` | `String` | Throws `HttpError` when absent. |
 | `has(name String)` | `bool` | Presence test. |
-
-### Enums
-
-| Enum | Cases |
-|------|-------|
-| `HttpMethod` | `get`, `post`, `put`, `delete`, `head`, `patch`, `options` |
-| `HttpError` | A union: `invalidUrl`, `connectFailed`, `sendFailed`, `recvFailed`, `invalidResponse`, `unsupportedScheme`, `timedOut`, `bodyTooLarge`, and `tlsFailed(error TlsError)`. Unions are matched, not compared with `==`. |
-| `StatusCode` | A union; `number()` gives the code as an `HttpStatusNumber` (`int(100 to 999)`). Any status without a named case is `other(code HttpStatusNumber)`. Named cases: `ok` 200, `created` 201, `accepted` 202, `noContent` 204, `movedPermanently` 301, `found` 302, `notModified` 304, `badRequest` 400, `unauthorized` 401, `forbidden` 403, `notFound` 404, `methodNotAllowed` 405, `requestTimeout` 408, `conflict` 409, `gone` 410, `lengthRequired` 411, `payloadTooLarge` 413, `tooManyRequests` 429, `headerFieldsTooLarge` 431, `internalServerError` 500, `notImplemented` 501, `badGateway` 502, `serviceUnavailable` 503, `httpVersionNotSupported` 505 |
+| `CaseInsensitiveHeaders` | — | The type of the `headers` field: `Map with String, String`. |
+| `headers` | `CaseInsensitiveHeaders` | The map itself, keyed by lowercased name. |
 
 ```maxon
 function serveOnce(mutates listener TcpListener)
@@ -3857,6 +5464,106 @@ end 'main'
 ```
 
 Output: `200 OK hi yes`.
+
+### HttpMethod
+
+A request's method; each case is the method of its name in capitals.
+
+```maxon
+enum HttpMethod
+	get
+	post
+	put
+	delete
+	head
+	patch
+	options
+end 'HttpMethod'
+```
+
+### HttpError
+
+A union, matched and not compared with `==`. `tlsFailed` carries the `TlsError` of a handshake or a TLS session that failed.
+
+```maxon
+union HttpError
+	invalidUrl
+	connectFailed
+	sendFailed
+	recvFailed
+	invalidResponse
+	unsupportedScheme
+	timedOut
+	bodyTooLarge
+	tlsFailed(error TlsError)
+end 'HttpError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidUrl` | The URL does not parse, or has no host. |
+| `unsupportedScheme` | The URL's scheme is neither `http` nor `https`. |
+| `connectFailed` | The connection could not be made: the host did not resolve, or the connection was refused. |
+| `sendFailed` | The request could not be sent: the peer closed the connection or the transport failed. |
+| `recvFailed` | Reading the response failed. |
+| `invalidResponse` | The response is malformed or ends before its body is complete; also what `HttpHeaders.get` and `HttpResponse.header` throw for a header that is absent. |
+| `timedOut` | The exchange outlasted `HttpClientLimits.timeoutMs`. |
+| `bodyTooLarge` | The body is longer than `HttpClientLimits.maxBodyBytes`. |
+| `tlsFailed(error)` | A TLS failure other than a timeout; `error` is the `TlsError`. |
+
+### StatusCode
+
+A response's status. `number()` gives the code as an `HttpStatusNumber`, and a status with no named case is `other(code HttpStatusNumber)`.
+
+```maxon
+union StatusCode
+	ok
+	created
+	accepted
+	noContent
+	movedPermanently
+	found
+	notModified
+	badRequest
+	unauthorized
+	forbidden
+	notFound
+	methodNotAllowed
+	requestTimeout
+	conflict
+	gone
+	lengthRequired
+	payloadTooLarge
+	tooManyRequests
+	headerFieldsTooLarge
+	internalServerError
+	notImplemented
+	badGateway
+	serviceUnavailable
+	httpVersionNotSupported
+	other(code HttpStatusNumber)
+end 'StatusCode'
+```
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `number()` | `HttpStatusNumber` | The status number: `ok` 200, `created` 201, `accepted` 202, `noContent` 204, `movedPermanently` 301, `found` 302, `notModified` 304, `badRequest` 400, `unauthorized` 401, `forbidden` 403, `notFound` 404, `methodNotAllowed` 405, `requestTimeout` 408, `conflict` 409, `gone` 410, `lengthRequired` 411, `payloadTooLarge` 413, `tooManyRequests` 429, `headerFieldsTooLarge` 431, `internalServerError` 500, `notImplemented` 501, `badGateway` 502, `serviceUnavailable` 503, `httpVersionNotSupported` 505, and the number of `other`. |
+
+| Type | Definition |
+|------|------------|
+| `HttpStatusNumber` | `int(200 to 999)`: a status code's three-digit number; an informational status (1xx) is never a response's. |
+| `HttpExchangeDeadlineMs` | `int(1 to 4294967295)`: the milliseconds of an exchange's deadline. |
+
+### HttpBodyCap
+
+The largest response body `HttpClient.send` accepts.
+
+```maxon
+union HttpBodyCap
+	unbounded
+	atMost(bytes HttpByteCap)
+end 'HttpBodyCap'
+```
 
 ### Free functions
 
@@ -3954,6 +5661,10 @@ An `HttpServing` holds the owner of the server's accept loop, so it cannot be dr
 `ServerConfig.create()` gives the defaults, sized for clients that misbehave by bug, not for attackers; its fields are
 public and `var`.
 
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ServerConfig.create()` | `ServerConfig` | The defaults of the fields below. |
+
 | Field | Type | Default | Meaning |
 |-------|------|---------|---------|
 | `headDeadlineMs` | `SocketDeadlineMs` | 10000 | A request's head must have arrived this long after the connection opened, or after its first byte past an idle wait: 408 and a close otherwise. |
@@ -3966,6 +5677,17 @@ public and `var`.
 | `idleTimeoutMs` | `SocketDeadlineMs` | 75000 | A kept-alive connection with no request coming is closed after this long. |
 | `lingerMs`, `lingerBytes` | `SocketDeadlineMs`, `HttpByteCap` | 500, 262144 | A connection closed with bytes still coming reads and drops them for at most this long and this many bytes first, so the close does not reset the answer. |
 | `maxConnections` | `ConnectionCap` | `unlimited` | `unlimited` or `atMost(connections)`: at the cap the server accepts no more until one ends, and the kernel's backlog holds the rest. |
+
+### ConnectionCap
+
+How many connections a server keeps open at once. At the cap it accepts no more until one ends, and the kernel's backlog holds the rest.
+
+```maxon
+union ConnectionCap
+	unlimited
+	atMost(connections Count)
+end 'ConnectionCap'
+```
 
 ### HTTPS server
 
@@ -3983,6 +5705,10 @@ than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` be
 the handler as it was sent, in `exchange.request.target()`; an absolute-form target and the `Host` are each handed as sent.
 Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 
+### RequestHead
+
+A request's head, over its bytes: the handler reads it from `exchange.request`.
+
 | `RequestHead` member | Returns | Description |
 |----------------------|---------|-------------|
 | `method` | `HttpMethod` | The method. |
@@ -3995,12 +5721,54 @@ Up to four empty lines ahead of the request line are skipped. Header lines follo
 | `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. |
 | `hasField(name HttpFieldName)` | `bool` | Whether the head has a field of that name; allocates nothing. |
 
+### BodyFraming
+
+How a request's body is framed: none, a length, or chunks (RFC 9112 section 7.1), whose length is known once the last has come.
+
+```maxon
+union BodyFraming
+	none
+	length(bytes Count)
+	chunked
+end 'BodyFraming'
+```
+
+### FieldLookup
+
+What looking a field up found: its value, the values of its lines joined by `, ` where it has several, or nothing.
+
+```maxon
+union FieldLookup
+	found(value String)
+	absent
+end 'FieldLookup'
+```
+
+### HeadParse
+
+What reading a head out of the bytes that have come found: the head and the count of bytes it took, more to wait for, or a request to refuse with a status.
+
+```maxon
+union HeadParse
+	parsed(head RequestHead, through Count)
+	needsMore
+	refused(status StatusCode)
+end 'HeadParse'
+```
+
 The server reads each head with `parseRequestHead`, which a program can call on bytes of its own:
 
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count, mutates fields HeadFields)` | `HeadParse` | Read a request's head out of `bytes` from `from`, the bytes before it being those of requests already read: `parsed(head, through)`, where `through` is where the head ends; `needsMore`; or `refused(status)`, a 431 past `maxHead` bytes of head, `maxLine` of request line or `maxFields` field lines. Its field lines are read into `fields`, whose room each parse into it reuses, and the head keeps a copy of its own. |
-| `HeadFields.create()` | `HeadFields` | The fields a connection reads every head into, kept from one request to the next: `var fields = HeadFields.create()`, then `parseRequestHead(bytes, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields)` for each request. |
+
+### HeadFields
+
+The fields of a request's head as `parseRequestHead` reads them, kept from one request to the next: a connection holds one, so their room is made once, and each head read into it keeps a copy of its own.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `HeadFields.create()` | `HeadFields` | None yet, with room for a few field lines: `var fields = HeadFields.create()`, then `parseRequestHead(bytes, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields)` for each request. |
 
 ### HttpExchange
 
@@ -4019,11 +5787,123 @@ throws nothing.
 | `abandon(consumes self)` | `HttpAnswered` | Close the connection with no answer. |
 | `respondLater(consumes self)` | `(HttpResponder, HttpAnswered)` | Defer the answer: the handler returns the `HttpAnswered`, and whoever holds the `HttpResponder` answers later. The connection reads nothing more until then. |
 
-An `HttpAnswer` is `HttpAnswer.create(status StatusCode, fields HttpFields, body String)`. `HttpFields.create()` makes the
-fields and `add(name HttpFieldName, value HttpFieldValue)` throws `HttpFieldError`. A field name is an `HttpFieldName`, a
-common name written by its case or `custom` with its text, and a value is an `HttpFieldValue`, `HttpFieldValue.plainText`
-and the other common ones or `text` with its text; `HttpFieldName.of(name)` and `HttpFieldValue.of(value)` make them from
-text and throw `HttpFieldError` for text that is not a field name or value.
+### HttpAnswer
+
+A server's answer to a request: a final status, its fields and its body. Its reason is the status's own (`reasonPhraseOf`), its length and `Connection` field are the connection's to state, and a body on a status that has none (204, 304) is not sent, so every answer can be sent as it is.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `HttpAnswer.create(status StatusCode, fields HttpFields, body String)` | `HttpAnswer` | An answer of `status` with `fields` and `body`. |
+| `status` | `StatusCode` | The answer's status. |
+| `fields` | `HttpFields` | The answer's fields. |
+| `body` | `String` | The answer's body. |
+
+### HttpFields
+
+The fields of an answer, in the order they were added, each sent as one line.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `HttpFields.create()` | `HttpFields` | — | No fields. |
+| `add(mutates self, name HttpFieldName, value HttpFieldValue)` | — | `HttpFieldError` | Add a field after those added before it; `statedByTheConnection` for `Content-Length`, `Connection`, `Transfer-Encoding` and `Date`, which the connection states as the answer, its keep-alive and its clock say. |
+
+### HttpFieldError
+
+Why a part of an answer cannot be made.
+
+```maxon
+enum HttpFieldError implements Error
+	invalidName
+	invalidValue
+	statedByTheConnection
+end 'HttpFieldError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidName` | A field's name holds a byte that is no token's (RFC 9110 section 5.1), or none. |
+| `invalidValue` | A field's value holds a CR, an LF or a NUL, which would end its line or the head (RFC 9110 section 5.5). |
+| `statedByTheConnection` | The field is one the connection states itself: `Content-Length`, `Connection`, `Transfer-Encoding` or `Date`. |
+
+### HttpFieldName
+
+A field's name (RFC 9110 section 5.1): a common one, or `custom` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`, so `HttpFieldName from "X-Made-By"` is the door of a literal, which is not checked. Either door gives the common case for text that spells one in any case, so `HttpFieldName from "content-type"` is `HttpFieldName.contentType`, and a custom name equals another and hashes as it does whatever their case.
+
+```maxon fragment
+union HttpFieldName implements Equatable, Hashable, InitableFromStringLiteral
+	accept
+	acceptEncoding
+	acceptLanguage
+	authorization
+	cacheControl
+	connection
+	contentDisposition
+	contentEncoding
+	contentLength
+	contentType
+	cookie
+	date
+	etag
+	expires
+	host
+	ifModifiedSince
+	ifNoneMatch
+	lastModified
+	location
+	origin
+	range
+	referer
+	server
+	setCookie
+	transferEncoding
+	userAgent
+	vary
+	xForwardedFor
+	custom(name HttpCustomName)
+end 'HttpFieldName'
+```
+
+Each common case is the field of its name as RFC 9110 spells it: `accept` is `Accept`, `etag` is `ETag`, `ifModifiedSince` is `If-Modified-Since`, `referer` is `Referer`, `xForwardedFor` is `X-Forwarded-For`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `HttpFieldName.of(name String)` | `HttpFieldName` | `HttpFieldError` | The name `name`, or `invalidName` where it is empty or holds a byte that is no token's; the common case where it spells a common name, in any case. |
+| `name()` | `String` | — | The name as it is sent: a common one's usual spelling, a custom one's text. |
+| `equals(other HttpFieldName)` | `bool` | — | Whether `other` is the same name: the same common case, or two custom names whose text is the same without regard to case. |
+| `hash()` | `HashValue` | — | A hash that equal names share. |
+
+### HttpFieldValue
+
+A field's value (RFC 9110 section 5.5): a common one, the content types each with its usual charset, or `text` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`; `HttpFieldValue from "max-age=60"` is the door of a literal, which is not checked, and either door gives the common case for text that is a common value exactly.
+
+```maxon fragment
+union HttpFieldValue implements Equatable, Hashable, InitableFromStringLiteral
+	plainText
+	html
+	css
+	javascript
+	json
+	octetStream
+	formUrlEncoded
+	noCache
+	noStore
+	text(value HttpCustomValue)
+end 'HttpFieldValue'
+```
+
+The common cases are the values `text/plain; charset=utf-8`, `text/html; charset=utf-8`, `text/css; charset=utf-8`, `text/javascript; charset=utf-8`, `application/json`, `application/octet-stream`, `application/x-www-form-urlencoded`, `no-cache` and `no-store`, in that order.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `HttpFieldValue.of(value String)` | `HttpFieldValue` | `HttpFieldError` | The value `value`, or `invalidValue` where it holds a CR, an LF or a NUL; the common case where it is a common value. |
+| `value()` | `String` | — | The value as it is sent. |
+| `equals(other HttpFieldValue)` | `bool` | — | Whether `other` is the same value: the same common case, or two values of the same text. |
+| `hash()` | `HashValue` | — | A hash that equal values share. |
+
+| Type | Definition |
+|------|------------|
+| `HttpCustomName` | The text of a field's name that is no common one: token bytes only, as it is sent, compared and hashed without regard to case. Only `HttpFieldName.of` and `HttpFieldName from` make one. |
+| `HttpCustomValue` | The text of a field's value that is no common one: no CR, LF or NUL. Only `HttpFieldValue.of` and `HttpFieldValue from` make one. |
 
 ### HttpResponder
 
@@ -4031,6 +5911,13 @@ text and throw `HttpFieldError` for text that is not a field name or value.
 each of `respond(answer)`, `respondWith(code, body:, contentType:)`, `fail(code)` and `abandon()` ends it, once, so dropping
 it unanswered is refused at compile time. An answer is a message to the connection that keeps no reply, so it never waits
 and any message may send it. An answer to a connection that has ended goes nowhere.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `respond(destructs self, answer HttpAnswer)` | — | Answer with `answer`, as `HttpExchange.respond` does. |
+| `respondWith(destructs self, code StatusCode, body String, contentType HttpFieldValue)` | — | Answer with `code`, its reason phrase, and `body` of the type `contentType`, as `HttpExchange.respondWith` does. |
+| `fail(destructs self, code StatusCode)` | — | Answer with `code` and its reason phrase, and no body. |
+| `abandon(destructs self)` | — | Close the connection with no answer. |
 
 ### HttpHandler
 
@@ -4040,6 +5927,43 @@ and any message may send it. An answer to a connection that has ended goes nowhe
 
 `HttpHandler` requires `service`, so a connection may call it: `handle` waits on no other service. A handler is shared,
 frozen, by every connection of its server, and is read only.
+
+### HttpServerError
+
+The failure of `httpBuildResponseHead`, and the cases of a server's connections that a handler's own code may name.
+
+```maxon
+union HttpServerError implements Error
+	acceptFailed
+	malformedRequest
+	headersTooLarge
+	bodyTooLarge
+	unsupportedTransferEncoding
+	readTimedOut
+	connectionClosed
+	sendFailed
+	listenerClosed
+	acceptTimedOut
+	alreadyResponded
+	unsupportedMethod
+	unsupportedVersion
+	acceptInterrupted
+	invalidResponse
+	deferralUnavailable
+	tlsFailed(error TlsError)
+end 'HttpServerError'
+```
+
+| Case | Meaning |
+|------|---------|
+| `invalidResponse` | A response that cannot be sent: a body on a status that has none, or a reason phrase or header that holds a byte that would end its line. |
+| `acceptFailed`, `malformedRequest`, `headersTooLarge`, `bodyTooLarge`, `unsupportedTransferEncoding`, `readTimedOut`, `connectionClosed`, `sendFailed`, `listenerClosed`, `acceptTimedOut`, `alreadyResponded`, `unsupportedMethod`, `unsupportedVersion`, `acceptInterrupted`, `deferralUnavailable`, `tlsFailed(error)` | The failures of a server's connections and of reading a request. No public function throws them. |
+
+The head of a response, for a program that serves HTTP over a transport of its own:
+
+| Function | Returns | Throws | Description |
+|----------|---------|--------|-------------|
+| `httpBuildResponseHead(response HttpResponse)` | `String` | `HttpServerError` | The head of `response` as it is sent: `HTTP/1.1`, its status and reason, `Content-Length` where the status has a body, `Connection: close`, and its fields, then the empty line. `invalidResponse` where it cannot be sent. |
 
 ## URL
 
@@ -4061,8 +5985,23 @@ frozen, by every connection of its server, and is read only.
 | `toString()` | `String` | — | The serialized URL. |
 | `equals(other URL)` | `bool` | — | Component-wise equality. |
 
-| URLError | Meaning |
-|----------|---------|
+### URLError
+
+```maxon
+enum URLError implements Error
+	invalidScheme
+	invalidHost
+	invalidPort
+	invalidEncoding
+	emptyInput
+	relativeWithoutBase
+	fieldNotPresent
+	invalidPath
+end 'URLError'
+```
+
+| Case | Meaning |
+|------|---------|
 | `emptyInput` | The input is empty or only whitespace |
 | `invalidScheme` | The scheme does not start with a letter or has invalid characters |
 | `invalidHost` | A host outside RFC 3986's grammar: a character a host cannot hold (a space, say), an empty host before `:port`, an IP literal that is unclosed or an invalid IPv6 or IPvFuture address, or text between `]` and the port |
@@ -4103,6 +6042,7 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `Json.stringify(doc JsonDoc)` | `String` | — | Compact output of the tree at `doc.root`. NaN and infinities are written as `null`. |
 | `Json.stringifyPrettyNode(doc JsonDoc, root JsonNodeId)` | `String` | — | Indented output (two spaces per level) of the subtree at `root`. |
 | `Json.quote(text String)` | `String` | — | `text` as one quoted JSON string value, with `"`, `\` and control characters escaped. |
+| `Json.appendQuoted(text String, mutates into ByteArray)` | — | — | `Json.quote(text)` written after the bytes of `into`, with no `String` made. |
 
 ### JsonDoc
 
@@ -4139,15 +6079,76 @@ refers to its children by `JsonNodeId`. Walk a document through the `JsonDoc` ac
 | `JsonNode.arrayNode(consumes children JsonNodeIdArray)` | An array of already-added nodes |
 | `JsonNode.objectNode(consumes keys StringArray, consumes children JsonNodeIdArray)` | An object; the key at index `i` names the child at index `i` |
 
-### Kinds and errors
+### JsonKind
 
-| Enum | Cases |
-|------|-------|
-| `JsonKind` | `jsonNull`, `jsonBool`, `jsonNumber`, `jsonString`, `jsonArray`, `jsonObject` |
-| `JsonError` (from `parse`) | `unexpectedChar`, `unexpectedEof`, `invalidEscape`, `invalidNumber`, `invalidSurrogate`, `trailingContent` |
-| `JsonAccessError` (from accessors) | `notObject`, `notArray`, `missingKey`, `wrongType`, `outOfBounds` |
+`JsonKind` tells which payload field of a `JsonNode` holds its value; `match` on it before reading one.
 
-`JsonNodeId` is `int(0 to u64.max)` and `JsonNodeIdArray` is `Array with JsonNodeId`.
+```maxon
+enum JsonKind
+	jsonNull
+	jsonBool
+	jsonNumber
+	jsonString
+	jsonArray
+	jsonObject
+end 'JsonKind'
+```
+
+### JsonError
+
+`JsonError` is what `Json.parse` throws.
+
+```maxon
+enum JsonError implements Error
+	unexpectedChar
+	unexpectedEof
+	invalidEscape
+	invalidNumber
+	invalidSurrogate
+	trailingContent
+end 'JsonError'
+```
+
+### JsonAccessError
+
+`JsonAccessError` is what the typed accessors of `JsonDoc` throw.
+
+```maxon
+enum JsonAccessError implements Error
+	notObject
+	notArray
+	missingKey
+	wrongType
+	outOfBounds
+end 'JsonAccessError'
+```
+
+### Aliases
+
+| Name | Definition |
+|------|------------|
+| `JsonNodeId` | `int(0 to u64.max)`, implementing `ElementIndex` |
+| `JsonNodeIdArray` | `Array with JsonNodeId` |
+| `JsonInt` | `int(i64.min to i64.max)` |
+| `JsonFloat` | `float(f64.min to f64.max)` |
+| `IndentDepth` | `int(0 to u64.max)` |
+
+### UTF-8 helpers
+
+The text scanners of the library are public so that a program scanning a `String` by byte steps by the same rule.
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `utf8SequenceWidth(s String, pos BytePos)` | `Utf8SequenceWidth` | The number of bytes of the well-formed UTF-8 sequence (RFC 3629) that starts at the byte `pos` of `s`, 1 to 4, or 0 where none does: a continuation byte, a lead no sequence starts with, an overlong form, a surrogate, a value past U+10FFFF, or a sequence the string ends inside. |
+| `utf8ByteLengthAt(s String, pos BytePos)` | `ByteWidth`, 1 to 4 | The width `utf8SequenceWidth` gives, and 1 where it gives 0, so a scan that steps by it moves past a malformed byte alone. |
+| `utf8DecodeAt(s String, pos BytePos)` | `Codepoint` | The code point of the sequence that starts at `pos`, and for a byte that starts no well-formed sequence that byte itself. |
+| `utf8AppendCodepoint(codepoint Codepoint, mutates out ByteArray)` | — | Appends the UTF-8 encoding of `codepoint` to `out`. A surrogate (U+D800 to U+DFFF) has no encoding and panics. |
+
+| Name | Definition |
+|------|------------|
+| `Utf8SequenceWidth` | `int(0 to 4)` |
+
+### Parsing and building a document
 
 ```maxon
 function main() returns ExitCode
@@ -4186,7 +6187,9 @@ section 4).
 | `Base64.encode(data ByteArray)` | `String` | — | The canonical encoding: padded to a multiple of 4 characters, on one line, with the unused bits of the last symbol zero. |
 | `Base64.decode(text String)` | `ByteArray` | `Base64Error` | The bytes `text` encodes. It accepts exactly the strings `encode` produces. |
 
-Decoding is strict, and its checks run in a fixed order, so every input has exactly one error:
+### Base64Error
+
+`Base64Error` is what `Base64.decode` throws. Decoding is strict, and its checks run in a fixed order, so every input has exactly one error:
 
 | `Base64Error` case | When |
 |--------------------|------|
@@ -4220,6 +6223,10 @@ Output: `TWF4b24= Maxon` and `invalidLength`.
 | `Hex.encode(data ByteArray)` | `String` | — | The digits of `data`, two to a byte, in lower case. |
 | `Hex.decode(text String)` | `ByteArray` | `HexError` | The bytes `text` spells, each digit in either case. |
 
+### HexError
+
+`HexError` is what `Hex.decode` throws.
+
 | `HexError` case | When |
 |-----------------|------|
 | `invalidSymbol` | A byte that is no hexadecimal digit, wherever it stands, whitespace and a `0x` prefix included. |
@@ -4251,8 +6258,22 @@ certificates and keys, each a label and a base64 body.
 | `Pem.decode(text String)` | `PemBlocks` | `PemError` | Every block in `text`, in order, duplicate labels kept. A text with no blocks gives an empty list. |
 | `Pem.encode(label String, data ByteArray)` | `String` | `PemError` | One block: the BEGIN line, the base64 of `data` in lines of 64 characters, and the END line, each ending in LF. |
 
-A `PemBlock` has `label`, the text between `-----BEGIN ` and `-----` (such as `CERTIFICATE`), and
-`bytes`, the decoded body. `PemBlocks` is `Array with PemBlock`.
+### PemBlock
+
+A `PemBlock` is one block of PEM text.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `label` | field, `String` | The text between `-----BEGIN ` and `-----`, such as `CERTIFICATE`. |
+| `bytes` | field, `ByteArray` | The decoded body. |
+
+| Name | Definition |
+|------|------------|
+| `PemBlocks` | `Array with PemBlock` |
+
+### PemError
+
+`PemError` is what `Pem.decode` and `Pem.encode` throw.
 
 `decode` accepts LF and CRLF line endings and a last line with no line break. Text before, between and
 after blocks is skipped, including a stray END line and a malformed BEGIN line. Trailing spaces and tabs
@@ -4265,6 +6286,8 @@ decoded with `Base64.decode`.
 | `labelMismatch` | A line inside a block that starts with `-----END ` and names anything but the block's exact label. |
 | `invalidBody` | A body that fails strict base64 decoding once whitespace is removed. |
 | `invalidLabel` | `encode` only: a label RFC 7468 refuses. A label is empty, or printable ASCII characters joined by single spaces or hyphens. |
+
+### Writing and reading a block
 
 ```maxon
 function main() returns ExitCode
@@ -4293,6 +6316,8 @@ PUBLIC KEY: key bytes
 keys use, one element at a time. Each read consumes the next element, checks its tag, and checks it against
 the DER rules; a constructed element is entered as a new reader over its content.
 
+### DerReader
+
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `DerReader.create(bytes ByteArray)` | `DerReader` | — | A reader positioned at the first element of `bytes`. |
@@ -4317,16 +6342,48 @@ the DER rules; a constructed element is entered as a new reader over its content
 | `readImplicitBitString(tagNumber DerTagNumber)` | `DerBitString` | `DerError` | A primitive context-specific `[tagNumber]` holding an implicitly tagged BIT STRING. |
 | `readImplicitSignedInteger(tagNumber DerTagNumber)` | `ByteArray` | `DerError` | A primitive context-specific `[tagNumber]` holding an implicitly tagged INTEGER, as `readSignedInteger` answers it. |
 
-A `DerHeader` has `tagClass`, a `DerTagClass` (`universal`, `application`, `contextSpecific` or
-`private`), `isConstructed()`, `tagNumber` and `length`, the number of content octets. A `DerBitString`
-has `bytes()`, the octets after the unused-bits octet, and `unusedBits`, how many low bits of the last
-octet are not part of the string.
+### DerHeader
+
+A `DerHeader` is the identifier and length octets of one element, as `peekHeader` returns them.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `tagClass` | field, `DerTagClass` | The class of the tag. |
+| `tagNumber` | field, `DerTagNumber` | The tag number within its class. |
+| `length` | field, `DerLength` | The number of content octets. |
+| `isConstructed()` | `bool` | Whether the element holds further elements rather than content octets. |
+
+### DerBitString
+
+A `DerBitString` is a BIT STRING's content: whole octets, the last of which may carry unused low bits, always zero.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `bytes()` | `ByteArray` | The octets after the unused-bits octet. |
+| `unusedBits` | field, `DerUnusedBits` | How many low bits of the last octet are not part of the string. |
+
+### DerTagClass
+
+`DerTagClass` is the class bits of an identifier octet (X.690 section 8.1.2.2).
+
+```maxon
+enum DerTagClass
+	universal
+	application
+	contextSpecific
+	private
+end 'DerTagClass'
+```
 
 | Name | Definition |
 |------|------------|
 | `DerTagNumber` | `int(0 to u32.max)` |
 | `DerLength` | `int(0 to u64.max)`, implementing `Count` |
 | `DerUnusedBits` | `int(0 to 7)` |
+
+### DerError
+
+`DerError` is what a `DerReader` throws when the element it was asked to read breaks the rules.
 
 | `DerError` case | When |
 |-----------------|------|
@@ -4346,6 +6403,8 @@ octet are not part of the string.
 | `invalidTime` | A time not in the form above, or a date or clock time that does not exist. |
 | `invalidBoolean` | A BOOLEAN that is not one octet of `00` or `ff`. |
 | `invalidString` | Text outside its string type: malformed UTF-8, a PrintableString character outside `A-Z a-z 0-9`, space and `' ( ) + , - . / : = ?`, an IA5String octet above `7f`, a BMPString or UniversalString of partial units, or a surrogate or a value above U+10FFFF. |
+
+### Reading a SEQUENCE
 
 ```maxon
 function main() returns ExitCode
@@ -4372,12 +6431,23 @@ either way.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `sha256(data ByteArray)` | `ByteArray` | The 32-byte SHA-256 digest. |
-| `sha384(data ByteArray)` | `ByteArray` | The 48-byte SHA-384 digest. |
-| `sha512(data ByteArray)` | `ByteArray` | The 64-byte SHA-512 digest. |
+| `sha256(data ArrayView with Byte)` | `ByteArray` | The 32-byte SHA-256 digest. |
+| `sha384(data ArrayView with Byte)` | `ByteArray` | The 48-byte SHA-384 digest. |
+| `sha512(data ArrayView with Byte)` | `ByteArray` | The 64-byte SHA-512 digest. |
+| `sha1(data ArrayView with Byte)` | `ByteArray` | The 20-byte SHA-1 digest. SHA-1 is broken: two messages with one digest can be made, so it is here only to work with what names things by it (git's object names, old protocols), never to protect anything; use `sha256` there. |
 
-`HashAlgorithm` names one of them — `sha256`, `sha384` or `sha512` — for `Digest`, [`hmac`](#hmac) and
-the [HKDF](#hkdf) functions.
+### HashAlgorithm
+
+`HashAlgorithm` names one of the SHA-2 functions for `Digest`, [`hmac`](#hmac) and the [HKDF](#hkdf)
+functions.
+
+```maxon
+enum HashAlgorithm
+	sha256
+	sha384
+	sha512
+end 'HashAlgorithm'
+```
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -4389,13 +6459,16 @@ the [HKDF](#hkdf) functions.
 | `HashBlockBytes` | `int(64 to 128)`, implementing `Count` |
 | `HashDigestBytes` | `int(32 to 64)`, implementing `Count` |
 
+### Digest
+
 A `Digest` hashes a message fed in chunks. The digest depends only on the bytes passed to `update`, so
 every way of splitting a message gives its one-call digest.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Digest.create(algorithm HashAlgorithm)` | `Digest` | A new hash of the empty message, sharing nothing with any other. |
-| `update(data ByteArray)` | — | Feed `data` into the hash. An empty `data` leaves it unchanged. |
+| `Digest.createSha1()` | `Digest` | A new SHA-1 hash of the empty message; see `sha1` for why SHA-1 is only for work that names things by it. |
+| `update(data ArrayView with Byte)` | — | Feed `data` into the hash. An empty `data` leaves it unchanged. |
 | `finalize()` | `ByteArray` | The digest of every byte passed to `update`, in order. |
 
 `finalize` ends a `Digest`: a later `update` or `finalize` on it panics.
@@ -4452,8 +6525,23 @@ both.
 | `hkdf(algorithm HashAlgorithm, salt ByteArray, inputKeyMaterial ByteArray, info ByteArray, length HkdfOutputLength)` | `ByteArray` | `HkdfError` | `hkdfExpand` of `hkdfExtract`, with `length` checked before anything is derived. |
 
 `length` reaches 255 times `algorithm.digestBytes()`: 8160 bytes for SHA-256, 12240 for SHA-384 and
-16320 for SHA-512. A longer one throws `HkdfError.outputTooLong`, the one case of `HkdfError`.
-`HkdfOutputLength` is `int(0 to 16321)`, implementing `Count`.
+16320 for SHA-512. A longer one throws `HkdfError.outputTooLong`.
+
+| Name | Definition |
+|------|------------|
+| `HkdfOutputLength` | `int(0 to 16321)`, implementing `Count` |
+
+### HkdfError
+
+`HkdfError` is what `hkdfExpand` and `hkdf` throw.
+
+```maxon
+enum HkdfError implements Error
+	outputTooLong
+end 'HkdfError'
+```
+
+### Deriving a key
 
 ```maxon
 function main() returns ExitCode
@@ -4491,7 +6579,9 @@ the same modulus and exponent rules whose values agree: `p * q == n`, `e * d == 
 `q - 1`, `dP` and `dQ` are `d` reduced modulo `p - 1` and `q - 1`, and `qInv * q == 1` modulo `p`. PEM keys
 are decoded with [`Pem`](#pem) first.
 
-The checks run in order and the first that fails is thrown:
+### RsaError
+
+`RsaError` is what the `Rsa` functions throw. The checks run in order and the first that fails is thrown:
 
 | `RsaError` case | When |
 |-----------------|------|
@@ -4538,6 +6628,15 @@ zero-filled up to it. It throws the errors `seal` throws, and leaves `output` as
 hardware path `sealInto` allocates nothing when `output` already has the sealed length. `nonce`, `plaintext` and
 `additionalData` are read as they were at the call, including when one of them is `output` itself.
 
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `AesGcm.create(key ByteArray)` | `AesGcm` | `AeadError` | The cipher for a 16-, 24- or 32-byte `key`; any other length is `invalidKeyLength`. |
+| `seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The ciphertext of `plaintext` followed by the 16-byte tag over it and `additionalData`; a nonce of any size but 12 bytes is `invalidNonceLength`. |
+| `sealInto(mutates output ByteArray, at ElementIndex, nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | What `seal` returns, written into `output` from index `at`, as described above. |
+| `open(nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The plaintext of what `seal` returned, or `authenticationFailed` when the tag does not match; no plaintext is released on failure. |
+| `sealInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Encrypts `buffer`'s bytes from `from` to `until` where they are and writes the 16-byte tag into the 16 bytes from `until`; the buffer is never grown. On any error `buffer` is exactly as given. |
+| `openInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Decrypts the ciphertext in `buffer`'s bytes from `from` to `until` - 16 where it is, checking the 16-byte tag that follows it. A tag that does not match zeroes that range before `authenticationFailed` is thrown. |
+
 ### Aes
 
 `Aes` is the AES block cipher (FIPS 197) under one key. `Aes.create(key ByteArray)` takes a 16-, 24- or 32-byte
@@ -4548,6 +6647,7 @@ on either path the time taken is independent of the key and the data.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
+| `Aes.create(key ByteArray)` | `Aes` | `AesError` | The cipher for a 16-, 24- or 32-byte `key` (AES-128, AES-192 or AES-256); any other length is `invalidKeyLength`. |
 | `encryptBlock(block ByteArray)` | `ByteArray` | `AesError` | The encryption of one block. |
 | `decryptBlock(block ByteArray)` | `ByteArray` | `AesError` | The decryption of one block. |
 | `encryptBlockInto(block ByteArray, output ByteArray, at ElementIndex)` | nothing | `AesError` | Writes the encryption of `block` into `output` at index `at`. |
@@ -4559,9 +6659,36 @@ shorter, keep the bytes outside the block, and leave `output` as it was when the
 
 The `Into` forms of `encryptBlock`, `decryptBlock` and `xorKeyStream` write the caller's array.
 
-`AesCounter` is the 32-bit big-endian block counter of counter mode, `int(0 to u32.max)`.
-`AesKeyStreamError` has two cases: `invalidNonceLength` for a nonce of a size other than 12 bytes, and `counterOverflow`
-when the stream would carry the counter past 2^32 − 1.
+| Name | Definition |
+|------|------------|
+| `AesCounter` | `int(0 to u32.max)`, the 32-bit big-endian block counter of counter mode |
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `aesHardwareAvailable()` | `bool` | Whether the CPU has the AES instructions `Aes` and `AesGcm` then run on (AES-NI on x64, the ARMv8 Crypto extension on arm64); `false` on every other target. |
+
+### AesError
+
+```maxon
+enum AesError implements Error
+	invalidKeyLength
+	invalidBlockLength
+end 'AesError'
+```
+
+`AesError` is what `Aes` throws for a key or a block of the wrong size.
+
+### AesKeyStreamError
+
+```maxon
+enum AesKeyStreamError implements Error
+	invalidNonceLength
+	counterOverflow
+end 'AesKeyStreamError'
+```
+
+`invalidNonceLength` is a nonce of a size other than 12 bytes, and `counterOverflow` is a stream that would carry the
+counter past 2^32 − 1.
 
 ### Aead
 
@@ -4572,8 +6699,25 @@ the work takes the same time whatever the key and the data hold.
 
 | Requirement | Returns | Throws | Description |
 |-------------|---------|--------|-------------|
-| `seal(nonce ByteArray, plaintext ByteArray, additionalData ByteArray)` | `ByteArray` | `AeadError` | The ciphertext of `plaintext`, as long as it, followed by the tag. `additionalData` is authenticated and not encrypted. |
-| `open(nonce ByteArray, sealed ByteArray, additionalData ByteArray)` | `ByteArray` | `AeadError` | The plaintext of what `seal` returned, given the same nonce and associated data. |
+| `seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The ciphertext of `plaintext`, as long as it, followed by the tag. `additionalData` is authenticated and not encrypted. |
+| `open(nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The plaintext of what `seal` returned, given the same nonce and associated data. |
+| `sealInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Encrypts `buffer`'s bytes from `from` to `until` where they are and writes the 16-byte tag over them and `additionalData` into the 16 bytes from `until`. The buffer is never grown; on any error it is exactly as given. |
+| `openInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Decrypts the ciphertext in the bytes from `from` to `until` - 16 where it is, checking the tag in the last 16. A tag that does not match zeroes that range before `authenticationFailed` is thrown, so no unauthenticated plaintext is given back. |
+
+The range of an offset form, `from` to `until` and for a seal the 16 bytes after it, must lie in the buffer; that is the
+caller's obligation, stated by the requirements `from <= until` and `until <= buffer.count() - 16` (`until <= buffer.count()`
+for `openInPlace`), which every call proves at compile time, and not an error the cipher reports.
+
+### AeadError
+
+```maxon
+enum AeadError implements Error
+	invalidKeyLength
+	invalidNonceLength
+	plaintextTooLong
+	authenticationFailed
+end 'AeadError'
+```
 
 `AeadError` has four cases: `invalidKeyLength` and `invalidNonceLength` for a key or a 12-byte nonce of
 the wrong size, `plaintextTooLong` from `seal` past the cipher's limit, and `authenticationFailed` from
@@ -4608,6 +6752,59 @@ ChaCha20-Poly1305 (RFC 8439) with a 12-byte nonce and a 16-byte tag, implementin
 `ChaCha20Poly1305.create(key ByteArray)` takes a 32-byte key, keeping its own copy, and throws
 `AeadError.invalidKeyLength` for any other. `seal` accepts up to 2^38 − 64 bytes of plaintext.
 
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ChaCha20Poly1305.create(key ByteArray)` | `ChaCha20Poly1305` | `AeadError` | The cipher for a copy of a 32-byte `key`; any other length is `invalidKeyLength`. |
+| `seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The ciphertext of `plaintext` followed by the 16-byte tag over it and `additionalData`; a nonce of any size but 12 bytes is `invalidNonceLength`. |
+| `open(nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte)` | `ByteArray` | `AeadError` | The plaintext of what `seal` returned, or `authenticationFailed` when the tag does not match; no plaintext is released on failure. |
+| `sealInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Encrypts `buffer`'s bytes from `from` to `until` where they are and writes the 16-byte tag into the 16 bytes from `until`; the buffer is never grown. On any error `buffer` is exactly as given. |
+| `openInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte)` | — | `AeadError` | Decrypts the ciphertext in `buffer`'s bytes from `from` to `until` - 16 where it is, checking the 16-byte tag that follows it. A tag that does not match zeroes that range before `authenticationFailed` is thrown. |
+
+### ChaCha20
+
+`ChaCha20` is the ChaCha20 stream cipher (RFC 8439) with a 12-byte nonce and a 32-bit block counter.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ChaCha20.xorKeyStream(key ByteArray, nonce ArrayView with Byte, counter ChaCha20Counter, data ArrayView with Byte)` | `ByteArray` | `ChaCha20Error` | `data` XORed with the key stream of a 32-byte `key` and a 12-byte `nonce`, starting at block `counter`. Encryption and decryption are the same call. |
+
+| Name | Definition |
+|------|------------|
+| `ChaCha20Counter` | `int(0 to u32.max)`, the ChaCha20 block counter |
+
+### ChaCha20Error
+
+`ChaCha20Error` is what `ChaCha20.xorKeyStream` throws.
+
+```maxon
+enum ChaCha20Error implements Error
+	invalidKeyLength
+	invalidNonceLength
+	counterOverflow
+end 'ChaCha20Error'
+```
+
+`invalidKeyLength` is a key of a size other than 32 bytes, `invalidNonceLength` a nonce of a size other than 12 bytes, and
+`counterOverflow` a stream that would carry the counter past 2^32 − 1.
+
+### Poly1305
+
+`Poly1305` is the Poly1305 one-time authenticator (RFC 8439): a 16-byte tag under a 32-byte key used for one message.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Poly1305.mac(key ByteArray, message ByteArray)` | `ByteArray` | `Poly1305Error` | The 16-byte tag of `message` under a 32-byte one-time `key`. A key must never tag two messages. |
+
+### Poly1305Error
+
+`Poly1305Error` is what `Poly1305.mac` throws.
+
+```maxon
+enum Poly1305Error implements Error
+	invalidKeyLength
+end 'Poly1305Error'
+```
+
 ## X25519
 
 X25519 Diffie-Hellman key agreement (RFC 7748). Keys and the shared secret are 32 bytes, little-endian.
@@ -4616,6 +6813,15 @@ X25519 Diffie-Hellman key agreement (RFC 7748). Keys and the shared secret are 3
 |----------|---------|--------|-------------|
 | `X25519.publicKey(privateKey ByteArray)` | `ByteArray` | `X25519Error` | The public key of a 32-byte private key: the clamped key times the base point `u = 9`. |
 | `X25519.sharedSecret(privateKey ByteArray, peerPublicKey ByteArray)` | `ByteArray` | `X25519Error` | The secret shared by a private key and a peer's public key. |
+
+### X25519Error
+
+```maxon
+enum X25519Error implements Error
+	invalidLength
+	allZeroSharedSecret
+end 'X25519Error'
+```
 
 `X25519Error` is `invalidLength` when a key is not exactly 32 bytes, or `allZeroSharedSecret` when the
 secret is 32 zero bytes, which a low-order public key forces (TLS 1.3 requires the check). The private key
@@ -4632,6 +6838,14 @@ Ed25519 key derivation, signing and signature verification (RFC 8032).
 | `Ed25519.verify(publicKey ByteArray, message ByteArray, signature ByteArray)` | `bool` | `Ed25519Error` | Whether a 64-byte signature of `message` is valid under a 32-byte public key. |
 | `Ed25519.publicKey(privateKey ByteArray)` | `ByteArray` | `Ed25519Error` | The 32-byte public key of a 32-byte private key. |
 | `Ed25519.sign(privateKey ByteArray, message ByteArray)` | `ByteArray` | `Ed25519Error` | The 64-byte signature `R ‖ S` of `message` under a 32-byte private key. |
+
+### Ed25519Error
+
+```maxon
+enum Ed25519Error implements Error
+	invalidLength
+end 'Ed25519Error'
+```
 
 `Ed25519Error` has one case, `invalidLength`, for a private or public key that is not 32 bytes or a
 signature that is not 64; a 64-byte expanded private key is refused. Any other input to `verify` is
@@ -4655,6 +6869,15 @@ cofactor 1, as the TLS 1.3 `secp256r1` key share uses it.
 |----------|---------|--------|-------------|
 | `EcdhP256.publicKey(privateKey ByteArray)` | `ByteArray` | `EcdhError` | The 65-byte uncompressed SEC 1 point `04 ‖ x ‖ y` of `d · G`, for a 32-byte big-endian private key `d`. |
 | `EcdhP256.sharedSecret(privateKey ByteArray, peerPublicKey ByteArray)` | `ByteArray` | `EcdhError` | The shared secret: the 32-byte big-endian x-coordinate of `d · Q`, leading zero bytes kept. |
+
+### EcdhError
+
+```maxon
+enum EcdhError implements Error
+	invalidPrivateKey
+	invalidPublicKey
+end 'EcdhError'
+```
 
 `EcdhError` is `invalidPrivateKey` for a key that is not 32 bytes or whose value is 0 or at least the group
 order `n` (it is never reduced), or `invalidPublicKey` for a peer key that is not 65 bytes starting with
@@ -4695,7 +6918,26 @@ ECDSA signature verification (FIPS 186-5) for the two pairs TLS 1.3 uses, `ecdsa
 |----------|---------|--------|-------------|
 | `Ecdsa.verify(curve EcdsaCurve, publicKey ByteArray, message ByteArray, signature ByteArray)` | `bool` | `EcdsaError` | Whether `signature`, a DER `ECDSA-Sig-Value`, is valid for `message` under the uncompressed point `publicKey`. The message is hashed with the curve's hash. |
 
+### EcdsaCurve
+
 `EcdsaCurve` is `p256` (P-256 with SHA-256, 65-byte keys) or `p384` (P-384 with SHA-384, 97-byte keys).
+
+```maxon
+enum EcdsaCurve
+	p256
+	p384
+end 'EcdsaCurve'
+```
+
+### EcdsaError
+
+```maxon
+enum EcdsaError implements Error
+	invalidPublicKey
+	invalidSignatureEncoding
+end 'EcdsaError'
+```
+
 `EcdsaError` is the first failure of, in order:
 
 1. `invalidPublicKey`: the key is not `04 ‖ x ‖ y` at the curve's size, has a coordinate at least `p`, or
@@ -4714,6 +6956,14 @@ signs `CertificateVerify`.
 | Function | Returns | Throws | Description |
 |----------|---------|--------|-------------|
 | `EcdsaP256.sign(privateKey ByteArray, message ByteArray)` | `ByteArray` | `EcdsaSignError` | The DER signature of `message` under a 32-byte big-endian private key, with the nonce of RFC 6979 section 3.2 over HMAC-SHA-256. |
+
+### EcdsaSignError
+
+```maxon
+enum EcdsaSignError implements Error
+	invalidPrivateKey
+end 'EcdsaSignError'
+```
 
 `EcdsaSignError` has one case, `invalidPrivateKey`: a key that is not 32 bytes or whose value is 0 or at
 least `n`. The signature is a function of the key and the message alone; `s` is not normalized to the low
@@ -4756,6 +7006,10 @@ address literal a client connected to, and `X509VerifyHost.none` is the absence 
 v3), the serial, the signature algorithm (the TBSCertificate's copy must equal the outer one byte for
 byte), issuer, validity, subject, the public key, the unique identifiers, the extensions, and the signature.
 
+### X509Error
+
+`X509Error` is what `X509.parse` throws: the first failing step of its decoding.
+
 | `X509Error` case | When |
 |------------------|------|
 | `invalidEncoding` | Anything that is not strict DER (definite minimal lengths, single-octet tags, minimal INTEGERs, no encoded DEFAULT, a SET OF in order), an OBJECT IDENTIFIER arc above 2^63 - 1, or not the RFC 5280 structure. RSASSA-PSS parameters are read whole first, so an encoded DEFAULT there is `invalidEncoding` even when the parameters are also unsupported. |
@@ -4764,11 +7018,45 @@ byte), issuer, validity, subject, the public key, the unique identifiers, the ex
 | `unhandledCriticalExtension` | A critical extension not listed below, or a critical nameConstraints holding a subtree that is neither a dNSName nor an iPAddress. |
 | `duplicateExtension` | Two extensions with the same OID. |
 
-The signature algorithms are `X509SignatureAlgorithm` cases: `ecdsaWithSha256`, `ecdsaWithSha384`,
+### X509SignatureAlgorithm
+
+A certificate's signature algorithm. The supported ones are `ecdsaWithSha256`, `ecdsaWithSha384`,
 `sha256WithRsaEncryption`, `sha384WithRsaEncryption`, `sha512WithRsaEncryption` (with NULL or absent
-parameters), `rsassaPssSha256`, `rsassaPssSha384`, `rsassaPssSha512` and `ed25519`. The keys are
-`X509KeyAlgorithm` cases: `rsa`, `ecP256` and `ecP384` (an uncompressed point) and `ed25519`. Key sizes and
-whether a point is on its curve are not checked by `parse`.
+parameters), `rsassaPssSha256`, `rsassaPssSha384`, `rsassaPssSha512` and `ed25519`. `sha1WithRsaEncryption` and
+`unknown`, any other algorithm, parse, as in Go, so a certificate is not refused for an algorithm until its signature
+is checked, which refuses both (`X509VerifyError.unsupportedAlgorithm`): a trust anchor's own signature is never checked.
+
+```maxon
+enum X509SignatureAlgorithm
+	ecdsaWithSha256
+	ecdsaWithSha384
+	sha256WithRsaEncryption
+	sha384WithRsaEncryption
+	sha512WithRsaEncryption
+	rsassaPssSha256
+	rsassaPssSha384
+	rsassaPssSha512
+	ed25519
+	sha1WithRsaEncryption
+	unknown
+end 'X509SignatureAlgorithm'
+```
+
+### X509KeyAlgorithm
+
+The algorithm of a certificate's public key: `rsa`, `ecP256` and `ecP384` (an uncompressed point) and `ed25519`. Key
+sizes and whether a point is on its curve are not checked by `parse`.
+
+```maxon
+enum X509KeyAlgorithm
+	rsa
+	ecP256
+	ecP384
+	ed25519
+end 'X509KeyAlgorithm'
+```
+
+### Certificate
 
 A `Certificate` answers each field. `raw`, `version`, `serialNumber`, `signatureAlgorithm`, `issuer`, `notBefore`, `notAfter`, `tbsCertificate` and `signature` are fields, read without parentheses; the rest are functions:
 
@@ -4778,20 +7066,133 @@ A `Certificate` answers each field. `raw`, `version`, `serialNumber`, `signature
 | `version` | `CertificateVersion` | — | 1 or 3. |
 | `serialNumber` | `ByteArray` | — | The serial's content octets as encoded: two's complement, of any sign and length. |
 | `signatureAlgorithm` | `X509SignatureAlgorithm` | — | The algorithm the issuer signed with. |
-| `issuer`, `subject()` | `X509Name` | — | `der()`, the whole Name DER names are compared by, and `attributes`, an `X509Attributes` in encoded order, each with `oid` (dotted decimal), `value` (the decoded text) and `shortName()` (`CN`, `O`, `OU` or `C`, throwing `X509FieldError.absent` for other types). |
-| `notBefore`, `notAfter` | `UnixSeconds` | — | The validity period, both ends inclusive. |
-| `publicKey()` | `X509PublicKey` | — | `algorithm`, `der()` (the SubjectPublicKeyInfo, the form `Rsa` takes) and `keyBytes()` (the point, the Ed25519 key or the `RSAPublicKey` DER). |
-| `basicConstraints()` | `X509BasicConstraints` | `X509FieldError` | `isCertificateAuthority` and `pathLength()`, an `X509PathLength` that throws `absent` when there is none. |
-| `keyUsage()` | `X509KeyUsages` | `X509FieldError` | The `X509KeyUsage` bits that are set, in bit order: `digitalSignature`, `contentCommitment`, `keyEncipherment`, `dataEncipherment`, `keyAgreement`, `keyCertSign`, `crlSign`, `encipherOnly`, `decipherOnly`. |
+| `issuer` | `X509Name` | — | The issuer's name. |
+| `subject()` | `X509Name` | — | The subject's name. |
+| `notBefore` | `UnixSeconds` | — | The start of the validity period, inclusive. |
+| `notAfter` | `UnixSeconds` | — | The end of the validity period, inclusive. |
+| `publicKey()` | `X509PublicKey` | — | The subject's public key. |
+| `basicConstraints()` | `X509BasicConstraints` | `X509FieldError` | The basicConstraints extension. |
+| `keyUsage()` | `X509KeyUsages` | `X509FieldError` | The `X509KeyUsage` bits that are set, in bit order. |
 | `extendedKeyUsage()` | `StringArray` | `X509FieldError` | The purposes, dotted decimal, in encoded order. |
-| `subjectAltName()` | `X509SubjectAltName` | `X509FieldError` | `dnsNames()`, a `StringArray`, and `ipAddresses()`, 4- or 16-byte `ByteArrays`. Other name forms are skipped. |
-| `authorityKeyId()`, `subjectKeyId()` | `ByteArray` | `X509FieldError` | The key identifiers. |
-| `nameConstraints()` | `X509NameConstraints` | `X509FieldError` | `permittedDnsNames()` and `excludedDnsNames()`, the dNSName subtrees as encoded, and `permittedIpRanges()` and `excludedIpRanges()`, each an address followed by its mask. |
-| `tbsCertificate` | `ByteArray` | — | The whole TBSCertificate DER: the signed message. |
-| `signature` | `ByteArray` | — | The signature octets. |
+| `subjectAltName()` | `X509SubjectAltName` | `X509FieldError` | The subjectAltName extension. Other name forms than a dNSName and an iPAddress are skipped. |
+| `authorityKeyId()` | `ByteArray` | `X509FieldError` | The keyIdentifier of the authorityKeyIdentifier extension. |
+| `subjectKeyId()` | `ByteArray` | `X509FieldError` | The subjectKeyIdentifier extension. |
+| `nameConstraints()` | `X509NameConstraints` | `X509FieldError` | The nameConstraints extension. |
+| `tbsCertificate` | `ByteArray` | — | The whole TBSCertificate DER, tag and length included: the signed message. |
+| `signature` | `ByteArray` | — | The signatureValue BIT STRING's octets. |
 
 An extension-backed member throws `X509FieldError.absent` when the certificate does not carry the
 extension.
+
+### X509Name
+
+An issuer or subject name.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `attributes` | field, `X509Attributes` | — | Every attribute, its RDNs flattened in encoded order. |
+| `der()` | `ByteArray` | — | The whole Name DER, tag and length included: what names are compared by. |
+
+### X509Attribute
+
+One AttributeTypeAndValue of a name.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `oid` | field, `String` | — | The attribute type, dotted decimal, such as `2.5.4.3`. |
+| `value` | field, `String` | — | The decoded text. |
+| `shortName()` | `String` | `X509FieldError` | `CN`, `O`, `OU` or `C` for 2.5.4.3, 2.5.4.10, 2.5.4.11 and 2.5.4.6; `absent` for any other type. |
+
+### X509PublicKey
+
+A certificate's SubjectPublicKeyInfo.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `algorithm` | field, `X509KeyAlgorithm` | The key's algorithm. |
+| `der()` | `ByteArray` | The whole SubjectPublicKeyInfo DER, the form `Rsa` takes. |
+| `keyBytes()` | `ByteArray` | The subjectPublicKey: an uncompressed point, 32 Ed25519 bytes or an `RSAPublicKey` DER. |
+
+### X509BasicConstraints
+
+A basicConstraints extension.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `isCertificateAuthority` | field, `bool` | — | Whether `cA` is true. |
+| `pathLength()` | `X509PathLength` | `X509FieldError` | The pathLenConstraint; `absent` when there is none. |
+
+### X509KeyUsage
+
+A keyUsage bit, in bit order.
+
+```maxon
+enum X509KeyUsage
+	digitalSignature
+	contentCommitment
+	keyEncipherment
+	dataEncipherment
+	keyAgreement
+	keyCertSign
+	crlSign
+	encipherOnly
+	decipherOnly
+end 'X509KeyUsage'
+```
+
+### X509SubjectAltName
+
+A subjectAltName extension's DNS names and IP addresses.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `dnsNames()` | `StringArray` | The dNSName entries, in encoded order. |
+| `ipAddresses()` | `ByteArrays` | The iPAddress entries, 4 or 16 bytes each, in encoded order. |
+
+### X509NameConstraints
+
+A nameConstraints extension's dNSName and iPAddress subtrees.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `permittedDnsNames()` | `StringArray` | The dNSName bases of permittedSubtrees, as encoded. |
+| `excludedDnsNames()` | `StringArray` | The dNSName bases of excludedSubtrees, as encoded. |
+| `permittedIpRanges()` | `ByteArrays` | The iPAddress bases of permittedSubtrees: an address then a mask, 8 or 32 bytes. |
+| `excludedIpRanges()` | `ByteArrays` | The iPAddress bases of excludedSubtrees: an address then a mask, 8 or 32 bytes. |
+
+### X509FieldError
+
+An optional field the certificate does not carry.
+
+```maxon
+enum X509FieldError implements Error
+	absent
+end 'X509FieldError'
+```
+
+### X509Purpose
+
+Whom `X509.verify` checks a chain for: a TLS server, `serverAuth`, or a client, `clientAuth`.
+
+```maxon
+enum X509Purpose
+	serverAuth
+	clientAuth
+end 'X509Purpose'
+```
+
+### X509VerifyHost
+
+The name `X509.verify` matches: the DNS name or IP address a client connected to, or `none`.
+
+```maxon
+union X509VerifyHost
+	named(name String)
+	none
+end 'X509VerifyHost'
+```
+
+### Verifying a chain
 
 `verify` first checks the leaf: it parses (otherwise `invalidCertificate`, or `unsupportedAlgorithm` when
 that is why), is valid at `now`, its extended key usage allows `purpose`, and, with `serverAuth`, one of its
@@ -4811,6 +7212,10 @@ is returned; when none does, the first candidate's error is thrown. Every candid
 considers counts against a budget of 100, as Go's `maxChainSignatureChecks` does, so a pool of same-named
 intermediates cannot make the search exponential; each signature is verified at most once per call.
 
+### X509VerifyError
+
+`X509VerifyError` is what `X509.verify` throws when it refuses a chain.
+
 | `X509VerifyError` case | When |
 |------------------------|------|
 | `invalidCertificate` | The leaf does not parse. |
@@ -4825,6 +7230,9 @@ intermediates cannot make the search exponential; each signature is verified at 
 | `badSignature` | A signature does not verify under its issuer's key. |
 | `signatureCheckLimitExceeded` | The search considered more than 100 candidate issuers before a chain passed. |
 | `invalidArgument` | `host` and `purpose` disagree: `none` with `serverAuth`, or `named` with `clientAuth`. |
+| `platformRefused` | A platform's verifier (the system's trust settings) refused the chain for a status this enum does not name, a revocation among them. No path of the library throws it yet. |
+
+### Name constraints
 
 Name constraints apply to every dNSName and iPAddress of the leaf's subjectAltName and, with `serverAuth`, to
 `host`, from every CA in the chain, the root included. A DNS name matches a subtree when its last labels equal the subtree's; a subtree with a
@@ -4835,6 +7243,8 @@ bits it shares. A CA with only dNSName subtrees leaves addresses unconstrained, 
 `verify` does not check revocation, certificate policies or Certificate Transparency. Pass the wall clock as
 `now` in production; `X509.verify` takes the trusted roots as an argument.
 
+### X509 aliases
+
 | Name | Definition |
 |------|------------|
 | `ByteArrays` | `Array with ByteArray` |
@@ -4842,6 +7252,8 @@ bits it shares. A CA with only dNSName subtrees leaves addresses unconstrained, 
 | `X509PathLength` | `int(0 to i64.max)` |
 | `X509KeyUsages` | `Array with X509KeyUsage` |
 | `X509Attributes` | `Array with X509Attribute` |
+
+### A refused chain
 
 ```maxon
 function main() returns ExitCode
@@ -4951,6 +7363,16 @@ A seed written with `toBytes` and read back with `fromBytes` is the same seed, s
 digests it made keys them in a later process on the same tier. The compiler's
 build cache keeps its seed this way.
 
+### HashSeedError
+
+`HashSeedError` is what `HashSeed.fromBytes` throws for a count of bytes other than 8.
+
+```maxon
+enum HashSeedError implements Error
+	wrongByteCount
+end 'HashSeedError'
+```
+
 ## Clock
 
 `Clock` is a monotonic stopwatch: only the difference between two readings means anything. For the date
@@ -5020,8 +7442,6 @@ A `CivilDate` is a date in the proleptic Gregorian calendar, converted to and fr
 | `days()` | `UnixDays` | The inverse of `fromDays`. |
 | `year`, `month`, `day` | `CivilYear`, `CivilMonth`, `CivilDay` | The parts; `month` and `day` count from 1. |
 
-`CivilDateError` is the error `create` throws; its one case is `impossibleDay`.
-
 ```maxon
 function main() returns ExitCode
 	let date = CivilDate.fromDays(20000)
@@ -5033,6 +7453,33 @@ end 'main'
 ```
 
 Output: `2024-10-04 11017`, then `2023-11-14T22:13:20.123Z`.
+
+### CivilDateError
+
+The error `CivilDate.create` throws: `impossibleDay` is a day past the end of its month.
+
+```maxon
+enum CivilDateError implements Error
+	impossibleDay
+end 'CivilDateError'
+```
+
+### Timestamp
+
+A `Timestamp` is a moment as whole Unix seconds (`seconds`, `UnixSeconds`, negative before 1970) and the
+nanoseconds past them (`nanos`, `NanosOfSecond`). The clock module gives it its constructors and its conversions to and
+from the wall clock's counts; the core library makes it `Equatable`, `Comparable` and `Stringable`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Timestamp.create(seconds UnixSeconds, nanos NanosOfSecond)` | `Timestamp` | — | The moment `nanos` nanoseconds past the whole second `seconds` after 1970-01-01 UTC. |
+| `Timestamp.fromUnixSeconds(seconds UnixSeconds)` | `Timestamp` | — | The moment `seconds` whole seconds after 1970-01-01 UTC, or before it for a negative count. |
+| `Timestamp.fromUnixNanos(nanos UnixNanos)` | `Timestamp` | — | The moment `nanos` nanoseconds after 1970-01-01 UTC, or before it for a negative count; the seconds are rounded toward the past, so `nanos` past them is never negative. |
+| `unixSeconds()` | `UnixSeconds` | — | The whole seconds since 1970-01-01 UTC, the nanoseconds past them left out. |
+| `unixNanos()` | `UnixNanos` | `ArithmeticError.overflow` | The nanoseconds since 1970-01-01 UTC; it throws for a moment more than about 292 years from 1970, which a signed 64-bit count of nanoseconds does not reach. |
+| `equals(other Timestamp)` | `bool` | — | True when both the seconds and the nanoseconds are the same. |
+| `compare(other Timestamp)` | `Ordering` | — | The order on the timeline: by the seconds, then by the nanoseconds past them. |
+| `toString()` | `String` | — | The decimal Unix time with nine digits of nanoseconds, `1600000000.000000500`, and `-4.500000000` for the moment half a second after second `-5`. It is no calendar form. |
 
 ## Scheduler
 
@@ -5108,6 +7555,191 @@ Every field is a `SchedulerEventCount` (`int(0 to u64.max)`) summed over every p
 | `timerScanSteps` | Always 0: a cancel of a deadline leaves its entry dead where the entry's own index says, so it inspects no entry it does not name. |
 | `globalPushes` | Green threads ever pushed onto the global run queue. |
 
+### MachineCpu
+
+`MachineCpu` is what `Process.machineCpu()` reads: the processor time of the whole machine since it started, summed over
+all its processors, in nanoseconds. Both fields only grow, so the machine's use between two readings is the difference of
+the busy times over the difference of the sums. The reading is described under [Process Management](#process-management).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `busy` | `DurationNanos` | The time the processors ran anything. |
+| `idle` | `DurationNanos` | The time the processors were idle. |
+
+### Waiting forever
+
+| Constant | Type | Description |
+|----------|------|-------------|
+| `ForeverMs` | `Milliseconds` | `u64.max`: a `sendTimeout:` that waits for room in a full mailbox as long as it takes. Such a send fails `mailboxFull` only when the coroutine sending it has been cancelled. A program whose every green thread is waiting stops with the fatal error `all green threads are asleep - deadlock!` and exit code 2. |
+
+### Services: ending, stopping and timers
+
+A service's state implements `Ends` to be given itself when the service has stopped, and a service type implements
+`StopsNow` to let its owner end it without running the queued messages. `Timer` and `Ticker` post a `PostedMessage` to a
+service later, with no green thread waiting for it. An armed one keeps its service and the program alive, and the end of
+the service takes the arm back. The rules for owners and handles are under
+[Services](LANGUAGE_REFERENCE.md#services--spawn) in LANGUAGE_REFERENCE.md.
+
+### Ends
+
+A service type whose state ends with the service: its `finish` is given the state once the service has stopped, after the
+messages queued before the stop have run (a stop is its owner's or handle's `shutdown()` or `stopNow()`, or its own
+`self.stop()`; no drop of a handle ends a service), so the state's linear fields, an open file or a socket, are closed
+rather than dropped. A service type whose state holds a value that cannot be dropped must implement it (E3956), and the
+body of `finish` ends each such field (E3919), with a destructor or by moving it on. What `finish` leaves is dropped where
+it returns: a `Reply` still held fails its sender's await with `serviceStopped` then, after the closes. `finish` is no
+message: it is an instance method that is not exported.
+
+| Requirement | Returns | Description |
+|-------------|---------|-------------|
+| `finish(consumes self)` | — | Ends the state of the stopped service. |
+
+### StopsNow
+
+`StopsNow` is an interface with no requirements. A service type that implements it may be stopped at once: `stopNow()`, as
+`self.stopNow()` in one of its messages or `h.stopNow()` by the owner of its handle, closes its mailbox and ends it without
+running the messages queued, which drop what they hold, and the await of each of their replies fails with `serviceStopped`.
+So the error of every await of a reply of such a type has `serviceStopped` after the cases its handler throws, which its
+senders handle. A type that does not implement it is stopped only by `shutdown()` or `self.stop()`, which run the queued
+messages first, so its replies always come.
+
+### PostedMessage
+
+A message for the runtime to post to a service later, made by `h.post(T.Message.kind(...))` of a value of the service's
+message union. A registration takes it, as `child.notifyStopped(message)` does, and the runtime posts it to the service once
+what it waits for comes, as a message that no sender awaits. It holds a hold on the service, which lives on while it waits,
+and a value of it is ended by a registration or by `cancel()`, never dropped (E3919).
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `cancel(destructs self)` | — | Drop the message unposted: it is never handled, and what it holds is dropped on its service. |
+
+### Timer
+
+A timer that posts a message to a service: `Timer.notifyAfter(5000, message: self.handle.post(Conn.Message.idleTimeout()))`
+posts the message once, at least `ms` milliseconds later, with no green thread waiting for it, as a socket's readiness posts
+one. A cancel, a reset or an arm anew drops a message whose fire is queued and not yet handled, so a handler never sees a
+fire older than the last reset. A value of it is ended by `cancel()`, never dropped (E3919): a service's state that holds one
+implements `Ends`, and its `finish` cancels it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Timer.notifyAfter(ms DurationMs, consumes message PostedMessage)` | `Timer` | A timer that posts `message` to its service once, `ms` milliseconds from now, or about 146 years for more. |
+| `rearm(mutates self, ms DurationMs, consumes message PostedMessage)` | — | Arm the timer again, to post `message` `ms` milliseconds from now, in whatever state it is: a message it was armed with and one whose fire is queued are dropped, never handled. |
+| `reset(mutates self, ms DurationMs)` | `bool` | Move the pending fire to `ms` milliseconds from now: true where the timer was armed and is moved, false where it is spent, its message handled or queued, which is then dropped. |
+| `cancel(destructs self)` | — | Stop the timer and free it: a message it was armed with and one whose fire is queued are dropped, never handled. |
+
+### Ticker
+
+A timer that posts a message to a service on every tick of a period: `Ticker.notifyEvery(10, message:
+self.handle.post(Poll.Message.tick))` posts the message one period from now, and the handler of each tick arms the next with a
+fresh message, `self.ticker.next(self.handle.post(Poll.Message.tick))`. The ticks are on a grid, the first tick plus a whole
+number of periods, so they do not drift. The next tick is worked out when `next` is called: the first tick of the grid that is
+past now, so the ticks missed while a handler was late are skipped, and none is fired at once for being late (a 35 ms handler
+of a 10 ms ticker skips 3 ticks). A ticker holds one message at most: `reset` arms it on a new grid, and a `next(m)` called
+while it holds the reset's message drops `m`, never handled. A value of it is ended by `cancel()`, never dropped (E3919): a
+service's state that holds one implements `Ends`, and its `finish` cancels it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Ticker.notifyEvery(period DurationMs, consumes message PostedMessage)` | `Ticker` | A ticker that posts `message` to its service one `period` of milliseconds from now, or about 146 years for more; a period of 0 ticks at once each time it is armed. |
+| `next(mutates self, consumes message PostedMessage)` | — | Arm the ticker to post `message` at its next tick: the first of its last tick plus a whole number of periods that is past now. One that a `reset` in this tick's handler armed, still armed or its tick queued already, keeps the reset's message and tick, and `message` is dropped, never handled. |
+| `reset(mutates self, period DurationMs, consumes message PostedMessage)` | — | Make the period `period` milliseconds and arm the ticker to post `message` on a new grid that starts now, its first tick one period from now, in whatever state it is: a message it was armed with and one whose tick is queued are dropped, never handled. |
+| `cancel(destructs self)` | — | Stop the ticker and free it: a message it was armed with and one whose tick is queued are dropped, never handled. |
+
+### Overload policies
+
+A message names what becomes of its work while its service is behind with `@policy T` on the line above its `export function`
+(see [Services](LANGUAGE_REFERENCE.md#services--spawn)). The runtime asks a policy only while the service is behind, so a send
+to a service that keeps up costs what it does without one. In each policy type `Message` is the message union of the service,
+`Api.Message`, a case for each of its message kinds, whose payload is the message's arguments.
+
+| Type | Kind | Description |
+|------|------|-------------|
+| `OverloadPolicy` | interface | What a policy implements: `admit` is lent the message that arrives, which its sender still owns, and may read it but never keep it. |
+| `CoalescingPolicy` | interface, extends `OverloadPolicy` | A policy that may answer `Admission.replacePending`: its message kind has a word of the service's own, which holds the one message of the kind that was sent while the service was behind and has not run. It has no requirements of its own. |
+| `SheddingPolicy` | interface, extends `OverloadPolicy` | A policy that also sheds, on the receiver. |
+| `Keep` | `OverloadPolicy` | Handles every message: the senders of a service that is behind are slowed until it catches up. It is what a message kind with no policy does. |
+| `Refuse` | `OverloadPolicy` | Handles no message sent while the service is behind: a message with a reply fails its send with `busy` at once, and the sender is not slowed. |
+| `DropNewest` | `OverloadPolicy` | Throws away a message sent while the service is behind, for telemetry, whose sender expects nothing back. |
+| `DropOldest` | `SheddingPolicy` | Queues every message, and while its service is behind sheds the oldest of its kinds until a turn of them is left, so the newest are handled. |
+| `Latest` | `CoalescingPolicy` | Keeps only the newest message of its kind that has not run: one sent while the service is behind waits in the kind's pending word, and the next of the kind replaces it there and drops it, so its sender is never slowed. |
+| `PerClientFair` | `SheddingPolicy` | Queues every message, and while the service is behind sheds the oldest messages of each client that holds more than its share of a turn. The share is the most messages a client may keep for all of them to fit in a turn, and at least one; a client under it keeps every message. |
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `underLoad()` | `bool` | Whether the service whose message runs is behind, so a handler may do cheaper work while it is. Off a message, it is false. |
+
+#### OverloadPolicy and its policies
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `OverloadPolicy.admit(arrival Arrival, message Message)` | `Admission` | What becomes of `message`, a message sent while the service is behind. |
+| `Keep.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
+| `Refuse.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.refuse`. |
+| `DropNewest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.discard`. |
+| `DropOldest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
+| `DropOldest.shed(mutates self, pending PendingView with Message)` | — | Marks the oldest of the pending messages as shed until `turnSize` of them are left; it marks nothing when `count` is no more than `turnSize`. |
+| `Latest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.replacePending`. |
+| `PerClientFair.Key` | `function(Message) returns Count` | The type of the function that names the client of a message from its arguments. |
+| `PerClientFair.create(consumes key Key)` | `PerClientFair` | A policy whose clients `key` names. It has state, so it is a field of its service, set by the service's factory (`var fair as PerClientFair with Api.Message`, `Self{fair: PerClientFair.create(clientOf)}`) and named by `@policy self.fair`. |
+| `PerClientFair.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
+| `PerClientFair.shed(mutates self, pending PendingView with Message)` | — | Walks the pending messages from the newest, keeps at most a client's share of them for each client and sheds the rest; it sheds nothing when `count` is no more than `turnSize`. |
+
+#### SheddingPolicy
+
+A policy with state of its own is a field of the service. Its `shed` runs at the start of a message of the service while the
+service is behind, once for the messages queued since it last ran, single-threaded as a handler is, and marks which of the
+queued messages of its kinds are not handled; it changes its own field and nothing else of the service.
+
+| Requirement | Returns | Description |
+|-------------|---------|-------------|
+| `shed(mutates self, pending PendingView with Message)` | — | Marks messages of `pending` that are not handled. |
+
+#### PendingView
+
+What a shedding policy's `shed` sees: the messages of the kinds that name it, queued on the service, the oldest first, from
+the one that starts to the newest queued when the view was made. A message marked by `shed(i)` is not handled: its behaviour
+drops what it holds and counts as handled for its sender's order. Every message is kept until it is marked.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `count` | `Count` | — | How many messages are pending. |
+| `turnSize` | `Count` | — | The runtime's turn. |
+| `message(i Count)` | `Message` | `ArrayError.indexOutOfBounds` | Lends the message at `i` where it waits in the queue, as a case of the service's message union, which `shed` may read but never keep. |
+| `shed(i Count)` | — | `ArrayError.indexOutOfBounds` | Marks the message at `i` as not handled; an index past `count` fails. |
+| `keep(i Count)` | — | `ArrayError.indexOutOfBounds` | Takes the mark of the message at `i` back. |
+| `isShed(i Count)` | `bool` | `ArrayError.indexOutOfBounds` | Whether the message at `i` is marked. |
+
+#### Admission
+
+What a policy's `admit` decides for a message sent while its service is behind.
+
+```maxon
+enum Admission
+	// queue keeps it: it is handled later, and its sender is slowed as every sender of a service that is behind is.
+	queue
+	// refuse does not handle it: a message with a reply fails its send with `busy`, any other is dropped.
+	refuse
+	// discard does not handle it, as refuse does: for a message whose sender expects nothing back.
+	discard
+	// replacePending puts it in its kind's word, in place of the message of the kind that waits there, which is dropped;
+	// only a CoalescingPolicy's kind has the word, and for any other kind it is queue.
+	replacePending
+end 'Admission'
+```
+
+#### Arrival
+
+What `admit` sees of a message sent while its service is behind: how many messages the service holds, and the runtime's turn,
+so a policy can say "more than a turn" without a number of its own.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Arrival.make(count Count, turnSize Count)` | `Arrival` | An arrival of `count` messages against a turn of `turnSize`, for a program that tests its policy's `admit` by calling it. |
+| `count` | `Count` | How many messages the service holds. |
+| `turnSize` | `Count` | The runtime's turn. |
+
 ## HeapStats
 
 `HeapStats` reads the allocator's own counters. It is a namespace with no fields. `thread()` and
@@ -5132,15 +7764,10 @@ not counted.
 | `HeapStats.process()` | `HeapActivity` | Every thread's allocations, frees and bytes, both layers together, a box's header included. Each figure only rises, so two readings bracket a phase while other threads allocate. |
 | `HeapStats.scavenge()` | `HeapBytes` | Return idle memory to the operating system, and answer the bytes handed back by this call. |
 
-`HeapActivity` has three fields: `allocations` and `frees` (`HeapCount`) and `bytes` (`HeapBytes`). A
-program with no green threads answers `thread()` from the process-wide totals.
-
 `scavenge()` gives the running thread's kept runs of large values back to the page heap, then hands the
 operating system the physical pages of every group of free pages (the system's page, at least 16 KB) that was free at the release pass
 before as well, whether that pass was an earlier call or one the runtime ran itself. The first call after a
 population is dropped can answer 0 and the second answers the bytes; a page reused in between stays committed.
-
-`HeapCount` and `HeapBytes` are `int(0 to u64.max)`; `HeapBucketIndex` is `int(0 to 2047)`.
 
 ```maxon
 typealias Payload = Array with Byte
@@ -5156,6 +7783,24 @@ end 'main'
 ```
 
 Output: `true 1`.
+
+### HeapActivity
+
+What `thread()` and `process()` answer. A program with no green threads answers `thread()` from the process-wide totals.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `allocations` | `HeapCount` | Allocations made. |
+| `frees` | `HeapCount` | Frees made. |
+| `bytes` | `HeapBytes` | The bytes the allocations asked for. |
+
+### Counts and indexes
+
+| Name | Definition |
+|------|------------|
+| `HeapCount` | `int(0 to u64.max)` |
+| `HeapBytes` | `int(0 to u64.max)` |
+| `HeapBucketIndex` | `int(0 to 2047)` |
 
 ## Reply
 
@@ -5216,12 +7861,19 @@ Output: `42`.
 | `answer(value T)` | — | Complete the caller's reply with `value` and consume the `Reply`. A send that never waits, so any message may call it. |
 
 A `Reply` is [noncopyable](LANGUAGE_REFERENCE.md#destructors): it lives in a service's state, in a container or in a message
-argument, and is answered at most once. `ReplyStopped` is the error the caller's `await` receives when a `Reply` is
-dropped unanswered, a holder freed with it still inside included:
+argument, and is answered at most once.
 
-| `ReplyStopped` case | Meaning |
-|---------------------|---------|
-| `serviceStopped` | The `Reply` was dropped without an answer. |
+### ReplyStopped
+
+The error of the await of a message that defers its reply with `reply.later()`: its `Reply` was dropped unanswered, a
+holder freed with it still inside included, so no answer will come. A deferring message declares `throws ReplyStopped`, its
+one error. `serviceStopped` is the case the runtime fails such an await with.
+
+```maxon
+enum ReplyStopped implements Error
+	serviceStopped
+end 'ReplyStopped'
+```
 
 ## Random
 
@@ -5240,8 +7892,6 @@ target — `wasm32-wasi` included, through `wasi:random`.
 | `RandomBound` | `int(1 to u64.max)`, implementing `RandomDraw` |
 | `RandomByteCount` | `int(0 to u64.max)`, implementing `ElementIndex` |
 
-`RandomError` has one case, `unavailable`: the operating system refused to supply random bytes.
-
 ```maxon
 function main() returns ExitCode
 	let roll = try Random.below(6) otherwise panic("no random source")
@@ -5251,6 +7901,16 @@ end 'main'
 ```
 
 It prints a number from 0 to 5.
+
+### RandomError
+
+Why `Random` could not draw: `unavailable` means the operating system refused to supply random bytes.
+
+```maxon
+enum RandomError implements Error
+	unavailable
+end 'RandomError'
+```
 
 ## Math
 
@@ -5277,7 +7937,9 @@ It prints a number from 0 to 5.
 | `Math.bitsOf(x FullRangeFloat)` | `FloatBits` | The 64-bit IEEE 754 pattern of `x`, as a signed word: `Math.bitsOf(1.0)` is `0x3FF0000000000000`, and every negative value, `-0.0` included, has a negative pattern. |
 | `Math.fromBits(bits FloatBits)` | `FullRangeFloat` | The double whose IEEE 754 pattern is `bits`; the inverse of `bitsOf`. |
 
-`FloatBits` is `int(i64.min to i64.max)`.
+| Name | Definition |
+|------|------------|
+| `FloatBits` | `int(i64.min to i64.max)` |
 
 These are implemented in Maxon from series expansions, so results can differ from a C library in the last
 bit.
@@ -5303,13 +7965,27 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 | `float` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `compare` is a total order: NaN equals NaN and sorts below every other value. `hash()` folds the 64-bit IEEE-754 pattern into 32 bits, `(bits xor (bits shr 32)) and 0xFFFFFFFF`, except that `-0.0` hashes as `0.0` does (`0`). |
 | `bool` | `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `false` sorts before `true`. |
 
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `hash()` | `HashValue` | Through `Hashable`. |
+Each conformance is a public method of the type, listed per type. `clone()` of each type answers the value itself.
+
+| `bool` member | Returns | Description |
+|---------------|---------|-------------|
+| `equals(other Self)` | `bool` | Through `Equatable`: whether both are the same truth value. |
+| `compare(other Self)` | `Ordering` | Through `Comparable`: `false` before `true`. |
+| `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
+
+| `float` member | Returns | Description |
+|----------------|---------|-------------|
+| `hash()` | `HashValue` | Through `Hashable`: the folded IEEE-754 pattern, with `-0.0` hashing as `0.0` does. |
+| `equals(other Self)` | `bool` | Through `Equatable`: `==`, so NaN differs from every value, itself included. |
+| `compare(other Self)` | `Ordering` | Through `Comparable`: a total order in which NaN equals NaN and sorts below every other value. |
+| `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
+
+| `int` member | Returns | Description |
+|--------------|---------|-------------|
+| `hash()` | `HashValue` | Through `Hashable`: the low 32 bits of the value, with the high half folded in outside -2^32 to 2^32. |
 | `equals(other Self)` | `bool` | Through `Equatable`. |
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
-| `toString()` | `String` | The same text as interpolation. |
-| `clone()` | `Self` | The value itself. |
+| `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
 | `int.fromString(input String, base Radix = 10)` | `FullRangeInt` | Takes one optional leading `-` and the digits of `base`, 2 to 36, the digits past 9 being the letters `a` to `z` in either case, as Go's `strconv.ParseInt` reads them with its base given (a `-` is part of the number, also for a type with no negative member); throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
 | `int.fromDigits(input String, base Radix = 10)` | `FullRangeInt` | `fromString` with no sign allowed, as Go's `strconv.ParseUint` reads digits: a `-` is `ParseError.invalidFormat`, even before a zero. |
 
@@ -5354,7 +8030,7 @@ FAIL split.maxtest:20: Expect.equal
 
 The `message:` line appears only when a message was given.
 
-### Matchers
+### Expect
 
 Every matcher also takes `message String = ""`, `file String = __file__` and
 `line SourceLineNumber = __line__`; only `fail` requires its message.
@@ -5388,6 +8064,10 @@ at the call. NaN satisfies no comparison, so it fails `close` and every ordering
 `isTrue` is the general form for any predicate:
 `Expect.isTrue(a == b, message: "expected {b}, got {a}")`.
 
+### TestFailure
+
+The error every matcher throws when it does not hold.
+
 ```maxon
 enum TestFailure implements Error
 	assertion
@@ -5413,6 +8093,10 @@ its physical path, every symbolic link along it resolved.
 
 Both throw `unavailable` in a process `maxon test` did not start, where the variable is unset, empty or unparseable as
 a path.
+
+### TestScratchError
+
+The error `TestScratch` and `TestCompiler` throw in a process `maxon test` did not start.
 
 ```maxon
 enum TestScratchError implements Error
@@ -5484,10 +8168,9 @@ end 'gen_tool'
 | `rebuildWithOutput` | `bool` | Once a build for the host succeeds, run the written program with the same command line in the same directory, adding `MAXON_SECOND_STAGE=1`, and exit with its exit code; a build that finds `MAXON_SECOND_STAGE` set ends at its own output. Stating it alongside `directory` is refused. See [Building again with the written program](CLI_REFERENCE.md#building-again-with-the-written-program). |
 | `inputs` | `StringArray` | Files besides the sources whose contents the description depends on, resolved against the project file's directory. |
 
-`BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "",
-defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false,
-inputs StringArray = empty)` builds
-one.
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "", defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false, inputs StringArray = empty)` | `BuildConfig` | A configuration with these fields. |
 
 `defines` is how a project file puts something it computed into the binary, such as a version derived
 from git. A define names a top-level constant of the program's own modules only; a name that matches no such constant, a constant of the standard

@@ -20,8 +20,23 @@ beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP, and a program that use
 | `rearm(message:)` | — | — | Arms the watch again, posting at once where a signal is pending. A message it was armed with and that has not started is dropped. |
 | `cancel()` | — | — | Ends the watch: nothing is given to it or posted by it. The last cancel of a signal gives it the action its first watch found. |
 
-`InterruptError` is `notSubscribable(signal)` for `kill` or `stop`, which no program may take, and `unsupported(signal)` for a signal the host never
+| Type | Definition |
+|------|------------|
+| `Signals` | `Array with Signal` — the signals of a watch in the order of the set given to it, or the lowest number first in what a watch gives |
+
+## InterruptError
+
+```maxon fragment
+union InterruptError implements Error
+	unsupported(signal Signal)
+	notSubscribable(signal Signal)
+end 'InterruptError'
+```
+
+`notSubscribable(signal)` is for `kill` or `stop`, which no program may take, and `unsupported(signal)` for a signal the host never
 gives a program. It names the first refused in the set's order, and a refused set watches nothing.
+
+## Pending signals
 
 A signal that comes again before it is taken is still one pending signal, and every watch of a signal gets its own copy. The watch is linear, as a
 `Timer` is: only `cancel()` ends it, forgetting it is `E3919`, and a service's state that holds one implements `Ends` and its `finish` cancels it.
@@ -84,7 +99,7 @@ comes. It costs a service, one posted message per signal and one held reply per 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `InterruptAlarm.start(signals)` | `InterruptAlarm.owner` | Watches the signals and starts the alarm in one call. Throws `InterruptError` as `watch` does, with nothing watched and nothing started. |
-| `spawn InterruptAlarm.create(watch)` | `InterruptAlarm.owner` | The alarm over a watch the program made. A signal that came between the watch and the alarm is posted at once, never lost. |
+| `InterruptAlarm.create(consumes watch InterruptWatch)` | `Self` | The alarm's state over a watch the program made, which `spawn InterruptAlarm.create(watch)` starts as an `InterruptAlarm.owner`. A signal that came between the watch and the alarm is posted at once, never lost. |
 | `whenSignalled()` | `Promise with (Signal, ReplyStopped)` | Answered at once with the lowest pending signal, taken, or else with the next signal to come, which answers every request then waiting. |
 | `take()` | `Signals` | Takes the pending signals without waiting. |
 

@@ -1,0 +1,541 @@
+// The library's reference documents every declaration of the library's public surface (stdlibSurface), and names nothing that
+// neither the library nor the compiler's built-in tables declare. It is read by a grammar of the markdown alone
+// (StdlibReference), whose only knowledge of the program is the names that are declared.
+
+let referencePath = "docs/STDLIB_REFERENCE.md"
+
+let backtickByte = 96 as Byte
+
+let pipeByte = 124 as Byte
+
+let hashByte = 35 as Byte
+
+let zeroDigitByte = 48 as Byte
+
+let nineDigitByte = 57 as Byte
+
+let fenceMark = "```"
+
+let maxonFenceWord = "maxon"
+
+// The headings that may name an owner are those of the levels `##` to `####`.
+let shallowestOwnerLevel = 2 as Count
+
+let deepestOwnerLevel = 4 as Count
+
+// sectionLevel is the level of the headings that the stale entries are grouped by.
+let sectionLevel = 2 as Count
+
+// entryTableHeaders are the first header cells that open a table whose rows are entries; a header "`T` case" or "`T` member"
+// opens one too (rowsOfHeader).
+function entryTableHeaders() returns StringArray
+	return ["Name", "Member", "Method", "Function", "Field", "Field / method", "Case", "Type", "Enum", "Error enum", "Constant", "Iterator", "Interface", "Requirement", "Matcher"]
+end 'entryTableHeaders'
+
+function ownedHeaderWords() returns StringArray
+	return ["case", "member"]
+end 'ownedHeaderWords'
+
+// TableRows is what the rows of a table of the reference are: prose, entries, or entries of the type its header names.
+union TableRows
+	prose
+	entries
+	ownedBy(owner String)
+end 'TableRows'
+
+// Heading is a heading that a line of the reference is under, and whether it names an owner: a type that is declared.
+type Heading
+	var level as Count
+	var text as String
+	var namesOwner as bool
+
+	static function make(level Count, consumes text String, namesOwner bool) returns Heading
+		return Heading{level: level, text: text, namesOwner: namesOwner}
+	end 'make'
+end 'Heading'
+
+typealias Headings = Array with Heading
+
+// ReferenceEntry is a name that the reference documents: the type that owns it, or none for a top-level entry; the line of the
+// row, or of the case in a Maxon block; the `##` section it is in; and whether a Maxon block documents it.
+type ReferenceEntry
+	var owner as Option with String
+	var name as String
+	var line as Count
+	var section as String
+	var inBlock as bool
+
+	static function make(consumes owner Option with String, consumes name String, line Count, consumes section String, inBlock bool) returns ReferenceEntry
+		return ReferenceEntry{owner: owner, name: name, line: line, section: section, inBlock: inBlock}
+	end 'make'
+
+	function spelling() returns String
+		return memberSpelling(owner, name: name)
+	end 'spelling'
+end 'ReferenceEntry'
+
+typealias ReferenceEntries = Array with ReferenceEntry
+
+// StdlibReference is what the text of the reference documents. A table whose first header cell is one of entryTableHeaders, or
+// "`T` case" or "`T` member", holds entries: each backticked span of a row's first cell is one, named by the identifier path it
+// starts with. An entry's owner is the type its path qualifies it with, else the type its table's header names, else the nearest
+// owner heading above it (a `##` to `####` heading that is one declared type's name) where that type has a member of the name;
+// any other entry is a top-level one. A ```maxon block under an owner heading that declares that enum or union documents its cases.
+type StdlibReference
+	var entries as ReferenceEntries
+	var ownerHeadings as NameSet
+	var topLevelEntries as NameSet
+	var memberEntries as NameSet
+	var blockCases as NameSet
+
+	static function read(text String, names DeclaredNames) returns StdlibReference
+		var reference = StdlibReference{entries: ReferenceEntries.create(0), ownerHeadings: NameSet.new(), topLevelEntries: NameSet.new(), memberEntries: NameSet.new(), blockCases: NameSet.new()}
+		var headings = Headings.create(0)
+		var section = ""
+		var rows = TableRows.prose
+		var inTable = false
+		var inFence = false
+		var fenceIsMaxon = false
+		var fenceStart = 0 as Count
+		var fenceLines = StringArray.create(0)
+		let lines = text.split("\n")
+		for at in 0 upto lines.count() 'lines'
+			let line = lines.get(at).trim()
+			let lineNumber = at + 1
+			if inFence 'fenced'
+				if line.startsWith(fenceMark) 'closed'
+					inFence = false
+					if fenceIsMaxon then reference.addBlockCases(fenceLines, fenceLine: fenceStart, section: section, headings: headings)
+				end 'closed' else 'held'
+					fenceLines.push(lines.get(at).clone())
+				end 'held'
+				continue 'lines'
+			end 'fenced'
+			let isRow = line.byteLength() > 0 and line.byteAt(0) == pipeByte
+			if not isRow then inTable = false
+			if line.startsWith(fenceMark) 'opened'
+				inFence = true
+				fenceIsMaxon = fenceInfoWord(line) == maxonFenceWord
+				fenceStart = lineNumber
+				fenceLines = StringArray.create(0)
+				continue 'lines'
+			end 'opened'
+			let heading = headingOf(line, names: names)
+			if heading.isSome() 'heading'
+				let entered = heading.unwrap()
+				if entered.level == sectionLevel then section = entered.text.clone()
+				if entered.namesOwner then reference.ownerHeadings.insert(entered.text.clone(), value: true)
+				enterHeading(headings, heading: entered)
+				continue 'lines'
+			end 'heading'
+			if not isRow then continue 'lines'
+			let cell = firstCell(line)
+			if not inTable 'header'
+				inTable = true
+				rows = rowsOfHeader(cell)
+				continue 'lines'
+			end 'header'
+			match rows 'rows'
+				prose then continue 'lines'
+				entries then reference.addEntries(cell, header: Option.none, line: lineNumber, section: section, headings: headings, names: names)
+				ownedBy(owner) then reference.addEntries(cell, header: Option.some(owner.clone()), line: lineNumber, section: section, headings: headings, names: names)
+			end 'rows'
+		end 'lines'
+		return reference
+	end 'read'
+
+	// addEntries adds the entries of the backticked spans of a row's first cell.
+	function addEntries(mutates self, cell String, header Option with String, line Count, section String, headings Headings, names DeclaredNames)
+		for span in backtickedSpans(cell) 'spans'
+			let path = identifierPath(span)
+			if path.count() == 0 then continue 'spans'
+			let name = path.last().clone()
+			var owner = header.clone()
+			if path.count() > 1 then owner = Option.some(path.get(path.count() - 2).clone())
+			if not owner.isSome() then owner = nearestOwnerOf(headings, name: name, names: names)
+			match owner 'owner'
+				some(held) then memberEntries.insert(memberSpelling(Option.some(held.clone()), name: name), value: true)
+				none then topLevelEntries.insert(name.clone(), value: true)
+			end 'owner'
+			entries.push(ReferenceEntry.make(owner.clone(), name: name.clone(), line: line, section: section.clone(), inBlock: false))
+		end 'spans'
+	end 'addEntries'
+
+	// addBlockCases adds the cases of each enum or union that the Maxon block, whose lines are blockLines and whose opening fence is
+	// at fenceLine, declares under its own owner heading, each an entry at the line of its case.
+	function addBlockCases(mutates self, blockLines StringArray, fenceLine Count, section String, headings Headings)
+		let owners = openOwners(headings)
+		for decl in blockDecls(linesOf(blockLines)) 'decls'
+			if not owners.contains(decl.name()) then continue 'decls'
+			for c in casesDeclared(decl) 'cases'
+				let spelling = memberSpelling(Option.some(decl.name()), name: c)
+				blockCases.insert(spelling, value: true)
+				entries.push(ReferenceEntry.make(Option.some(decl.name()), name: c.clone(), line: caseLine(blockLines, name: c, fenceLine: fenceLine), section: section.clone(), inBlock: true))
+			end 'cases'
+		end 'decls'
+	end 'addBlockCases'
+
+	// documents is whether the reference documents the feature: a top-level declaration by its owner heading or a top-level entry,
+	// a member only by an entry its type owns, and a case also by its type's Maxon block.
+	function documents(feature ApiFeature) returns bool
+		return match feature.owner 'owner'
+			some(_) gives memberEntries.has(feature.spelling()) or (isCase(feature.kind) and blockCases.has(feature.spelling()))
+			none gives topLevelEntries.has(feature.name) or ownerHeadings.has(feature.name)
+		end 'owner'
+	end 'documents'
+end 'StdlibReference'
+
+// caseLine is the line of the first line of a block that starts with the case's name, or the block's opening fence where none does.
+function caseLine(blockLines StringArray, name String, fenceLine Count) returns Count
+	for at in 0 upto blockLines.count() 'lines'
+		let path = identifierPath(blockLines.get(at).trim())
+		if path.count() > 0 and path.first() == name then return try fenceLine + at + 1 otherwise panic("a line number past the reference")
+	end 'lines'
+	return fenceLine
+end 'caseLine'
+
+function isCase(kind ApiKind) returns bool
+	return kind == ApiKind.enumCase or kind == ApiKind.unionCase
+end 'isCase'
+
+// blockDecls are the declarations that the compiler's parser reads in a Maxon block, none where it refuses the block.
+function blockDecls(block String) returns ast.DeclList
+	return match consumes syntax.parseFile(0 as diag.ModuleID, path: referencePath, text: block.clone(), everyBranch: false) 'parsed'
+		ok(module) gives module.decls.clone()
+		recovered(module, _) gives module.decls.clone()
+		err(_, _) gives ast.DeclList.create(0)
+	end 'parsed'
+end 'blockDecls'
+
+// casesDeclared are the names of the cases of the declaration where it is an enum or a union.
+function casesDeclared(decl ast.Decl) returns StringArray
+	return match decl 'd'
+		enumDecl(ed) gives enumCaseNames(ed)
+		unionDecl(ud) gives unionCaseNames(ud)
+		funcDecl(_) gives StringArray.create(0)
+		constDecl(_) gives StringArray.create(0)
+		typeDecl(_) gives StringArray.create(0)
+		aliasDecl(_) gives StringArray.create(0)
+		interfaceDecl(_) gives StringArray.create(0)
+		extensionDecl(_) gives StringArray.create(0)
+	end 'd'
+end 'casesDeclared'
+
+function enumCaseNames(ed ast.EnumDecl) returns StringArray
+	var names = StringArray.create(0)
+	for c in ed.cases 'cases'
+		names.push(c.name.clone())
+	end 'cases'
+	return names
+end 'enumCaseNames'
+
+function unionCaseNames(ud ast.UnionDecl) returns StringArray
+	var names = StringArray.create(0)
+	for c in ud.cases 'cases'
+		names.push(c.name.clone())
+	end 'cases'
+	return names
+end 'unionCaseNames'
+
+// fenceInfoWord is the first word of the info of a fence's opening line.
+function fenceInfoWord(line String) returns String
+	let words = line.sliceBytes(fenceMark.byteLength(), endPos: line.byteLength()).trim().split(" ")
+	if words.count() == 0 then return ""
+	return words.first().clone()
+end 'fenceInfoWord'
+
+// headingOf is the heading that the line is, or none: one or more `#` and a space.
+function headingOf(line String, names DeclaredNames) returns Option with Heading
+	var level = 0 as Count
+	while level < line.byteLength() and line.byteAt(level) == hashByte 'hashes'
+		level = level + 1
+	end 'hashes'
+	if level == 0 or level >= line.byteLength() or line.byteAt(level) != spaceByte then return Option.none
+	let text = line.sliceBytes(level, endPos: line.byteLength()).trim().clone()
+	let namesOwner = level >= shallowestOwnerLevel and level <= deepestOwnerLevel and isIdentifier(text) and names.isType(text)
+	return Option.some(Heading.make(level, text: text, namesOwner: namesOwner))
+end 'headingOf'
+
+// isIdentifier is whether the text is one identifier, and nothing else.
+function isIdentifier(text String) returns bool
+	let path = identifierPath(text)
+	return path.count() == 1 and path.first() == text
+end 'isIdentifier'
+
+// enterHeading makes heading the innermost of headings: it closes every heading of its level or deeper.
+function enterHeading(mutates headings Headings, heading Heading)
+	while headings.count() > 0 and headings.last().level >= heading.level 'closed'
+		_ = headings.pop()
+	end 'closed'
+	headings.push(heading.clone())
+end 'enterHeading'
+
+// openOwners are the types of the owner headings that are open, innermost first.
+function openOwners(headings Headings) returns StringArray
+	var owners = StringArray.create(0)
+	var at = headings.count()
+	while at > 0 'headings'
+		at = at - 1
+		let heading = try headings.get(at) otherwise panic("headings: index out of range")
+		if heading.namesOwner then owners.push(heading.text.clone())
+	end 'headings'
+	return owners
+end 'openOwners'
+
+// nearestOwnerOf is the type of the innermost open owner heading that has a member of the name, or none: a subsection whose
+// heading happens to name another type (`### Reading` under `## Array`) does not hide its section's type.
+function nearestOwnerOf(headings Headings, name String, names DeclaredNames) returns Option with String
+	for owner in openOwners(headings) 'owners'
+		if names.hasMember(owner, name: name) then return Option.some(owner.clone())
+	end 'owners'
+	return Option.none
+end 'nearestOwnerOf'
+
+// rowsOfHeader is what the rows of a table are whose first header cell is cell.
+function rowsOfHeader(cell String) returns TableRows
+	if entryTableHeaders().contains(cell) then return TableRows.entries
+	let spans = backtickedSpans(cell)
+	if spans.count() != 1 or cell.byteAt(0) != backtickByte then return TableRows.prose
+	let owner = spans.first()
+	if not isIdentifier(owner) then return TableRows.prose
+	let rest = cell.sliceBytes(owner.byteLength() + 2, endPos: cell.byteLength()).trim()
+	if ownedHeaderWords().contains(rest) then return TableRows.ownedBy(owner.clone())
+	return TableRows.prose
+end 'rowsOfHeader'
+
+// firstCell is the first cell of a table's row, its spaces trimmed: the text after the leading `|` up to the next one that no
+// backslash escapes.
+function firstCell(row String) returns String
+	var stop = 1 as Count
+	while stop < row.byteLength() 'bytes'
+		if row.byteAt(stop) == pipeByte and row.byteAt(stop - 1) != backslashByte then break 'bytes'
+		stop = stop + 1
+	end 'bytes'
+	return row.sliceBytes(1 as Count, endPos: stop).trim().clone()
+end 'firstCell'
+
+// backtickedSpans are the code spans of a cell's text, each its text between a run of backticks and the next run of as many,
+// trimmed; a run that no run of its length closes is text.
+function backtickedSpans(cell String) returns StringArray
+	var spans = StringArray.create(0)
+	var at = 0 as Count
+	while at < cell.byteLength() 'bytes'
+		if cell.byteAt(at) != backtickByte 'text'
+			at = at + 1
+			continue 'bytes'
+		end 'text'
+		let run = backtickRun(cell, at: at)
+		let opened = try at + run otherwise panic("a run of backticks past the cell")
+		var close = opened
+		while close < cell.byteLength() and backtickRun(cell, at: close) != run 'closing'
+			let found = backtickRun(cell, at: close)
+			close = try close + (found if found > 0 else 1) otherwise panic("a span past the cell")
+		end 'closing'
+		if close >= cell.byteLength() 'unclosed'
+			at = opened
+			continue 'bytes'
+		end 'unclosed'
+		spans.push(cell.sliceBytes(opened, endPos: close).trim().clone())
+		at = try close + run otherwise panic("a span past the cell")
+	end 'bytes'
+	return spans
+end 'backtickedSpans'
+
+// backtickRun is how many backticks there are in a row from at.
+function backtickRun(text String, at Count) returns Count
+	var stop = at
+	while stop < text.byteLength() and text.byteAt(stop) == backtickByte 'run'
+		stop = stop + 1
+	end 'run'
+	return try stop - at otherwise panic("a run that ends before it starts")
+end 'backtickRun'
+
+// identifierPath is the names of the identifier path that the text starts with, apart by dots: none where it starts with no
+// identifier.
+function identifierPath(text String) returns StringArray
+	var names = StringArray.create(0)
+	var at = 0 as Count
+	while at < text.byteLength() and startsIdentifier(text.byteAt(at)) 'names'
+		let start = at
+		while at < text.byteLength() and ast.isIdentByte(text.byteAt(at)) 'bytes'
+			at = at + 1
+		end 'bytes'
+		names.push(text.sliceBytes(start, endPos: at).clone())
+		if at + 1 >= text.byteLength() or text.byteAt(at) != dotByte then break 'names'
+		at = at + 1
+	end 'names'
+	return names
+end 'identifierPath'
+
+function startsIdentifier(b Byte) returns bool
+	return ast.isIdentByte(b) and (b < zeroDigitByte or b > nineDigitByte)
+end 'startsIdentifier'
+
+// ReferenceAudit is what the reference misses of the library's public surface, and what it names that nothing declares.
+type ReferenceAudit
+	var missing as ApiFeatures
+	var stale as ReferenceEntries
+
+	// of is the audit of the reference's text against the surface, with the names that the built-in tables declare, which only
+	// count as declared.
+	static function of(surface ApiFeatures, consumes builtins DeclaredNames, text String) returns ReferenceAudit
+		var names = builtins
+		names.addFeatures(surface)
+		let reference = StdlibReference.read(text, names: names)
+		var missing = ApiFeatures.create(0)
+		for feature in surface 'surface'
+			if not reference.documents(feature) then missing.push(feature.clone())
+		end 'surface'
+		var stale = ReferenceEntries.create(0)
+		for entry in reference.entries 'entries'
+			if not declares(names, entry: entry) then stale.push(entry.clone())
+		end 'entries'
+		return ReferenceAudit{missing: missing, stale: stale}
+	end 'of'
+
+	function isClean() returns bool
+		return missing.count() == 0 and stale.count() == 0
+	end 'isClean'
+
+	// report is every finding, each naming its place and its fix: the missing ones by their owner, the stale ones by the `##`
+	// section they are in.
+	function report() returns String
+		var topLevel = 0 as Count
+		var keyed = StringArray.create(0)
+		for feature in missing 'missing'
+			if not feature.owner.isSome() then topLevel = table.successor(topLevel)
+			keyed.push("{heldText(feature.owner, absent: "")}\t{missingFinding(feature)}")
+		end 'missing'
+		keyed.sort()
+		var out = StringArray.create(0)
+		out.push("{referencePath}: {topLevel} top-level declarations and {try missing.count() - topLevel otherwise panic("more top-level findings than findings")} members of the library have no entry, and {stale.count()} entries name nothing that is declared")
+		var group = "\t"
+		for line in keyed 'keyed'
+			let parts = line.split("\t")
+			let key = try parts.first() otherwise panic("a keyed finding has no key")
+			if key != group 'group'
+				out.push("missing, at the top level:" if key == "" else "missing, under ## {key}:")
+				group = key.clone()
+			end 'group'
+			out.push("  {try parts.last() otherwise panic("a keyed finding has no finding")}")
+		end 'keyed'
+		var section = "\t"
+		for entry in stale 'stale'
+			if entry.section != section 'section'
+				out.push("stale, in ## {entry.section}:")
+				section = entry.section.clone()
+			end 'section'
+			let fix = "remove the case from the block or correct its name" if entry.inBlock else "remove the row or correct its name"
+			out.push("  {referencePath}:{entry.line} documents {entry.spelling()}, which stdlib does not declare: {fix}")
+		end 'stale'
+		return out.joined(separator: "\n")
+	end 'report'
+end 'ReferenceAudit'
+
+// declares is whether what the entry names is declared: a member of its owner, or a top-level name.
+function declares(names DeclaredNames, entry ReferenceEntry) returns bool
+	return match entry.owner 'owner'
+		some(held) gives names.hasMember(held, name: entry.name)
+		none gives names.declaresTopLevel(entry.name)
+	end 'owner'
+end 'declares'
+
+// missingFinding is the finding of a feature that the reference does not document, which names where to add it.
+function missingFinding(feature ApiFeature) returns String
+	let fix = match feature.owner 'owner'
+		some(held) gives "add a row under ## {held}"
+		none gives "add a ## {feature.name} section or a row naming it in an entry table" if declaresType(feature.kind) else "add a row naming it in an entry table"
+	end 'owner'
+	return "{feature.spelling()} ({feature.file}:{feature.line}) has no entry in {referencePath}: {fix}"
+end 'missingFinding'
+
+test 'the library reference documents every public declaration of the library, and only what is declared'
+	var process = TestProcess.start()
+	let surface = stdlibSurface(process.options(checkoutHome()))
+	process.ended()
+	if surface.count() == 0 then panic("the library has no public declaration: a reference held to it is held to nothing")
+	let text = match consumes project.readTextFile(referencePath) 'read'
+		some(held) gives held
+		none gives panic("{referencePath} cannot be read")
+	end 'read'
+	let audit = ReferenceAudit.of(surface, builtins: builtinNames(), text: text)
+	try Expect.isTrue(audit.isClean(), message: audit.report())
+end 'the library reference documents every public declaration of the library, and only what is declared'
+
+// auditOfLibrary is the audit of the reference text against a library of one module, gate, whose one file holds source.
+function auditOfLibrary(source String, reference String) returns ReferenceAudit
+	var made = TestDirectory.make("stdlibreference", of: "audit")
+	let library = made.madeBelow("stdlib")
+	let module = FilePath.joinedSpelling(library, name: "gate")
+	makeTestDirectory(module)
+	writeSource(FilePath.joinedSpelling(module, name: "Gate.maxon"), text: source)
+	var home = checkoutHome()
+	home.library = Option.some(library.clone())
+	let surface = stdlibSurface(made.process.options(home))
+	made.ended()
+	return ReferenceAudit.of(surface, builtins: builtinNames(), text: reference)
+end 'auditOfLibrary'
+
+function linesOf(lines StringArray) returns String
+	return "{lines.joined(separator: "\n")}\n"
+end 'linesOf'
+
+// expectAudit holds the audit to missing the spellings of missing, and finding stale those of stale, each apart by spaces.
+function expectAudit(audit ReferenceAudit, missing String, stale String)
+	var gotMissing = StringArray.create(0)
+	for feature in audit.missing 'missing'
+		gotMissing.push(feature.spelling())
+	end 'missing'
+	var gotStale = StringArray.create(0)
+	for entry in audit.stale 'stale'
+		gotStale.push(entry.spelling())
+	end 'stale'
+	if gotMissing.joined(separator: " ") != missing then panic("the audit misses \"{gotMissing.joined(separator: " ")}\", want \"{missing}\"")
+	if gotStale.joined(separator: " ") != stale then panic("the audit finds stale \"{gotStale.joined(separator: " ")}\", want \"{stale}\"")
+end 'expectAudit'
+
+function gateAndDoor() returns String
+	return linesOf(["public type Gate", "\tpublic function setDeadline(milliseconds Count)", "\tend 'setDeadline'", "end 'Gate'", "", "public type Door", "\tpublic function setDeadline(milliseconds Count)", "\tend 'setDeadline'", "end 'Door'"])
+end 'gateAndDoor'
+
+function expectReferenceAudit(source String, reference String, missing String, stale String)
+	expectAudit(auditOfLibrary(source, reference: "{reference}\n"), missing: missing, stale: stale)
+end 'expectReferenceAudit'
+
+test 'a public member documented only under another type is undocumented'
+	expectReferenceAudit(gateAndDoor(), reference: "# Reference\n## Gate\n| Member | Description |\n|---|---|\n| `setDeadline(milliseconds Count)` | How long the gate waits. |\n## Door\n| Member | Description |\n|---|---|\n| `Door.create()` | A door. |", missing: "Door.setDeadline", stale: "Door.create")
+end 'a public member documented only under another type is undocumented'
+
+test 'a public member documented under its own type or its subsection is documented'
+	expectReferenceAudit("{gateAndDoor()}\nextension Door\n\tpublic function lock()\n\tend 'lock'\nend 'Door'\n", reference: "# Reference\n## Gate\n| Member | Description |\n|---|---|\n| `setDeadline(milliseconds Count)` | How long the gate waits. |\n## Door\n### Timing\n| Member | Description |\n|---|---|\n| `setDeadline(milliseconds Count)` | How long the door waits. |\n| `lock()` | Latch the door. |", missing: "", stale: "")
+end 'a public member documented under its own type or its subsection is documented'
+
+test 'a public member listed in another type section that merely names its owner is undocumented'
+	expectReferenceAudit(gateAndDoor(), reference: "# Reference\n## Gate\nA Door is the other half of a Gate.\n\n| Member | Description |\n|---|---|\n| `setDeadline(milliseconds Count)` | How long the gate waits. |\n## Door", missing: "Door.setDeadline", stale: "")
+end 'a public member listed in another type section that merely names its owner is undocumented'
+
+test 'a public member of a non-public extension is owned by the extended type'
+	expectReferenceAudit("public type Gate\nend 'Gate'\n\nextension Gate\n\tpublic function open()\n\tend 'open'\nend 'Gate'\n", reference: "# Reference\n## Gate\n| Member | Description |\n|---|---|\n| `Gate.create()` | A gate. |\n## Door\n| Member | Description |\n|---|---|\n| `open()` | Open the door. |", missing: "Gate.open", stale: "Gate.create open")
+end 'a public member of a non-public extension is owned by the extended type'
+
+test 'a public member spelled Owner.member is documented wherever the document spells it'
+	expectReferenceAudit(gateAndDoor(), reference: "# Reference\n## Gate\n| Member | Description |\n|---|---|\n| `setDeadline(milliseconds Count)` | How long the gate waits. |\n| `Door.setDeadline(milliseconds Count)` | How long the door waits. |\n## Door", missing: "", stale: "")
+end 'a public member spelled Owner.member is documented wherever the document spells it'
+
+test 'a type that E3185 refuses a program to name is no part of the surface, with its members and its extensions'
+	expectReferenceAudit("public type Gate\nend 'Gate'\n\npublic type __ManagedFile\n\tpublic function close()\n\tend 'close'\nend '__ManagedFile'\n\nextension __ManagedFile\n\tpublic function flush()\n\tend 'flush'\nend '__ManagedFile'\n", reference: "# Reference\n## Gate", missing: "", stale: "")
+end 'a type that E3185 refuses a program to name is no part of the surface, with its members and its extensions'
+
+function modeDeclaration() returns String
+	return linesOf(["public enum Mode", "\tajar", "\tshut", "end 'Mode'"])
+end 'modeDeclaration'
+
+test 'a case that the Maxon block under its owner declares is documented, and one it leaves out is not'
+	expectReferenceAudit(modeDeclaration(), reference: "# Reference\n## Mode\n```maxon\nenum Mode\n\tajar\nend 'Mode'\n```", missing: "Mode.shut", stale: "")
+end 'a case that the Maxon block under its owner declares is documented, and one it leaves out is not'
+
+test 'a case that the Maxon block declares and the type does not is stale, at its line'
+	let audit = auditOfLibrary(modeDeclaration(), reference: linesOf(["# Reference", "## Mode", "```maxon", "enum Mode", "\tajar", "\tshut", "\tlocked", "end 'Mode'", "```"]))
+	expectAudit(audit, missing: "", stale: "Mode.locked")
+	if not audit.report().contains("docs/STDLIB_REFERENCE.md:7 documents Mode.locked, which stdlib does not declare: remove the case from the block or correct its name") then panic("the report names no place and fix for the stale case: {audit.report()}")
+end 'a case that the Maxon block declares and the type does not is stale, at its line'

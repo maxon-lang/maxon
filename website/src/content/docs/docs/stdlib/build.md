@@ -56,10 +56,9 @@ end 'gen_tool'
 | `rebuildWithOutput` | `bool` | Once a build for the host succeeds, run the written program with the same command line in the same directory, adding `MAXON_SECOND_STAGE=1`, and exit with its exit code; a build that finds `MAXON_SECOND_STAGE` set ends at its own output. Stating it alongside `directory` is refused. See [Building again with the written program](/docs/cli/project-structure/#building-again-with-the-written-program). |
 | `inputs` | `StringArray` | Files besides the sources whose contents the description depends on, resolved against the project file's directory. |
 
-`BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "",
-defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false,
-inputs StringArray = empty)` builds
-one.
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "", defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false, inputs StringArray = empty)` | `BuildConfig` | A configuration with these fields. |
 
 `defines` is how a project file puts something it computed into the binary, such as a version derived
 from git. A define names a top-level constant of the program's own modules only; a name that matches no such constant, a constant of the standard

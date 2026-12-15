@@ -564,13 +564,14 @@ let accessToolDeadlineMs = 30000 as Count
 // may keep an ended process's image mapped, and its file busy to a delete, for a moment after the process's handle is
 // signalled and its job holds no process, and gives no signal of the release: so a busy file is asked again until
 // Directory.afterRunWait has passed. An entry that stays is given its access back once (restoreAccess), as a test that denied itself a
-// directory needs, and what the system then lets go is removed; only that retry skips the wait, since waiting again for what
-// is still held would double the cost of a failure.
+// directory needs, and the removal is made again with the same wait: a directory given back is listed for the first time then,
+// and may hold the image of a program that has just ended.
 export function removeAfterRun(path FilePath) returns FilePathArray
 	var restored = StringArray.create(0)
-	var stuck = Directory.removeTree(path, waitForBusy: Directory.afterRunWait)
+	var stuck = FilePathArray.create(0)
 	var gaveBack = true
 	while gaveBack 'passes'
+		stuck = Directory.removeTree(path, waitForBusy: Directory.afterRunWait)
 		gaveBack = false
 		for entry in stuck 'entries'
 			let spelling = entry.path.clone()
@@ -578,7 +579,6 @@ export function removeAfterRun(path FilePath) returns FilePathArray
 			restored.push(spelling.clone())
 			if restoreAccess(entry) then gaveBack = true
 		end 'entries'
-		if gaveBack then stuck = Directory.removeTree(path)
 	end 'passes'
 	return stuck
 end 'removeAfterRun'
@@ -1408,15 +1408,21 @@ end 'projectFilesIn'
 // filesEndingIn is the paths of the files, not directories, that the directory holds whose names end in suffix, in order. The
 // search upward for an enclosing project file asks it of directories above any project, so one that cannot be listed holds none.
 export function filesEndingIn(dir String, suffix String, mutates walk Walk) returns ast.StringList
-	var found = ast.StringList.create(0)
-	if not walk.isDirectory(dir) then return found
-	let key = walk.placeKey(dir)
-	match consumes walk.view.entries(dir, identity: key, names: EntryNames.endingIn(suffix.clone())) 'listed'
-		listed(entries) then found = filesOf(dir, entries: entries)
-		unlistable then break
+	if not walk.isDirectory(dir) then return ast.StringList.create(0)
+	return match consumes listedFilesEndingIn(dir, suffix: suffix, walk: walk) 'listed'
+		some(found) gives found
+		none gives ast.StringList.create(0)
 	end 'listed'
-	return found
 end 'filesEndingIn'
+
+// listedFilesEndingIn is filesEndingIn for a directory, or none where it cannot be listed.
+export function listedFilesEndingIn(dir String, suffix String, mutates walk Walk) returns Option with ast.StringList
+	let key = walk.placeKey(dir)
+	return match consumes walk.view.entries(dir, identity: key, names: EntryNames.endingIn(suffix.clone())) 'listed'
+		listed(entries) gives Option.some(filesOf(dir, entries: entries))
+		unlistable gives Option.none
+	end 'listed'
+end 'listedFilesEndingIn'
 
 // filesListedIn is filesEndingIn for a directory a walk reaches: one that cannot be listed is refused in errs.
 export function filesListedIn(dir String, suffix String, mutates errs diag.ErrorList) returns ast.StringList
@@ -2330,6 +2336,23 @@ export function addStagedTestFiles(mutates p ast.Project, module String, files S
 	end 'parsed'
 	return addModuleTestFiles(p, m: m, files: libraryFilesOf(files), includesManual: false, walk: walk, errs: errs)
 end 'addStagedTestFiles'
+
+// addLibraryTestFiles adds to each module of p's library tier, after its source files, every file of tests of its directory, those
+// run by hand too, read with files, that it does not hold already: the uses a compile that judges the library tier whole reads with
+// it, as the library's own lint reads them, each read for its uses alone (ast.ModuleTier.usesOnlyFiles). A module parsed already,
+// of a library that a run shares, must hold them already.
+export function addLibraryTestFiles(mutates p ast.Project, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList)
+	let read = libraryFilesOf(files)
+	for m in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(m).tier.isLibrary then continue 'modules'
+		for file in testFilesOf(p.moduleAt(m).dir, files: read, includesManual: true, walk: walk, errs: errs) 'tests'
+			if p.moduleAt(m).filePaths.contains(file) then continue 'tests'
+			if p.moduleAt(m).files.count() > 0 then panic("project: a library judged whole whose module {p.moduleAt(m).path} was parsed without its file of tests {file}")
+			p.moduleToChange(m).filePaths.push(file.clone())
+			p.moduleToChange(m).tier.usesOnlyFiles.push(ast.lastComponent(file).clone())
+		end 'tests'
+	end 'modules'
+end 'addLibraryTestFiles'
 
 // stagedTestFilesOf are the files of tests that addStagedTestFiles adds to the library module of p at the path module, so that
 // a compile that would share a library compiled without them compiles its own.

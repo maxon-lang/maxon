@@ -105,7 +105,7 @@ function programStep(consumes p ast.Project, path String, output String, mutates
 	if errors.count() > 0 then return BuildStep.refused(errors)
 	let first = program.moduleCount()
 	var memory as project.SourceFiles
-	match consumes discoverChecked(program, rootPath: path, files: project.SourceFiles.disk(), options: options, walk: found, errs: errors) 'found'
+	match consumes discoverChecked(program, rootPath: path, files: project.SourceFiles.disk(), goal: goalOf(output, options: options), options: options, walk: found, errs: errors) 'found'
 		some(files) then memory = files
 		none then return BuildStep.refused(errors)
 	end 'found'
@@ -670,7 +670,7 @@ function compileProjectWith(shared SharedRuntime, path String, output String, op
 end 'compileProjectWith'
 
 // compileFilesWith is compileProjectWith for a project whose files are held in memory, as the directory at path holds them.
-function compileFilesWith(shared SharedRuntime, path String, files project.SourceFiles, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+function compileFilesWith(shared SharedRuntime, path String, consumes files project.SourceFiles, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = shared.projectForProgram(options)
 	let first = p.moduleCount()
 	var walk = project.Walk.new()
@@ -770,10 +770,25 @@ end 'runtimeUnits'
 // compileDiscovered compiles the modules of p from the one at index first on, which a project discovered after the modules
 // that p started with, from their parse, and gives back what the generate stage lowered. memory holds the files that the
 // parse reads from memory rather than disk; ready are the units the program is linked with.
-function compileDiscovered(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
-	if options.stagesInLibrary then stageByOptions(p, first: first, options: options, memory: memory, errs: errs)
-	return compileFrom(p, from: Stage.parse, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
+function compileDiscovered(mutates p ast.Project, consumes memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
+	var files = memory
+	var walk = project.Walk.new()
+	stageDiscovered(p, first: first, goal: goalOf(output, options: options), options: options, memory: files, walk: walk, errs: errs)
+	return compileFrom(p, from: Stage.parse, memory: files, first: first, ready: ready, output: output, options: options, errs: errs)
 end 'compileDiscovered'
+
+// stageDiscovered readies the modules of p from first on, which a discovery added, for their parse by a compile for goal: staged
+// in the library where options ask it (stageByOptions), and, where the compile judges the library tier whole
+// (judgesLibraryWhole), with every use of the library that its lint counts: each library module's files of tests
+// (project.addLibraryTestFiles) and the spec cases staged in the library's modules (loadStagedCases), whose files memory takes,
+// each read through walk's view. Every compile, every check, the language server's store and fix discover through it, so that
+// no two of them judge one library against different uses.
+function stageDiscovered(mutates p ast.Project, first Count, goal Goal, options Options, mutates memory project.SourceFiles, mutates walk project.Walk, mutates errs diag.ErrorList)
+	if options.stagesInLibrary then stageByOptions(p, first: first, options: options, memory: memory, errs: errs)
+	if not judgesLibraryWhole(p, goal: goal, options: options) then return
+	project.addLibraryTestFiles(p, files: memory, walk: walk, errs: errs)
+	loadStagedCases(p, target: options.target, memory: memory, walk: walk)
+end 'stageDiscovered'
 
 // stageByOptions stages the program's modules from first on in the library where options ask it (Options.stagesInLibrary): the
 // input of a source at no path of a test of the library, a spec case or a generated program. A test of the library is staged by

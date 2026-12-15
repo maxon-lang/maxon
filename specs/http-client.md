@@ -140,6 +140,7 @@ end 'main'
 ```
 
 <!-- test: http-client.a-caller-set-connection-header-is-sent -->
+<!-- tier: stdlib/net/http -->
 ```maxon
 function connectionLines(request HttpRequest) returns String
 	var found = ""
@@ -170,6 +171,7 @@ default=[connection: close] chosen=[connection: keep-alive]
 ```
 
 <!-- test: http-client.the-default-port-follows-the-scheme -->
+<!-- tier: stdlib/net/http -->
 An `https` URL without a port dials 443 and an `http` one dials 80, and the `Host` header leaves out the port only
 when it is the default of the URL's own scheme: `:443` is kept on an `http` URL and `:80` on an `https` one.
 ```maxon
@@ -208,6 +210,7 @@ example.com:443 [Host: example.com:443]
 ```
 
 <!-- test: http-client.an-ipv6-url-dials-the-bare-address-and-names-itself-in-brackets -->
+<!-- tier: stdlib/net/http -->
 An IPv6 literal in a URL is bracketed to keep its colons apart from the port, and the brackets are the URL's, not the
 address's: the connect target and the TLS server name are the bare address, and the `Host` header, which is an authority,
 keeps the brackets and drops the port only when it is the scheme's default.
@@ -889,6 +892,7 @@ client=invalidResponse peer=stoppedEarly=true
 ```
 
 <!-- test: http-client.repeated-response-headers-are-combined -->
+<!-- tier: stdlib/net/http -->
 ```maxon
 function finalResponseOf(head String) returns HttpResponse throws HttpError
 	match try httpResponseStatusOf(head) 'status'
@@ -925,16 +929,16 @@ length=2
 <!-- test: http-client.conflicting-repeated-singleton-headers-are-refused -->
 ```maxon
 function verdict(head String) returns String
-	let parsed = try httpParseRequestHead(head, scheme: HttpUrlScheme.http) otherwise (e) 'refused'
-		return e.name
-	end 'refused'
-	return match parsed 'accepted'
-		resource or
-		wholeServer gives "accepted"
-	end 'accepted'
+	var fields = HeadFields.create()
+	return match consumes parseRequestHead("{head}\r\n\r\n".toByteArray(), from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields) 'parsed'
+		parsed gives "accepted"
+		needsMore gives "unfinished"
+		refused(status) gives "refused {status.number()}"
+	end 'parsed'
 end 'verdict'
 
 function main() returns ExitCode
+	print("host-once={verdict("GET / HTTP/1.1\r\nHost: a")}\n")
 	print("host-twice={verdict("GET / HTTP/1.1\r\nHost: a\r\nHost: a")}\n")
 	print("length-agreeing={verdict("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nContent-Length: 2")}\n")
 	print("length-conflicting={verdict("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nContent-Length: 3")}\n")
@@ -942,15 +946,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-host-twice=malformedRequest
-length-agreeing=accepted
-length-conflicting=malformedRequest
+host-once=accepted
+host-twice=refused 400
+length-agreeing=refused 400
+length-conflicting=refused 400
 ```
 ```exitcode
 0
 ```
 
 <!-- test: http-client.a-response-header-name-is-a-token-and-host-is-a-request-rule -->
+<!-- tier: stdlib/net/http -->
 ```maxon
 function finalResponseOf(head String) returns HttpResponse throws HttpError
 	match try httpResponseStatusOf(head) 'status'

@@ -276,12 +276,16 @@ type LoadLap
 	end 'stepped'
 
 	// discover finds the program's entry, lists the root's directories and discovers the project at the root, whose list of
-	// modules ends trusting the basis where it is not the one the basis holds.
+	// modules ends trusting the basis where it is not the one the basis holds. The lap's files become those the parse reads, which
+	// hold what the discovery added in memory (stageDiscovered), so that each module's source is read from them.
 	function discover(mutates self)
 		discovered = true
 		options.entry = projectfile.checkedEntryOf(root, files: files, conditions: options.conditions())
 		p = projectFor(options)
-		_ = discoverChecked(p, rootPath: root, files: files, options: options, walk: walk, errs: errs)
+		match consumes discoverChecked(p, rootPath: root, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs) 'found'
+			some(memory) then files = memory
+			none then break
+		end 'found'
 		absent = lsp.absentPlacesOf(errs)
 		paths = ast.modulePaths(p)
 		if not basis.holdsModules(paths) then basis.trusted = false
@@ -416,7 +420,7 @@ type CheckStore implements lsp.Checker
 			var runOptions = options.clone()
 			runOptions.reachesAlso = reaches.clone()
 			let keeps = exchange(load.keeps, value: KeptChecks.none())
-			let prepared = try work.prepareCheck(p, memory: files.clone(), compiled: ast.CompiledSet.of(load.marks.clone()), options: runOptions, errs: errs, recheck: Recheck.make(version, kept: keeps, stop: stop)) otherwise panic("driver: the store's service ended before its check")
+			let prepared = try work.prepareCheck(p, memory: load.files.clone(), compiled: ast.CompiledSet.of(load.marks.clone()), options: runOptions, errs: errs, recheck: Recheck.make(version, kept: keeps, stop: stop)) otherwise panic("driver: the store's service ended before its check")
 			var ended = (await prepared).start()
 			if ended.wasStopped 'stoppedCompile'
 				stored = exchange(basis.held, value: HeldCheck.none)
@@ -490,15 +494,21 @@ function compiledMarks(p ast.Project, sources ModuleSources, basis Basis, added 
 	return marks
 end 'compiledMarks'
 
-// discoverChecked adds to p the project at rootPath as `maxon check` reads it, with files lying over the disk, and with every
-// module's files of tests where options check them (`check --tests`), and gives the files the parse reads, or none where the
-// path names no file or directory, or its root cannot be listed. Both `check` and the language server's store load a project through it.
-function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns Option with project.SourceFiles
+// discoverChecked adds to p the project at rootPath as `maxon check` reads it for a compile for goal, with files lying over the
+// disk, with every module's files of tests where options check them (`check --tests`), and staged (stageDiscovered), and gives
+// the files the parse reads, or none where the path names no file or directory, or its root cannot be listed. Both `check` and
+// the language server's store load a project through it.
+function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, goal Goal, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns Option with project.SourceFiles
 	let first = p.moduleCount()
 	let testsRoot = testsRootOf(rootPath, decided: options.testsRoot)
-	let found = project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: files, walk: walk, errs: errs)
-	if found.isSome() and options.checksTests then project.addEveryTestFile(p, first: first, files: files, walk: walk, errs: errs)
-	return found
+	var memory as project.SourceFiles
+	match consumes project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: files, walk: walk, errs: errs) 'found'
+		some(found) then memory = found
+		none then return Option.none
+	end 'found'
+	if options.checksTests then project.addEveryTestFile(p, first: first, files: files, walk: walk, errs: errs)
+	stageDiscovered(p, first: first, goal: goal, options: options, memory: memory, walk: walk, errs: errs)
+	return Option.some(memory)
 end 'discoverChecked'
 
 // readSource is the digest of module's source as its parse reads it with files, through walk's view, or none, as the parse makes

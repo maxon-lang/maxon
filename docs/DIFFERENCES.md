@@ -1632,10 +1632,10 @@
   service does not declare as a message. `@abandon` is not provided (#437).
 - `stdlib/system/stream/Stream.maxon` and `stdlib/system/console/Console.maxon` (`Console.stdin()`, a `StreamReader` over a `StdinSource`) are minimaxon's own,
   written from maxon's (with `helpers/stream/streamBytes.maxon`) until they convert: maxon's name the network's, TLS's, files'
-  and child processes' sources, which this library has not got, and spell a constant (`64 * 1024 * 1024 as LineCap`),
-  unchecked arithmetic and a receiver that satisfies `mutable self` as maxon's rules allow and these do not. So there is no
-  `ChildOutputReader`, `FileStreamReader`, `TcpStreamReader` or `TlsStreamReader` yet, `StreamError` has no `secure`
-  case, and a `ByteSource`'s `readSome` takes `mutates self`.
+  and child processes' sources, and spell a constant (`64 * 1024 * 1024 as LineCap`), unchecked arithmetic and a receiver that
+  satisfies `mutable self` as maxon's rules allow and these do not. So each reader is declared beside its source
+  (`ChildOutputReader` in `system/subprocess`, `FileStreamReader` in `system/file`, `TcpStreamReader` in `net/net`,
+  `TlsStreamReader` in `net/tls`; the last two are the library's alone), and a `ByteSource`'s `readSome` takes `mutates self`.
 - `Console.stdoutWantsColor()` asks maxon's three questions on Linux too (standard output a character device by `fstat`'s
   `S_IFCHR`, `NO_COLOR` unset, `TERM` not `dumb`), where maxon's runtime answers false there: its Linux lanes have the
   terminal test but not yet the environment, which a libc-less image reaches only through what its entry stub captured

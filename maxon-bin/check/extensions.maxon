@@ -20,21 +20,61 @@ end 'declaredExtendedType'
 
 // extendedType is the type an extension extends, or none after it reported why it extends nothing.
 function extendedType(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, mutates errs diag.ErrorList) returns ast.TypeID
-	if xd.isInt then return p.builtins.anon64Ty
-	let name = ast.typeRefName(ms.tree(), id: xd.target)
-	let off = offsetOf(c, p: p, ms: ms, node: xd.target)
-	match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
-		some(ref) then return declaredExtendedType(c, p: p, ms: ms, ref: ref, name: name, off: off, errs: errs)
+	if not xd.isInt 'named'
+		match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
+			some(ref) then return declaredExtendedType(c, p: p, ms: ms, ref: ref, name: ast.typeRefName(ms.tree(), id: xd.target), off: offsetOf(c, p: p, ms: ms, node: xd.target), errs: errs)
+			none then break
+		end 'bound'
+	end 'named'
+	match consumes extendedPrimitive(ms.tree(), xd: xd) 'primitive'
+		some(primitive) then return primitiveType(p.builtins, primitive: primitive)
 		none then break
-	end 'bound'
-	let unqualified = ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: xd.target)) == 0
-	if unqualified and name == "bool" then return p.builtins.boolTy
-	if unqualified and name == "String" then return p.builtins.stringTy
-	if unqualified and name == "Character" then return p.builtins.characterTy
-	if unqualified and name == "float" then return p.builtins.anonFloatTy
+	end 'primitive'
 	failUnknownType(c, p: p, ms: ms, tr: xd.target, errs: errs)
 	return ast.noType
 end 'extendedType'
+
+// ExtendedPrimitive is a primitive that an extension may extend, which no declaration holds.
+export enum ExtendedPrimitive
+	integer
+	floating
+	boolean
+	string
+	character
+end 'ExtendedPrimitive'
+
+// extendedPrimitive is the primitive that the extension xd extends where its target names no declaration: `extension int`, or
+// a target that is the unqualified word of one; none for any other target. The check and the library's public surface both
+// read it, so the two agree on what an extension of a primitive extends.
+export function extendedPrimitive(t ast.Tree, xd ast.ExtensionDecl) returns Option with ExtendedPrimitive
+	if xd.isInt then return Option.some(ExtendedPrimitive.integer)
+	if t.listLen(ast.typeRefQualifierRef(t, id: xd.target)) > 0 then return Option.none
+	for primitive in ExtendedPrimitive.allCases 'words'
+		if ast.typeRefName(t, id: xd.target) == primitiveWord(primitive) then return Option.some(primitive)
+	end 'words'
+	return Option.none
+end 'extendedPrimitive'
+
+// primitiveWord is the word that names the primitive in a program.
+function primitiveWord(primitive ExtendedPrimitive) returns String
+	return match primitive 'primitive'
+		integer gives "int"
+		floating gives "float"
+		boolean gives "bool"
+		string gives "String"
+		character gives "Character"
+	end 'primitive'
+end 'primitiveWord'
+
+function primitiveType(b ast.Builtins, primitive ExtendedPrimitive) returns ast.TypeID
+	return match primitive 'primitive'
+		integer gives b.anon64Ty
+		floating gives b.anonFloatTy
+		boolean gives b.boolTy
+		string gives b.stringTy
+		character gives b.characterTy
+	end 'primitive'
+end 'primitiveType'
 
 // bindExtensionParams makes the type parameters the extension's code names the parameters of the extended type: the ones its
 // declaration declares (ast.Decl.declaredTypeParams), which the resolve brought into the extension's scope.

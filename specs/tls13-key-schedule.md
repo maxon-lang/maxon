@@ -41,6 +41,7 @@ The 4 canra vectors that name a value the Maxon types cannot spell have no case:
 ## Tests
 
 <!-- test: tls13-key-schedule.derive-secret -->
+<!-- tier: stdlib/net/tls -->
 `Tls13KeySchedule.deriveSecret`: every RFC 8448 derivation whose context is a transcript hash, the OpenSSL handshakes, both hash widths and the refused secrets, labels and hashes. Vectors derive-secret-001 to ks-err-020 (44).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -180,6 +181,7 @@ ks-err-020 invalidSecretLength
 ```
 
 <!-- test: tls13-key-schedule.expand-label -->
+<!-- tier: stdlib/net/tls -->
 `Tls13KeySchedule.expandLabel`: RFC 8448 derivations whose context is not a transcript hash, the boundary labels, contexts and lengths, and the refusals. Vectors expand-label-001 to ks-err-019 (12).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -255,6 +257,7 @@ ks-err-019 invalidLabel
 ```
 
 <!-- test: tls13-key-schedule.transcript-hash -->
+<!-- tier: stdlib/net/tls -->
 `Tls13KeySchedule.transcriptHash` over the messages of RFC 8448 and the OpenSSL handshakes, and over no message at all. Vectors transcript-hash-001 to transcript-hash-gen-002 (12).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -327,6 +330,7 @@ transcript-hash-gen-002 c38079b44f415ed04c56dbf5337be9c8fbe97f84ce66165f21f9b2a8
 ```
 
 <!-- test: tls13-key-schedule.message-hash -->
+<!-- tier: stdlib/net/tls -->
 `Tls13KeySchedule.messageHash`: the synthetic message that replaces the first ClientHello after a HelloRetryRequest. Vectors message-hash-rfc8448-5 to message-hash-gen-001 (2).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -379,6 +383,7 @@ message-hash-gen-001 fe000030fd334e9f72f8fc359e20a9e1224e035d20a3a6fc8af705f2b53
 ```
 
 <!-- test: tls13-key-schedule.secret-ladder -->
+<!-- tier: stdlib/net/tls -->
 `Tls13KeySchedule.keySchedule`: the whole ladder for RFC 8448 sections 3, 5, 6 and 7, the OpenSSL handshakes and both hash widths. A line prints the early, handshake, client and server handshake traffic, master, client and server application traffic and exporter master secrets. Vectors key-schedule-rfc8448-3 to ks-err-017 (19).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -468,6 +473,7 @@ ks-err-017 invalidSharedSecretLength
 ```
 
 <!-- test: tls13-key-schedule.traffic-keys -->
+<!-- tier: stdlib/net/tls -->
 `Tls13KeySchedule.trafficKeys`: the key and IV of every traffic secret of RFC 8448 and the OpenSSL handshakes, for each suite. A line prints the key then the IV. Vectors traffic-keys-001 to ks-err-005 (50).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -619,6 +625,7 @@ ks-err-005 invalidSecretLength
 ```
 
 <!-- test: tls13-key-schedule.finished-verify-data -->
+<!-- tier: stdlib/net/tls -->
 `Tls13KeySchedule.finishedVerifyData`: the Finished messages of RFC 8448 and the PSK binder, and the refused keys and hashes. Vectors finished-001 to ks-err-015 (15).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -700,6 +707,7 @@ ks-err-015 invalidTranscriptHashLength
 ```
 
 <!-- test: tls13-key-schedule.next-application-traffic-secret -->
+<!-- tier: stdlib/net/tls -->
 `Tls13KeySchedule.nextApplicationTrafficSecret`: the KeyUpdate step, repeated, for each suite, and a refused secret. Vectors next-secret-gen-001 to ks-err-007 (9).
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -770,6 +778,7 @@ ks-err-007 invalidSecretLength
 
 <!-- test: tls13-key-schedule.a-tls12-suite-is-refused -->
 <!-- positions: moved -->
+<!-- tier: stdlib/net/tls -->
 A TLS 1.2 suite is not a `Tls13CipherSuite`: the compiler refuses it, so no call can name a suite the TLS 1.3 key schedule does not define.
 ```maxon
 function main() returns ExitCode

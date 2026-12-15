@@ -123,12 +123,20 @@ end 'skipLineOf'
 // first: the pair it makes with left, the first code after the fixes, or else the row of left; nothing when the table has
 // neither. A program that checks clean after the fixes has no left, so a code it expects that minimaxon never reports is
 // never skipped as a difference of a rule.
-function unreachedSkipLine(skips CodeSkips, expected Option with String, left String) returns Option with String
-	if left == "" then return Option.none
+function unreachedSkipLine(skips CodeSkips, expected Option with String, left Option with String) returns Option with String
+	return match left 'left'
+		some(code) gives unreachedCodeSkipLine(skips, expected: expected, left: code)
+		none gives Option.none
+	end 'left'
+end 'unreachedSkipLine'
+
+// unreachedCodeSkipLine is the skip line of a test that expects the compile error expected and whose fixes leave left first:
+// the pair the two make, or else the row of left.
+function unreachedCodeSkipLine(skips CodeSkips, expected Option with String, left String) returns Option with String
 	let pair = pairAfterFixes(skips, expected: expected, left: left)
 	if pair.isSome() then return pair
 	return skipLineOf(skips, probe: CodeSkip.reportingFirst(left.clone(), line: ""))
-end 'unreachedSkipLine'
+end 'unreachedCodeSkipLine'
 
 // haltCodes is the codes that make a pair of the table with the code expected: a test whose fixes leave one of them first is
 // skipped for it, so fixing stops there instead of changing the program to reach another diagnostic.
@@ -242,16 +250,13 @@ type FixProgram
 	var onlyFile as Option with String
 	// checkedTier is the widest tier of codes the program is checked for (Options.checkedTier): lint for `lint --fix`.
 	var checkedTier as diag.CodeTier
-	// readsStagedCases is whether the check also reads the spec cases staged in modules of the library (loadStagedCases), whose
-	// names count as uses of those modules' declarations: for the library's lint.
-	var readsStagedCases as bool
 	// entry is the function the program is checked to start in: `main`, or the first target or task of a driver file named as the
 	// path (programRead).
 	var entry as ast.ProgramEntry
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
 		let targets = fixTargets(candidates, files: files)
-		return FixProgram{base: given.blank(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, readsStagedCases: false, entry: ast.ProgramEntry.main()}
+		return FixProgram{base: given.blank(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, entry: ast.ProgramEntry.main()}
 	end 'make'
 
 	function fileIndex(path String) returns Option with Count
@@ -275,43 +280,75 @@ type FixProgram
 	end 'mayChange'
 end 'FixProgram'
 
+// cleanReport names, in a message, the first diagnostic left by fixing that leaves the program clean.
+let cleanReport = "no diagnostic"
+
+// FixLeft is the first diagnostic that fixing leaves: its code, and its cause, by which the skip table may name it.
+type FixLeft
+	var code as String
+	var cause as diag.ErrorCause
+
+	static function of(e diag.CompileError) returns FixLeft
+		return FixLeft{code: e.code.clone(), cause: e.cause}
+	end 'of'
+end 'FixLeft'
+
 // FixOutcome is what fixing a program came to: its files, which files changed, the findings repaired in each file, the kinds
-// of fix it applied, each once, the code and the cause of the first diagnostic that is left, or nothing when it checks clean, what it says of fixing it left undone,
-// and the first watched code that was the first diagnostic of a round, where fixing that halts at those codes would have
-// stopped.
+// of fix it applied, each once, the first diagnostic that is left, none when it checks clean, what it says of fixing it left
+// undone, and the first watched code that was the first diagnostic of a round, where fixing that halts at those codes would
+// have stopped.
 type FixOutcome
 	var files as project.SourceFileList
 	var changed as Flags
 	var fixed as project.CountList
 	var kinds as ast.StringList
-	var left as String
-	var leftCause as diag.ErrorCause
+	var left as Option with FixLeft
 	var said as String
 	var watched as Option with String
 	// rounds are the rounds that made a fix.
 	var rounds as Count
 
-	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes fixed project.CountList, consumes kinds ast.StringList, consumes left String, leftCause diag.ErrorCause, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
-		return FixOutcome{files: files, changed: changed, fixed: fixed, kinds: kinds, left: left, leftCause: leftCause, said: said, watched: watched, rounds: rounds}
+	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes fixed project.CountList, consumes kinds ast.StringList, consumes left Option with FixLeft, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
+		return FixOutcome{files: files, changed: changed, fixed: fixed, kinds: kinds, left: left, said: said, watched: watched, rounds: rounds}
 	end 'make'
 
 	// undone is the outcome of fixing that leaves every file as it was.
-	static function undone(consumes files project.SourceFileList, consumes left String, leftCause diag.ErrorCause, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
+	static function undone(consumes files project.SourceFileList, consumes left Option with FixLeft, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
 		var changed = Flags.create(0)
 		var fixed = project.CountList.create(0)
 		for _ in 0 upto files.count() 'files'
 			changed.push(false)
 			fixed.push(0)
 		end 'files'
-		return FixOutcome.make(files, changed: changed, fixed: fixed, kinds: ast.StringList.create(0), left: left, leftCause: leftCause, said: said, watched: watched, rounds: rounds)
+		return FixOutcome.make(files, changed: changed, fixed: fixed, kinds: ast.StringList.create(0), left: left, said: said, watched: watched, rounds: rounds)
 	end 'undone'
+
+	function leftCode() returns Option with String
+		return match left 'left'
+			some(found) gives Option.some(found.code.clone())
+			none gives Option.none
+		end 'left'
+	end 'leftCode'
+
+	// leaves is whether fixing leaves code first, or checks clean where code is none.
+	function leaves(code Option with String) returns bool
+		return match code 'code'
+			some(named) gives leftCode().holds(named)
+			none gives not left.isSome()
+		end 'code'
+	end 'leaves'
+
+	// leftReport names the first diagnostic left in a message.
+	function leftReport() returns String
+		return heldText(leftCode(), absent: cleanReport)
+	end 'leftReport'
 
 	// haltedLeft is the code left by fixing that halts at the watched codes: the first of them that was the first diagnostic of a
 	// round, or else what is left, since such fixing goes through the very same rounds.
-	function haltedLeft() returns String
+	function haltedLeft() returns Option with String
 		return match watched 'watched'
-			some(code) gives code.clone()
-			none gives left.clone()
+			some(code) gives Option.some(code.clone())
+			none gives leftCode()
 		end 'watched'
 	end 'haltedLeft'
 
@@ -476,21 +513,20 @@ function stagedModuleOf(prog FixProgram, options Options) returns String
 	return ""
 end 'stagedModuleOf'
 
-// loadFixing loads the program's files into p, as one file or as a project's directory, staged in the library where options
-// stage it, and the spec cases staged in the library's modules where the program reads them (readsStagedCases).
+// loadFixing loads the program's files into p, as one file or as a project's directory, staged for the check of fix, which makes
+// no output (stageDiscovered).
 function loadFixing(mutates p ast.Project, prog FixProgram, options Options, mutates errs diag.ErrorList)
 	let first = p.moduleCount()
 	var memory as project.SourceFiles
+	var walk = project.Walk.new()
 	if prog.single 'single'
 		memory = project.discoverSourceInto(p, path: prog.fileAt(0).path, text: prog.fileAt(0).text, errs: errs)
 	end 'single' else 'project'
 		memory = project.SourceFiles.whole(prog.files.clone())
-		var walk = project.Walk.new()
 		if not project.discoverFilesInto(p, rootPath: prog.root, files: memory, walk: walk, errs: errs) then return
 	end 'project'
-	if options.stagesInLibrary then stageByOptions(p, first: first, options: options, memory: memory, errs: errs)
+	stageDiscovered(p, first: first, goal: goalOf("", options: options), options: options, memory: memory, walk: walk, errs: errs)
 	project.parseModules(p, first: first, memory: memory, errs: errs)
-	if prog.readsStagedCases then loadStagedCases(p, home: prog.base.home, target: options.target, errs: errs)
 end 'loadFixing'
 
 // qualifyFirst is the edits that write, before the program is checked, the module of each declaration of another module that
@@ -802,8 +838,7 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 		fixed.push(0)
 	end 'unchanged'
 	var kinds = ast.StringList.create(0)
-	var left = ""
-	var leftCause = diag.ErrorCause.none
+	var left = Option.none as Option with FixLeft
 	var watched = Option.none as Option with String
 	let rounds = maxFixRounds
 	var applied = 0 as Count
@@ -814,18 +849,17 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 	for round in 0 upto table.successor(rounds) 'rounds'
 		let errs = checkFixing(current, libraries: libraries)
 		if errs.count() == 0 'clean'
-			left = ""
-			leftCause = diag.ErrorCause.none
+			left = Option.none
 			break 'rounds'
 		end 'clean'
-		left = errs.get(0).code.clone()
-		leftCause = errs.get(0).cause
-		let reached = isExpectedCode(left, expected: expected)
+		let code = errs.get(0).code.clone()
+		left = Option.some(FixLeft.of(errs.get(0)))
+		let reached = isExpectedCode(code, expected: expected)
 		if not reached 'unreached'
-			if not watched.isSome() and watches.contains(left) then watched = Option.some(left.clone())
+			if not watched.isSome() and watches.contains(code) then watched = Option.some(code.clone())
 			if expected.isSome() and not errs.get(0).fix.isSome() then break 'rounds'
 			if round == rounds 'last'
-				return FixOutcome.undone(original, left: left, leftCause: leftCause, said: "unended  fixing {current.name}: did not converge after {rounds} rounds, so it is left as it was\n", watched: watched, rounds: applied)
+				return FixOutcome.undone(original, left: left, said: "unended  fixing {current.name}: did not converge after {rounds} rounds, so it is left as it was\n", watched: watched, rounds: applied)
 			end 'last'
 		end 'unreached'
 		// At the expected error the ends of owners and the copies are written past it too: maxon's test lets its services run on
@@ -834,7 +868,7 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 		if choice.isEmpty() then break 'rounds'
 		if not applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds) then break 'rounds'
 	end 'rounds'
-	return FixOutcome.make(current.files, changed: changed, fixed: fixed, kinds: kinds, left: left, leftCause: leftCause, said: "", watched: watched, rounds: applied)
+	return FixOutcome.make(current.files, changed: changed, fixed: fixed, kinds: kinds, left: left, said: "", watched: watched, rounds: applied)
 end 'fixProgram'
 
 // applyRound makes a round's chosen fixes (applyChoice) and counts the round, its kinds of fix and the findings it repaired in
@@ -876,7 +910,8 @@ type FixTally
 
 	function count(mutates self, outcome FixOutcome)
 		rounds = maxCount(rounds, b: outcome.rounds)
-		if outcome.left != "" then countIn(codes, counts: codeCounts, key: outcome.left, by: 1)
+		let left = outcome.leftCode()
+		if left.isSome() then countIn(codes, counts: codeCounts, key: left.unwrap(), by: 1)
 	end 'count'
 
 	function countChange(mutates self, outcome FixOutcome)
@@ -1589,6 +1624,25 @@ function spansDirectories(files project.SourceFileList) returns bool
 	return false
 end 'spansDirectories'
 
+// leftSkip is the skip line of a test that the first diagnostic its fixes leave skips whatever it expects: the row of its
+// cause, unless it is the expected error, or, for a test that expects none, the row that refuses its code; none where they
+// leave the program clean.
+function leftSkip(skips CodeSkips, left Option with FixLeft, expected Option with String) returns Option with String
+	return match left 'left'
+		some(found) gives foundSkip(skips, left: found, expected: expected)
+		none gives Option.none
+	end 'left'
+end 'leftSkip'
+
+function foundSkip(skips CodeSkips, left FixLeft, expected Option with String) returns Option with String
+	if left.cause != diag.ErrorCause.none 'cause'
+		let caused = skipLineOf(skips, probe: CodeSkip.causing(left.cause, line: ""))
+		if caused.isSome() and not isExpectedCode(left.code, expected: expected) then return caused
+	end 'cause'
+	if expected.isSome() then return Option.none
+	return skipLineOf(skips, probe: CodeSkip.refusing(left.code.clone(), line: ""))
+end 'foundSkip'
+
 // fixSpecTest adds to edits what fixing one test comes to. A test that expects a compile error is changed only when its fixes
 // make the first error the expected one or leave the program clean, and then its positions are marked as moved, which the
 // fixes did; otherwise it is skipped when the table names why for the first code the fixes leave (unreachedSkipLine), the
@@ -1600,21 +1654,12 @@ function fixSpecTest(libraries FixLibraries, given Options, test SpecTest, text 
 	let outcome = fixProgram(specProgram(test, display: display, source: source, sections: sections, given: given), libraries: libraries, expected: expected, watches: haltCodes(skips, expected: expected), only: Option.none, choices: choices)
 	result.say(outcome.said)
 	result.tally.count(outcome)
-	if outcome.leftCause != diag.ErrorCause.none 'cause'
-		let caused = skipLineOf(skips, probe: CodeSkip.causing(outcome.leftCause, line: ""))
-		if caused.isSome() and not isExpectedCode(outcome.left, expected: expected) 'caused'
-			skipSpecTest(result, test: test, line: caused.unwrap())
-			return
-		end 'caused'
-	end 'cause'
-	if not expected.isSome() 'runs'
-		let refused = skipLineOf(skips, probe: CodeSkip.refusing(outcome.left.clone(), line: ""))
-		if refused.isSome() 'refused'
-			skipSpecTest(result, test: test, line: refused.unwrap())
-			return
-		end 'refused'
-	end 'runs'
-	if expected.isSome() and not isExpectedCode(outcome.left, expected: expected) 'unreached'
+	let skipped = leftSkip(skips, left: outcome.left, expected: expected)
+	if skipped.isSome() 'skipped'
+		skipSpecTest(result, test: test, line: skipped.unwrap())
+		return
+	end 'skipped'
+	if expected.isSome() and not outcome.leaves(expected) 'unreached'
 		// Fixing that halts at the codes paired with the expected one goes through the same rounds, and says again what it
 		// undid when no such code stopped it first.
 		if not outcome.watched.isSome() then result.say(outcome.said)
@@ -1623,7 +1668,7 @@ function fixSpecTest(libraries FixLibraries, given Options, test SpecTest, text 
 			skipSpecTest(result, test: test, line: unreached.unwrap())
 			return
 		end 'skipped'
-		if outcome.left != "" then return
+		if outcome.left.isSome() then return
 	end 'unreached'
 	if not outcome.anyChanged() then return
 	if outcome.kinds.contains(check.fixKindTry) and expectsTrap(test, text: text) 'trap'

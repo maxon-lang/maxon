@@ -222,11 +222,40 @@ release's version as its heading when the release is cut.
   expected ±1e9.
 - The free function `countGraphemes(s)` is gone: `s.count()` is the number of grapheme clusters in `s`.
   Fix: write `s.count()` for `countGraphemes(s)`.
-- `graphemeBreakProperty(cp)` returns the public enum `GraphemeBreak`, whose cases name the Grapheme_Cluster_Break values
-  (`other`, `carriageReturn`, `lineFeed`, `control`, `extend`, `zeroWidthJoiner`, `regionalIndicator`, `prepend`,
-  `spacingMark`, `leadingJamo`, `vowelJamo`, `trailingJamo`, `lvSyllable`, `lvtSyllable`), in place of the number
-  `BreakProperty`, which is gone. A value still compares with and interpolates as its number, from 0 to 13.
-  Fix: write `GraphemeBreak` for `BreakProperty`, and a case for a number, `GraphemeBreak.extend` for `4`.
+- Library declarations that were public only so that other library packages could reach them are no longer visible to
+  programs (`E3008`, `E3014` for a field): collections: `Array.ElementKeep`, `Array.ElementMemory`, `Array.SortComparator`,
+  `List.ListIter`, `Map.Entry`, `MapIterator.Entry`, `Set.SetIter`, `SlotMap.Key`, `SlotMap.SlotMapIter`, `Slots.Values`; core:
+  `Array.ArrayIter`, `ArrayIterator.ElementMemory`, `Iterable.ElementPredicate`, `Iterable.ElementTransform`; crypto/aead:
+  `AeadSealedParts`; net/http: `HttpConnectTarget`, `HttpConnectionSecurity`, `HttpResponseStatus`, `HttpUrlScheme`,
+  `httpBuildRequest`, `httpConnectTargetOf`, `httpResponseStatusOf`; net/net:
+  `TcpStreamReader`; net/tls: `Tls12CertificateRequest`, `Tls12KeyBlock`, `Tls12Prf`,
+  `Tls12PrfError`, `Tls12PrfLength`, `Tls12RecordProtection`, `Tls12Sender`, `Tls12ServerKeyExchange`, `Tls13KeySchedule`,
+  `Tls13KeyScheduleError`, `Tls13Secrets`, `Tls13TrafficKeys`, `TlsAlpnChoice`, `TlsAuthorityNameArray`,
+  `TlsBuiltClientHello`, `TlsCertificateEntry`, `TlsCertificateEntryArray`, `TlsCipherSuiteCode`, `TlsCipherSuiteCodeArray`,
+  `TlsClientAuthentication`, `TlsClientConfig`, `TlsClientEntropy`, `TlsClientHandshake`, `TlsClientHello`,
+  `TlsClientHelloSource`, `TlsClientIdentity`, `TlsCodecError`, `TlsCompressionMethod`, `TlsEncodeError`, `TlsEndpoint`,
+  `TlsExtension`, `TlsExtensionArray`, `TlsExtensionBlock`, `TlsExtensionType`, `TlsGroupCode`, `TlsGroupCodeArray`,
+  `TlsHandshakeCodec`, `TlsHandshakeError`, `TlsHandshakeMessage`, `TlsKeyShare`, `TlsKeyShareArray`, `TlsKeyUpdateRequest`,
+  `TlsNewSessionTicket`, `TlsPeerAuthenticator`, `TlsPeerRefusal`, `TlsPrivateKey`, `TlsProtocolNameArray`,
+  `TlsReceivedAlert`, `TlsRecordInput`, `TlsServerConfig`, `TlsServerEntropy`, `TlsServerHandshake`, `TlsServerHello`,
+  `TlsSession`, `TlsSignatureSchemeCode`, `TlsSignatureSchemeCodeArray`, `TlsStreamReader`, `TlsTicketAgeAdd`,
+  `TlsTicketLifetime`, `TlsVerificationTime`, `TlsVersionCodeArray`, `TlsX509Peer`, `tlsCertificates`,
+  `tlsCheckedProtocolNames`, `tlsCheckedProtocols`, `tlsEnabledSuites`, `tlsMaxCiphertext12Bytes`, `tlsRecordByte`,
+  `tlsRecordFieldBytes`, `tlsRecordHeaderBytes`, `tlsRecordLengthOffset`, `tlsRecordPart`, `tlsRecordTypeOffset`,
+  `tlsRecordVersionOffset`, `TlsIdentity.chain`, `TlsIdentity.key`; services: `PostedMessage.registered`; system/clock:
+  `WallClock.appendRfc3339Millis`, `WallClock.appendRfc3339Nanos`; system/debuggee: `DebugTransferBytes`, `NoTraceSignal`,
+  `TransferSize`, `transferSizeOf`; system/subprocess: `ChildProbeMs`, `DefaultPumpWaitMs`, `OutputHealth`,
+  `SpawnEnvironment`, `SpawnPreparation`, `StdinFeed`, `StdioRuntimeTriple`, `StreamCapture`, `awaitChildEnd`,
+  `concludeChild`, `ChildPump.pollWithoutRearming`, `PumpTail.drainAndEndHolders`; text/unicode: `BreakProperty`,
+  `byteIndexToGraphemeIndex`, `findGraphemeEnd`, `findGraphemeStart`, `graphemeBreakProperty`, `graphemeOffsetToBytePos`,
+  `isExtendedPictographic`.
+  Fix: use the documented API that wraps them: `TlsClient`, `TlsListener`, `TlsStream`, `TlsClientOptions`,
+  `TlsServerOptions` and `TlsIdentity.fromDer`/`fromPem` for net/tls; `HttpClient` and `HttpServer` for net/http; `TcpClient`
+  for net/net; `Subprocess`, `StreamingSubprocess`, `ChildPump` and `runChildFedAfterLine` for the child pumps; an `Aead`'s
+  `seal` and `open` for `AeadSealedParts`; `String`'s own grapheme operations (`count()`, `indexAfter`, `indexBefore`,
+  iteration) for the grapheme functions; and the type an alias names, spelled out (`ArrayIterator with T` for
+  `Array.ArrayIter`, `StreamReader with TcpClient` for `TcpStreamReader`, `StreamReader with TlsStream` for
+  `TlsStreamReader`).
 - On Windows a program that starts a child and waits for it (`MxSubprocess`, `StreamingSubprocess`) learns the
   child's exit from a wait completion packet tied to the child's process handle, which needs ntdll's
   `NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket` (Windows 8 and later).
@@ -390,6 +419,11 @@ release's version as its heading when the release is cut.
 - `Json.parse` of a string whose `\u` escape, or the low half of its surrogate pair, holds a byte that is not a hex digit
   throws `JsonError.invalidEscape`, and one whose text ends inside such an escape throws `JsonError.unexpectedEof`. Both
   ended the program with `panic: out of range`.
+
+### Removed
+
+- `httpDeclaredBodyLength`, `httpParseRequestHead` and its `HttpRequestHead` (net/http), which nothing in the library
+  called: `HttpServer` reads a request's head and frames its body with `parseRequestHead`.
 
 ## 0.6.0 — 2026-12-05
 

@@ -15,17 +15,39 @@ Every program that lists, opens, waits or signals is `// native-only`: the inter
 |--------|---------|--------|-------------|
 | `Process.list()` | `ProcessEntryArray` | `ProcessError.failed` | Every process the host lists, as it was at the moment of the call. One buffer holds the whole listing and every entry reads its figures from it, so a listing of hundreds of processes copies no name. |
 | `Process.entry(pid)` | `ProcessEntry` | `ProcessError.notFound`, `.failed` | The process of a listing taken now that has the id `pid`. |
-| `entry.pid`, `entry.parent` | `Pid` | — | The process's id and its parent's. |
-| `entry.name()` | `borrowed String` | — | The name the host gives the executable. It views the listing's buffer and is valid while the entry lives; `.clone()` keeps it longer. |
-| `entry.startTime()` | `Reading with Timestamp` | — | When the process started, in UTC. |
-| `entry.cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |
-| `entry.resident()` | `Reading with ByteCount` | — | The memory the process holds resident, in bytes. |
-| `entry.open()` | `ProcessHandle` | `ProcessError` | Opens the process of the entry, held to the start the listing gave: an id that another process has taken since is `notFound`. An entry whose host gave no start is opened by its id alone. |
+
+`ProcessEntryArray` is `Array with ProcessEntry`:
+
+| Type | Definition |
+|------|------------|
+| `ProcessEntryArray` | `Array with ProcessEntry` — what `Process.list()` gives |
+
+## ProcessEntry
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `pid`, `parent` | `Pid` | — | The process's id and its parent's. |
+| `name()` | `borrowed String` | — | The name the host gives the executable. It views the listing's buffer and is valid while the entry lives; `.clone()` keeps it longer. |
+| `startTime()` | `Reading with Timestamp` | — | When the process started, in UTC. |
+| `cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |
+| `resident()` | `Reading with ByteCount` | — | The memory the process holds resident, in bytes. |
+| `open()` | `ProcessHandle` | `ProcessError` | Opens the process of the entry, held to the start the listing gave: an id that another process has taken since is `notFound`. An entry whose host gave no start is opened by its id alone. |
 
 An entry is a value that is never refreshed and stays good after the call that gave it. The identity of a process is its id with its start
 time, since an id is used again once its process has ended.
 
-`ProcessError` is `notFound`, `notPermitted`, `unsupported` and `failed`. `unsupported` is a wait or a watch of a process that still runs on a
+## ProcessError
+
+```maxon fragment
+enum ProcessError implements Error
+	notFound
+	notPermitted
+	unsupported
+	failed
+end 'ProcessError'
+```
+
+`unsupported` is a wait or a watch of a process that still runs on a
 host that has no way to be told of its end (a Linux whose kernel has no `pidfd_open`, a Windows whose system has no wait completion packets),
 or the signal a host has no number for.
 
@@ -33,8 +55,8 @@ or the signal a host has no number for.
 
 A figure that a host may not give is a `Reading with T`, never a 0 and never an `Option`, because the cause stays:
 
-| Case | Meaning |
-|------|---------|
+| `Reading` case | Meaning |
+|----------------|---------|
 | `value(figure)` | The host gave the figure. |
 | `unsupported` | The host has no such figure, or this kind of process gives none. |
 | `denied` | The host has it and keeps it from this user. |
@@ -61,15 +83,36 @@ function main() returns ExitCode
 end 'main'
 ```
 
-`CpuTime` has `user` and `system` in `DurationNanos` and `total()`, which saturates at the largest duration. `ProcessUse`, which
-`MxCollectedOutput.usage` and `StreamingSubprocess.usage()` give for a child, holds `cpu`, `peakResident` and `peakCommit`, each a `Reading`.
+## CpuTime
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `CpuTime.create(user DurationNanos, system DurationNanos)` | `CpuTime` | The processor time of a process in two parts. |
+| `user`, `system` | `DurationNanos` | The time in the process's own code, and the time in the system on its behalf. |
+| `total()` | `DurationNanos` | The two parts added, saturating at the largest duration. |
+
+## ProcessUse
+
+`ProcessUse` is what `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` give for a child: each figure is a `Reading`, absent
+rather than 0 where the host does not give it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ProcessUse.create(consumes cpu Reading with CpuTime, consumes peakResident Reading with ByteCount, consumes peakCommit Reading with ByteCount)` | `ProcessUse` | A use of the three figures. |
+| `cpu` | `Reading with CpuTime` | The processor time the process used. |
+| `peakResident`, `peakCommit` | `Reading with ByteCount` | The most memory the process held resident at once, and the most it had committed at once. |
+
+| Type | Definition |
+|------|------------|
+| `ByteCount` | `int(0 to u64.max)` — a count of bytes of memory |
 
 ## The machine's processor time
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Process.machineCpu()` | `Reading with MachineCpu` | — | The processor time of the whole machine since it started, summed over all its processors: on Windows from `GetSystemTimes` (busy is the kernel's and the user's time without the idle time), on Linux from the first line of `/proc/stat` in its clock ticks (idle is idle and iowait, busy the rest of user, nice, system, irq, softirq and steal), on macOS from each processor's ticks of `host_processor_info`, summed. `unsupported` where the host does not say. Both figures only grow, so the machine's use between two readings is the difference of their `busy`. The interpreter models it on the clock that `Clock.nowNanos` reads: one processor, idle while the clock skips to a timer because no thread can run and busy for the rest of the clock. |
-| `MachineCpu.busy`, `MachineCpu.idle` | `DurationNanos` | — | The time the processors ran anything, and the time they were idle. |
+
+The reading's type is described under [MachineCpu](/docs/stdlib/runtime/#machinecpu).
 
 ## ProcessHandle
 
@@ -151,9 +194,6 @@ function main() returns ExitCode
 end 'main'
 ```
 
-`Signal` is one enum: `interrupt`, `hangup`, `terminate`, `quit`, `kill`, `stop`, `resume`, `user1`, `user2` and `windowChange`. `number()` is the
-host's number of it, a `Reading with SignalNumber` (`unsupported` where the host has none), and `Signal.fromNumber(raw)` is the inverse.
-
 ```maxon
 function endTree(handle ProcessHandle) returns bool
 	let result = try handle.killTree() otherwise return false
@@ -169,6 +209,102 @@ function interrupt(handle ProcessHandle) returns bool
 	return true
 end 'interrupt'
 ```
+
+## ProcessDetails
+
+What the host said of a process at the moment `details()` asked: a value, never refreshed. Each figure is a `Reading`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `startTime` | `Reading with Timestamp` | When the process started. |
+| `cpu` | `Reading with CpuTime` | The processor time it has used. |
+| `resident` | `Reading with ByteCount` | The memory it holds resident. |
+| `peakResident` | `Reading with ByteCount` | The most memory it has held resident. |
+| `virtualSize` | `Reading with ByteCount` | The size of its address space. |
+| `peakCommit` | `Reading with ByteCount` | The most memory it has had committed. |
+| `owner` | `Reading with ProcessOwner` | The user that owns it. |
+| `path` | `Reading with FilePath` | The path of its executable. |
+
+## ProcessOwner
+
+```maxon fragment
+union ProcessOwner
+	uid(id UserId)
+	sid(text String)
+end 'ProcessOwner'
+```
+
+`uid` is how Linux and macOS name the owner, and `sid` the text of the security identifier of the user of the process's token on Windows
+(`S-1-5-21-...`).
+
+| Type | Definition |
+|------|------------|
+| `UserId` | `int(0 to u32.max)` — a user number, as a POSIX host names the owner of a process |
+
+## ProcessWait
+
+```maxon fragment
+union ProcessWait
+	ended(code Reading with ProcessExitCode)
+	stillRunning
+end 'ProcessWait'
+```
+
+`ended` carries the exit code where the host gives one; `stillRunning` is a deadline that passed first.
+
+| Type | Definition |
+|------|------------|
+| `ProcessExitCode` | `int(0 to u32.max)` — a Windows process's whole `DWORD`; an abnormal end is an NTSTATUS such as `0xC0000005` |
+
+## TreeEnd
+
+```maxon fragment
+union TreeEnd
+	ended
+	survived(osError OsErrorCode)
+	unconfirmed(reason String)
+end 'TreeEnd'
+```
+
+`ended` means the process and everything it left running are gone. `survived` means the process is gone but part of its tree could not be
+ended, with the operating-system code of the refusal. `unconfirmed`, which only `StreamingSubprocess.endTree` gives, means the kill was
+refused and no wait saw the child end within five seconds, or the handle was released, with the reason.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `displayReason()` | `String` | One line that describes the case. |
+
+## ExitWatch
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `cancel(destructs self)` | `bool` | Ends the watch and says whether its message was dropped: `true` where the message was never handled, `false` where it had started. A cancel before the process ends never posts. |
+
+## Signal
+
+```maxon fragment
+enum Signal
+	interrupt
+	hangup
+	terminate
+	quit
+	kill
+	stop
+	resume
+	user1
+	user2
+	windowChange
+end 'Signal'
+```
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `number()` | `Reading with SignalNumber` | The host's number of the signal, `unsupported` where the host has none. |
+| `Signal.fromNumber(raw SignalNumber)` | `Reading with Signal` | The inverse of `number()`, `unsupported` for a number that names none of the cases. |
+
+| Type | Definition |
+|------|------------|
+| `SignalNumber` | `int(0 to u32.max)` — a host's number of a signal |
 
 ## Differences between hosts
 

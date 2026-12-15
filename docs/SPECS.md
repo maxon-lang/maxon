@@ -293,7 +293,8 @@ When no `// --- file:` markers are present, behavior is unchanged (single-file t
 5. **Lint rules.** The runner compiles every case with the lint rules, as `maxon lint` does (see
    [CLI_REFERENCE.md](CLI_REFERENCE.md#commands)), so a case's scaffolding uses every result it computes, reads every
    local it binds and uses every declaration it makes. A library a case gives (a `stdlib-overlay:` section) is audited
-   whole, every module of it, so its modules name each other qualified (`core.OverlayCount`).
+   whole, every module of it, against the uses `maxon lint stdlib` counts (its modules' files of tests and the cases staged in
+   them), so its modules name each other qualified (`core.OverlayCount`).
 
 ## Documentation Examples
 

@@ -372,6 +372,11 @@ type LintScope
 		if p.moduleAt(ast.modIndex(module)).tier.addsUsesOnly then return false
 		return p.moduleAt(ast.modIndex(module)).tier.sharesLayer(rootTier) or (p.moduleAt(ast.modIndex(module)).tier.isLibrary and libraryGiven)
 	end 'judges'
+
+	// judgesLibrary is whether the modules of the library tier are among those judges judges.
+	function judgesLibrary() returns bool
+		return (rootTier.isLibrary and not rootTier.isScriptlib) or libraryGiven
+	end 'judgesLibrary'
 end 'LintScope'
 
 // everyModuleReferences are the references of every module of the project, by module, as everyModuleEffects gives their effect facts.
@@ -970,12 +975,19 @@ function libraryLaterOf(p ast.Project, tasked Placed, whole bool) returns Placed
 end 'libraryLaterOf'
 
 // takesLibraryWhole is whether a compile of p compiles every module of the library tier rather than those its program reaches:
-// the library's own compile, and a program's that judges the lint of a library tier it was given in place of the shipped one
-// (LintScope), whose audits of unused declarations read the references of every module of that tier.
+// the library's own compile, and one that judges the library tier whole (judgesLibraryWhole).
 function takesLibraryWhole(p ast.Project, goal Goal, options Options) returns bool
 	if p.moduleAt(ast.modIndex(p.rootModule)).tier.isLibrary then return true
-	return judgesDiscards(goal, options: options) and project.isLibraryGiven(p.home)
+	return judgesLibraryWhole(p, goal: goal, options: options)
 end 'takesLibraryWhole'
+
+// judgesLibraryWhole is whether a compile of p for goal judges the lint of every module of the library tier (LintScope): the
+// library's own lint, and a program's on a library tier it was given in place of the shipped one. Its audits of unused
+// declarations read the references of every module of that tier and of every use of it that stageDiscovered adds, so that every
+// such compile judges one library against the same uses.
+function judgesLibraryWhole(p ast.Project, goal Goal, options Options) returns bool
+	return judgesDiscards(goal, options: options) and LintScope.of(p).judgesLibrary()
+end 'judgesLibraryWhole'
 
 // resolvesModule is whether the resolve of module m runs. A module of the library resolves, in a program's compile, only when
 // the program reaches it: a module of the program, whose resolves it waited on, names it, or names a module of the library
@@ -1081,6 +1093,8 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.lower, lent: ast.Lent.tables, known: known, reader: reader, view: view)
 	timing.lower.restart()
+	dropUsesOnly(view, ms: ms, functions: work.checked.functions)
+	dropUsesOnly(view, ms: ms, functions: work.checked.callers)
 	if not lowersBodies(c.goal) 'instances'
 		_ = ir.findInstances(view, ms: ms, callers: work.checked.callers, errs: found)
 		appendErrors(errs, found: found)
@@ -1121,6 +1135,20 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 	appendErrors(errs, found: found)
 	return giveTask(work, ms: ms, stage: Stage.lower)
 end 'lowerModule'
+
+// dropUsesOnly leaves out of functions, of the module that ms holds, those declared where the module is read only for its uses
+// (ast.Module.readForUsesOnly), which its lower then lowers none of. Those are checked, and their references count, in every
+// compile alike, but no program calls them: lowered they would be code an executable carries for nothing, at the cost of every
+// compile that judges the library tier whole.
+function dropUsesOnly(p ast.Project, ms ast.ModuleState, mutates functions ast.FuncIDList)
+	let m = ast.modIndex(ms.module)
+	if not p.moduleAt(m).tier.readsForUsesOnly() then return
+	var lowered = ast.FuncIDList.create(0)
+	for f in functions 'functions'
+		if not p.moduleAt(m).readForUsesOnly(p.moduleAt(m).tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID)) then lowered.push(f)
+	end 'functions'
+	functions = lowered
+end 'dropUsesOnly'
 
 // inlineTask runs the passes of the optimizer from leaf inlining on (inlineModule) on the functions the module's lower left,
 // which then are the module's code, so --emit-ir and --verify-ir see what codegen gets, and makes the module's summary for

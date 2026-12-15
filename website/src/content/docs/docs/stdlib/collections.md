@@ -52,6 +52,7 @@ Output: `1 5 9` and `4 9 -1 true`.
 | `[a, b, c]` | `Array` | A literal; its element type is inferred from context or from the first element. |
 | `clone()` | `Array` | An independent copy. Each record, `String` or union element is cloned; an array of scalars shares its storage copy-on-write, which separates on the first write to either, unless the storage was created at a known size of at most 256 bytes, which is copied at once. An element that is a record holding a field at an interface type is copied through that field's conformer; an element held at an interface type itself is refused (an element slot is one machine word). A copy of an element that is or holds a promise is E3141, here and at `slice` and `append`. |
 | `Array.from(source Iterable)` | `Array` | Collect every element of an iterable, called through an alias (`ScoreArray.from(range)`). The iterable must bind `Element` to the alias's own element (E3127). |
+| `Array.ElementArray` | alias | `Array with Element`, the array of the same element; declared where `Element` is `Equatable`. A program's extension of `Array` may name it bare. |
 | `Array.init(managed)` | `Array` | Wrap raw compiler-managed storage; used by the compiler and the library. |
 | `managed` | field | The array's raw storage, for `appendMemory` and library code. Library tier: reading it elsewhere is E3185. |
 
@@ -116,8 +117,11 @@ An array grows by doubling while small and eases toward 1.25x once it is large.
 |--------|---------|-------------|
 | `createIterator()` | `ArrayIterator` | Positioned at the first element. Throws `IterationError.exhausted` when empty. |
 | `cursor()` | `ArrayIterator` | The same as `createIterator()`. |
+| `filter(consumes self, keep function(Element) returns bool)` | `Array` | The elements `keep` holds for, in order: the array is consumed, each kept element is moved into the result and the rest are dropped, so nothing is copied and an element of any type is kept. Requires `Element implements Droppable`. |
+| `swap(mutates self, i ElementIndex, j ElementIndex)` | — | Exchanges the elements at `i` and `j` in place, moving them between their slots; an index at or past `count()` panics. |
+| `hash()` | `HashValue` | The array's hash, where its element is `Hashable` and `Equatable`: a [`Hasher`](/docs/stdlib/data/#hasher) fold, so it differs between processes. |
 
-`map`, `filter`, and `containsWhere(predicate)` come from [Iterable](#interfaces).
+`map` and `containsWhere(predicate)` come from [Iterable](#interfaces), and so does `filter` for an array that is borrowed rather than consumed: it copies each kept element.
 
 ### ArrayError
 
@@ -130,6 +134,28 @@ end 'ArrayError'
 
 `indexOutOfBounds`: the index was outside `[0, count())`. `emptySlot`: the index was inside and the slot
 there was never filled.
+
+### ArraySearchError
+
+```maxon
+enum ArraySearchError implements Error
+	notFound
+end 'ArraySearchError'
+```
+
+`notFound`: `findFirst` found no element equal to the one it was given, or `findFirstWhere` no element a test holds for.
+
+### ArrayView
+
+A view that `Array.slice` returns searches as the array does, over the run it sees, and its indexes are in the view:
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `findFirst(element Element)` | `ElementIndex` | `ArraySearchError` | The index in the view of its first element equal to `element`. Requires `Element implements Equatable`. |
+| `findFirstWhere(keep function(Element) returns bool)` | `ElementIndex` | `ArraySearchError` | The index in the view of its first element that `keep` holds for, as Go's `slices.IndexFunc` finds it. |
+| `containsWhere(keep function(Element) returns bool)` | `bool` | — | Whether `keep` holds for an element of the view, as Go's `slices.ContainsFunc` tests. |
+| `binarySearch(target Element)` | `(ElementIndex, bool)` | — | Where `target` is in the view, which is sorted, or would go to keep it sorted, and whether it is there, as Go's `slices.BinarySearch` answers. Requires `Element implements Comparable`. |
+| `binarySearchBy(probe function(Element) returns Ordering)` | `(ElementIndex, bool)` | — | `binarySearch` for a view sorted by what `probe` compares, as Go's `slices.BinarySearchFunc`. |
 
 ## List
 
@@ -155,8 +181,14 @@ and removal in the middle, which move the elements on the nearer side of the ind
 | `dropEmpty(consumes self)` | — | O(1) | End an empty list of values that have destructors. |
 | `clone()` | `List` | O(n) | The built-in deep copy, as of every `Copyable` type. A copy of an element that is or holds a promise is E3141. |
 | `createIterator()` | `ListIterator` | O(1) | Throws `IterationError.exhausted` when empty. |
+| `List.ElementArray` | alias | — | `Array with Element`, the array of the list's element. |
 
-`ListIterator` implements `Iterator with Element`: `current()`, which lends the element, and `advance()`.
+`ListIterator` implements `Iterator with Element`:
+
+| `ListIterator` member | Returns | Throws | Description |
+|-----------------------|---------|--------|-------------|
+| `current()` | `borrowed Element` | — | Lends the element at the position; the list keeps it. |
+| `advance()` | — | `IterationError` | Moves to the next element, wrapping round the ring; `exhausted` after the last. |
 
 The list's throwing methods throw `ArrayError`.
 
@@ -203,7 +235,13 @@ resizes when it is three-quarters full.
 | `clone()` | `Map` | The built-in independent copy of every key and value; writing either map leaves the other unchanged. A map whose values are or hold promises is E3141. |
 | `createIterator()` | `MapIterator` | Throws `IterationError.exhausted` when empty. |
 
-`MapIterator` implements `Iterator with (Key, Value)`: `current()` and `advance()`.
+`MapIterator` implements `Iterator with (Key, Value)`:
+
+| `MapIterator` member | Returns | Throws | Description |
+|----------------------|---------|--------|-------------|
+| `current()` | `borrowed (Key, Value)` | — | The entry at the position, a pair of lent key and value. |
+| `key()` | `borrowed Key` | — | The key of the current entry alone, which a `Set` walks. |
+| `advance()` | — | `IterationError` | Moves to the next entry in table order; `exhausted` after the last. |
 
 `insert` and `upsert` take the key and the value `consumes`: a value built for the call moves in with no copy, and a caller
 that goes on using its key writes `key.clone()`. A key that is an element of a collection is E3901, and one used after the
@@ -211,12 +249,18 @@ call is E3102. A frozen value given for a key or value of the type it holds is E
 table owns its keys, which it never writes, so a key's hash stays the one it was filed under. `insert`, `upsert` and `remove`
 need a `Key` and a `Value` that can be dropped.
 
+### MapError
+
 ```maxon
 enum MapError implements Error
 	keyNotFound
 	keyAlreadyExists
 end 'MapError'
 ```
+
+`keyNotFound`: `get` was given a key the map does not hold. `keyAlreadyExists`: `insert` was given a key the map holds.
+
+### Using a Map
 
 ```maxon
 typealias Age = int(0 to 150)
@@ -261,7 +305,12 @@ with [`Hasher`](/docs/stdlib/data/#hasher); integer and float elements hash with
 | `clone()` | `Set` | The built-in independent copy of every element; changing either set leaves the other unchanged. |
 | `createIterator()` | `SetIterator` | Throws `IterationError.exhausted` when empty. |
 
-`SetIterator` implements `Iterator with Element`: `current()` and `advance()`.
+`SetIterator` implements `Iterator with Element`:
+
+| `SetIterator` member | Returns | Throws | Description |
+|----------------------|---------|--------|-------------|
+| `current()` | `borrowed Element` | — | The element at the position. |
+| `advance()` | — | `IterationError` | Moves to the next element in table order; `exhausted` after the last. |
 
 `insert` takes the element `consumes`, as `Map.insert` takes a key: an element built for the call moves in with no copy, and a
 caller that goes on using it writes `element.clone()`. The set owns its elements, which it never writes.
@@ -320,6 +369,60 @@ Output: `true 3` and `3 true`.
 | `take(mutates self)` | `T` | Moves the value out. Panics naming the cell when it is empty. |
 | `clear(mutates self)` | — | Empties the cell, dropping what it held; an empty cell stays empty. `T` is `Droppable`. |
 
+### Slots
+
+`Slots with T` is a fixed number of slots, each holding one `T` or none, at indexes that never move. `put` fills an empty slot, `take` moves a value out and leaves its slot empty, and `get` lends the value in place; each misuse is a `SlotError` the caller handles. Whether a slot is filled is a flag of its own, never read off the value, which may be 0.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Slots.create(count ElementIndex)` | `Slots` | — | `count` empty slots. |
+| `Slots.from(consumes values Array with T)` | `Slots` | — | A slot for each of `values`, in their order, every one filled: how slots of values that cannot be dropped, which `put` does not take, are filled. |
+| `count()` | `Count` | — | How many slots there are, filled or empty. |
+| `isEmpty(at ElementIndex)` | `bool` | — | Whether the slot at `at` holds nothing; a slot past the last holds nothing, so it answers true there rather than failing. |
+| `put(mutates self, at ElementIndex, consumes value T)` | — | `SlotError` | Puts `value` in the empty slot at `at`; `full` where the slot holds a value, `outOfRange` past the last slot, dropping `value` either way. `T` is `Droppable`. |
+| `replace(mutates self, at ElementIndex, consumes value T)` | — | `SlotError` | Puts `value` in the slot at `at`, dropping what it held; `outOfRange` past the last slot, dropping `value`. `T` is `Droppable`. |
+| `take(mutates self, at ElementIndex)` | `T` | `SlotError` | Moves the value at `at` out, leaving its slot empty; `empty` where the slot holds none, `outOfRange` past the last slot. |
+| `get(at ElementIndex)` | `borrowed T` | `SlotError` | Lends the value at `at`, which stays in its slot; `empty` where the slot holds none, `outOfRange` past the last slot. |
+| `awaitAny()` | `ElementIndex` | — | Waits until the promise of a slot has finished and gives that slot's index, consuming none, as an array's `awaitAny` does: each is still awaited after, the winner too. A slot that holds no promise is skipped. `T` is `Awaitable`. |
+| `drain(mutates self)` | `Array with T` | — | Moves every value out, in the order of their slots, and leaves every slot empty. |
+
+### SlotError
+
+```maxon
+enum SlotError implements Error
+	full
+	empty
+	outOfRange
+end 'SlotError'
+```
+
+`full`: `put` met a filled slot. `empty`: `take` or `get` met an empty one. `outOfRange`: the index is past the last slot.
+
+### SlotMap
+
+`SlotMap with T` is a keyed store of elements, unordered, that replaces pointers: `insert` gives the key of the element it stores, and the key finds the element until `remove` takes it out. A graph, a tree or a linked structure is a `SlotMap` of nodes that name each other by key. A key finds its element only while its slot holds that element: `remove` makes every key of it stale, and a slot that `remove` freed is reused by a later `insert` under a new generation, which the old key does not match. `insert` never makes a key stale, but it may move the elements' storage, which is why a place `get` lends does not outlive a change of the map. A `SlotMap` implements `Iterable with (T, SlotMapIterator)`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `SlotMap.create()` | `SlotMap` | — | An empty map. |
+| `count()` | `Count` | — | How many elements the map holds. |
+| `isEmpty()` | `bool` | — | Whether the map holds none. |
+| `contains(key SlotKey with T)` | `bool` | — | Whether the key names an element of this map. |
+| `insert(mutates self, consumes value T)` | `SlotKey with T` | — | Stores the value and gives its key. A key the map gave before stays valid. |
+| `get(key SlotKey with T)` | `borrowed T` | `ArrayError` | Lends the element the key names, to read or to change; `emptySlot` where the key names none, as a key of a removed element does. |
+| `remove(mutates self, key SlotKey with T)` | `T` | `ArrayError` | Takes the element the key names out of the map, which makes every key of it stale; `emptySlot` where the key names none. |
+| `dropEmpty(consumes self)` | — | — | Ends the map, which must hold no element, so a map of values with destructors ends; a map that holds one panics. |
+| `createIterator()` | `SlotMapIterator` | `IterationError` | Walks the elements in the order of their slots, which no program may rely on. |
+
+### SlotMapIterator
+
+A `SlotMapIterator` yields each element lent, skipping the free slots:
+
+| `SlotMapIterator` member | Returns | Throws | Description |
+|--------------------------|---------|--------|-------------|
+| `current()` | `borrowed T` | — | The element at the position. |
+| `advance()` | — | `IterationError` | Moves to the next element that a key names; `exhausted` after the last. |
+
 ## Option
 
 `Option with T` is a value that may be missing: `some(value)` holds one, `none` holds nothing. It is a union of the library, and a
@@ -330,6 +433,13 @@ program's own `Option` hides it. Use it through an alias that names the element 
 | `isSome()` | `bool` | Whether the option holds a value. |
 | `unwrap(consumes self)` | `T` | The value the option holds, which it gives up. Panics on `none`. |
 | `holds(value T)` | `bool` | Whether the option holds a value equal to `value`: false for `none`. `T` is `Equatable`. |
+
+```maxon
+union Option uses T
+	some(value T)
+	none
+end 'Option'
+```
 
 ```maxon
 typealias MaybeCount = Option with Count
@@ -370,7 +480,6 @@ implements `Iterable`. The growable array is [`Array`](#array).
 | `set(index, value Element)` | — | Throws `ArrayError.indexOutOfBounds` at or past the fixed size, unless the index is proven inside it. |
 | `refill(value Element)` | — | Writes `value` into every element in place; the length is unchanged. |
 | `clone()` | `FixedArray` | An independent copy. A fixed array of scalars shares its storage copy-on-write, which separates on the first write to either; a fixed array of managed elements clones each element. |
-| `createIterator()` | `ArrayIterator` | Throws `IterationError.exhausted` when the fixed array is empty. |
 
 A fixed array's length is set when it is built, by the count its type states or by `create(n)`, and holds for
 its whole life; the members above are all it has.
@@ -422,19 +531,24 @@ Anywhere else they are values:
 
 Both implement `Iterable with (RangeBound, RangeIterator)`; `RangeBound` is `int(i64.min to i64.max)`.
 
+### OpenRange
+
+`OpenRange` is the half-open range, and `Range` the inclusive one; their members:
+
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Range.create(start RangeBound, finish RangeBound)` | `Range` | The same as `start to finish`. |
 | `OpenRange.create(start RangeBound, endExclusive RangeBound)` | `OpenRange` | The same as `start upto endExclusive`. |
-| `createIterator()` | `RangeIterator` | Throws `IterationError.exhausted` for an empty range (`finish < start`, or `endExclusive <= start`). |
+| `Range.createIterator()` | `RangeIterator` | Throws `IterationError.exhausted` for an empty range (`finish < start`). |
+| `OpenRange.createIterator()` | `RangeIterator` | Throws `IterationError.exhausted` for an empty range (`endExclusive <= start`). |
 
 `RangeIterator` implements `BidirectionalIterator with RangeBound`, and so `Iterator with RangeBound`:
 
-| Member | Returns | Description |
-|--------|---------|-------------|
+| `RangeIterator` member | Returns | Description |
+|------------------------|---------|-------------|
 | `RangeIterator.create(first RangeBound, last RangeBound)` | `RangeIterator` | Both inclusive. Throws `exhausted` when `last < first`. |
 | `current()` | `RangeBound` | The current value. |
-| `index()` | `int(0 to u64.max)` | Steps taken from `first`. |
+| `index()` | `IterPos` | Steps taken from `first`. |
 | `advance()` | — | Throws `exhausted` at `last`. |
 | `retreat()` | — | Throws `atStart` at `first`. |
 
@@ -473,7 +587,7 @@ leaves the position unchanged.
 
 ### ArrayIterator
 
-`ArrayIterator` (what `Array.createIterator()`, `Array.cursor()` and `FixedArray.createIterator()` return)
+`ArrayIterator` (what `Array.createIterator()` and `Array.cursor()` return)
 implements `BidirectionalIterator with Element` and adds random access:
 
 | Member | Returns | Throws | Description |
@@ -485,14 +599,13 @@ implements `BidirectionalIterator with Element` and adds random access:
 | `retreat()` | — | `IterationError` | Back one; `atStart` at position 0. |
 | `seek(index)` | — | `IterationError` | Jump to an absolute position; `exhausted` when out of bounds. |
 | `peek(ahead)` | `Element` | `IterationError` | The element `ahead` positions on, without moving. |
-| `advanceBy(n IterStep)` | — | `IterationError` | Forward `n` (from `Iterator`). |
-| `retreatBy(n IterStep)` | — | `IterationError` | Back `n` (from `BidirectionalIterator`). |
 
-`advanceBy` and `retreatBy` step one at a time, so a move that fails part-way leaves the iterator where the
+`advanceBy(n)` and `retreatBy(n)` come from `Iterator` and `BidirectionalIterator` (see [Default methods](#default-methods)).
+They step one at a time, so a move that fails part-way leaves the iterator where the
 throw happened. `IterStep` is unsigned: the direction is the method you call, so a negative step is refused
 at the argument door rather than read as a move the other way.
 
-`ArrayIterator.ElementMemory` is the raw array storage that `create` takes.
+`create` takes the raw array storage of an array, which library code holds.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
@@ -527,14 +640,9 @@ Output: `1 20 40` and `50 -1`.
 | `StringIterator` | `String.createIterator()` | `Character` |
 | `RangeIterator` | `Range`/`OpenRange.createIterator()` | `RangeBound` |
 
-Each has a static `create`, `current()` and `advance()`. The storage types an iterator's signatures name are
-public aliases of it:
-
-| Iterator | Public aliases |
-|----------|----------------|
-| `ListIterator` | `EManagedList`, the list's raw chain, which `create` takes |
-| `MapIterator` | `Entry`, the `(Key, Value)` pair `current()` returns; `IterKeyArray`, `IterValueArray` and `IterStateArray`, the arrays of keys, values and slot states it scans |
-| `SetIterator` | `IterElementArray` and `IterStateArray`, the arrays of elements and slot states it scans |
+Each has `current()` and `advance()`, listed with its collection ([List](#list), [Map](#map), [Set](#set),
+[String](/docs/stdlib/text/#string), [Range](#range)). A program takes one from its collection's `createIterator()`; an iterator
+built over a collection's storage is the library's own.
 
 ## Interfaces
 
@@ -553,6 +661,23 @@ The protocols the library and the language are built on.
 | `BidirectionalIterator with Element` | extends `Iterator with Element`; `retreat(mutates self) throws IterationError` | reversible iterators |
 | `Iterable with (Element, Iter)` | `createIterator() returns Iter throws IterationError` | `for`-`in` |
 | `Parsable` | `static fromString(input String) returns Self throws Error` | `int.fromString` and friends |
+| `InitableFromArrayLiteral with Element` | `static function init(value Array with Element) returns Self`, which the literal is handed to, its elements moved into the array | `Type from [a, b, c]`: `List`, `Set` |
+
+Each requirement, as the interface declares it:
+
+| Requirement | Returns | Description |
+|-------------|---------|-------------|
+| `Equatable.equals(other Self)` | `bool` | Whether the two values are equal; `==` and `!=` call it. |
+| `Comparable.compare(other Self)` | `Ordering` | Where the value orders against `other`. |
+| `Hashable.hash()` | `HashValue` | The value's hash; two equal values hash equal. |
+| `Cloneable.clone()` | `Self` | An independent copy. |
+| `Stringable.toString()` | `String` | The text `"{value}"` writes. |
+| `FormattedStringable.toString(format String)` | `String` | The text `"{value:format}"` writes, `format` being the text after the colon. |
+| `Iterator.current()` | `borrowed Element` | The element at the position; it cannot fail, because a live iterator points at a valid element. |
+| `Iterator.advance(mutates self)` | — | Moves to the next element; throws `IterationError.exhausted` on the last one and leaves the position unchanged. |
+| `BidirectionalIterator.retreat(mutates self)` | — | Moves to the previous element; throws `IterationError.atStart` on the first. |
+| `Iterable.createIterator()` | `Iter` | A fresh iterator at the first element, each call independent; throws `IterationError.exhausted` when empty. |
+| `Parsable.fromString(input String)` | `Self` | The value the text is; throws `ParseError`. |
 
 The literal-initialization interfaces (`InitableFromStringLiteral`, `InitableFromCharLiteral`,
 `InitableFromArrayLiteral`, `InitableFromDictionaryLiteral`) let a type be written as `MyType from <literal>`;
@@ -560,7 +685,7 @@ see Initializing From Literals in [LANGUAGE_REFERENCE.md](/docs/language/overvie
 
 A type declares `toString` once, so it implements `Stringable` or `FormattedStringable`, not both.
 
-### Supporting types
+### Ordering
 
 ```maxon
 enum Ordering
@@ -570,6 +695,8 @@ enum Ordering
 end 'Ordering'
 ```
 
+### Supporting types
+
 `HashValue` is `int(0 to u32.max)`; `IterStep` is `int(0 to u64.max)`.
 
 | Function | Returns | Description |
@@ -578,13 +705,14 @@ end 'Ordering'
 
 ### Default methods
 
-| On | Method | Returns | Description |
-|----|--------|---------|-------------|
-| `Iterator` | `advanceBy(n IterStep)` | — | Call `advance()` `n` times. |
-| `BidirectionalIterator` | `retreatBy(n IterStep)` | — | Call `retreat()` `n` times. |
-| `Iterable` | `map(transform function(Element) returns Element)` | `Array with Element` | Each element transformed. |
-| `Iterable` | `filter(keep function(Element) returns bool)` | `Array with Element` | The elements `keep` accepts. |
-| `Iterable` | `containsWhere(predicate function(Element) returns bool)` | `bool` | True when any element matches. |
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `Iterator.advanceBy(n IterStep)` | — | Call `advance()` `n` times; throws `IterationError` where one of them does. |
+| `BidirectionalIterator.retreatBy(n IterStep)` | — | Call `retreat()` `n` times; throws `IterationError` where one of them does. |
+| `Iterable.map(transform function(Element) returns Element)` | `Array with Element` | Each element transformed. |
+| `Iterable.filter(keep function(Element) returns bool)` | `Array with Element` | The elements `keep` accepts. |
+| `Iterable.containsWhere(predicate function(Element) returns bool)` | `bool` | True when any element matches. |
+| `Iterable.ElementArray` | alias | `Array with Element`, what `map` and `filter` return. |
 
 `filter` needs `Element` to be `Copyable`, since it keeps a clone of each element. `for (i, x) in xs.enumerated()` is a form of the `for`, not a method: it binds each element's `ElementIndex` to `i`.
 

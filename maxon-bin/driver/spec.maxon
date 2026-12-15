@@ -1472,20 +1472,18 @@ function endsWith(text String, suffix String) returns bool
 	return n >= suffix.byteLength() and text.sliceBytes(n - suffix.byteLength(), endPos: n) == suffix
 end 'endsWith'
 
-// specFiles is the spec files at path in order: the file, or the .md files of the directory.
-function specFiles(path String) returns ast.StringList
-	var files = ast.StringList.create(0)
-	if not project.isDirectoryPath(path) 'file'
+// specFiles is the spec files at path in order: the file, or the .md files of the directory, listed through walk's view, so
+// that the language server's store sees a spec file added or removed since its last check.
+function specFiles(path String, mutates walk project.Walk) returns ast.StringList
+	if not walk.isDirectory(path) 'file'
+		var files = ast.StringList.create(0)
 		files.push(path.clone())
 		return files
 	end 'file'
-	let listed = try Directory.list(try FilePath.from(path) otherwise panic("test: {path} is not a path")) otherwise panic("test: cannot read {path}")
-	for i in 0 upto listed.count() 'entries'
-		let name = ast.lastComponent(listed.get(i).path).clone()
-		if endsWith(name, suffix: specExtension) then files.push(FilePath.joinedSpelling(path, name: name))
-	end 'entries'
-	files.sort()
-	return files
+	return match consumes project.listedFilesEndingIn(path, suffix: specExtension, walk: walk) 'listed'
+		some(found) gives found
+		none panic("test: cannot read {path}")
+	end 'listed'
 end 'specFiles'
 
 // refusedList is the end of a run whose list of the tests that pass has a row that is none: the run holds nothing to a list it
@@ -1511,7 +1509,8 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		printError("test: {commandline.recordPassedFlag} writes the list for a target that records ({recordingHosts().joined(separator: scopeSeparator)}), and {listedFor} holds the unscoped rows of {passedListName} and records none\n")
 		return commandline.refusedExitCodeOf(commandline.specTestCommandName)
 	end 'unrecording'
-	let paths = specFiles(root)
+	var walk = project.Walk.new()
+	let paths = specFiles(root, walk: walk)
 	let onlyFault = onlyNameFault(options, root: root, paths: paths)
 	if onlyFault.isSome() 'only'
 		printError("{commandline.specTestCommandName}: {onlyFault.unwrap()}\n")
@@ -1650,26 +1649,35 @@ function stagedModulesOf(jobs Jobs) returns ast.StringList
 	return modules
 end 'stagedModulesOf'
 
-// loadStagedCases adds to p, the library's lint, a module for each case of home's spec files that stages it in a module of the
-// library (stagedModule) and that the runner compiles on target expecting no compile error, parsed. Each is compiled as the
-// runner compiles it, a file of that module, so that what it names counts as a use of that module's declarations; it is in no
-// tier the library's lint judges (LintScope), so it gets no finding of its own. Its module's path is below the module it is
-// staged in, as a file of that directory is.
-function loadStagedCases(mutates p ast.Project, home ast.Home, target ast.Target, mutates errs diag.ErrorList)
-	let dir = match consumes home.specs.clone() 'specs'
+// loadStagedCases adds to p, a compile that judges the library tier whole (stageDiscovered), a module for each case of its home's
+// spec files that stages it in a module of the library (stagedModule) and that the runner compiles on target expecting no compile
+// error, and the case's files to memory, which the parse reads them from. Each is compiled as the runner compiles it, a file of
+// that module, so that what it names counts as a use of that module's declarations; it is in no tier the lint judges (LintScope),
+// so it gets no finding of its own. Its module's path is below the module it is staged in, as a file of that directory is. A spec
+// file is read with memory, through walk's view, so that the language server's store sees a change to it.
+function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memory project.SourceFiles, mutates walk project.Walk)
+	let dir = match consumes p.home.specs.clone() 'specs'
 		some(found) gives found
 		none gives ""
 	end 'specs'
 	if dir == "" then return
-	let first = p.moduleCount()
-	var files = project.SourceFileList.create(0)
-	for specPath in specFiles(dir) 'files'
-		let text = readText(specPath)
+	// A case's module is named by its place among every case read, whatever the target: a diagnostic in the case names its
+	// module, and the lint of each target reports a diagnostic they share once.
+	var ordinal = 0 as Count
+	for specPath in specFiles(dir, walk: walk) 'files'
+		let text = match consumes memory.readText(specPath, walk: walk) 'read'
+			some(found) gives found
+			none panic("driver: the spec file {specPath} cannot be read")
+		end 'read'
+		// A case is staged by a comment whose key is the directive's word, which most spec files never write: their parse would be
+		// most of the cost of the load.
+		if not text.contains(project.tierDirective) then continue 'files'
 		let tests = match consumes parseSpec(text) 'parsed'
 			ok(found) gives found
 			malformed(_, _) gives SpecTests.create(0) // the spec step refuses the file, naming the line
 		end 'parsed'
 		for test in tests 'tests'
+			ordinal = table.successor(ordinal)
 			let module = stagedModule(test)
 			if module == "" or not test.hasSource or skipReasonFor(test, text: text, target: target, honours: gateHonours).isSome() or fenceText(test, text: text, base: compilerErrorFence, target: target).isSome() then continue 'tests'
 			let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
@@ -1684,14 +1692,13 @@ function loadStagedCases(mutates p ast.Project, home ast.Home, target ast.Target
 			var paths = ast.StringList.create(0)
 			for file in caseFiles 'paths'
 				paths.push(file.path.clone())
-				files.push(file.clone())
+				memory.add(file.clone())
 			end 'paths'
-			let m = project.addFilesModule(p, paths: paths, modulePath: "{module}.{stagedCaseModule}{p.moduleCount()}")
+			let m = project.addFilesModule(p, paths: paths, modulePath: "{module}.{stagedCaseModule}{ordinal}")
 			p.moduleToChange(m).tier.stageInLibrary(module)
 			p.moduleToChange(m).tier.addsUsesOnly = true
 		end 'tests'
 	end 'files'
-	project.parseModules(p, first: first, memory: project.SourceFiles.whole(files), errs: errs)
 end 'loadStagedCases'
 
 // stagedCaseSeparator joins a spec file's path and a case's name into the path of the case's source as the library's lint reads

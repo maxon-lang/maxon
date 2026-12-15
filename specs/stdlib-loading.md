@@ -1086,6 +1086,7 @@ input.
 expectation to adjust.
 
 <!-- test: stdlib-loading.the-corpus-segmenter-agrees-with-the-synthesized-one -->
+<!-- tier: stdlib/text/unicode -->
 ```maxon
 function report(s String)
 	print("{byteIndexToGraphemeIndex(s, byteIdx: s.byteLength() as BytePos)} {s.count()}\n")
@@ -1128,6 +1129,7 @@ failure here means the walk and the shortcut have come apart, which is what the 
 exists to make impossible.
 
 <!-- test: stdlib-loading.declining-the-single-byte-shortcut-agrees-with-taking-it -->
+<!-- tier: stdlib/text/unicode -->
 ```maxon
 function main() returns ExitCode
 	let a = "abcdef"

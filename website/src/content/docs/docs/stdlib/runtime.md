@@ -74,8 +74,6 @@ A `CivilDate` is a date in the proleptic Gregorian calendar, converted to and fr
 | `days()` | `UnixDays` | The inverse of `fromDays`. |
 | `year`, `month`, `day` | `CivilYear`, `CivilMonth`, `CivilDay` | The parts; `month` and `day` count from 1. |
 
-`CivilDateError` is the error `create` throws; its one case is `impossibleDay`.
-
 ```maxon
 function main() returns ExitCode
 	let date = CivilDate.fromDays(20000)
@@ -87,6 +85,33 @@ end 'main'
 ```
 
 Output: `2024-10-04 11017`, then `2023-11-14T22:13:20.123Z`.
+
+### CivilDateError
+
+The error `CivilDate.create` throws: `impossibleDay` is a day past the end of its month.
+
+```maxon
+enum CivilDateError implements Error
+	impossibleDay
+end 'CivilDateError'
+```
+
+### Timestamp
+
+A `Timestamp` is a moment as whole Unix seconds (`seconds`, `UnixSeconds`, negative before 1970) and the
+nanoseconds past them (`nanos`, `NanosOfSecond`). The clock module gives it its constructors and its conversions to and
+from the wall clock's counts; the core library makes it `Equatable`, `Comparable` and `Stringable`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Timestamp.create(seconds UnixSeconds, nanos NanosOfSecond)` | `Timestamp` | — | The moment `nanos` nanoseconds past the whole second `seconds` after 1970-01-01 UTC. |
+| `Timestamp.fromUnixSeconds(seconds UnixSeconds)` | `Timestamp` | — | The moment `seconds` whole seconds after 1970-01-01 UTC, or before it for a negative count. |
+| `Timestamp.fromUnixNanos(nanos UnixNanos)` | `Timestamp` | — | The moment `nanos` nanoseconds after 1970-01-01 UTC, or before it for a negative count; the seconds are rounded toward the past, so `nanos` past them is never negative. |
+| `unixSeconds()` | `UnixSeconds` | — | The whole seconds since 1970-01-01 UTC, the nanoseconds past them left out. |
+| `unixNanos()` | `UnixNanos` | `ArithmeticError.overflow` | The nanoseconds since 1970-01-01 UTC; it throws for a moment more than about 292 years from 1970, which a signed 64-bit count of nanoseconds does not reach. |
+| `equals(other Timestamp)` | `bool` | — | True when both the seconds and the nanoseconds are the same. |
+| `compare(other Timestamp)` | `Ordering` | — | The order on the timeline: by the seconds, then by the nanoseconds past them. |
+| `toString()` | `String` | — | The decimal Unix time with nine digits of nanoseconds, `1600000000.000000500`, and `-4.500000000` for the moment half a second after second `-5`. It is no calendar form. |
 
 ## Scheduler
 
@@ -162,6 +187,191 @@ Every field is a `SchedulerEventCount` (`int(0 to u64.max)`) summed over every p
 | `timerScanSteps` | Always 0: a cancel of a deadline leaves its entry dead where the entry's own index says, so it inspects no entry it does not name. |
 | `globalPushes` | Green threads ever pushed onto the global run queue. |
 
+### MachineCpu
+
+`MachineCpu` is what `Process.machineCpu()` reads: the processor time of the whole machine since it started, summed over
+all its processors, in nanoseconds. Both fields only grow, so the machine's use between two readings is the difference of
+the busy times over the difference of the sums. The reading is described under [Process Management](/docs/stdlib/process-management/).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `busy` | `DurationNanos` | The time the processors ran anything. |
+| `idle` | `DurationNanos` | The time the processors were idle. |
+
+### Waiting forever
+
+| Constant | Type | Description |
+|----------|------|-------------|
+| `ForeverMs` | `Milliseconds` | `u64.max`: a `sendTimeout:` that waits for room in a full mailbox as long as it takes. Such a send fails `mailboxFull` only when the coroutine sending it has been cancelled. A program whose every green thread is waiting stops with the fatal error `all green threads are asleep - deadlock!` and exit code 2. |
+
+### Services: ending, stopping and timers
+
+A service's state implements `Ends` to be given itself when the service has stopped, and a service type implements
+`StopsNow` to let its owner end it without running the queued messages. `Timer` and `Ticker` post a `PostedMessage` to a
+service later, with no green thread waiting for it. An armed one keeps its service and the program alive, and the end of
+the service takes the arm back. The rules for owners and handles are under
+[Services](/docs/language/async/#services--spawn) in LANGUAGE_REFERENCE.md.
+
+### Ends
+
+A service type whose state ends with the service: its `finish` is given the state once the service has stopped, after the
+messages queued before the stop have run (a stop is its owner's or handle's `shutdown()` or `stopNow()`, or its own
+`self.stop()`; no drop of a handle ends a service), so the state's linear fields, an open file or a socket, are closed
+rather than dropped. A service type whose state holds a value that cannot be dropped must implement it (E3956), and the
+body of `finish` ends each such field (E3919), with a destructor or by moving it on. What `finish` leaves is dropped where
+it returns: a `Reply` still held fails its sender's await with `serviceStopped` then, after the closes. `finish` is no
+message: it is an instance method that is not exported.
+
+| Requirement | Returns | Description |
+|-------------|---------|-------------|
+| `finish(consumes self)` | — | Ends the state of the stopped service. |
+
+### StopsNow
+
+`StopsNow` is an interface with no requirements. A service type that implements it may be stopped at once: `stopNow()`, as
+`self.stopNow()` in one of its messages or `h.stopNow()` by the owner of its handle, closes its mailbox and ends it without
+running the messages queued, which drop what they hold, and the await of each of their replies fails with `serviceStopped`.
+So the error of every await of a reply of such a type has `serviceStopped` after the cases its handler throws, which its
+senders handle. A type that does not implement it is stopped only by `shutdown()` or `self.stop()`, which run the queued
+messages first, so its replies always come.
+
+### PostedMessage
+
+A message for the runtime to post to a service later, made by `h.post(T.Message.kind(...))` of a value of the service's
+message union. A registration takes it, as `child.notifyStopped(message)` does, and the runtime posts it to the service once
+what it waits for comes, as a message that no sender awaits. It holds a hold on the service, which lives on while it waits,
+and a value of it is ended by a registration or by `cancel()`, never dropped (E3919).
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `cancel(destructs self)` | — | Drop the message unposted: it is never handled, and what it holds is dropped on its service. |
+
+### Timer
+
+A timer that posts a message to a service: `Timer.notifyAfter(5000, message: self.handle.post(Conn.Message.idleTimeout()))`
+posts the message once, at least `ms` milliseconds later, with no green thread waiting for it, as a socket's readiness posts
+one. A cancel, a reset or an arm anew drops a message whose fire is queued and not yet handled, so a handler never sees a
+fire older than the last reset. A value of it is ended by `cancel()`, never dropped (E3919): a service's state that holds one
+implements `Ends`, and its `finish` cancels it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Timer.notifyAfter(ms DurationMs, consumes message PostedMessage)` | `Timer` | A timer that posts `message` to its service once, `ms` milliseconds from now, or about 146 years for more. |
+| `rearm(mutates self, ms DurationMs, consumes message PostedMessage)` | — | Arm the timer again, to post `message` `ms` milliseconds from now, in whatever state it is: a message it was armed with and one whose fire is queued are dropped, never handled. |
+| `reset(mutates self, ms DurationMs)` | `bool` | Move the pending fire to `ms` milliseconds from now: true where the timer was armed and is moved, false where it is spent, its message handled or queued, which is then dropped. |
+| `cancel(destructs self)` | — | Stop the timer and free it: a message it was armed with and one whose fire is queued are dropped, never handled. |
+
+### Ticker
+
+A timer that posts a message to a service on every tick of a period: `Ticker.notifyEvery(10, message:
+self.handle.post(Poll.Message.tick))` posts the message one period from now, and the handler of each tick arms the next with a
+fresh message, `self.ticker.next(self.handle.post(Poll.Message.tick))`. The ticks are on a grid, the first tick plus a whole
+number of periods, so they do not drift. The next tick is worked out when `next` is called: the first tick of the grid that is
+past now, so the ticks missed while a handler was late are skipped, and none is fired at once for being late (a 35 ms handler
+of a 10 ms ticker skips 3 ticks). A ticker holds one message at most: `reset` arms it on a new grid, and a `next(m)` called
+while it holds the reset's message drops `m`, never handled. A value of it is ended by `cancel()`, never dropped (E3919): a
+service's state that holds one implements `Ends`, and its `finish` cancels it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Ticker.notifyEvery(period DurationMs, consumes message PostedMessage)` | `Ticker` | A ticker that posts `message` to its service one `period` of milliseconds from now, or about 146 years for more; a period of 0 ticks at once each time it is armed. |
+| `next(mutates self, consumes message PostedMessage)` | — | Arm the ticker to post `message` at its next tick: the first of its last tick plus a whole number of periods that is past now. One that a `reset` in this tick's handler armed, still armed or its tick queued already, keeps the reset's message and tick, and `message` is dropped, never handled. |
+| `reset(mutates self, period DurationMs, consumes message PostedMessage)` | — | Make the period `period` milliseconds and arm the ticker to post `message` on a new grid that starts now, its first tick one period from now, in whatever state it is: a message it was armed with and one whose tick is queued are dropped, never handled. |
+| `cancel(destructs self)` | — | Stop the ticker and free it: a message it was armed with and one whose tick is queued are dropped, never handled. |
+
+### Overload policies
+
+A message names what becomes of its work while its service is behind with `@policy T` on the line above its `export function`
+(see [Services](/docs/language/async/#services--spawn)). The runtime asks a policy only while the service is behind, so a send
+to a service that keeps up costs what it does without one. In each policy type `Message` is the message union of the service,
+`Api.Message`, a case for each of its message kinds, whose payload is the message's arguments.
+
+| Type | Kind | Description |
+|------|------|-------------|
+| `OverloadPolicy` | interface | What a policy implements: `admit` is lent the message that arrives, which its sender still owns, and may read it but never keep it. |
+| `CoalescingPolicy` | interface, extends `OverloadPolicy` | A policy that may answer `Admission.replacePending`: its message kind has a word of the service's own, which holds the one message of the kind that was sent while the service was behind and has not run. It has no requirements of its own. |
+| `SheddingPolicy` | interface, extends `OverloadPolicy` | A policy that also sheds, on the receiver. |
+| `Keep` | `OverloadPolicy` | Handles every message: the senders of a service that is behind are slowed until it catches up. It is what a message kind with no policy does. |
+| `Refuse` | `OverloadPolicy` | Handles no message sent while the service is behind: a message with a reply fails its send with `busy` at once, and the sender is not slowed. |
+| `DropNewest` | `OverloadPolicy` | Throws away a message sent while the service is behind, for telemetry, whose sender expects nothing back. |
+| `DropOldest` | `SheddingPolicy` | Queues every message, and while its service is behind sheds the oldest of its kinds until a turn of them is left, so the newest are handled. |
+| `Latest` | `CoalescingPolicy` | Keeps only the newest message of its kind that has not run: one sent while the service is behind waits in the kind's pending word, and the next of the kind replaces it there and drops it, so its sender is never slowed. |
+| `PerClientFair` | `SheddingPolicy` | Queues every message, and while the service is behind sheds the oldest messages of each client that holds more than its share of a turn. The share is the most messages a client may keep for all of them to fit in a turn, and at least one; a client under it keeps every message. |
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `underLoad()` | `bool` | Whether the service whose message runs is behind, so a handler may do cheaper work while it is. Off a message, it is false. |
+
+#### OverloadPolicy and its policies
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `OverloadPolicy.admit(arrival Arrival, message Message)` | `Admission` | What becomes of `message`, a message sent while the service is behind. |
+| `Keep.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
+| `Refuse.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.refuse`. |
+| `DropNewest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.discard`. |
+| `DropOldest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
+| `DropOldest.shed(mutates self, pending PendingView with Message)` | — | Marks the oldest of the pending messages as shed until `turnSize` of them are left; it marks nothing when `count` is no more than `turnSize`. |
+| `Latest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.replacePending`. |
+| `PerClientFair.Key` | `function(Message) returns Count` | The type of the function that names the client of a message from its arguments. |
+| `PerClientFair.create(consumes key Key)` | `PerClientFair` | A policy whose clients `key` names. It has state, so it is a field of its service, set by the service's factory (`var fair as PerClientFair with Api.Message`, `Self{fair: PerClientFair.create(clientOf)}`) and named by `@policy self.fair`. |
+| `PerClientFair.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
+| `PerClientFair.shed(mutates self, pending PendingView with Message)` | — | Walks the pending messages from the newest, keeps at most a client's share of them for each client and sheds the rest; it sheds nothing when `count` is no more than `turnSize`. |
+
+#### SheddingPolicy
+
+A policy with state of its own is a field of the service. Its `shed` runs at the start of a message of the service while the
+service is behind, once for the messages queued since it last ran, single-threaded as a handler is, and marks which of the
+queued messages of its kinds are not handled; it changes its own field and nothing else of the service.
+
+| Requirement | Returns | Description |
+|-------------|---------|-------------|
+| `shed(mutates self, pending PendingView with Message)` | — | Marks messages of `pending` that are not handled. |
+
+#### PendingView
+
+What a shedding policy's `shed` sees: the messages of the kinds that name it, queued on the service, the oldest first, from
+the one that starts to the newest queued when the view was made. A message marked by `shed(i)` is not handled: its behaviour
+drops what it holds and counts as handled for its sender's order. Every message is kept until it is marked.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `count` | `Count` | — | How many messages are pending. |
+| `turnSize` | `Count` | — | The runtime's turn. |
+| `message(i Count)` | `Message` | `ArrayError.indexOutOfBounds` | Lends the message at `i` where it waits in the queue, as a case of the service's message union, which `shed` may read but never keep. |
+| `shed(i Count)` | — | `ArrayError.indexOutOfBounds` | Marks the message at `i` as not handled; an index past `count` fails. |
+| `keep(i Count)` | — | `ArrayError.indexOutOfBounds` | Takes the mark of the message at `i` back. |
+| `isShed(i Count)` | `bool` | `ArrayError.indexOutOfBounds` | Whether the message at `i` is marked. |
+
+#### Admission
+
+What a policy's `admit` decides for a message sent while its service is behind.
+
+```maxon
+enum Admission
+	// queue keeps it: it is handled later, and its sender is slowed as every sender of a service that is behind is.
+	queue
+	// refuse does not handle it: a message with a reply fails its send with `busy`, any other is dropped.
+	refuse
+	// discard does not handle it, as refuse does: for a message whose sender expects nothing back.
+	discard
+	// replacePending puts it in its kind's word, in place of the message of the kind that waits there, which is dropped;
+	// only a CoalescingPolicy's kind has the word, and for any other kind it is queue.
+	replacePending
+end 'Admission'
+```
+
+#### Arrival
+
+What `admit` sees of a message sent while its service is behind: how many messages the service holds, and the runtime's turn,
+so a policy can say "more than a turn" without a number of its own.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Arrival.make(count Count, turnSize Count)` | `Arrival` | An arrival of `count` messages against a turn of `turnSize`, for a program that tests its policy's `admit` by calling it. |
+| `count` | `Count` | How many messages the service holds. |
+| `turnSize` | `Count` | The runtime's turn. |
+
 ## HeapStats
 
 `HeapStats` reads the allocator's own counters. It is a namespace with no fields. `thread()` and
@@ -186,15 +396,10 @@ not counted.
 | `HeapStats.process()` | `HeapActivity` | Every thread's allocations, frees and bytes, both layers together, a box's header included. Each figure only rises, so two readings bracket a phase while other threads allocate. |
 | `HeapStats.scavenge()` | `HeapBytes` | Return idle memory to the operating system, and answer the bytes handed back by this call. |
 
-`HeapActivity` has three fields: `allocations` and `frees` (`HeapCount`) and `bytes` (`HeapBytes`). A
-program with no green threads answers `thread()` from the process-wide totals.
-
 `scavenge()` gives the running thread's kept runs of large values back to the page heap, then hands the
 operating system the physical pages of every group of free pages (the system's page, at least 16 KB) that was free at the release pass
 before as well, whether that pass was an earlier call or one the runtime ran itself. The first call after a
 population is dropped can answer 0 and the second answers the bytes; a page reused in between stays committed.
-
-`HeapCount` and `HeapBytes` are `int(0 to u64.max)`; `HeapBucketIndex` is `int(0 to 2047)`.
 
 ```maxon
 typealias Payload = Array with Byte
@@ -210,6 +415,24 @@ end 'main'
 ```
 
 Output: `true 1`.
+
+### HeapActivity
+
+What `thread()` and `process()` answer. A program with no green threads answers `thread()` from the process-wide totals.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `allocations` | `HeapCount` | Allocations made. |
+| `frees` | `HeapCount` | Frees made. |
+| `bytes` | `HeapBytes` | The bytes the allocations asked for. |
+
+### Counts and indexes
+
+| Name | Definition |
+|------|------------|
+| `HeapCount` | `int(0 to u64.max)` |
+| `HeapBytes` | `int(0 to u64.max)` |
+| `HeapBucketIndex` | `int(0 to 2047)` |
 
 ## Reply
 
@@ -270,12 +493,19 @@ Output: `42`.
 | `answer(value T)` | — | Complete the caller's reply with `value` and consume the `Reply`. A send that never waits, so any message may call it. |
 
 A `Reply` is [noncopyable](/docs/language/ownership-and-borrowing/#destructors): it lives in a service's state, in a container or in a message
-argument, and is answered at most once. `ReplyStopped` is the error the caller's `await` receives when a `Reply` is
-dropped unanswered, a holder freed with it still inside included:
+argument, and is answered at most once.
 
-| `ReplyStopped` case | Meaning |
-|---------------------|---------|
-| `serviceStopped` | The `Reply` was dropped without an answer. |
+### ReplyStopped
+
+The error of the await of a message that defers its reply with `reply.later()`: its `Reply` was dropped unanswered, a
+holder freed with it still inside included, so no answer will come. A deferring message declares `throws ReplyStopped`, its
+one error. `serviceStopped` is the case the runtime fails such an await with.
+
+```maxon
+enum ReplyStopped implements Error
+	serviceStopped
+end 'ReplyStopped'
+```
 
 ## Random
 
@@ -294,8 +524,6 @@ target — `wasm32-wasi` included, through `wasi:random`.
 | `RandomBound` | `int(1 to u64.max)`, implementing `RandomDraw` |
 | `RandomByteCount` | `int(0 to u64.max)`, implementing `ElementIndex` |
 
-`RandomError` has one case, `unavailable`: the operating system refused to supply random bytes.
-
 ```maxon
 function main() returns ExitCode
 	let roll = try Random.below(6) otherwise panic("no random source")
@@ -305,6 +533,16 @@ end 'main'
 ```
 
 It prints a number from 0 to 5.
+
+### RandomError
+
+Why `Random` could not draw: `unavailable` means the operating system refused to supply random bytes.
+
+```maxon
+enum RandomError implements Error
+	unavailable
+end 'RandomError'
+```
 
 ## Math
 
@@ -331,7 +569,9 @@ It prints a number from 0 to 5.
 | `Math.bitsOf(x FullRangeFloat)` | `FloatBits` | The 64-bit IEEE 754 pattern of `x`, as a signed word: `Math.bitsOf(1.0)` is `0x3FF0000000000000`, and every negative value, `-0.0` included, has a negative pattern. |
 | `Math.fromBits(bits FloatBits)` | `FullRangeFloat` | The double whose IEEE 754 pattern is `bits`; the inverse of `bitsOf`. |
 
-`FloatBits` is `int(i64.min to i64.max)`.
+| Name | Definition |
+|------|------------|
+| `FloatBits` | `int(i64.min to i64.max)` |
 
 These are implemented in Maxon from series expansions, so results can differ from a C library in the last
 bit.
@@ -357,13 +597,27 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 | `float` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `compare` is a total order: NaN equals NaN and sorts below every other value. `hash()` folds the 64-bit IEEE-754 pattern into 32 bits, `(bits xor (bits shr 32)) and 0xFFFFFFFF`, except that `-0.0` hashes as `0.0` does (`0`). |
 | `bool` | `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `false` sorts before `true`. |
 
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `hash()` | `HashValue` | Through `Hashable`. |
+Each conformance is a public method of the type, listed per type. `clone()` of each type answers the value itself.
+
+| `bool` member | Returns | Description |
+|---------------|---------|-------------|
+| `equals(other Self)` | `bool` | Through `Equatable`: whether both are the same truth value. |
+| `compare(other Self)` | `Ordering` | Through `Comparable`: `false` before `true`. |
+| `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
+
+| `float` member | Returns | Description |
+|----------------|---------|-------------|
+| `hash()` | `HashValue` | Through `Hashable`: the folded IEEE-754 pattern, with `-0.0` hashing as `0.0` does. |
+| `equals(other Self)` | `bool` | Through `Equatable`: `==`, so NaN differs from every value, itself included. |
+| `compare(other Self)` | `Ordering` | Through `Comparable`: a total order in which NaN equals NaN and sorts below every other value. |
+| `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
+
+| `int` member | Returns | Description |
+|--------------|---------|-------------|
+| `hash()` | `HashValue` | Through `Hashable`: the low 32 bits of the value, with the high half folded in outside -2^32 to 2^32. |
 | `equals(other Self)` | `bool` | Through `Equatable`. |
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
-| `toString()` | `String` | The same text as interpolation. |
-| `clone()` | `Self` | The value itself. |
+| `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
 | `int.fromString(input String, base Radix = 10)` | `FullRangeInt` | Takes one optional leading `-` and the digits of `base`, 2 to 36, the digits past 9 being the letters `a` to `z` in either case, as Go's `strconv.ParseInt` reads them with its base given (a `-` is part of the number, also for a type with no negative member); throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
 | `int.fromDigits(input String, base Radix = 10)` | `FullRangeInt` | `fromString` with no sign allowed, as Go's `strconv.ParseUint` reads digits: a `-` is `ParseError.invalidFormat`, even before a zero. |
 

@@ -72,27 +72,7 @@ let HttpsScheme = "https"
 
 let HttpApplicationProtocol = "http/1.1"
 
-let HttpVersionPrefix = "HTTP/"
-
 let HttpSentVersion = "HTTP/1.1"
-
-let HttpVersionBytes = 8
-
-let HttpVersionMajorAt = 5
-
-let HttpVersionDotAt = 6
-
-let HttpVersionMinorAt = 7
-
-let HttpVersionDot = 46
-
-let SupportedHttpMajor = 49
-
-let HostlessHttpMinor = 48
-
-let RequestLineParts = 3
-
-let AsteriskForm = "*"
 
 let FieldWhitespaceBytes = " \t"
 
@@ -118,12 +98,7 @@ enum HeaderRepeatRule
 	joinedByComma
 end 'HeaderRepeatRule'
 
-public union HttpRequestHead
-	resource(method HttpMethod, url url.URL, headers HttpHeaders)
-	wholeServer(headers HttpHeaders)
-end 'HttpRequestHead'
-
-public enum HttpUrlScheme
+enum HttpUrlScheme
 	http
 	https
 end 'HttpUrlScheme'
@@ -142,7 +117,7 @@ function httpDefaultPortOf(scheme HttpUrlScheme) returns NetworkPort
 	end 'scheme'
 end 'httpDefaultPortOf'
 
-public type HttpConnectTarget
+type HttpConnectTarget
 	public let host as String
 	public let authorityHost as String
 	public let port as NetworkPort
@@ -168,7 +143,7 @@ function httpUrlSchemeOf(spelled String) returns HttpUrlScheme throws HttpError
 	throw HttpError.unsupportedScheme
 end 'httpUrlSchemeOf'
 
-public function httpConnectTargetOf(url url.URL) returns HttpConnectTarget throws HttpError
+function httpConnectTargetOf(url url.URL) returns HttpConnectTarget throws HttpError
 	let scheme = try httpUrlSchemeOf(url.scheme)
 	let host = try url.host() otherwise throw HttpError.invalidUrl
 	let authorityHost = try url.authorityHost() otherwise throw HttpError.invalidUrl
@@ -176,7 +151,7 @@ public function httpConnectTargetOf(url url.URL) returns HttpConnectTarget throw
 	return HttpConnectTarget.create(host, authorityHost: authorityHost, port: port, scheme: scheme)
 end 'httpConnectTargetOf'
 
-public function httpBuildRequest(request HttpRequest, target HttpConnectTarget) returns String
+function httpBuildRequest(request HttpRequest, target HttpConnectTarget) returns String
 	let address = request.url()
 	var path = request.url().path.clone()
 	if path.isEmpty() then path = urlsyntax.UrlOriginFormRoot
@@ -264,57 +239,6 @@ function httpReadDeclared(mutates reader HttpTransportReader, length BytePos) re
 	return String.from(body)
 end 'httpReadDeclared'
 
-public function httpParseRequestHead(head String, scheme HttpUrlScheme) returns HttpRequestHead throws HttpServerError
-	let lines = head.split(HttpLineBreak)
-	let requestLine = try lines.get(0) otherwise panic("httpParseRequestHead: a split answers at least one part")
-	let parts = requestLine.split(StartLineSeparator)
-	if parts.count() != RequestLineParts then throw HttpServerError.malformedRequest
-	let spelledMethod = parts.get(0)
-	let target = parts.get(1)
-	let version = parts.get(2)
-	if not isToken(spelledMethod) or target.isEmpty() then throw HttpServerError.malformedRequest
-	let hostRequired = try hostRequiredBy(version)
-	let method = try knownMethodSpelled(spelledMethod)
-	var headers = HttpHeaders.create()
-	try parseHeaderLines(lines, from: 1, into: headers, side: HttpMessageSide.request) otherwise throw HttpServerError.malformedRequest
-	if headers.has(TransferEncodingHeaderName) then throw HttpServerError.unsupportedTransferEncoding
-	if hostRequired and not headers.has(HostHeaderName) then throw HttpServerError.malformedRequest
-	if target == AsteriskForm 'asteriskForm'
-		if method != HttpMethod.options then throw HttpServerError.malformedRequest
-		return HttpRequestHead.wholeServer(headers)
-	end 'asteriskForm'
-	let address = try requestUrlOf(target, headers: headers, scheme: scheme) otherwise throw HttpServerError.malformedRequest
-	return HttpRequestHead.resource(method, url: address, headers: headers)
-end 'httpParseRequestHead'
-
-function requestUrlOf(target String, headers HttpHeaders, scheme HttpUrlScheme) returns url.URL throws url.URLError
-	let spelled = httpSchemeText(scheme)
-	if not target.startsWith(urlsyntax.UrlOriginFormRoot) then return try url.URL.forAbsoluteForm(spelled, target: target)
-	if not headers.has(HostHeaderName) then return try url.URL.forHostlessOriginForm(spelled, target: target)
-	let authority = try headers.get(HostHeaderName) otherwise panic("requestUrlOf: `{HostHeaderName}` was just found present")
-	return try url.URL.forOriginForm(spelled, authority: authority, target: target)
-end 'requestUrlOf'
-
-function hostRequiredBy(version String) returns bool throws HttpServerError
-	if version.byteLength() != HttpVersionBytes or not version.startsWith(HttpVersionPrefix) 'notAVersion'
-		throw HttpServerError.malformedRequest
-	end 'notAVersion'
-	let major = version.byteAtOrPanic(HttpVersionMajorAt)
-	let minor = version.byteAtOrPanic(HttpVersionMinorAt)
-	if not urlsyntax.urlIsDigit(major) or version.byteAtOrPanic(HttpVersionDotAt) != HttpVersionDot or not urlsyntax.urlIsDigit(minor) 'notAVersionNumber'
-		throw HttpServerError.malformedRequest
-	end 'notAVersionNumber'
-	if major != SupportedHttpMajor then throw HttpServerError.unsupportedVersion
-	return minor != HostlessHttpMinor
-end 'hostRequiredBy'
-
-function knownMethodSpelled(spelled String) returns HttpMethod throws HttpServerError
-	for method in HttpMethod.allCases 'eachMethod'
-		if httpMethodToString(method) == spelled then return method
-	end 'eachMethod'
-	throw HttpServerError.unsupportedMethod
-end 'knownMethodSpelled'
-
 union DeclaredLength
 	undeclared
 	notADecimal(spelled String)
@@ -330,15 +254,6 @@ function declaredLengthOf(headers HttpHeaders, bound urlsyntax.UrlDecimalBound) 
 		aboveTheBound gives DeclaredLength.aboveTheBound
 	end 'declared'
 end 'declaredLengthOf'
-
-public function httpDeclaredBodyLength(headers HttpHeaders, cap HttpByteCap) returns BytePos throws HttpServerError
-	match declaredLengthOf(headers, bound: cap as urlsyntax.UrlDecimalBound) 'declared'
-		undeclared then return 0
-		value(length) then return length
-		notADecimal then throw HttpServerError.malformedRequest
-		aboveTheBound then throw HttpServerError.bodyTooLarge
-	end 'declared'
-end 'httpDeclaredBodyLength'
 
 union HttpResponseFraming
 	bodiless
@@ -374,12 +289,12 @@ function finalCodingIsChunked(headers HttpHeaders) returns bool
 	return finalCoding == ChunkedCoding
 end 'finalCodingIsChunked'
 
-public union HttpResponseStatus
+union HttpResponseStatus
 	interim
 	final(response HttpResponse)
 end 'HttpResponseStatus'
 
-public function httpResponseStatusOf(head String) returns HttpResponseStatus throws HttpError
+function httpResponseStatusOf(head String) returns HttpResponseStatus throws HttpError
 	let lines = head.split(HttpLineBreak)
 	let statusLine = try lines.get(0) otherwise panic("httpResponseStatusOf: a split answers at least one part")
 	let afterVersion = try statusLine.findFirst(StartLineSeparator) otherwise throw HttpError.invalidResponse
