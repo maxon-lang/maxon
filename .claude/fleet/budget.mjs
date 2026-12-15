@@ -88,10 +88,18 @@ function windowPace(current, { rate, pending }, now, limit, startedAt) {
   return pending ? { pace: PACE.wait, projected, why: `${why}; ${unmeasured}` } : { pace: PACE.start, projected, why };
 }
 
-function paceAction(pace, working, spent) {
+// Until a window is spent, each account keeps one task running on a real machine, whatever its projection: an idle machine
+// session there takes a task even past the limit. A cloud worker is never started for that floor, and never counts toward it.
+function paceAction(pace, working, spent, floor) {
   if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : STOP_ACTION;
   if (pace === PACE.wait) return `${WAIT_ACTION}: measuring the last start`;
-  return working === 0 || pace === PACE.start ? 'start 1' : `${PAUSE_ACTION} 1`;
+  return floor || pace === PACE.start ? 'start 1' : `${PAUSE_ACTION} 1`;
+}
+
+export const CLOUD_ID_PATTERN = /^cloud-(\d+)$/;
+
+function onMachine(row) {
+  return !CLOUD_ID_PATTERN.test(row.id);
 }
 
 // A `start` names who takes the task, so the step never rests on the orchestrator remembering it: an idle session there,
@@ -213,15 +221,19 @@ export function planBudget({ heartbeats, histories, usages, names, now, holds, c
     });
 
     const held = holds.find(entry => entry.key === acct && entry.data.until > now)?.data;
+    const machine = workers.filter(onMachine);
+    const floor = !machine.some(row => row.state === STATE.working) && machine.length > 0;
     const requested = clouds
       .filter(entry => entry.data.account === acct && ageMinutes(entry.data.at) < CLOUD_REQUEST_MINUTES && !heartbeats.some(row => row.id === entry.key))
       .map(entry => entry.key);
     const paced = held ? `${HELD_ACTION} until ${new Date(held.until * 1000).toISOString()} (the user's ruling: ${held.reason})`
       : !sample ? 'hold (no usage sample)'
         : windows.length === 0 ? 'hold (no open account-wide window)'
-          : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= limit));
+          : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= limit), floor);
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
-    const stepped = paced.startsWith(PACE.start) ? `${paced}: ${startStep(acct, workers, requested, orchestratorAccount, localOnly)}` : paced;
+    const stepped = !paced.startsWith(PACE.start) ? paced
+      : floor && slowest(windows.map(window => window.pace)) !== PACE.start ? `${paced}: ${startStep(acct, machine, [], orchestratorAccount, localOnly)}`
+        : `${paced}: ${startStep(acct, workers, requested, orchestratorAccount, localOnly)}`;
     const action = sample && !liveSample ? `${stepped} (last sample ${sampleAgeMinutes} min old)` : stepped;
 
     plan.push({ account: acct, name: names.get(acct) ?? null, working, available, limit, pace: paced, step: stepped, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });

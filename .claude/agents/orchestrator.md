@@ -278,8 +278,10 @@ window's reset, and prints for each account an `action`. Only account-wide windo
 the action; model-scoped windows (`weekly_scoped:<model>`) are listed in the output and never pace the
 account. Nothing is tracked per worker or per model.
 
-- **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
-  the account's limit, or no burn rate is measured yet. The action names the step: `assign <idle workers>`;
+- **`start 1`** — the projection at the reset is at or under the account's limit, or no burn rate is measured yet: the
+  account may run an additional task. Or, whatever the projection until a window is spent, no session on a real machine
+  there is on a task while one is idle: each account keeps one task running on a real machine, and the step then names only
+  those idle sessions, never a cloud worker. A cloud worker's task does not count toward that one. The action names the step: `assign <idle workers>`;
   every session busy, `fleet.mjs cloud --account <label>` (on the agy account, which has no cloud sessions, a question to
   the user); a cloud worker already requested, its `READY`; no session at all, a question to the user. With no planned task ready, plan one at once (a planner on
   `fleet.mjs next`), then do the step: a `start` is never left waiting for a task to appear.

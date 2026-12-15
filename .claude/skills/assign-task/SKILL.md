@@ -11,8 +11,9 @@ and no issue is assigned twice.
 ## 1. May this worker take a task?
 
 - Run `node .claude/fleet/fleet.mjs budget`. If the worker's account reads `pause` or `stop`, start nothing on it:
-  reply `PAUSE` and stop here. An account with no worker on a task reads `start 1` until a window reaches its
-  limit (99%, or 95% on the orchestrator's account), so each account always has one. A resumed task (the orchestrator's "Sizing") goes before any new
+  reply `PAUSE` and stop here. An account with no real-machine session on a task reads `start 1` while one is idle,
+  until a window reaches its limit (99%, or 95% on the orchestrator's account), so each account always runs one task on a
+  real machine; the pacing decides only additional tasks, and a cloud worker is started only for those. A resumed task (the orchestrator's "Sizing") goes before any new
   issue. An account the user is burning
   down to a reset (a standing ruling on the fleet issue) is the exception: it takes work whatever its
   pacing says.
