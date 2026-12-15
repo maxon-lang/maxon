@@ -919,6 +919,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | 5275906a | The gate and the generators build with the seed's staged copy, against the runtime and library of the seed's release | 262545 | 4664 | 4744 | 4701 | 11860580 | 1079.6 | 1124.9 | eric-pc x64-windows |  | 2967 | 76029 |
 | 2026-12-14 | e04afc16 | The compiler knows the build condition bootstrap(true) / bootstrap(false) and the flag --bootstrap | 265177 | 4783 | 4888 | 4767 | 11954020 | 1090.5 | 1135.7 | eric-pc x64-windows |  | 2983 | 76246 |
 | 2026-12-14 | 2580321a | The compiler the gate tests is built through C1, so it runs the tree's runtime like the programs it builds | 265177 | 4061 | 4056 | 4201 | 11954020 | 1101.2 | 1146.1 | desky x64-windows | Cached +7.7% | 2463 | 76246 |
+| 2026-12-14 | 64c67ce0 | A receiver that empties its queue lets go a sender that is slowed but not yet on its ring | 265177 | 4176 | 4170 | 4073 | 11954404 | 1103.1 | 1148.3 | desky x64-windows |  | 2475 | 76291 |
 
 ## Growth with the size of a program
 
@@ -995,6 +996,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-14 | 5275906a | eric-pc x64-windows | 6 | 61811270 | 10201.3 | 10218 | 1078.8 | 1.999 | 2.16 | 1.86 | — | 155801970 | 2.000 |
 | 2026-12-14 | e04afc16 | eric-pc x64-windows | 6 | 61861466 | 10203.5 | 10296 | 1086.4 | 1.999 | 2.09 | 1.85 | — | 155709272 | 2.000 |
 | 2026-12-14 | 2580321a | desky x64-windows | 6 | 61856210 | 10202.5 | 8453 | 1078.7 | 1.999 | 2.23 | 1.90 | — | 155701840 | 2.000 |
+| 2026-12-14 | 64c67ce0 | desky x64-windows | 6 | 61862218 | 10202.9 | 8234 | 1088.2 | 1.999 | 2.35 | 1.96 | — | 155701840 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
