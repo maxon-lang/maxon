@@ -719,8 +719,24 @@ end 'fuzzWorker'
 
 // fuzzSupervisor runs the programs of the seeds in worker processes, programsPerWorker at a time, so that an internal compiler
 // error, which ends the process it happens in, is only one failed program: the worker's last marker says which, and the rest of
-// its chunk is run again by new workers.
+// its chunk is run again by new workers. Every worker is the run's copy of the compiler (checkout.compilerOfRun), in the run's
+// scratch directory.
 function fuzzSupervisor(options FuzzOptions) returns ExitCode
+	let runScratch = Scratch.make(options.base.scratches, kind: fuzzRunKind, suffix: executableExtension(hostTarget()))
+	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
+		_ = runScratch.finish()
+		printError("fuzz: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
+		return fuzzFailedExitCode
+	end 'uncopied'
+	let code = supervisedChunks(options, compiler: compiler)
+	if runScratch.finish() > 0 then return fuzzFailedExitCode
+	return code
+end 'fuzzSupervisor'
+
+// fuzzRunKind names the scratch directory of a supervisor's run (Scratch).
+let fuzzRunKind = "fuzz-run"
+
+function supervisedChunks(options FuzzOptions, compiler FilePath) returns ExitCode
 	var tally = FuzzTally.new()
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var first = options.first
@@ -728,11 +744,11 @@ function fuzzSupervisor(options FuzzOptions) returns ExitCode
 		let room = last - first
 		var size = programsPerWorker
 		if room < size then size = room
-		if not runChunk(options, first: first, count: size, tally: tally) then return fuzzFailedExitCode
+		if not runChunk(options, compiler: compiler, first: first, count: size, tally: tally) then return fuzzFailedExitCode
 		first = try first + size otherwise panic("fuzz: the seeds pass the largest number")
 	end 'chunks'
 	return fuzzSummary(tally, options: options)
-end 'fuzzSupervisor'
+end 'supervisedChunks'
 
 // workerArguments are the arguments of a worker for the seeds from first, count of them.
 function workerArguments(options FuzzOptions, first Count, count Count) returns StringArray
@@ -752,10 +768,9 @@ end 'workerArguments'
 // runChunk has a worker run the seeds from first, count of them, and adds what it found to the tally. A worker that dies has met an
 // internal compiler error in the program of its last marker: that program is a failure, and the seeds before it and after it are run
 // by other workers. It says whether it could go on.
-function runChunk(options FuzzOptions, first Count, count Count, mutates tally FuzzTally) returns bool
+function runChunk(options FuzzOptions, compiler FilePath, first Count, count Count, mutates tally FuzzTally) returns bool
 	if count == 0 then return true
-	let exe = checkout.runningImage()
-	let result = try Subprocess.run(Executable.path(exe.clone()), arguments: workerArguments(options, first: first, count: count)) otherwise panic("fuzz: cannot start a worker")
+	let result = try Subprocess.run(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count)) otherwise panic("fuzz: cannot start a worker")
 	var counted = false
 	var started = false
 	var current = 0 as Count
@@ -786,13 +801,13 @@ function runChunk(options FuzzOptions, first Count, count Count, mutates tally F
 	end 'unstarted'
 	// The seeds before the one that failed ran with no trouble, and run the same again.
 	let before = try current - first otherwise panic("fuzz: a worker's marker is before its chunk")
-	if not runChunk(options, first: first, count: before, tally: tally) then return false
+	if not runChunk(options, compiler: compiler, first: first, count: before, tally: tally) then return false
 	let found = libraryText(options.base.home, name: libraryFileOf(options))
 	if not found.isSome() then return false
 	let source = generatedProgram(options, seed: current, library: found.unwrap()).source.clone()
 	fail(tally, options: options, seed: current, source: source, message: "internal compiler error: {trimSpace(result.stderr)}")
 	let after = try (first + count) - (current + 1) otherwise panic("fuzz: a worker's marker is after its chunk")
-	return runChunk(options, first: table.successor(current), count: after, tally: tally)
+	return runChunk(options, compiler: compiler, first: table.successor(current), count: after, tally: tally)
 end 'runChunk'
 
 // fuzzSummary prints the counts of a run and gives its exit code: 0 for a run with no failure.

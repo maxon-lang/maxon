@@ -13,7 +13,7 @@ let stagingPrefix = ".staging-"
 let stagingDigestDigits = 12 as Count
 
 // stagingEntryPrefix starts the name of a process's entry of a staging directory (Delivery.entry), which the process's pid space
-// and id complete (PidSpace), by which a later build removes the entries of processes that have ended (scratch.endedEntriesIn).
+// and id complete (PidSpace), by which a later build removes the entries of processes that have ended (endedEntriesIn).
 export let stagingEntryPrefix = "process-"
 
 // Delivery is the set of files a build places at its output: the executable, its debug info where the build keeps it, the map of
@@ -48,7 +48,7 @@ export type Delivery
 	end 'staging'
 
 	// entry is this process's own entry of the staging directory, the one name the door writes in and the sweep spares while the
-	// process runs (scratch.endedEntriesIn).
+	// process runs (endedEntriesIn).
 	export function entry() returns FilePath
 		return staging().join(PidSpace.own().entryName(stagingEntryPrefix))
 	end 'entry'
@@ -204,9 +204,11 @@ end 'Placed'
 // new one. A refusal puts back what was placed and throws. Either way the files this call wrote and moved aside are removed,
 // but those a refusal names, which are moved out of the entry so that no sweep removes them (strandedPrefix); one the system will
 // not remove, as Windows will not an executable a program runs, stays in the entry for the sweep of a build after this process
-// has ended. The counts a run of the earlier executable left are deleted once the set is placed.
-export function deliver(delivery Delivery, consumes contents DeliveredBytes) throws DeliveryRefusal
+// has ended. The counts a run of the earlier executable left are deleted once the set is placed. Every delivery first sweeps the
+// staging directory (sweepEnded).
+export function deliver(delivery Delivery, consumes contents DeliveredBytes, log Logger) throws DeliveryRefusal
 	let staging = delivery.staging()
+	sweepEnded(staging, log: log)
 	let entry = delivery.entry()
 	let placings = placingsOf(delivery, contents: contents, entry: entry)
 	var asides = FilePathArray.create(0)
@@ -229,6 +231,20 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes) thr
 		unwritableOutput(delivery.counts, reason: deleteRefusal(e))
 	end 'stale'
 end 'deliver'
+
+// sweepEnded removes the entries of staging that processes which have ended left (stagingEntryPrefix), at once: an entry whose
+// file a running program still holds stays, and log names it at debug, as a build must not wait on a program that runs.
+function sweepEnded(staging FilePath, log Logger)
+	var problems = StringArray.create(0)
+	for entry in endedEntriesIn(staging, prefix: stagingEntryPrefix, problems: problems) 'ended'
+		for stuck in Directory.removeTree(entry) 'stuck'
+			problems.push(leftByEnded(stuck))
+		end 'stuck'
+	end 'ended'
+	for problem in problems 'problems'
+		log.debug(problem)
+	end 'problems'
+end 'sweepEnded'
 
 // undone is the refusal of delivery by failure, once it has put back what was placed (putBack) and removed what it made but the
 // files the refusal names.

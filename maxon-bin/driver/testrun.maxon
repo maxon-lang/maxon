@@ -1321,14 +1321,16 @@ end 'Launch'
 // one process and the run's hash pins.
 type LaunchPlan
 	var exe as String
+	// compiler is the run's copy of the compiler (checkout.compilerOfRun), which every launch names to its tests.
+	var compiler as String
 	var timeoutMs as Count
 	var pins as HashPins
 	var board as TestBoard.handle
 	// scratch is the run's scratch directories, in each of which a launch has a directory of its own.
 	var scratch as RunScratch
 
-	static function make(consumes exe String, timeoutMs Count, consumes pins HashPins, consumes board TestBoard.handle, consumes scratch RunScratch) returns LaunchPlan
-		return LaunchPlan{exe: exe, timeoutMs: timeoutMs, pins: pins, board: board, scratch: scratch}
+	static function make(consumes exe String, consumes compiler String, timeoutMs Count, consumes pins HashPins, consumes board TestBoard.handle, consumes scratch RunScratch) returns LaunchPlan
+		return LaunchPlan{exe: exe, compiler: compiler, timeoutMs: timeoutMs, pins: pins, board: board, scratch: scratch}
 	end 'make'
 end 'LaunchPlan'
 
@@ -1431,7 +1433,7 @@ function launchTests(plan LaunchPlan, indices Indices) returns Launch
 end 'launchTests'
 
 // runLaunch runs the executable of tests once with the selection, the token, the hash pins, the scratch directories and the
-// path of this compiler (startedRun).
+// run's copy of the compiler (startedRun).
 function runLaunch(plan LaunchPlan, select String, token String, outside String, inside String) returns Launch
 	var arguments = StringArray.create(0)
 	arguments.push("--{testSelectOption}={select}")
@@ -1439,7 +1441,7 @@ function runLaunch(plan LaunchPlan, select String, token String, outside String,
 	var assignments = StringArray.create(0)
 	assignments.push("{TestScratch.outsideCheckoutVariable}{assignedValueSeparator}{outside}")
 	assignments.push("{TestScratch.insideProjectVariable}{assignedValueSeparator}{inside}")
-	assignments.push("{TestCompiler.variable}{assignedValueSeparator}{checkout.runningImage().path}")
+	assignments.push("{TestCompiler.variable}{assignedValueSeparator}{plan.compiler}")
 	let started = startedRun(plan.exe, runner: TargetRunner.native, directory: inheritedDirectory, assignments: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: plan.timeoutMs, pins: plan.pins, token: token, runEnd: Option.none)
 	return match consumes started 'started'
 		exited(status, _, stderr, left) gives Launch.exited(status.code() as Count, stderr: stderr, exitLeft: left)
@@ -1971,8 +1973,12 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 		end 'together'
 		g = table.successor(g)
 	end 'files'
+	let compiler = try checkout.compilerOfRun(FilePath.init(scratch.outside)) otherwise (e) 'uncopied'
+		scratch.end()
+		return refuseTestRun("could not copy the compiler into the run's scratch directory {scratch.outside}: {ast.replaceRefusal(e)}", command: flags.command)
+	end 'uncopied'
 	let board = spawn TestBoard.create(reportOrder(groups), shardGroup: shardGroup, flags: flags.clone(), color: color)
-	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), timeoutMs: flags.timeoutMs, pins: pins.clone(), board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
+	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), compiler: compiler.path.clone(), timeoutMs: flags.timeoutMs, pins: pins.clone(), board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
 	parallel k in 0 upto together.count() 'together'
 		runShard(run, shard: together.get(k))
 	end 'together'

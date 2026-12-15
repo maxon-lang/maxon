@@ -601,9 +601,12 @@ type CorpusOptions
 	// base is the options of the run's compiles, with none of their own: where the compiler's runtime and library are, which
 	// every program of the run is compiled with (ast.Home), and the process's registry (Options.blank).
 	var base as Options
+	// compiler is the run's copy of the compiler (checkout.compilerOfRun), which its command cases run (runBuildCase); none in a
+	// run that has none.
+	var compiler as Option with String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, interpretingDirectory: inheritedDirectory, honours: RunHonours.nothing()}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, interpretingDirectory: inheritedDirectory, honours: RunHonours.nothing()}
 	end 'new'
 end 'CorpusOptions'
 
@@ -992,11 +995,13 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		unlisted(refusals) then return refusedWalk(refusals)
 	end 'read'
 	var jobs = Jobs.create(0)
+	var runsCommands = false
 	for entry in taken 'tests'
 		let file = entry.file.clone()
 		var walkErrs = diag.ErrorList.create(0)
 		var expect = readExpectation(file, errs: walkErrs)
 		if walkErrs.count() > 0 then return refusedWalk(walkErrs)
+		if expect.buildCase then runsCommands = true
 		expect.checkOnly = options.compilesOnly or file.startsWith(tierPrefix(entry.root, tier: checkOnlyDir))
 		if project.isRuntimeTest(file) 'runtimeTier'
 			expect.runtimeTier = true
@@ -1021,7 +1026,15 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 	var corpus = options.clone()
 	corpus.honours = probedHonours(options, jobs: jobs, shared: shared)
 	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone(), pins: options.pins.clone())
-	return runJobs(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: Scratch.make(options.base.scratches, kind: "test", suffix: executableExtension(options.target)), width: width, tally: Tally.corpus(tally))
+	let runScratch = Scratch.make(options.base.scratches, kind: "test", suffix: executableExtension(options.target))
+	if runsCommands 'commands'
+		let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
+			_ = runScratch.finish()
+			return refusedCorpus("could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}")
+		end 'uncopied'
+		corpus.compiler = Option.some(compiler.path.clone())
+	end 'commands'
+	return runJobs(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.corpus(tally))
 end 'runTests'
 
 function refusedCorpus(reason String) returns ExitCode
@@ -1125,7 +1138,9 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 	if job.file.endsWith(fixCaseExtension) then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: shared.blankOptions()))
 	if job.expect.buildCase 'build'
 		if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}"))
-		return Staged.done(runBuildCase(shared.scratches, dir: job.file, expect: job.expect, index: index, pins: options.pins))
+		let compiler = options.compiler.clone()
+		if not compiler.isSome() then panic("test: a command case in a run that made no copy of the compiler")
+		return Staged.done(runBuildCase(shared.scratches, compiler: compiler.unwrap(), dir: job.file, expect: job.expect, index: index, pins: options.pins))
 	end 'build'
 	var errs = diag.ErrorList.create(0)
 	var compiled as CompiledProgram

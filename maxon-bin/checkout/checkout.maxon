@@ -30,13 +30,35 @@ export function answererOf(root FilePath) returns Answerer
 end 'answererOf'
 
 export function slotOf(root FilePath) returns FilePath
-	return root.join(project.compilerDirName).join(SlotDirName).join("{SlotStem}{ast.executableSuffix(ast.Target.host().system)}")
+	return root.join(project.compilerDirName).join(SlotDirName).join(imageFileName())
 end 'slotOf'
+
+// imageFileName is the file name of the compiler in a checkout's slot and of a run's copy of it.
+function imageFileName() returns String
+	return "{SlotStem}{ast.executableSuffix(ast.Target.host().system)}"
+end 'imageFileName'
 
 // runningImage is the executable of the running image, which answers for itself where no checkout's slot answers.
 export function runningImage() returns FilePath
 	return try Process.executablePath() otherwise panic("checkout: the running image cannot name its own executable")
 end 'runningImage'
+
+// compilerOfRun is the compiler that the children of a run of `test`, `corpus` or `fuzz` run, as Go's tests run their own copy
+// testgo: a copy of the running image in runScratch, the run's scratch directory, which goes with it. A build of the compiler
+// while the run goes on writes its slot again, or moves the running image aside, and changes no child. The first call makes the
+// copy and the next name it again. Nothing of the home is copied: the file of project.homeStartSuffix beside the copy names the
+// directory the running image's home is found from, inside a checkout or out of one. It is written before the copy, so a copy
+// that is there has it.
+export function compilerOfRun(runScratch FilePath) returns FilePath throws ast.ReplaceError
+	let copy = runScratch.join(imageFileName())
+	if File.exists(copy) then return copy
+	let start = project.homeStart()
+	if not start.isSome() then panic("checkout: the running image has no directory to find its home from")
+	try ast.replaceWhole(project.homeStartFileOf(copy), bytes: start.unwrap().toByteArray(), mode: FilePermission.normal)
+	let image = try File.readBinary(runningImage()) otherwise panic("checkout: the running image cannot read its own executable")
+	try ast.replaceWhole(copy, bytes: image, mode: FilePermission.executable)
+	return copy
+end 'compilerOfRun'
 
 function isRunningImage(slot FilePath) returns bool
 	return project.samePlace(runningImage().path, b: slot.path)

@@ -140,13 +140,32 @@ export let specsDirName = "specs"
 
 export let testsDirName = "tests"
 
-// findHome is the home of the compiler that runs (ast.Home), found from the compiler's executable's directory (homeFrom), as maxon
-// finds its library tiers, so that a compiler built in a checkout finds the checkout's and an installed one those installed beside
-// it. The driver calls it once, when it starts.
+// findHome is the home of the compiler that runs (ast.Home), found from homeStart as maxon finds its library tiers, so that a
+// compiler built in a checkout finds the checkout's and an installed one those installed beside it. The driver calls it once,
+// when it starts.
 export function findHome() returns ast.Home
-	let exe = try Process.executablePath() otherwise return ast.Home.none()
-	return homeFrom(parentDir(exe.path))
+	let start = homeStart()
+	if not start.isSome() then return ast.Home.none()
+	return homeFrom(start.unwrap())
 end 'findHome'
+
+// homeStartSuffix ends the name of the file beside an executable that names the directory its home is found from: a run's copy
+// of the compiler (checkout.compilerOfRun) sits in a scratch directory, and finds the home of the image it was copied from.
+export let homeStartSuffix = ".home"
+
+// homeStart is the directory the running compiler's home is found from (homeFrom): the one that the file of homeStartSuffix
+// beside its executable names, or else the executable's own; none where the executable has no path.
+export function homeStart() returns Option with String
+	let exe = try Process.executablePath() otherwise return Option.none
+	let named = homeStartFileOf(exe)
+	if not File.exists(named) then return Option.some(parentDir(exe.path))
+	return Option.some(try File.readText(named) otherwise panic("project: the file {named.path} beside the running compiler cannot be read"))
+end 'homeStart'
+
+// homeStartFileOf is the file beside executable that names the directory its home is found from (homeStart).
+export function homeStartFileOf(executable FilePath) returns FilePath
+	return try FilePath.from("{executable.path}{homeStartSuffix}") otherwise panic("project: {executable.path} names a file and refuses a suffix")
+end 'homeStartFileOf'
 
 // homeFrom is the home found from the directory start: each of its directories the one of its name nearest to start, from start
 // upward. It is the one discovery of a home: an executable of tests that compiles as the build does finds the checkout's from the

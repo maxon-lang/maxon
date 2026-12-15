@@ -196,7 +196,7 @@ function buildIdField(file ByteArray) returns Count
 end 'buildIdField'
 
 // writeImage places the image as the delivery's executable, with the files beside it whose bytes sidecar and symbolMap hold,
-// through the door (ast.deliver), after sweeping the staging directory (sweepEnded). A Mach-O image is signed under the
+// through the door (ast.deliver). A Mach-O image is signed under the
 // executable's name first, with the get-task-allow entitlement where it is attachable (RuntimeOptions.attachable); Windows and
 // Linux attach to any image. The image's file is taken from it.
 function writeImage(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray, log Logger) throws ast.DeliveryRefusal
@@ -206,20 +206,5 @@ function writeImage(mutates image Image, delivery ast.Delivery, attachable bool,
 		elf gives exchange(image.file, value: ByteArray.create(0))
 		machO gives target.signedMachO(exchange(image.file, value: ByteArray.create(0)), identifier: target.machoIdentifierOf(try FilePath.from(delivery.executable) otherwise panic("backend: the executable {delivery.executable} is not a path")), attachable: attachable)
 	end 'format'
-	sweepEnded(delivery.staging(), log: log)
-	try ast.deliver(delivery, contents: ast.DeliveredBytes.make(bytes, sidecar: sidecar, symbolMap: symbolMap))
+	try ast.deliver(delivery, contents: ast.DeliveredBytes.make(bytes, sidecar: sidecar, symbolMap: symbolMap), log: log)
 end 'writeImage'
-
-// sweepEnded removes the entries of staging that processes which have ended left (ast.stagingEntryPrefix), at once: an entry
-// whose file a running program still holds stays, and log names it at debug, as a build must not wait on a program that runs.
-function sweepEnded(staging FilePath, log Logger)
-	var problems = StringArray.create(0)
-	for entry in scratch.endedEntriesIn(staging, prefix: ast.stagingEntryPrefix, problems: problems) 'ended'
-		for stuck in Directory.removeTree(entry) 'stuck'
-			problems.push(scratch.leftByEnded(stuck))
-		end 'stuck'
-	end 'ended'
-	for problem in problems 'problems'
-		log.debug(problem)
-	end 'problems'
-end 'sweepEnded'
