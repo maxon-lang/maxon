@@ -111,7 +111,7 @@ From the repository root (Go is at `C:\Program Files\Go\bin` if not on `PATH`):
 .\tools\gate.ps1 check
 ```
 
-It builds the compiler from the seed, regenerates, and runs
+It builds the compiler through C1, regenerates, and runs
 every suite (docs/COMPILER.md "Tests"); it must end with `all checks passed`. AGENTS.md's other rules still apply.
 
 ## Self compile time

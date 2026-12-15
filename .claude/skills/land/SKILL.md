@@ -62,8 +62,8 @@ Run it in the worktree of the branch to land, with the work committed (a changed
       was checked, or gained only rows of `docs/self-compile-times.md`; **rebased** for anything else. A rebased tip is
       rechecked over what the rebase calls for (`check.rebasedPaths`): the exact paths that both your commits and main's
       change, the files whose conflict a tool resolved, and whether either side changed a generator, a file one reads or a
-      `*_gen.*` file. **Disjoint**, no shared path and no generator change: the focused gate runs over no path, so the build
-      from the seed, the chain, `layout` and `single-line ifs`, and the case steps say they ran no case. **Overlap**: the
+      `*_gen.*` file. **Disjoint**, no shared path and no generator change: the focused gate runs over no path, so the compiler
+      through C1, the chain, `layout` and `single-line ifs`, and the case steps say they ran no case. **Overlap**: the
       focused gate runs over that set alone, plus `generators` for a generator change. The generated files are written again
       (`gate generate`) and amended into your commit first when a tool resolved a conflict or a side changed a generator, and
       what the recheck writes again is amended in as in 1. A rebase conflict in a file a tool merges is resolved by it
@@ -144,7 +144,7 @@ change to what no later run can fix forward, and runs the change's own cases; ev
 (`tools/gate/check/ci.maxtest`) holds every step that it leaves out or narrows to a job of CI's gate as the rows of
 `tools/scripts/targets/targets.tsv` make them, so a change of the table cannot leave one to no lane.
 
-**Always**, on every landing and in every round: build from the seed, `layout` (`fmt --check`), `single-line ifs`, the five case steps
+**Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`), `single-line ifs`, the five case steps
 below and the chain (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor:
 C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3. A case is a file the diff itself
 changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case.

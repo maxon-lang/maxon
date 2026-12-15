@@ -60,13 +60,13 @@ maxon="${MAXON_COMPILER:-maxon-bin/.maxon/maxon$MAXON_EXE_EXT}"
 commit="$(git rev-parse HEAD)"
 tag="$(seed_tag "$date_stamp" "$commit")"
 
-[ -x "$maxon" ] || { echo "freeze-seed.sh: no compiler at $maxon — run: ./tools/gate.sh compiler" >&2; exit 1; }
+[ -x "$maxon" ] || { echo "freeze-seed.sh: no compiler at $maxon — run: ./tools/gate.sh build" >&2; exit 1; }
 
 dirty="$(git status --porcelain -- $CompilerSourceDirectories ':!*.md')"
 [ -z "$dirty" ] || { echo "freeze-seed.sh: uncommitted changes under $CompilerSourceDirectories — the seed is cut at HEAD:" >&2; echo "$dirty" >&2; exit 1; }
 
 newer="$(find $CompilerSourceDirectories -path '*/.maxon' -prune -o -type f ! -name '*.md' -newer "$maxon" -print | head -n1)"
-[ -z "$newer" ] || { echo "freeze-seed.sh: $newer is newer than $maxon — rebuild it first: ./tools/gate.sh compiler" >&2; exit 1; }
+[ -z "$newer" ] || { echo "freeze-seed.sh: $newer is newer than $maxon — rebuild it first: ./tools/gate.sh build" >&2; exit 1; }
 
 rm -rf "$SeedDistDirectory" "$StageDirectory"
 mkdir -p "$SeedDistDirectory" "$StageDirectory"

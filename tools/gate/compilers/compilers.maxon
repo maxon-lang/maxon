@@ -1,6 +1,6 @@
-// Every command of the gate uses one compiler, maxon-bin/.maxon/maxon: the gate builds it from the seed, build builds it through C1,
-// and a regeneration builds it first when it is not of the sources as they are, so that nothing is ever made with a compiler
-// of other code. Its stamp, beside it, says how it was built and from what; a build that fails or whose sources changed while
+// Every command of the gate uses one compiler, maxon-bin/.maxon/maxon, always built through C1: the gate's step builds it, and build
+// and every command that compiles build it first when it is not of the sources as they are, so that nothing is ever made with a compiler
+// of other code. Its stamp, beside it, says what it was built from; a build that fails or whose sources changed while
 // it ran leaves none, and a compiler without one is not current.
 
 // binDirectory is the directory every tool of the repository writes its outputs to.
@@ -223,22 +223,6 @@ function compilerSources() returns StringArray throws sys.Failure
 	return sources
 end 'compilerSources'
 
-// BuildMethod is how the compiler is built, which its stamp records.
-export enum BuildMethod
-	// bySeed is the seed building maxon-bin/ once against its release's library, the gate's compiler: a C1.
-	bySeed
-	// throughC1 is the seed building C1 and C1 building maxon-bin/ against the tree's library, so that the compiler carries today's
-	// code generator and runtime.
-	throughC1
-
-	function word() returns String
-		return match self 'method'
-			bySeed gives "seed"
-			throughC1 gives "c1"
-		end 'method'
-	end 'word'
-end 'BuildMethod'
-
 // Builder builds the compilers of a command: the flags of HEAD's version that every build of the compiler takes, asked of git
 // once.
 export type Builder
@@ -248,64 +232,53 @@ export type Builder
 		return Builder{defines: versionDefines()}
 	end 'make'
 
-	function compilerStampOf(method BuildMethod) returns String throws sys.Failure
+	function compilerStamp() returns String throws sys.Failure
 		let sources = try stamp.pathsDigest(try compilerSources(), omit: stamp.Omitted.none())
-		return "built {method.word()}\nsources {sources}\ndefines {defines.joined(separator: " ")}"
-	end 'compilerStampOf'
+		return "built c1\nsources {sources}\ndefines {defines.joined(separator: " ")}"
+	end 'compilerStamp'
 
-	// builtBy is whether the compiler is there and was built from the sources as they are by the method.
-	function builtBy(method BuildMethod) returns bool throws sys.Failure
+	// isCurrent is whether the compiler is there and was built through C1 from the sources as they are.
+	function isCurrent() returns bool throws sys.Failure
 		if not File.exists(try sys.pathOf(compilerPath())) then return false
-		return stamp.stampHolds(compilerStampPath(), stamp: try self.compilerStampOf(method))
-	end 'builtBy'
+		return stamp.stampHolds(compilerStampPath(), stamp: try self.compilerStamp())
+	end 'isCurrent'
 
-	// buildCompiler builds the compiler by the method and stamps it.
-	export function buildCompiler(method BuildMethod) throws sys.Failure
+	// buildCompiler has the seed build C1 against its release's library and C1 build the compiler against the tree's, and stamps
+	// it. It is the one producer of maxon-bin/.maxon/maxon: a compiler the seed alone built would carry the release's runtime while
+	// every program it builds links the tree's, and the two disagree wherever the runtime changed since the release.
+	export function buildCompiler() throws sys.Failure
 		try sys.makeDirectories(binDirectory)
 		try sys.makeDirectories(compilerDirectory)
-		let before = try self.compilerStampOf(method)
+		let before = try self.compilerStamp()
 		sys.remove(compilerStampPath())
 		let compiler = compilerPath()
-		let seed = try seedFor(".")
-		match method 'method'
-			bySeed then try self.buildSelfWith(seed, path: compiler, env: cacheOffEnvironment())
-			throughC1 then try self.buildThroughC1(seed, compiler: compiler)
-		end 'method'
+		let c1 = named("c1")
+		try self.buildSelfWith(try seedFor("."), path: c1, env: cacheOffEnvironment())
+		try self.buildSelfWith(c1, path: compiler, env: sys.noEnvironment())
+		sys.remove(c1)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
-		let after = try self.compilerStampOf(method)
+		let after = try self.compilerStamp()
 		if after != before then return
 		try sys.writeText(compilerStampPath(), text: after)
 	end 'buildCompiler'
 
-	// buildThroughC1 has the seed build C1 and C1 build the compiler, and removes C1, which nothing reads after.
-	function buildThroughC1(seedPath String, compiler String) throws sys.Failure
-		let c1 = named("c1")
-		try self.buildSelfWith(seedPath, path: c1, env: cacheOffEnvironment())
-		try self.buildSelfWith(c1, path: compiler, env: sys.noEnvironment())
-		sys.remove(c1)
-	end 'buildThroughC1'
-
-	// build makes the day-to-day compiler through C1, unless the compiler is already that build of the sources as they are.
+	// build makes the day-to-day compiler, unless it is already built from the sources as they are.
 	export function build() throws sys.Failure
-		let built = try self.builtBy(BuildMethod.throughC1)
+		let built = try self.isCurrent()
 		if built 'current'
 			print("build: {compilerPath()} is already built through C1 from the sources as they are\n")
 			return
 		end 'current'
 		let start = sys.now()
-		try self.buildCompiler(BuildMethod.throughC1)
+		try self.buildCompiler()
 		print("build: {compilerPath()} built through C1 from the sources as they are in {sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))}\n")
 	end 'build'
 
-	// current is the compiler made of the sources as they are, by either method, built from the seed first when it is missing
-	// or of other sources, as an absolute path.
+	// current is the compiler made of the sources as they are, built first when it is missing or of other sources, as an
+	// absolute path.
 	export function current() returns String throws sys.Failure
-		let compiler = compilerPath()
-		if not (try self.builtBy(BuildMethod.bySeed)) and not (try self.builtBy(BuildMethod.throughC1)) 'stale'
-			print("{compiler} is missing or not built from {(try compilerSources()).joined(separator: ", ")} as they are: building it from the seed\n")
-			try self.buildCompiler(BuildMethod.bySeed)
-		end 'stale'
-		return try sys.absolute(compiler)
+		try self.build()
+		return try sys.absolute(compilerPath())
 	end 'current'
 
 	// selfBuildArgs are the arguments that have the compiler build maxon-bin/ to the executable at path, with the flags every build

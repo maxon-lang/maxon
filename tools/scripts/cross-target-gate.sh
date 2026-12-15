@@ -170,28 +170,10 @@ if [ "$SKIP_BUILD" = 1 ]; then
 else
 	banner "Building the compiler"
 
-	# ⛔ THE COMPILER THAT BUILDS THIS TREE MUST LIVE INSIDE IT — `stdlib/` and its sibling `runtime/` are
-	# found by walking up from the EXECUTABLE, so a `maxon` on PATH would compile this checkout against
-	# the RELEASE's sources and succeed. The slot binary first, then the seed; never a PATH lookup. The seed is the copy
-	# staged beside its release's own runtime/ and stdlib/: the tree's are compiled by the tree's compiler alone, so what
-	# it builds is a C1, whose code is today's and which compiles every program after it against the tree's library.
-	builder="$(maxon_compiler_path .)"
-	builder_env=
-	if [ ! -x "$builder" ]; then
-		seed="$(maxon_downloaded_path .)"
-		seed_tag="$(seed_pinned_tag cross-target-gate)"
-		seed_target="$(maxon_host_target)"
-		if ! seed_require_current cross-target-gate "$seed" || ! seed_library_is_current "$seed" "$seed_tag" "$seed_target"; then
-			row "ALL" "FAIL" "stale or missing seed"
-			printf '%s\n' "${ROWS[@]}"
-			exit 1
-		fi
-		builder="$(seed_library_seed "$seed" "$seed_tag" "$seed_target")"
-		# The seed runs with the build cache off: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
-		builder_env=MAXON_RUN_CACHE_ROOT=off
-	fi
-
-	if ! env $builder_env "$builder" build; then
+	# The seed builds C1 against its release's runtime/ and stdlib/, and C1 builds the compiler against the tree's, as
+	# `gate build` does: a compiler the seed alone built would carry the release's runtime while every program it builds
+	# links the tree's.
+	if ! tools/scripts/build-from-seed.sh; then
 		echo "cross-target-gate: the compiler failed to build — nothing downstream can be trusted." >&2
 		row "ALL" "FAIL" "build failed"
 		printf '%s\n' "${ROWS[@]}"

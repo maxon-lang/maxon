@@ -89,7 +89,7 @@ not built from the sources as they are.
 .\tools\gate.ps1 check
 ```
 
-is the gate (`.\tools\gate.ps1 check`): it builds one compiler from the seed (`maxon-bin\.maxon\maxon.exe`), runs the generators
+is the gate (`.\tools\gate.ps1 check`): it builds one compiler through C1, as `gate build` does (`maxon-bin\.maxon\maxon.exe`), runs the generators
 (`tools/gen/`, built by the seed) and fails if a generated file changed, and then has that compiler run `selftest`, `check runtime`, `check maxon-bin`,
 `fmt --check`, the samples of `docs/*.md` (each Maxon block is checked; one fenced ```` ```maxon fragment ```` or
 ```` ```maxon error ```` is left out: `docs/COMPILER.md`, "Tests"), the corpus, the corpus again for `--target=x64-linux` (compiled for Linux and run under WSL, so WSL and
@@ -115,7 +115,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, then a
   fast-forward push: origin refuses it when main moved (that refusal is what makes agents on several machines land one at a
   time), and the next round, at most `--rounds` (default 5), rebases over the new main. Never push to `main` around it.
-- **Before a landing, the focused gate passes, through `gate land`.** It is the build from the seed, the chain, the layout and the
+- **Before a landing, the focused gate passes, through `gate land`.** It is the compiler through C1, the chain, the layout and the
   change's own cases (the tests and spec files it adds or changes, by path); a change to the compiler, its runtime or its library is
   held by the build and the chain, and one to the compiler by its tests (`selftest`) as well, and the full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing.
