@@ -19,7 +19,7 @@ and arm64 macOS, and it reads the debug info of an executable on every host. Wha
 | The lines | `maxon-bin/backend/lines.maxon` | Places each unit's line rows, locals, their constant words and inline sites at their offsets in the linked code, records where each kept function starts and ends, and where the link put each global a debugger reads. |
 | The locals | `maxon-bin/backend/locals.maxon` | Reads, once allocation is done, where each local and parameter is over each stretch of a function's code, or the constant a local's one register is, and the function's frame. |
 | The types | `maxon-bin/backend/debugtypes.maxon` | Closes the types the locals name, with the types of their fields, cases and elements, and numbers them in the order of their names. |
-| The debugger | `maxon-bin/debugger/` | The session (`session.maxon`), the commands (`commands.maxon`), the engine that plants traps and runs, steps and walks to a stop (`engine.maxon`), symbol lookup and frames (`symbols.maxon`), values (`values.maxon`), the answers and their rendering (`replies.maxon`, `text.maxon`), the instruction lengths a breakpoint needs (`decode.maxon`) and the hosts (`host.maxon`, which states their contract, `host_windows.maxon` and `host_macos.maxon`). |
+| The debugger | `maxon-bin/debugger/` | The session (`session.maxon`), the commands (`commands.maxon`), the engine that plants traps and runs, steps and walks to a stop (`engine.maxon`), the one walk of a thread's frames, over a memory, a code source and the thread's base and with no engine (`walk.maxon`), symbol lookup and the frames a backtrace shows (`symbols.maxon`), values (`values.maxon`), the answers and their rendering (`replies.maxon`, `text.maxon`), the instruction lengths a breakpoint needs (`decode.maxon`) and the hosts (`host.maxon`, which states their contract, `host_windows.maxon` and `host_macos.maxon`). |
 | The command | `maxon-bin/driver/debug.maxon` | The `maxon debug` entry point, including `--dump-info` and `--symbolize`. |
 
 A build writes the sidecar unless it is given `--no-debug-info` (or its project file says `debug_info: false`), and the
@@ -72,5 +72,12 @@ the stack; the lengths of the instructions between a row and an address come fro
 written inside one.
 
 **Frames and values.** A stopped thread's frames are unwound by the frame pointer, with the frames of inlined calls inside each;
-a local's value is read from the register or the frame slot its record names, or taken from the record's constant or the
+one walk (`FrameWalk`) does it for every thread over a memory of the program, so that it needs no engine. A thread stopped in
+the system's code, which has no frame pointer the walk may follow, goes on from the thread's system record (the stack pointer,
+frame pointer and return address its last call into the system wrote, which the thread's base finds through its context), so
+that a backtrace, `pause` and `threads` place it by the program frame that made the call. The record's stack pointer is its
+owner flag (set first, cleared last) and its return address its validity flag (set last, cleared first): a walk uses a record
+whose return address is not 0. The walk goes through a signal trampoline to the code the signal stopped, on Linux too, where the
+kernel's signal frame holds that code's registers, and below `rt.asyncPreempt` to the preempted code's caller. Every walk ends at
+its entry. A local's value is read from the register or the frame slot its record names, or taken from the record's constant or the
 sidecar's constant words, and rendered by its type.

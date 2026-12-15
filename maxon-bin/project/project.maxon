@@ -219,29 +219,31 @@ end 'isScriptlibDirectory'
 // tierHolding is the root of the tier of home that path is or lies below: the standard library's, the compiler's or the
 // runtime's source, each one project, so that a module of it is checked and tested inside the whole tier, as Go builds a
 // package's tests against its imports; and below the scriptlib, the package that holds path, each package being
-// `scriptlib.<package>` of its own, or the scriptlib itself.
+// `scriptlib.<package>` of its own, or the scriptlib itself. A home is found from the executable's physical path, and path is
+// spelled as its caller was given it, through any link, so path is held below a tier as a place (Places.placeBelow).
 export function tierHolding(home ast.Home, path String) returns Option with String
-	if holdsBelow(home.library, path: path) then return home.library.clone()
-	if holdsBelow(home.compiler, path: path) then return home.compiler.clone()
-	if holdsBelow(home.runtime, path: path) then return home.runtime.clone()
+	var places = Places.new()
+	if holdsBelow(places, found: home.library, path: path) then return home.library.clone()
+	if holdsBelow(places, found: home.compiler, path: path) then return home.compiler.clone()
+	if holdsBelow(places, found: home.runtime, path: path) then return home.runtime.clone()
 	return match home.scriptlib 'scriptlib'
-		some(root) gives scriptlibPackageHolding(root, path: path)
+		some(root) gives scriptlibPackageHolding(places, root: root, path: path)
 		none gives Option.none
 	end 'scriptlib'
 end 'tierHolding'
 
-// holdsBelow is whether the directory found, where one was, is path or lies above it.
-function holdsBelow(found Option with String, path String) returns bool
+// holdsBelow is whether the directory found, where one was, is the place of path or lies above it.
+function holdsBelow(mutates places Places, found Option with String, path String) returns bool
 	return match found 'found'
-		some(dir) gives pathBelow(path, dir: dir).isSome()
+		some(dir) gives places.placeBelow(path, dir: dir).isSome()
 		none gives false
 	end 'found'
 end 'holdsBelow'
 
 // scriptlibPackageHolding is the directory of the scriptlib at root whose package holds path, or root where path is root.
-function scriptlibPackageHolding(root String, path String) returns Option with String
+function scriptlibPackageHolding(mutates places Places, root String, path String) returns Option with String
 	var rest as String
-	match consumes pathBelow(path, dir: root) 'below'
+	match consumes places.placeBelow(path, dir: root) 'below'
 		some(held) then rest = held
 		none then return Option.none
 	end 'below'
@@ -309,7 +311,7 @@ end 'getsLibrary'
 export function seesScriptlib(home ast.Home, rootPath String, mutates walk Walk) returns bool
 	if not endsWithMaxon(rootPath) or not getsLibrary(home, rootPath: rootPath) or isLibraryTest(rootPath) then return false
 	return match home.scriptlib 'tier'
-		some(dir) gives not pathBelow(rootPath, dir: dir).isSome() and walk.isFile(rootPath)
+		some(dir) gives not walk.places.placeBelow(rootPath, dir: dir).isSome() and walk.isFile(rootPath)
 		none gives false
 	end 'tier'
 end 'seesScriptlib'

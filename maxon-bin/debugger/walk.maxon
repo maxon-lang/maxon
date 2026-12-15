@@ -1,0 +1,390 @@
+export interface CodeSource
+	function sidecar() returns borrowed mxdbg.MxdbgReader
+	function codeOf(f Count) returns Option with ByteArray
+end 'CodeSource'
+
+let tsdSlotBytes = wordBytes
+
+// Linux has no slot: its threads reach their context through the thread register.
+export function contextSlot(system ast.TargetSystem, base Count, key Count) returns Count
+	return match system 'system'
+		windows gives plus(base, by: plus(target.tebTlsSlotsOffset, by: key))
+		macos gives plus(base, by: try key * tsdSlotBytes otherwise panic("debugger: a thread-local key past memory"))
+		linux gives panic("debugger: a Linux thread's context is in no slot that a thread base and a key place")
+	end 'system'
+end 'contextSlot'
+
+export function threadContextAt(memory M, system ast.TargetSystem, base Option with Count, keyAt Count) uses M returns Count where M implements ProgramMemory
+	return match base 'base'
+		some(b) gives memory.knownWord(contextSlot(system, base: b, key: memory.knownWord(keyAt)))
+		none gives 0
+	end 'base'
+end 'threadContextAt'
+
+type SystemRecord
+	var at as Count
+	var sp as Count
+	var fp as Count
+	var pc as Count
+
+	static function read(reader mxdbg.MxdbgReader) returns Option with SystemRecord
+		var lacks = false
+		let record = SystemRecord{at: figureOf(reader, name: mxdbg.ContextSystemRecordOffsetFigureName, lacks: lacks), sp: figureOf(reader, name: mxdbg.SystemRecordSpOffsetFigureName, lacks: lacks), fp: figureOf(reader, name: mxdbg.SystemRecordFpOffsetFigureName, lacks: lacks), pc: figureOf(reader, name: mxdbg.SystemRecordPcOffsetFigureName, lacks: lacks)}
+		if lacks then return Option.none
+		return Option.some(record)
+	end 'read'
+end 'SystemRecord'
+
+export type PhysicalFrame
+	export var pc as Count
+	export var sp as Count
+	export var fp as Count
+	// none where a call pushes its return (x64) and for a frame not read from registers
+	export var link as Option with Count
+	export var top as bool
+	export var registers as Option with RegisterFile
+
+	static function make(pc Count, sp Count, fp Count, consumes link Option with Count, top bool) returns PhysicalFrame
+		return PhysicalFrame{pc: pc, sp: sp, fp: fp, link: link, top: top, registers: Option.none}
+	end 'make'
+end 'PhysicalFrame'
+
+export typealias PhysicalFrames = Array with PhysicalFrame
+
+let mostFrames = 100 as Count
+
+export type Return
+	export var address as Count
+	export var sp as Count
+	export var fp as Count
+
+	static function make(address Count, sp Count, fp Count) returns Return
+		return Return{address: address, sp: sp, fp: fp}
+	end 'make'
+end 'Return'
+
+export function contextSeed(registers RegisterFile) returns PhysicalFrame
+	var seed = PhysicalFrame.make(registers.pc, sp: registers.stackPointer(), fp: registers.framePointer(), link: registers.linkRegister(), top: true)
+	seed.registers = Option.some(registers.clone())
+	return seed
+end 'contextSeed'
+
+// A caller's frame is read at the call, the byte before its return address: the call may be the last instruction of its function.
+export function lookupOffset(frame PhysicalFrame, textBase Count) returns Count
+	let offset = minus(frame.pc, by: textBase)
+	return offset if frame.top else minus(offset, by: 1)
+end 'lookupOffset'
+
+function frameSizeOf(reader mxdbg.MxdbgReader, offset Count) returns Option with Count
+	return match consumes reader.functionAt(offset) 'f'
+		some(f) gives Option.some(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count)
+		none gives Option.none
+	end 'f'
+end 'frameSizeOf'
+
+function returnAt(memory M, sp Count, pushes Count, fp Count) uses M returns Option with Return where M implements ProgramMemory
+	let slot = plus(sp, by: try pushes * wordBytes otherwise panic("debugger: a frame past memory"))
+	let address = memory.readWord(slot)
+	if not address.isSome() then return Option.none
+	return Option.some(Return.make(address.unwrap(), sp: plus(slot, by: wordBytes), fp: fp))
+end 'returnAt'
+
+// deepestFramePointer is the frame pointer a stack's deepest frame runs with, which holds no frame record (FrameWalk.frames).
+let deepestFramePointer = 0 as Count
+
+function callerReturn(memory M, fp Count, sp Count) uses M returns Option with Return where M implements ProgramMemory
+	if fp == deepestFramePointer then return Option.none
+	let saved = memory.readWord(fp)
+	let address = memory.readWord(plus(fp, by: wordBytes))
+	if not saved.isSome() or not address.isSome() then return Option.none
+	return Option.some(Return.make(address.unwrap(), sp: sp, fp: saved.unwrap()))
+end 'callerReturn'
+
+// Offsets are from the stack pointer at the restorer's first instruction. x64's vector registers are in the FXSAVE area that
+// the ucontext points at (fpstate), arm64's in the ucontext itself.
+type LinuxSigframe
+	var ucontext as Count
+	var registers as Count
+	var vectors as Count
+	var fpstate as Option with Count
+
+	static function of(arch ast.TargetArch) returns LinuxSigframe
+		return match arch 'arch'
+			x64 gives LinuxSigframe{ucontext: target.linuxX64SigframeUcontextOffset as Count, registers: target.linuxX64UcontextRegistersOffset as Count, vectors: target.linuxX64FpstateVectorsOffset as Count, fpstate: Option.some(target.linuxX64UcontextFpstateOffset as Count)}
+			arm64 gives LinuxSigframe{ucontext: target.linuxArm64SigframeUcontextOffset as Count, registers: target.linuxArm64UcontextRegistersOffset as Count, vectors: target.linuxArm64UcontextVectorsOffset as Count, fpstate: Option.none}
+		end 'arch'
+	end 'of'
+end 'LinuxSigframe'
+
+let vectorRegisterBytes = 16 as Count
+
+function savedIndexOf(arch ast.TargetArch, number Count) returns Count
+	return match arch 'arch'
+		x64 gives match target.x64RegisterOf(try number as target.RegNum otherwise panic("debugger: a general register past the register file")) 'register'
+			r8 gives 0
+			r9 gives 1
+			r10 gives 2
+			r11 gives 3
+			r12 gives 4
+			r13 gives 5
+			r14 gives 6
+			r15 gives 7
+			rdi gives 8
+			rsi gives 9
+			rbp gives 10
+			rbx gives 11
+			rdx gives 12
+			rax gives 13
+			rcx gives 14
+			rsp gives 15
+		end 'register'
+		arm64 gives number
+	end 'arch'
+end 'savedIndexOf'
+
+export type FrameWalk
+	export var arch as ast.TargetArch
+	export var system as ast.TargetSystem
+	export var textBase as Count
+	var keyAt as Option with Count
+	var record as Option with SystemRecord
+
+	export static function of(reader mxdbg.MxdbgReader, imageBase Count, textRva Count) returns FrameWalk
+		let target = programTarget(reader)
+		let keyAt = match consumes reader.globalNamed(tlsOffsetGlobal) 'key'
+			some(g) gives Option.some(plus(imageBase, by: g.imageOffset))
+			none gives Option.none as Option with Count
+		end 'key'
+		return FrameWalk{arch: target.arch, system: target.system, textBase: plus(imageBase, by: textRva), keyAt: keyAt, record: SystemRecord.read(reader)}
+	end 'of'
+
+	// Every walk ends at its entry, rt.entry, rt.threadStart or a green thread's rt.greenStart: on Windows and macOS the
+	// entry's frame record returns outside the image, where no frame is walked; on Linux, and on every system for a green
+	// thread's stack, the first frame runs with deepestFramePointer, which no record returns from.
+	export function frames(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns PhysicalFrames where M implements ProgramMemory, C implements CodeSource
+		var frames = PhysicalFrames.create(0)
+		let entered = self.programEntry(memory, code: code, seed: seed, base: base)
+		if not entered.isSome() then return frames
+		var frame = entered.unwrap()
+		while frames.count() < mostFrames 'walk'
+			if not self.inProgramCode(code, frame: frame) then return frames
+			frames.push(frame.clone())
+			let next = self.callerOf(memory, code: code, frame: frame, base: base)
+			if not next.isSome() then return frames
+			frame = next.unwrap()
+		end 'walk'
+		return frames
+	end 'frames'
+
+	export function contextOf(memory M, base Option with Count) uses M returns Count where M implements ProgramMemory
+		return match keyAt 'key'
+			some(at) gives threadContextAt(memory, system: system, base: base, keyAt: at)
+			none gives 0
+		end 'key'
+	end 'contextOf'
+
+	function programEntry(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		if self.inProgramCode(code, frame: seed) then return Option.some(seed.clone())
+		return self.systemEntry(memory, base: base)
+	end 'programEntry'
+
+	// A record whose pc, its validity flag, is 0 is no record, whatever its sp and fp hold.
+	function systemEntry(memory M, base Option with Count) uses M returns Option with PhysicalFrame where M implements ProgramMemory
+		return match record 'record'
+			some(r) gives self.recordedEntry(memory, context: self.contextOf(memory, base: base), place: r)
+			none gives Option.none
+		end 'record'
+	end 'systemEntry'
+
+	function recordedEntry(memory M, context Count, place SystemRecord) uses M returns Option with PhysicalFrame where M implements ProgramMemory
+		if context == 0 then return Option.none
+		let at = plus(context, by: place.at)
+		let pc = memory.knownWord(plus(at, by: place.pc))
+		if pc == 0 then return Option.none
+		return Option.some(PhysicalFrame.make(pc, sp: memory.knownWord(plus(at, by: place.sp)), fp: memory.knownWord(plus(at, by: place.fp)), link: Option.none, top: false))
+	end 'recordedEntry'
+
+	export function returnOf(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Return where M implements ProgramMemory, C implements CodeSource
+		let reader = code.sidecar()
+		if not frame.top then return callerFrameReturn(arch, memory: memory, frame: frame, frameSize: frameSizeOf(reader, offset: lookupOffset(frame, textBase: textBase)))
+		let offset = minus(frame.pc, by: textBase)
+		let found = reader.functionAt(offset)
+		if not found.isSome() then return Option.none
+		let f = found.unwrap()
+		let read = code.codeOf(f)
+		if not read.isSome() then return Option.none
+		let at = minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
+		return topReturn(arch, memory: memory, frame: frame, code: read.unwrap(), at: at, prologue: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count, frameSize: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count)
+	end 'returnOf'
+
+	// The frame below the trampoline's is the code the signal stopped, which is the system record's frame where that code is in
+	// the system. A return into the trampoline's first instruction and the code rt.asyncPreempt stopped are top frames: they
+	// stand at an instruction no call made.
+	function callerOf(memory M, code C, frame PhysicalFrame, base Option with Count) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		if self.inTrampoline(code, frame: frame) 'trampoline'
+			let stopped = self.signalStopped(memory, code: code, frame: frame)
+			if not stopped.isSome() then return Option.none
+			return self.programEntry(memory, code: code, seed: stopped.unwrap(), base: base)
+		end 'trampoline'
+		if self.inPreemptPrologue(code, frame: frame) then return self.preemptStopped(memory, code: code, frame: frame)
+		let back = self.returnOf(memory, code: code, frame: frame)
+		if not back.isSome() then return Option.none
+		let r = back.unwrap()
+		if not walksOn(arch, frame: frame, back: r) then return Option.none
+		let preempted = self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt))
+		var link = Option.none as Option with Count
+		if preempted then link = self.preemptedLink(memory, code: code, frame: frame)
+		return Option.some(PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: link, top: preempted or self.atTrampolineEntry(code, address: r.address)))
+	end 'callerOf'
+
+	// The stopped code may be a leaf that keeps its return in the link register, so the stub's saved copy is its caller's way
+	// back. None on x64, whose call pushes the return.
+	function preemptedLink(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
+		return match arch 'arch'
+			x64 gives Option.none
+			arm64 gives match consumes code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64LinkBelowRecordBytesFigureName) 'below'
+				some(bytes) gives memory.readWord(minus(frame.fp, by: bytes))
+				none gives Option.none
+			end 'below'
+		end 'arch'
+	end 'preemptedLink'
+
+	// Before arm64's stub has its frame record, its link register is still the stopped code's and no return. x64's stub keeps a
+	// record over the word the stop wrote from its second instruction on and stands on that word at its first, so its general
+	// rule finds the stopped code. A sidecar without the stub's figures holds the whole stub to this rule, so that no walk
+	// takes a stale link register for the stopped code.
+	function inPreemptPrologue(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
+		if not frame.top or not self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) then return false
+		return match arch 'arch'
+			x64 gives false
+			arm64 gives match consumes code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64PrologueBytesFigureName) 'prologue'
+				some(bytes) gives self.offsetInFunction(code, frame: frame) < bytes
+				none gives true
+			end 'prologue'
+		end 'arch'
+	end 'inPreemptPrologue'
+
+	// The stop wrote the stopped code's address in the word below the stack pointer it stopped the code with: the frame's own at
+	// the stub's first instruction, and its frame's size above it after.
+	function preemptStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		var entry = frame.sp
+		if self.offsetInFunction(code, frame: frame) > 0 'moved'
+			let size = code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64FrameBytesFigureName)
+			if not size.isSome() then return Option.none
+			entry = plus(frame.sp, by: size.unwrap())
+		end 'moved'
+		let pc = memory.readWord(minus(entry, by: wordBytes))
+		if not pc.isSome() then return Option.none
+		return Option.some(PhysicalFrame.make(pc.unwrap(), sp: entry, fp: frame.fp, link: frame.link.clone(), top: true))
+	end 'preemptStopped'
+
+	function offsetInFunction(code C, frame PhysicalFrame) uses C returns Count where C implements CodeSource
+		let reader = code.sidecar()
+		let offset = minus(frame.pc, by: textBase)
+		let f = match consumes reader.functionAt(offset) 'f'
+			some(found) gives found
+			none gives panic("debugger: a frame in no function has no offset in one")
+		end 'f'
+		return minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
+	end 'offsetInFunction'
+
+	// The trampoline's return is no return to the code the signal stopped. On Linux the handler's return lands on its first
+	// instruction (atTrampolineEntry), so a frame that is a return address may stand there too.
+	export function inTrampoline(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
+		return self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtSigreturn))
+	end 'inTrampoline'
+
+	// A return address at the trampoline's first instruction names the trampoline, though lookupOffset reads a caller's frame at
+	// the byte before it, which is the code before.
+	function atTrampolineEntry(code C, address Count) uses C returns bool where C implements CodeSource
+		let reader = code.sidecar()
+		let offset = minus(address, by: textBase)
+		return match consumes reader.functionAt(offset) 'f'
+			some(f) gives reader.nameOf(reader.funcs, i: f) == ir.rtSymbol(ir.Rt.rtSigreturn) and (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) == offset
+			none gives false
+		end 'f'
+	end 'atTrampolineEntry'
+
+	// The stopped code stands at its pc as a top frame, with every register the kernel saved, since it may be a leaf whose link
+	// register no call of its own set. The macOS trampoline holds the ucontext in its delivered register until its prologue has
+	// kept it, then in the slot macosTrampolineContextBelow under its frame record. A signal delivered at the trampoline's
+	// entry finds its ucontext in that frame's registers.
+	export function signalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		return match system 'system'
+			macos gives self.macosSignalStopped(memory, code: code, frame: frame)
+			linux gives self.linuxSignalStopped(memory, frame: frame)
+			windows gives panic("debugger: a walk of a Windows program met rt.sigreturn, which no Windows program has")
+		end 'system'
+	end 'signalStopped'
+
+	// The kernel's signal frame is at the stack pointer wherever the thread stands in the restorer (a signal delivered at its
+	// first instruction or at its system call too), so that a delivery on a delivery is walked to the first code outside it. An
+	// unreadable vector area ends the walk.
+	function linuxSignalStopped(memory M, frame PhysicalFrame) uses M returns Option with PhysicalFrame where M implements ProgramMemory
+		let layout = LinuxSigframe.of(arch)
+		let ucontext = plus(frame.sp, by: layout.ucontext)
+		let first = target.firstVectorOf(arch)
+		let general = memory.readMemory(plus(ucontext, by: layout.registers), count: try (first + 1) * wordBytes otherwise panic("debugger: a register file past memory"))
+		let area = match consumes layout.fpstate.clone() 'fpstate'
+			some(at) gives memory.readWord(plus(ucontext, by: at))
+			none gives Option.some(ucontext)
+		end 'fpstate'
+		if not general.isSome() or not area.isSome() then return Option.none
+		let vectorCount = try target.registerFileSize(arch) - first otherwise panic("debugger: a register file with fewer registers than general ones")
+		let vector = memory.readMemory(plus(area.unwrap(), by: layout.vectors), count: try vectorCount * vectorRegisterBytes otherwise panic("debugger: a vector file past memory"))
+		if not vector.isSome() then return Option.none
+		let saved = general.unwrap()
+		let vectorState = vector.unwrap()
+		var generals = project.CountList.create(0)
+		for number in 0 upto first 'general'
+			generals.push(word(saved, at: try savedIndexOf(arch, number: number) * wordBytes otherwise panic("debugger: a saved register past memory"), width: wordBytes))
+		end 'general'
+		var vectorLows = project.CountList.create(0)
+		for nth in 0 upto vectorCount 'vectors'
+			vectorLows.push(word(vectorState, at: try nth * vectorRegisterBytes otherwise panic("debugger: a vector register past memory"), width: wordBytes))
+		end 'vectors'
+		return Option.some(contextSeed(RegisterFile.make(arch, pc: word(saved, at: try first * wordBytes otherwise panic("debugger: a register file past memory"), width: wordBytes), general: generals, vectorLows: vectorLows)))
+	end 'linuxSignalStopped'
+
+	function macosSignalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+		let context = self.deliveredContext(memory, code: code, frame: frame)
+		if not context.isSome() then return Option.none
+		let saved = memory.readWord(plus(context.unwrap(), by: target.macosUcontextMcontextOffset))
+		if not saved.isSome() then return Option.none
+		let mcontext = saved.unwrap()
+		let general = memory.readMemory(plus(mcontext, by: target.macosMcontextThreadStateOffset), count: savedGeneralBytes)
+		let vector = memory.readMemory(plus(mcontext, by: target.macosMcontextNeonStateOffset), count: savedVectorBytes)
+		if not general.isSome() or not vector.isSome() then return Option.none
+		return Option.some(contextSeed(registersOfSaved(general.unwrap(), vector: vector.unwrap())))
+	end 'macosSignalStopped'
+
+	function deliveredContext(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
+		let reader = code.sidecar()
+		if frame.top 'top'
+			let f = reader.functionAt(minus(frame.pc, by: textBase)).unwrap()
+			if self.offsetInFunction(code, frame: frame) < (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count) 'prologue'
+				return match frame.registers 'registers'
+					some(r) gives r.register(target.macosDeliveredContextNumber())
+					none gives Option.none
+				end 'registers'
+			end 'prologue'
+		end 'top'
+		return match consumes reader.figureCountNamed(mxdbg.MacosTrampolineContextBelowFigureName) 'below'
+			some(below) gives memory.readWord(minus(frame.fp, by: below))
+			none gives Option.none
+		end 'below'
+	end 'deliveredContext'
+
+	export function inProgramCode(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
+		return code.sidecar().functionAt(lookupOffset(frame, textBase: textBase)).isSome()
+	end 'inProgramCode'
+
+	// The frame below rt.asyncPreempt's stands at the instruction the thread was stopped at, not after a call.
+	function isFunctionNamed(code C, frame PhysicalFrame, name String) uses C returns bool where C implements CodeSource
+		let reader = code.sidecar()
+		return match consumes reader.functionAt(lookupOffset(frame, textBase: textBase)) 'f'
+			some(f) gives reader.nameOf(reader.funcs, i: f) == name
+			none gives false
+		end 'f'
+	end 'isFunctionNamed'
+end 'FrameWalk'

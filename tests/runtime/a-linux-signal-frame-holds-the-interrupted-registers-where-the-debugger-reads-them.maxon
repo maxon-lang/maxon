@@ -1,0 +1,198 @@
+// A signal that a Linux program takes in a system call hands its handler a frame that holds the registers of the interrupted code,
+// at the places debugger/walk.maxon reads them by (abi.tsv's linux*Sigframe, linux*Ucontext and linuxX64Fpstate rows). The
+// program sends itself SIGUSR1 with tgkill, whose unused arguments hold known words, and the handler, a function the kernel calls
+// with its own signal frame, finds each register the call fixed (the arguments, the system call's number on arm64, the result
+// 0, the program counter) at the place its row gives, the stack and frame pointers on the
+// stack above the frame. The vector registers' place is held the other way round: the handler writes a distinct word into each
+// vector register's slot, and the kernel's return loads them, so that the registers the program then stores hold what the
+// slots did: the first stored is the first slot's. The ucontext is where the handler's return leaves the stack pointer when
+// the word below it (x64) is the restorer the kernel pushed, and the siginfo (arm64) is the 128 bytes before it.
+// native-only
+// unsupported-targets: x64-windows, arm64-macos
+//> the signal frame holds the interrupted registers at the places the debugger reads
+
+// The words the system call's arguments past its three hold, and the word that the handler writes into the first vector register,
+// each other register's the number of its slot above it.
+let sentinelFourth = 0x4F4F4F4F4F as Count
+
+let sentinelFifth = 0x5E5E5E5E5E as Count
+
+let sentinelSixth = 0x6D6D6D6D6D as Count
+
+let sentinelVector = 0x7A7A7A7A7A7A as Count
+
+let testActionFlags = 0x04000004 as Count
+
+// The farthest the stack pointer and frame pointer of the interrupted code are from the frame, and the farthest the saved program
+// counter is from the code of the call.
+let stackSpan = 0x100000 as Count
+
+let codeSpan = 0x10000 as Count
+
+// The kernel's FXSAVE area holds MXCSR at 24 and its default value, and an XSAVE area names its extension in the reserved bytes at
+// 464 by FP_XSTATE_MAGIC1; arm64's fpsimd_context begins with FPSIMD_MAGIC and its size, 16 bytes and the 32 registers.
+let fxsaveMxcsrOffset = 24 as Count
+
+let mxcsrDefault = 0x1F80 as Count
+
+let fxsaveMagicOffset = 464 as Count
+
+let xstateMagic = 0x46505853 as Count
+
+let fpsimdMagic = 0x46508001 as Count
+
+let fpsimdSize = 0x210 as Count
+
+let vectorBytes = 16 as Count
+
+#if arch(arm64)
+	let vectorSlots = 32 as Count
+#else
+	let vectorSlots = 16 as Count
+#endif
+
+// storedRoom is room for the vector registers a call may change, in sixteen bytes each, of which the runtime has fewer than this.
+let storedRoom = 512 as Count
+
+// The kernel's order of the x64 registers: r8, r9, r10, rdi, rsi, rbp, rdx, rax, rcx, rsp, rip.
+let kernelR8 = 0 as Count
+
+let kernelR9 = 1 as Count
+
+let kernelR10 = 2 as Count
+
+let kernelRdi = 8 as Count
+
+let kernelRsi = 9 as Count
+
+let kernelRbp = 10 as Count
+
+let kernelRdx = 12 as Count
+
+let kernelRax = 13 as Count
+
+let kernelRsp = 15 as Count
+
+let kernelRip = 16 as Count
+
+// The arm64 registers by number: x0 to x5 and x8 hold the call, then x29, x30 and sp, and pc past them.
+let kernelX8 = 8 as Count
+
+let kernelX29 = 29 as Count
+
+let kernelX30 = 30 as Count
+
+let kernelArm64Sp = 31 as Count
+
+let kernelArm64Pc = 32 as Count
+
+let arm64SyscallTgkill = 131 as Count
+
+function main() returns ExitCode
+	let action = alloc(linuxSigactionBytes)
+	__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress("onSignal"))
+	__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: testActionFlags)
+	__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())
+	__Raw.storeWord(action, offset: linuxSigactionMaskOffset, value: 0)
+	if __Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigusr1, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes) != 0 then panic("the handler was not installed")
+	free(action)
+	let stored = alloc(storedRoom)
+	if raiseSignal(osProcessId(), tid: __Raw.syscall0(linuxSysGettid)) != 0 then panic("the signal was not sent")
+	let count = __Raw.storeVectorRegisters(stored)
+	expectRestored(stored, count: count)
+	free(stored)
+	print("the signal frame holds the interrupted registers at the places the debugger reads\n")
+	return 0
+end 'main'
+
+function raiseSignal(pid Count, tid Count) returns Count
+	return __Raw.syscall6(linuxSysTgkill, arg1: pid, arg2: tid, arg3: linuxSigusr1, arg4: sentinelFourth, arg5: sentinelFifth, arg6: sentinelSixth)
+end 'raiseSignal'
+
+function expectRestored(stored Count, count Count)
+	if count == 0 or count > vectorSlots then panic("the program stores {count} vector registers")
+	var previous = 0 as Count
+	for i in 0 upto count 'registers'
+		let word = __Raw.loadWord(stored, offset: i * vectorBytes)
+		if word < sentinelVector or word - sentinelVector >= vectorSlots then panic("vector register {i} holds {word}, which no slot of the frame held")
+		let slot = word - sentinelVector
+		if i == 0 and slot != 0 then panic("the first vector register holds the word of slot {slot}")
+		if i > 0 and slot <= previous then panic("vector register {i} holds the word of slot {slot}, after slot {previous}")
+		previous = slot
+	end 'registers'
+end 'expectRestored'
+
+function word(first Count, place Count) returns Count
+	return __Raw.loadWord(first, offset: try place * wordBytes otherwise panic("a saved register past memory"))
+end 'word'
+
+function expectWord(what String, actual Count, wanted Count)
+	if actual != wanted then panic("the frame's {what} holds {actual}, not {wanted}")
+end 'expectWord'
+
+function expectAbove(what String, address Count, ucontext Count)
+	if address <= ucontext or __Raw.wrappingSub(address, right: ucontext) > stackSpan then panic("the frame's {what} is {address}, not on the stack above the frame at {ucontext}")
+end 'expectAbove'
+
+function writeVectors(first Count)
+	for k in 0 upto vectorSlots 'slots'
+		let at = __Raw.wrappingAdd(first, right: k * vectorBytes)
+		__Raw.storeWord(at, offset: 0, value: sentinelVector + k)
+		__Raw.storeWord(at, offset: wordBytes, value: sentinelVector + k)
+	end 'slots'
+end 'writeVectors'
+
+#if arch(arm64)
+	// onSignal is the kernel's handler call: the signal in x0, the siginfo in x1, the ucontext in x2.
+	function onSignal(signal Count, info Count, context Count)
+		let pid = osProcessId()
+		let tid = __Raw.syscall0(linuxSysGettid)
+		let registers = __Raw.wrappingAdd(context, right: linuxArm64UcontextRegistersOffset)
+		expectWord("ucontext's distance from the siginfo", actual: __Raw.wrappingSub(context, right: info), wanted: linuxArm64SigframeUcontextOffset)
+		expectWord("x0, the call's result", actual: word(registers, place: 0), wanted: 0)
+		expectWord("x1, the thread", actual: word(registers, place: 1), wanted: tid)
+		expectWord("x2, the signal", actual: word(registers, place: 2), wanted: linuxSigusr1)
+		expectWord("x3", actual: word(registers, place: 3), wanted: sentinelFourth)
+		expectWord("x4", actual: word(registers, place: 4), wanted: sentinelFifth)
+		expectWord("x5", actual: word(registers, place: 5), wanted: sentinelSixth)
+		expectWord("x8, the call's number", actual: word(registers, place: kernelX8), wanted: arm64SyscallTgkill)
+		expectAbove("stack pointer", address: word(registers, place: kernelArm64Sp), ucontext: context)
+		expectAbove("frame pointer", address: word(registers, place: kernelX29), ucontext: context)
+		if word(registers, place: kernelX30) == 0 then panic("the frame's x30 holds 0")
+		expectNear(word(registers, place: kernelArm64Pc))
+		let reserved = __Raw.wrappingAdd(context, right: linuxArm64UcontextVectorsOffset - vectorBytes)
+		expectWord("fpsimd_context's magic", actual: __Raw.loadWord32(reserved, offset: 0), wanted: fpsimdMagic)
+		expectWord("fpsimd_context's size", actual: __Raw.loadWord32(reserved, offset: 4), wanted: fpsimdSize)
+		writeVectors(__Raw.wrappingAdd(context, right: linuxArm64UcontextVectorsOffset))
+		if pid == 0 then panic("no process id")
+	end 'onSignal'
+#else
+	// onSignal is the kernel's handler call, whose registers Maxon's own convention takes the arguments from: the signal in rdi,
+	// the siginfo in rsi and the ucontext in rdx are the first of its arguments' rcx, the second's rdx, the third's rax.
+	function onSignal(signal Count, context Count, third Count)
+		let pid = osProcessId()
+		let tid = __Raw.syscall0(linuxSysGettid)
+		let registers = __Raw.wrappingAdd(context, right: linuxX64UcontextRegistersOffset)
+		expectWord("pretcode, the word below the ucontext", actual: __Raw.loadWord(__Raw.wrappingSub(context, right: wordBytes), offset: linuxX64SigframeUcontextOffset), wanted: __Raw.signalReturnAddress())
+		expectWord("r8", actual: word(registers, place: kernelR8), wanted: sentinelFifth)
+		expectWord("r9", actual: word(registers, place: kernelR9), wanted: sentinelSixth)
+		expectWord("r10", actual: word(registers, place: kernelR10), wanted: sentinelFourth)
+		expectWord("rdi", actual: word(registers, place: kernelRdi), wanted: pid)
+		expectWord("rsi", actual: word(registers, place: kernelRsi), wanted: tid)
+		expectWord("rdx", actual: word(registers, place: kernelRdx), wanted: linuxSigusr1)
+		expectWord("rax, the call's result", actual: word(registers, place: kernelRax), wanted: 0)
+		expectAbove("stack pointer", address: word(registers, place: kernelRsp), ucontext: context)
+		expectAbove("frame pointer", address: word(registers, place: kernelRbp), ucontext: context)
+		expectNear(word(registers, place: kernelRip))
+		let fpstate = __Raw.loadWord(context, offset: linuxX64UcontextFpstateOffset)
+		expectAbove("floating-point state", address: fpstate, ucontext: context)
+		expectWord("MXCSR", actual: __Raw.loadWord32(fpstate, offset: fxsaveMxcsrOffset), wanted: mxcsrDefault)
+		expectWord("XSAVE magic", actual: __Raw.loadWord32(fpstate, offset: fxsaveMagicOffset), wanted: xstateMagic)
+		writeVectors(__Raw.wrappingAdd(fpstate, right: linuxX64FpstateVectorsOffset))
+	end 'onSignal'
+#endif
+
+function expectNear(pc Count)
+	let call = __Raw.codeAddress("raiseSignal")
+	if __Raw.wrappingSub(pc, right: call) > codeSpan and __Raw.wrappingSub(call, right: pc) > codeSpan then panic("the frame's program counter {pc} is not in the code of the call at {call}")
+end 'expectNear'

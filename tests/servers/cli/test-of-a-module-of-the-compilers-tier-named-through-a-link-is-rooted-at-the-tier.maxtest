@@ -1,0 +1,31 @@
+let LinkedTierCaseDirName = "cli-test-of-a-module-of-the-compilers-tier-named-through-a-link"
+
+let LinkedTierLinkName = "linked"
+
+let TierHelperDirName = "helper"
+
+let TierSubDirName = "sub"
+
+let TierHelperSource = "export function help() returns bool\n\treturn true\nend 'help'\n"
+
+let TierSubTestsSource = "test 'a sibling module of the tier helps'\n\tif not helper.help() then panic(\"no help\")\nend 'a sibling module of the tier helps'\n"
+
+// A path in a tier of the compiler's home is rooted at the tier as a place, however the path is spelled: a module of the
+// compiler's own source named through a link to it sees its sibling module, as the module named by its own spelling does.
+test 'test of a module of the compiler tier named through a link to the tier is rooted at the tier'
+	let install = harness.freshOutsideCheckoutDir(LinkedTierCaseDirName)
+	let slot = harness.stagedScriptlibInstall(install, packages: harness.TreeFileArray.create(0))
+	let tier = harness.compilerDirIn(harness.checkoutIn(install))
+	harness.writeStagedFile(harness.stagingDir("{tier.join(TierHelperDirName).path}").join("helper.maxon"), content: TierHelperSource)
+	harness.writeStagedFile(harness.stagingDir("{tier.join(TierSubDirName).path}").join("sub.maxtest"), content: TierSubTestsSource)
+	let link = install.join(LinkedTierLinkName)
+	harness.plantedDirectoryLink(link, target: "{tier.path}")
+	let ran = harness.spawnCompiler([TestCommandName, "{link.join(TierSubDirName).path}", JsonFlag], staged: install, binary: slot)
+	harness.removedDirectoryLink(link)
+	harness.discardStagedDir(install)
+	if not ran.succeeded() then panic("`maxon test` of a module of the compiler's tier named through a link exited {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	let report = try Json.parse(ran.stdout) otherwise panic("`maxon test --json` wrote no JSON document: {ran.stdout}")
+	try Expect.equal(passedCount(report), expected: 1, message: "the module named through the link ran its test, which names its sibling module")
+	let root = reportedRoot(report)
+	if not root.endsWith("{harness.CheckoutCompilerDirName}") then panic("the run named through the link is rooted at {root}, not at the compiler's tier")
+end 'test of a module of the compiler tier named through a link to the tier is rooted at the tier'

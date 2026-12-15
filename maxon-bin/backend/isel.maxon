@@ -1181,48 +1181,38 @@ function emitThreadContext(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.contextInto(result)
 end 'emitThreadContext'
 
-// SystemEntry is where a call into the system's code wrote its system record, and the words the record held before, which
-// leaveSystem puts back.
-type SystemEntry
-	var record as MReg
-	var sp as MReg
-	var fp as MReg
-	var pc as MReg
-
-	static function make(record MReg, sp MReg, fp MReg, pc MReg) returns SystemEntry
-		return SystemEntry{record: record, sp: sp, fp: fp, pc: pc}
-	end 'make'
-end 'SystemEntry'
-
-// enterSystem writes the system record of a call into the system's code: in the running thread's context, or in the call's own
-// scratch, a system record's room of its frame, on a thread with no context, which nothing reads. A debugger walks a thread
-// that is in the system's code from it, Go's m.libcallsp, so the record holds the stack pointer the call is made with: no
-// instruction between this and the call may move the stack pointer or make a call, whose return address the record would take.
-function enterSystem(mutates sel Selector, scratch MReg) returns SystemEntry
+// enterSystem writes the system record of a call into the system's code (Go's libcCall, m.libcallsp) and returns the register
+// of the record it wrote, which leaveSystem clears. sp is the record's owner flag, stored first and cleared last; pc its
+// validity flag, stored last and cleared first, which only a reader tests. Only a call that finds the context's sp 0 writes
+// the context's record: a call made in a callback from the system (a signal's handler among them, which may land between the
+// outer call's stores) and a thread with no context write the call's own scratch, which nothing reads. The choice takes no
+// branch. No instruction between this and the call may move the stack pointer or make a call, whose return address the record
+// would take.
+function enterSystem(mutates sel Selector, scratch MReg) returns MReg
 	let context = sel.newTemp()
 	sel.contextInto(context)
 	let own = sel.offset(context, disp: imm32Of(contextSystemRecordOffset))
 	sel.compareWith(context, value: 0)
+	let base = sel.newTemp()
+	sel.selectInto(base, cond: MCond.equal, chosen: scratch, other: own)
+	let taken = sel.load(base, disp: imm32Of(systemRecordSpOffset))
+	sel.compareWith(taken, value: 0)
 	let record = sel.newTemp()
-	sel.selectInto(record, cond: MCond.equal, chosen: scratch, other: own)
-	let sp = sel.load(record, disp: imm32Of(systemRecordSpOffset))
-	let fp = sel.load(record, disp: imm32Of(systemRecordFpOffset))
-	let pc = sel.load(record, disp: imm32Of(systemRecordPcOffset))
+	sel.selectInto(record, cond: MCond.notEqual, chosen: scratch, other: base)
 	let stack = sel.stackPointer()
 	sel.store(record, disp: imm32Of(systemRecordSpOffset), src: stack)
 	let frame = sel.frameBase()
 	sel.store(record, disp: imm32Of(systemRecordFpOffset), src: frame)
 	let returnAddress = sel.callReturnAddress()
 	sel.store(record, disp: imm32Of(systemRecordPcOffset), src: returnAddress)
-	return SystemEntry.make(record, sp: sp, fp: fp, pc: pc)
+	return record
 end 'enterSystem'
 
-// leaveSystem puts the system record back as it was before the call, so a call made in a callback from the system leaves the
-// record of the call the system is still in.
-function leaveSystem(mutates sel Selector, entry SystemEntry)
-	sel.store(entry.record, disp: imm32Of(systemRecordSpOffset), src: entry.sp)
-	sel.store(entry.record, disp: imm32Of(systemRecordFpOffset), src: entry.fp)
-	sel.store(entry.record, disp: imm32Of(systemRecordPcOffset), src: entry.pc)
+// leaveSystem clears the system record enterSystem wrote, record: its pc, then its sp. A handler that lands between the two
+// finds the record taken and writes its scratch, so its call leaves no record.
+function leaveSystem(mutates sel Selector, record MReg)
+	sel.storeImm(record, disp: imm32Of(systemRecordPcOffset), value: 0)
+	sel.storeImm(record, disp: imm32Of(systemRecordSpOffset), value: 0)
 end 'leaveSystem'
 
 // emitCallImport calls the library function that the runtime names, with its words.

@@ -1003,7 +1003,8 @@ them. The compiler finds the root the same way for each of them:
   ```
 
 - A path in a tier of the compiler's home, the `stdlib/`, `runtime/`, `scriptlib/` and `maxon-bin/` found above the running
-  compiler's executable (the standard library's may be a copy staged in its place), is rooted at the library, the runtime or
+  compiler's executable (the standard library's may be a copy staged in its place), however it is spelled (through a link to
+  the tier, or to a directory above it, too: a path lies in a tier when it or one of its directories is the tier's place), is rooted at the library, the runtime or
   `maxon-bin/` as a whole; a path below `scriptlib/` is rooted at its package directory, `scriptlib/<package>`, and the
   `scriptlib/` directory itself at the scriptlib. So `maxon test stdlib/net/tls` compiles that module's tests with every
   library module, and they may name a sibling module (`net.NoDeadlineMs`) as the library's own code does. This is decided

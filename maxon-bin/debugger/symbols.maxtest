@@ -151,15 +151,13 @@ let ucontextAt = 0x8100 as Count
 
 let mcontextAt = 0x8200 as Count
 
-// The thread in libSystem's __sigreturn, whose context slot, in the stack's memory, names the context whose system record is the
-// trampoline's call of it.
+// The thread in libSystem's __sigreturn, whose TSD array, in the stack's memory, holds at the key's slot, its first, the context
+// whose system record is the trampoline's call of it.
 let sigreturnKeyAt = 0x8800 as Count
 
-let sigreturnSlotAt = 0x8808 as Count
+let sigreturnTsdAt = 0x8808 as Count
 
 let sigreturnContextAt = 0x8900 as Count
-
-let sigreturnThread = 1 as Count
 
 let spinSp = 0x9000 as Count
 
@@ -210,11 +208,11 @@ function signalStackWords() returns project.CountList
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextLrOffset)), value: staleLink)
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextSpOffset)), value: spinSp)
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextPcOffset)), value: spinPc)
-	let layout = contractLayout()
-	placed(words, at: wordAt(sigreturnSlotAt), value: sigreturnContextAt)
-	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(layout.systemRecord, by: layout.systemSp))), value: stackBase)
-	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(layout.systemRecord, by: layout.systemFp))), value: trampolineFp)
-	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(layout.systemRecord, by: layout.systemPc))), value: trampolineAfterSigreturn)
+	let record = contractRecord()
+	placed(words, at: wordAt(sigreturnTsdAt), value: sigreturnContextAt)
+	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(record.at, by: record.sp))), value: stackBase)
+	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(record.at, by: record.fp))), value: trampolineFp)
+	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(record.at, by: record.pc))), value: trampolineAfterSigreturn)
 	return words
 end 'signalStackWords'
 
@@ -258,16 +256,14 @@ function stoppedRegisters(arch ast.TargetArch, pc Count, sp Count, fp Count, lin
 	return RegisterFile.make(arch, pc: pc, general: general, vectorLows: vectors)
 end 'stoppedRegisters'
 
-// expectSpinBelow walks from the registers and holds the walk to a frame of the stub, then spin's at its own pc, stack pointer
-// sp and frame pointer, as a top frame, with on arm64 its link register.
-function expectSpinBelow(engine DebugEngine with CodeHost, registers RegisterFile, stub String, sp Count, what String, thread Option with Count = Option.none)
-	let frames = physicalFrames(engine, seed: contextSeed(registers, thread: thread))
+function expectSpinBelow(engine DebugEngine with CodeHost, registers RegisterFile, stub String, sp Count, what String, base Option with Count = Option.none)
+	let frames = engine.frameWalk.frames(engine.host, code: engine, seed: contextSeed(registers), base: base)
 	if frames.count() < 2 then panic("{what}: the walk has {frames.count()} frames, and spin was expected below {stub}")
-	let first = engine.reader.functionAt(lookupOffset(frames.get(0), textBase: engine.textBase))
+	let first = engine.reader.functionAt(lookupOffset(frames.get(0), textBase: engine.frameWalk.textBase))
 	if not first.isSome() or engine.reader.nameOf(engine.reader.funcs, i: first.unwrap()) != stub then panic("{what}: the walk starts at {frames.get(0).pc}, outside {stub}")
 	let spin = frames.get(1).clone()
 	if spin.pc != spinPc or spin.sp != sp or spin.fp != spinFp or not spin.top then panic("{what}: the frame below {stub} is at {spin.pc}, sp {spin.sp}, fp {spin.fp}, top {spin.top}, and spin's stopped registers were expected")
-	if engine.arch == ast.TargetArch.arm64 and spin.link.clone().unwrap() != staleLink then panic("{what}: spin's frame does not carry its link register")
+	if engine.frameWalk.arch == ast.TargetArch.arm64 and spin.link.clone().unwrap() != staleLink then panic("{what}: spin's frame does not carry its link register")
 end 'expectSpinBelow'
 
 test 'a walk from the first instruction of the macOS trampoline goes on at the registers of the ucontext delivered in its register'
@@ -275,10 +271,7 @@ test 'a walk from the first instruction of the macOS trampoline goes on at the r
 end 'a walk from the first instruction of the macOS trampoline goes on at the registers of the ucontext delivered in its register'
 
 test 'a walk from __sigreturn goes on through the trampoline at the registers of the ucontext in its slot'
-	var host = CodeHost.stepping(ScriptedEvents.create(0), shown: ShownThreads.create(0), stack: signalStack(), codeEnd: trampolineEnd)
-	host.slots.push(ThreadSlot.make(sigreturnThread, slot: sigreturnSlotAt))
-	let engine = DebugEngine.make(host, reader: signalSidecar(), textRva: 0, budgetMs: 1000)
-	expectSpinBelow(engine, registers: signalRegisters(0x70000000, link: trampolineAfterSigreturn, fp: trampolineFp), stub: ir.rtSymbol(ir.Rt.rtSigreturn), sp: spinSp, what: "in __sigreturn", thread: Option.some(sigreturnThread))
+	expectSpinBelow(signalEngine(), registers: signalRegisters(0x70000000, link: trampolineAfterSigreturn, fp: trampolineFp), stub: ir.rtSymbol(ir.Rt.rtSigreturn), sp: spinSp, what: "in __sigreturn", base: Option.some(sigreturnTsdAt))
 end 'a walk from __sigreturn goes on through the trampoline at the registers of the ucontext in its slot'
 
 // A program stopped in spin, which the stop sent into rt.asyncPreempt: the stop wrote spin's address in the word below the

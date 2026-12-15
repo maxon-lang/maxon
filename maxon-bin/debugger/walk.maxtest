@@ -1,0 +1,358 @@
+type ImageCode implements CodeSource
+	var reader as mxdbg.MxdbgReader
+	var text as ByteArray
+
+	static function of(consumes reader mxdbg.MxdbgReader, consumes text ByteArray) returns ImageCode
+		return ImageCode{reader: reader, text: text}
+	end 'of'
+
+	function sidecar() returns borrowed mxdbg.MxdbgReader
+		return reader
+	end 'sidecar'
+
+	function codeOf(f Count) returns Option with ByteArray
+		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
+		let past = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
+		if past > text.count() then return Option.none
+		var code = ByteArray.create(0)
+		for i in start upto past 'bytes'
+			code.push(text.get(i))
+		end 'bytes'
+		return Option.some(code)
+	end 'codeOf'
+end 'ImageCode'
+
+// The program of the walk's cases, its code at offset 0 of an image at 0: rt.entry calls main, which calls runtime::wait, which
+// calls into the system. Each function is 0x20 bytes long, past a prologue that sets its frame pointer to the frame record at the
+// bottom of its frame of walkFrameBytes.
+let walkFrameBytes = 32 as mxdbg.MxdbgIndex
+
+let walkEntryReturn = 0x0C as Count
+
+let walkMainReturn = 0x2C as Count
+
+let walkWaitReturn = 0x4C as Count
+
+let walkMainStart = 0x20 as Count
+
+let walkWaitStart = 0x40 as Count
+
+let walkCodeEnd = 0x420 as Count
+
+// The rest of the code: rt.sigreturn, the trampoline of the signals, whose first instruction a handler's return lands on on Linux;
+// the handler, runtime::fault, framed as the others are; spin, a frameless leaf; rt.asyncPreempt past its prologue (at
+// walkPreemptCall, where it returns from the call that parks the thread); and runtime::park, which it calls.
+let walkSigreturnStart = 0x60 as Count
+
+let walkFaultStart = 0x80 as Count
+
+let walkSpinStart = 0xA0 as Count
+
+let walkPreemptStart = 0x100 as Count
+
+let walkPreemptCall = 0x300 as Count
+
+let walkParkStart = 0x400 as Count
+
+// The memory of the threads, from walkMemoryBase: the key g.tlsOffset holds, the slot of the context of a thread its base and the
+// key place, the context, and the stack, whose frame records are wait's at walkWaitFp, main's at walkMainFp and rt.entry's at
+// walkEntryFp, which returns into the system that started the thread, outside the image.
+let walkMemoryBase = 0x2000 as Count
+
+let walkMemoryWords = 1024 as Count
+
+let walkKeyAt = 0x2000 as Count
+
+let walkContext = 0x2800 as Count
+
+let walkWaitFp = 0x2F00 as Count
+
+let walkMainFp = 0x2F20 as Count
+
+let walkEntryFp = 0x2F40 as Count
+
+let walkSystemFp = 0x7000 as Count
+
+let walkOutsideImage = 0x7FFF1234 as Count
+
+// A Windows thread's TEB and its program's key, the offset of its slot among the TEB's inline slots, and a macOS thread's TSD
+// array and its program's key, the index of its slot.
+let walkTeb = 0x1000 as Count
+
+let walkWindowsKey = 8 as Count
+
+let walkTsd = 0x2400 as Count
+
+let walkMacosKey = 2 as Count
+
+let x64FramedPrologue = 4 as mxdbg.MxdbgIndex
+
+let arm64FramedPrologue = 8 as mxdbg.MxdbgIndex
+
+function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex) returns mxdbg.MxdbgReader
+	var w = mxdbg.MxdbgWriter.create()
+	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtEntry), origin: mxdbg.MxdbgOrigin.synthesized, start: 0, past: 0x20, prologue: prologue)
+	addWalkFunction(w, name: "main", origin: mxdbg.MxdbgOrigin.authored, start: 0x20, past: 0x40, prologue: prologue)
+	addWalkFunction(w, name: "runtime::wait", origin: mxdbg.MxdbgOrigin.runtime, start: 0x40, past: 0x60, prologue: prologue)
+	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtSigreturn), origin: mxdbg.MxdbgOrigin.synthesized, start: walkSigreturnStart as mxdbg.MxdbgIndex, past: 0x80, prologue: macosTrampolinePrologue)
+	addWalkFunction(w, name: "runtime::fault", origin: mxdbg.MxdbgOrigin.runtime, start: walkFaultStart as mxdbg.MxdbgIndex, past: 0xA0, prologue: prologue)
+	addWalkFunction(w, name: "spin", origin: mxdbg.MxdbgOrigin.authored, start: walkSpinStart as mxdbg.MxdbgIndex, past: 0xC0, prologue: 0, frameSize: 0)
+	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt), origin: mxdbg.MxdbgOrigin.synthesized, start: walkPreemptStart as mxdbg.MxdbgIndex, past: 0x400, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
+	addWalkFunction(w, name: "runtime::park", origin: mxdbg.MxdbgOrigin.runtime, start: walkParkStart as mxdbg.MxdbgIndex, past: 0x420, prologue: prologue)
+	return sidecarWithThreadKey(w, keyAt: walkKeyAt as mxdbg.MxdbgIndex, targetTriple: targetTriple)
+end 'walkSidecar'
+
+let macosTrampolinePrologue = 12 as mxdbg.MxdbgIndex
+
+function addWalkFunction(mutates w mxdbg.MxdbgWriter, name String, origin mxdbg.MxdbgOrigin, start mxdbg.MxdbgIndex, past mxdbg.MxdbgIndex, prologue mxdbg.MxdbgIndex, frameSize mxdbg.MxdbgIndex = walkFrameBytes)
+	w.addFunction(name, displayName: name, origin: origin, codeStart: start, codeEnd: past, prologueOffset: prologue, frameSize: frameSize, paramCount: 0)
+end 'addWalkFunction'
+
+function walkText(arch ast.TargetArch) returns ByteArray
+	return match arch 'arch'
+		x64 gives x64WalkText()
+		arm64 gives arm64Code(arm64WalkWords())
+	end 'arch'
+end 'walkText'
+
+function x64WalkText() returns ByteArray
+	var text = ByteArray.create(0)
+	for i in 0 upto walkCodeEnd 'bytes'
+		text.push(nop)
+	end 'bytes'
+	let prologue = [0x55 as Byte, 0x48, 0x89, 0xE5]
+	for start in [0 as Count, walkMainStart, walkWaitStart, walkFaultStart, walkParkStart] 'functions'
+		for k in 0 upto prologue.count() 'prologue'
+			try text.set(plus(start, by: k), value: prologue.get(k)) otherwise panic("a prologue past the code")
+		end 'prologue'
+	end 'functions'
+	return text
+end 'x64WalkText'
+
+function arm64WalkWords() returns project.CountList
+	var words = project.CountList.create(0)
+	for i in 0 upto walkCodeEnd / 4 'words'
+		words.push(arm64Nop)
+	end 'words'
+	return words
+end 'arm64WalkWords'
+
+function walkWords(key Count, slot Count, entryFp Count) returns project.CountList
+	var words = project.CountList.create(0)
+	for i in 0 upto walkMemoryWords 'zero'
+		words.push(0)
+	end 'zero'
+	let record = contractRecord()
+	placeWalkWord(words, address: walkKeyAt, value: key)
+	placeWalkWord(words, address: slot, value: walkContext)
+	placeWalkWord(words, address: plus(walkContext, by: plus(record.at, by: record.sp)), value: walkWaitFp)
+	placeWalkWord(words, address: plus(walkContext, by: plus(record.at, by: record.fp)), value: walkWaitFp)
+	placeWalkWord(words, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: walkWaitReturn)
+	placeWalkWord(words, address: walkWaitFp, value: walkMainFp)
+	placeWalkWord(words, address: plus(walkWaitFp, by: wordBytes), value: walkMainReturn)
+	placeWalkWord(words, address: walkMainFp, value: entryFp)
+	placeWalkWord(words, address: plus(walkMainFp, by: wordBytes), value: walkEntryReturn)
+	placeWalkWord(words, address: walkEntryFp, value: walkSystemFp)
+	placeWalkWord(words, address: plus(walkEntryFp, by: wordBytes), value: walkOutsideImage)
+	return words
+end 'walkWords'
+
+function placeWalkWord(mutates words project.CountList, address Count, value Count)
+	try words.set(minus(address, by: walkMemoryBase) / wordBytes, value: value) otherwise panic("a word past the memory of the threads")
+end 'placeWalkWord'
+
+function walkedNames(reader mxdbg.MxdbgReader, frames PhysicalFrames) returns String
+	var names = StringArray.create(0)
+	for frame in frames 'frames'
+		names.push(reader.nameOf(reader.funcs, i: reader.functionAt(lookupOffset(frame, textBase: 0)).unwrap()))
+	end 'frames'
+	return names.joined(separator: " ")
+end 'walkedNames'
+
+function walkCode(targetTriple String, arch ast.TargetArch) returns ImageCode
+	let prologue = x64FramedPrologue if arch == ast.TargetArch.x64 else arm64FramedPrologue
+	return ImageCode.of(walkSidecar(targetTriple, prologue: prologue), text: walkText(arch))
+end 'walkCode'
+
+function walkedBy(code ImageCode, memory WordMemory, seed PhysicalFrame, base Option with Count) returns String
+	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+	return walkedNames(code.sidecar(), frames: walk.frames(memory, code: code, seed: seed, base: base))
+end 'walkedBy'
+
+function expectWalked(what String, names String, wanted String)
+	if names != wanted then panic("{what}: the walk is '{names}', not '{wanted}'")
+end 'expectWalked'
+
+function expectFrameWalk(targetTriple String, arch ast.TargetArch, memory WordMemory, seed PhysicalFrame, base Option with Count, what String)
+	let code = walkCode(targetTriple, arch: arch)
+	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+	let frames = walk.frames(memory, code: code, seed: seed, base: base)
+	expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: "runtime::wait main rt.entry")
+	let place = placeOfFrames(code.sidecar(), textBase: 0, frames: frames, hidden: 0)
+	if not place.isSome() or place.clone().unwrap().functionName != "main" or place.unwrap().runtime then panic("{what}: the thread does not stand in main, the program's frame below the runtime's")
+end 'expectFrameWalk'
+
+function systemSeed(arch ast.TargetArch) returns PhysicalFrame
+	return contextSeed(stoppedRegisters(arch, pc: walkOutsideImage, sp: 0x2E00, fp: walkSystemFp, link: walkOutsideImage))
+end 'systemSeed'
+
+function waitSeed(arch ast.TargetArch) returns PhysicalFrame
+	return contextSeed(stoppedRegisters(arch, pc: plus(walkWaitStart, by: 8), sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn))
+end 'waitSeed'
+
+test 'a walk with no engine enters a program in a system call through its record, past the runtime, and ends at the entry'
+	let windowsSlot = plus(walkTeb, by: plus(target.tebTlsSlotsOffset, by: walkWindowsKey))
+	if contextSlot(ast.TargetSystem.windows, base: walkTeb, key: walkWindowsKey) != windowsSlot then panic("a Windows context slot is not in the TEB's inline slots at the key")
+	let macosSlot = plus(walkTsd, by: walkMacosKey * wordBytes)
+	if contextSlot(ast.TargetSystem.macos, base: walkTsd, key: walkMacosKey) != macosSlot then panic("a macOS context slot is not the key's of the TSD array")
+	expectFrameWalk("x64-windows", arch: ast.TargetArch.x64, memory: WordMemory.of(walkMemoryBase, words: walkWords(walkWindowsKey, slot: windowsSlot, entryFp: walkEntryFp)), seed: systemSeed(ast.TargetArch.x64), base: Option.some(walkTeb), what: "x64-windows in the system")
+	expectFrameWalk("arm64-macos", arch: ast.TargetArch.arm64, memory: WordMemory.of(walkMemoryBase, words: walkWords(walkMacosKey, slot: macosSlot, entryFp: walkEntryFp)), seed: systemSeed(ast.TargetArch.arm64), base: Option.some(walkTsd), what: "arm64-macos in the system")
+	expectFrameWalk("x64-linux", arch: ast.TargetArch.x64, memory: WordMemory.of(walkMemoryBase, words: walkWords(0, slot: macosSlot, entryFp: 0)), seed: waitSeed(ast.TargetArch.x64), base: Option.none, what: "x64-linux, whose entry marks the deepest frame")
+	expectFrameWalk("arm64-linux", arch: ast.TargetArch.arm64, memory: WordMemory.of(walkMemoryBase, words: walkWords(0, slot: macosSlot, entryFp: 0)), seed: waitSeed(ast.TargetArch.arm64), base: Option.none, what: "arm64-linux, whose entry marks the deepest frame")
+end 'a walk with no engine enters a program in a system call through its record, past the runtime, and ends at the entry'
+
+function walkTsdSlot() returns Count
+	return plus(walkTsd, by: walkMacosKey * wordBytes)
+end 'walkTsdSlot'
+
+// A Linux signal's delivery is the kernel's rt_sigframe at a frame address: the ucontext holds the registers of the code the signal
+// stopped in the kernel's order, and on x64 the address of its FXSAVE area, at walkFpstateAt past the frame. The kernel's places
+// of the registers that these cases set are walkKernelRbp and walkKernelRsp among x64's, and arm64's x29, x30 and sp.
+let walkSignalFrame = 0x3000 as Count
+
+let walkOuterSignalFrame = 0x3800 as Count
+
+let walkFpstateAt = 0x400 as Count
+
+let walkKernelRbp = 10 as Count
+
+let walkKernelRsp = 15 as Count
+
+let walkKernelX29 = 29 as Count
+
+let walkKernelX30 = 30 as Count
+
+let walkKernelArm64Sp = 31 as Count
+
+// walkX64RecordBytes is the frame record an x64 function pushes, which the handler's return pops, leaving the stack pointer at the
+// signal frame.
+let walkX64RecordBytes = 16 as Count
+
+function placeLinuxSigframe(mutates words project.CountList, arch ast.TargetArch, frame Count, pc Count, sp Count, fp Count, link Count)
+	let layout = LinuxSigframe.of(arch)
+	let ucontext = plus(frame, by: layout.ucontext)
+	let registers = plus(ucontext, by: layout.registers)
+	placeWalkWord(words, address: plus(registers, by: try target.firstVectorOf(arch) * wordBytes otherwise panic("a register file past memory")), value: pc)
+	if arch == ast.TargetArch.x64 'x64'
+		placeWalkWord(words, address: plus(registers, by: walkKernelRbp * wordBytes), value: fp)
+		placeWalkWord(words, address: plus(registers, by: walkKernelRsp * wordBytes), value: sp)
+		placeWalkWord(words, address: plus(ucontext, by: layout.fpstate.clone().unwrap()), value: plus(frame, by: walkFpstateAt))
+	end 'x64' else 'arm64'
+		placeWalkWord(words, address: plus(registers, by: walkKernelX29 * wordBytes), value: fp)
+		placeWalkWord(words, address: plus(registers, by: walkKernelX30 * wordBytes), value: link)
+		placeWalkWord(words, address: plus(registers, by: walkKernelArm64Sp * wordBytes), value: sp)
+	end 'arm64'
+end 'placeLinuxSigframe'
+
+// expectLinuxSignalWalk walks a thread stopped in the handler of a signal that stopped wait, past its prologue, on a Linux
+// program of a processor, and holds the walk to the handler, the trampoline, the code the signal stopped and what it returns to.
+// A second signal, nested, that the thread took at the trampoline's first instruction before the first's handler ran, has its own
+// frame below and its handler is the one the thread is in: its registers are the trampoline's entry with the first frame at its
+// stack pointer.
+function expectLinuxSignalWalk(targetTriple String, arch ast.TargetArch, nested bool)
+	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	let wait = plus(walkWaitStart, by: 8)
+	if nested 'nested'
+		placeLinuxSigframe(words, arch: arch, frame: walkOuterSignalFrame, pc: wait, sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn)
+		placeLinuxSigframe(words, arch: arch, frame: walkSignalFrame, pc: walkSigreturnStart, sp: walkOuterSignalFrame, fp: 0, link: 0)
+	end 'nested' else 'single'
+		placeLinuxSigframe(words, arch: arch, frame: walkSignalFrame, pc: wait, sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn)
+	end 'single'
+	let handlerFp = minus(walkSignalFrame, by: walkX64RecordBytes if arch == ast.TargetArch.x64 else walkFrameBytes as Count)
+	placeWalkWord(words, address: plus(handlerFp, by: wordBytes), value: walkSigreturnStart)
+	let seed = contextSeed(stoppedRegisters(arch, pc: plus(walkFaultStart, by: 8), sp: handlerFp, fp: handlerFp, link: walkSigreturnStart))
+	let names = walkedBy(walkCode(targetTriple, arch: arch), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.none)
+	let wanted = "runtime::fault rt.sigreturn rt.sigreturn runtime::wait main rt.entry" if nested else "runtime::fault rt.sigreturn runtime::wait main rt.entry"
+	expectWalked("{targetTriple} nested" if nested else targetTriple.clone(), names: names, wanted: wanted)
+end 'expectLinuxSignalWalk'
+
+test 'a walk goes on from a Linux handler through rt.sigreturn, which its return lands on the first instruction of, at the registers of the signal frame at its stack pointer'
+	expectLinuxSignalWalk("x64-linux", arch: ast.TargetArch.x64, nested: false)
+	expectLinuxSignalWalk("arm64-linux", arch: ast.TargetArch.arm64, nested: false)
+end 'a walk goes on from a Linux handler through rt.sigreturn, which its return lands on the first instruction of, at the registers of the signal frame at its stack pointer'
+
+test 'a walk of a signal delivered at the first instruction of the Linux restorer goes on to the first code outside it'
+	expectLinuxSignalWalk("x64-linux", arch: ast.TargetArch.x64, nested: true)
+	expectLinuxSignalWalk("arm64-linux", arch: ast.TargetArch.arm64, nested: true)
+end 'a walk of a signal delivered at the first instruction of the Linux restorer goes on to the first code outside it'
+
+test 'the places of a Linux signal frame are the kernel layout of its processor'
+	let x64 = LinuxSigframe.of(ast.TargetArch.x64)
+	if x64.ucontext != 0 then panic("x64's rt_sigframe holds the ucontext at its stack pointer, the pretcode popped")
+	if plus(x64.registers, by: walkKernelRsp * wordBytes) != 160 or plus(x64.registers, by: walkKernelRbp * wordBytes) != 120 or plus(x64.registers, by: 16 * wordBytes) != 168 then panic("x64's ucontext holds rsp at 160, rbp at 120 and rip at 168")
+	let arm64 = LinuxSigframe.of(ast.TargetArch.arm64)
+	if arm64.ucontext != 128 then panic("arm64's rt_sigframe holds the ucontext after the 128 bytes of the siginfo")
+	if plus(arm64.registers, by: walkKernelArm64Sp * wordBytes) != 432 or plus(arm64.registers, by: walkKernelX29 * wordBytes) != 416 or plus(arm64.registers, by: 32 * wordBytes) != 440 then panic("arm64's ucontext holds sp at 432, x29 at 416 and pc at 440")
+end 'the places of a Linux signal frame are the kernel layout of its processor'
+
+let walkX4Offset = 4 * wordBytes
+
+function placeMacosDelivery(mutates words project.CountList, ucontext Count, mcontext Count, pc Count, context Count)
+	placeWalkWord(words, address: plus(ucontext, by: target.macosUcontextMcontextOffset), value: mcontext)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextFpOffset), value: walkSystemFp)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextLrOffset), value: walkOutsideImage)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextSpOffset), value: 0x2E00)
+	placeWalkWord(words, address: plus(mcontext, by: target.macosMcontextPcOffset), value: pc)
+	placeWalkWord(words, address: plus(plus(mcontext, by: target.macosMcontextThreadStateOffset), by: walkX4Offset), value: context)
+end 'placeMacosDelivery'
+
+let walkDeliveredUcontext = 0x2A00 as Count
+
+let walkNestedUcontext = 0x3000 as Count
+
+let walkCyclingUcontext = 0x3800 as Count
+
+// macosDeliveryNames are the functions of the walk of a macOS thread at the first instruction of the trampoline, handed the
+// ucontext in x4, in a program whose three deliveries are: the first, of a signal taken in a system call, whose registers are
+// outside the image; a second, taken at the trampoline's first instruction before the first's handler ran, whose x4 is the first's
+// ucontext; and one whose x4 is its own.
+function macosDeliveryNames(ucontext Count) returns String
+	var words = walkWords(walkMacosKey, slot: walkTsdSlot(), entryFp: walkEntryFp)
+	placeMacosDelivery(words, ucontext: walkDeliveredUcontext, mcontext: plus(walkDeliveredUcontext, by: 0x100), pc: walkOutsideImage, context: 0)
+	placeMacosDelivery(words, ucontext: walkNestedUcontext, mcontext: plus(walkNestedUcontext, by: 0x100), pc: walkSigreturnStart, context: walkDeliveredUcontext)
+	placeMacosDelivery(words, ucontext: walkCyclingUcontext, mcontext: plus(walkCyclingUcontext, by: 0x100), pc: walkSigreturnStart, context: walkCyclingUcontext)
+	let seed = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: walkSigreturnStart, sp: 0x2E00, fp: walkSystemFp, link: walkOutsideImage, context: ucontext))
+	return walkedBy(walkCode("arm64-macos", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.some(walkTsd))
+end 'macosDeliveryNames'
+
+test 'a signal taken in a system call walks on through the record to the caller of the call'
+	expectWalked("a signal in a system call", names: macosDeliveryNames(walkDeliveredUcontext), wanted: "rt.sigreturn runtime::wait main rt.entry")
+end 'a signal taken in a system call walks on through the record to the caller of the call'
+
+test 'a walk of a signal delivered at the macOS trampoline goes through both deliveries to the interrupted code'
+	expectWalked("a delivery on a delivery", names: macosDeliveryNames(walkNestedUcontext), wanted: "rt.sigreturn rt.sigreturn runtime::wait main rt.entry")
+end 'a walk of a signal delivered at the macOS trampoline goes through both deliveries to the interrupted code'
+
+test 'a chain of deliveries that never leaves the trampoline ends at the bound of a walk'
+	let names = macosDeliveryNames(walkCyclingUcontext)
+	var wanted = StringArray.create(0)
+	for i in 0 upto mostFrames 'frames'
+		wanted.push(ir.rtSymbol(ir.Rt.rtSigreturn))
+	end 'frames'
+	expectWalked("a cycle of deliveries", names: names, wanted: wanted.joined(separator: " "))
+end 'a chain of deliveries that never leaves the trampoline ends at the bound of a walk'
+
+test 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a preempted leaf to its caller, by the link register the stub saved'
+	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	let parkFp = walkSignalFrame
+	let stubSp = plus(parkFp, by: walkFrameBytes as Count)
+	let record = minus(plus(stubSp, by: target.asyncPreemptArm64FrameBytes), by: 2 * wordBytes)
+	placeWalkWord(words, address: parkFp, value: record)
+	placeWalkWord(words, address: plus(parkFp, by: wordBytes), value: walkPreemptCall)
+	placeWalkWord(words, address: record, value: walkMainFp)
+	placeWalkWord(words, address: plus(record, by: wordBytes), value: plus(walkSpinStart, by: 8))
+	placeWalkWord(words, address: minus(record, by: target.asyncPreemptArm64LinkBelowRecordBytes), value: walkMainReturn)
+	let seed = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: plus(walkParkStart, by: 8), sp: parkFp, fp: parkFp, link: walkPreemptCall))
+	let names = walkedBy(walkCode("arm64-linux", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.none)
+	expectWalked("a preempted leaf", names: names, wanted: "runtime::park rt.asyncPreempt spin main rt.entry")
+end 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a preempted leaf to its caller, by the link register the stub saved'

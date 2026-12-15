@@ -2,11 +2,11 @@
 // and take every write, whose other memory is the words of its stack, and whose threads' registers cannot be read: every other
 // operation of a host is one these tests never ask for. A scripted host answers the calls of a step as well, where every other
 // panics on them: its waits give the events in order, each thread showing the registers its event gives it from then on, and
-// then time out; its threads hold, move and step, counted in stepsBegun, and a thread has the context slot the test gave it.
+// then time out; its threads hold, move and step, counted in stepsBegun. A thread has the base the test gave it, and else none.
 type CodeHost implements DebugHost
 	var stack as WordMemory
 	var codeEnd as Count
-	var slots as ThreadSlots
+	var bases as ThreadBases
 	var scripted as bool
 	var events as ScriptedEvents
 	var shown as ShownThreads
@@ -17,12 +17,12 @@ type CodeHost implements DebugHost
 	end 'new'
 
 	static function over(consumes stack WordMemory) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: mainCodeBytes, slots: ThreadSlots.create(0), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0}
+		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0}
 	end 'over'
 
 	// stepping is a scripted host whose code is its first codeEnd bytes, over a stack, whose threads show the registers given.
 	static function stepping(consumes events ScriptedEvents, consumes shown ShownThreads, consumes stack WordMemory, codeEnd Count) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: codeEnd, slots: ThreadSlots.create(0), scripted: true, events: events, shown: shown, stepsBegun: 0}
+		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0}
 	end 'stepping'
 
 	function readMemory(address Count, count Count) returns Option with ByteArray
@@ -122,14 +122,9 @@ type CodeHost implements DebugHost
 		return threads
 	end 'threadList'
 
-	// contextSlotOf is the slot a thread's context is in, where the test set one, and none for a thread with none.
-	function contextSlotOf(thread Count, key Count) returns Option with Count
-		if not scripted then panic("a thread's context slot was read")
-		for s in slots 'slots'
-			if s.thread == thread then return Option.some(s.slot)
-		end 'slots'
-		return Option.none
-	end 'contextSlotOf'
+	function threadBase(thread Count) returns Option with Count
+		return bases.copied(thread)
+	end 'threadBase'
 
 	function imageBase() returns Count
 		return 0
@@ -152,21 +147,11 @@ type CodeHost implements DebugHost
 	end 'traceAnswer'
 end 'CodeHost'
 
+typealias ThreadBases = table.IntMap with Count
+
 let mainCodeBytes = 16 as Count
 
 let nop = 0x90 as Byte
-
-// ThreadSlot is the address of the thread-local slot that holds a thread's context.
-type ThreadSlot
-	var thread as Count
-	var slot as Count
-
-	static function make(thread Count, slot Count) returns ThreadSlot
-		return ThreadSlot{thread: thread, slot: slot}
-	end 'make'
-end 'ThreadSlot'
-
-typealias ThreadSlots = Array with ThreadSlot
 
 // ShownThread is a thread of a scripted host and the registers it shows.
 type ShownThread

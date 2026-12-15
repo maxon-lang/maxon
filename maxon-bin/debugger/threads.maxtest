@@ -24,6 +24,10 @@ function contractLayout() returns GreenLayout
 	return GreenLayout.read(contractSidecar("")).unwrap()
 end 'contractLayout'
 
+function contractRecord() returns SystemRecord
+	return SystemRecord.read(contractSidecar("")).unwrap()
+end 'contractRecord'
+
 // greenBytes is a green thread's record at the layout's figures: its id, status, hold and stack, and its switch record's
 // stack and frame pointers.
 function greenBytes(layout GreenLayout, id Count, status Count, sp Count) returns ByteArray
@@ -87,11 +91,11 @@ test 'a green thread is found by its id and its record, and run by the OS thread
 end 'a green thread is found by its id and its record, and run by the OS thread whose context names it'
 
 // The image of the places' tests: main, the program's, and monitorMain, the runtime's, over the offsets 0 to 16 and 16 to 32, and
-// the memory of the threads under it, at systemMemoryBase: the key of the context slot, a slot for each of the threads that has
-// one, the contexts they name, and the stack words the walks read.
+// the memory of the threads under it, at systemMemoryBase: the key of the context slot, 0, the contexts the threads' slots name,
+// the stack words the walks read, and past them the slot of each thread that has one, in its TEB (tebOf).
 let systemMemoryBase = 0x1000 as Count
 
-let systemMemoryWords = 128 as Count
+let systemMemoryWords = 680 as Count
 
 let systemKeyAddress = 0x1000 as Count
 
@@ -101,7 +105,7 @@ let monitorStart = 16 as Count
 
 let mainReturn = 8 as Count
 
-// The threads: each has the context its slot names but the last, which has no slot.
+// The threads: each has the context its slot names but contextlessThread, which has no TEB.
 let recordedThread = 1 as Count
 
 let unrecordedThread = 2 as Count
@@ -112,9 +116,13 @@ let programBelowThread = 4 as Count
 
 let contextlessThread = 5 as Count
 
+let clearedThread = 6 as Count
+
 let recordedContext = 0x1100 as Count
 
 let unrecordedContext = 0x1300 as Count
+
+let clearedContext = 0x1420 as Count
 
 let recordedCallSp = 0x1200 as Count
 
@@ -131,26 +139,33 @@ function systemSidecar() returns mxdbg.MxdbgReader
 	return sidecarWithThreadKey(w, keyAt: systemKeyAddress as mxdbg.MxdbgIndex)
 end 'systemSidecar'
 
+function tebOf(n Count) returns Count
+	return plus(systemMemoryBase, by: try n * wordBytes otherwise panic("a TEB past memory"))
+end 'tebOf'
+
 // placeWord puts a word in the memory at an address.
 function placeWord(mutates words project.CountList, address Count, value Count)
 	try words.set(minus(address, by: systemMemoryBase) / wordBytes, value: value) otherwise panic("a word past the memory of the threads")
 end 'placeWord'
 
-// systemMemory is the words of the threads' memory: the first two threads' slots name their contexts, the first context's
+// systemMemory is the words of the threads' memory: the threads' slots name their contexts, the first context's
 // system record is a call from main's code with the stack pointer recordedCallSp, whose return address stands outside the
-// image, and the second's is 0; the runtime thread's stack returns outside the image, and the fourth's into main first.
-function systemMemory(layout GreenLayout) returns WordMemory
+// image, and the second's is 0; the runtime thread's stack returns outside the image, and the fourth's into main first. The
+// cleared thread's record keeps the sp and fp of a call that has returned, with a pc of 0.
+function systemMemory(record SystemRecord) returns WordMemory
 	var words = project.CountList.create(0)
 	for i in 0 upto systemMemoryWords 'zero'
 		words.push(0)
 	end 'zero'
-	placeWord(words, address: systemKeyAddress + wordBytes, value: recordedContext)
-	placeWord(words, address: systemKeyAddress + 2 * wordBytes, value: unrecordedContext)
-	placeWord(words, address: systemKeyAddress + 3 * wordBytes, value: recordedContext)
-	placeWord(words, address: systemKeyAddress + 4 * wordBytes, value: recordedContext)
-	placeWord(words, address: plus(recordedContext, by: plus(layout.systemRecord, by: layout.systemSp)), value: recordedCallSp)
-	placeWord(words, address: plus(recordedContext, by: plus(layout.systemRecord, by: layout.systemFp)), value: 0)
-	placeWord(words, address: plus(recordedContext, by: plus(layout.systemRecord, by: layout.systemPc)), value: mainReturn)
+	let named = [recordedContext, unrecordedContext, recordedContext, recordedContext, clearedContext]
+	for i in 0 upto named.count() 'slots'
+		placeWord(words, address: plus(tebOf(table.successor(i)), by: target.tebTlsSlotsOffset), value: named.get(i))
+	end 'slots'
+	placeWord(words, address: plus(clearedContext, by: plus(record.at, by: record.sp)), value: belowSp)
+	placeWord(words, address: plus(clearedContext, by: plus(record.at, by: record.fp)), value: belowSp)
+	placeWord(words, address: plus(recordedContext, by: plus(record.at, by: record.sp)), value: recordedCallSp)
+	placeWord(words, address: plus(recordedContext, by: plus(record.at, by: record.fp)), value: 0)
+	placeWord(words, address: plus(recordedContext, by: plus(record.at, by: record.pc)), value: mainReturn)
 	placeWord(words, address: recordedCallSp, value: outsideImage)
 	placeWord(words, address: runtimeSp, value: outsideImage)
 	placeWord(words, address: belowSp, value: mainReturn)
@@ -158,21 +173,25 @@ function systemMemory(layout GreenLayout) returns WordMemory
 	return WordMemory.of(systemMemoryBase, words: words)
 end 'systemMemory'
 
-// systemStand is where each of the threads stands, as `threads` lists them, in the order of the threads.
-function systemStands() returns ThreadStands
-	let layout = contractLayout()
+function systemEngine() returns DebugEngine with CodeHost
 	var shown = ShownThreads.create(0)
-	for t in [recordedThread, unrecordedThread, contextlessThread] 'outside'
+	for t in [recordedThread, unrecordedThread, contextlessThread, clearedThread] 'outside'
 		shown.push(ShownThread.make(t, registers: stoppedRegisters(ast.TargetArch.x64, pc: outsideImage, sp: 0x1400, fp: 0, link: 0)))
 	end 'outside'
 	shown.push(ShownThread.make(runtimeThread, registers: stoppedRegisters(ast.TargetArch.x64, pc: monitorStart, sp: runtimeSp, fp: 0, link: 0)))
 	shown.push(ShownThread.make(programBelowThread, registers: stoppedRegisters(ast.TargetArch.x64, pc: monitorStart, sp: belowSp, fp: 0, link: 0)))
-	var host = CodeHost.stepping(ScriptedEvents.create(0), shown: shown, stack: systemMemory(layout), codeEnd: 32)
-	host.slots.push(ThreadSlot.make(recordedThread, slot: systemKeyAddress + wordBytes))
-	host.slots.push(ThreadSlot.make(unrecordedThread, slot: systemKeyAddress + 2 * wordBytes))
-	host.slots.push(ThreadSlot.make(runtimeThread, slot: systemKeyAddress + 3 * wordBytes))
-	host.slots.push(ThreadSlot.make(programBelowThread, slot: systemKeyAddress + 4 * wordBytes))
-	let engine = DebugEngine.make(host, reader: systemSidecar(), textRva: 0, budgetMs: 1000)
+	var host = CodeHost.stepping(ScriptedEvents.create(0), shown: shown, stack: systemMemory(contractRecord()), codeEnd: 32)
+	host.bases.insert(recordedThread, value: tebOf(1))
+	host.bases.insert(unrecordedThread, value: tebOf(2))
+	host.bases.insert(runtimeThread, value: tebOf(3))
+	host.bases.insert(programBelowThread, value: tebOf(4))
+	host.bases.insert(clearedThread, value: tebOf(5))
+	return DebugEngine.make(host, reader: systemSidecar(), textRva: 0, budgetMs: 1000)
+end 'systemEngine'
+
+function systemStands() returns ThreadStands
+	let layout = contractLayout()
+	let engine = systemEngine()
 	var os = OsGreens.create(0)
 	for t in [recordedThread, unrecordedThread, runtimeThread, programBelowThread, contextlessThread] 'os'
 		os.push(OsGreen.make(t, green: 0))
@@ -216,3 +235,10 @@ test 'a thread outside the image stands in the system, at the program frame its 
 	let contextless = standText(stands.get(4))
 	if contextless != "none system" then panic("a thread in the system with no context stands in '{contextless}'")
 end 'a thread outside the image stands in the system, at the program frame its system record names, and nowhere where the record is 0'
+
+// pc is the system record's validity flag, set last and cleared first: a record whose sp is set and whose pc is 0 is no record.
+test 'a system record whose pc is 0 is no record, whatever its sp holds'
+	let engine = systemEngine()
+	if engine.frameWalk.systemEntry(engine.host, base: Option.some(tebOf(5))).isSome() then panic("a system record whose pc is 0 names the frame the thread entered the system from")
+	if not engine.frameWalk.systemEntry(engine.host, base: Option.some(tebOf(1))).isSome() then panic("a system record whose pc is not 0 names no frame")
+end 'a system record whose pc is 0 is no record, whatever its sp holds'
