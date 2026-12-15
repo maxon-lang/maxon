@@ -337,42 +337,10 @@ let sampleChunkBytes = 4096 as Count
 #if os(macOS)
 	let machWordMask = 0xFFFFFFFF as Count
 
-	// machStateRegisterBytes are an mcontext64's x0 to x28, fp, lr, sp and pc, which ARM_THREAD_STATE64 holds in the same order.
-	let machStateRegisterBytes = macosMcontextPcOffset + wordBytes - macosMcontextThreadStateOffset
-
 	// machResult is a kern_return_t or a mach_port_t, a 32-bit word.
 	function machResult(value Count) returns Count
 		return value and machWordMask
 	end 'machResult'
-
-	// machSignalledState puts in state, for a thread stopped in the trampoline, the registers of the code the signal stopped. Signals
-	// pending together are delivered one on another, each to the trampoline's entry in the context of the one before, so the code
-	// is the first context outside the trampoline; each signal is masked in its own handler, so no more than macosLastSignal
-	// deliveries stand on one another.
-	function machSignalledState(task Count, state Count, into Count, size Count)
-		for delivery in 0 upto macosLastSignal 'delivered'
-			if not machReadSignalContext(task, state: state, into: into, size: size) then return
-			let registers = __Raw.wrappingAdd(__Raw.loadWord(into, offset: 0), right: macosMcontextThreadStateOffset)
-			if machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: registers, arg3: machStateRegisterBytes, arg4: state, arg5: size)) != machSuccessCode then return
-		end 'delivered'
-	end 'machSignalledState'
-
-	// machReadSignalContext reads into the word at into the address of the mcontext a signal was delivered with, for a thread
-	// stopped in the trampoline the Sampler's words after the state span: in x4 before the end of the first span, and in the slot
-	// under the trampoline's frame record before the end of the second. It answers false for a thread stopped outside the
-	// trampoline and for a context it cannot read.
-	function machReadSignalContext(task Count, state Count, into Count, size Count) returns bool
-		let pc = __Raw.loadWord(state, offset: macosThreadStatePcOffset)
-		if pc < __Raw.loadWord(state, offset: macosSampleTrampolineOffset) or pc >= __Raw.loadWord(state, offset: macosSampleContextInSlotEndOffset) then return false
-		if pc < __Raw.loadWord(state, offset: macosSampleContextInRegisterEndOffset) 'inRegister'
-			__Raw.storeWord(into, offset: 0, value: __Raw.loadWord(state, offset: macosThreadStateContextOffset))
-		end 'inRegister' else 'inSlot'
-			let slot = __Raw.wrappingSub(__Raw.loadWord(state, offset: macosThreadStateFpOffset), right: macosTrampolineContextBelow)
-			if machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: slot, arg3: wordBytes, arg4: into, arg5: size)) != machSuccessCode then return false
-		end 'inSlot'
-		let pointer = __Raw.wrappingAdd(__Raw.loadWord(into, offset: 0), right: macosUcontextMcontextOffset)
-		return machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: pointer, arg3: wordBytes, arg4: into, arg5: size)) == machSuccessCode
-	end 'machReadSignalContext'
 #endif
 
 function profileMachSelfTask() returns Count
@@ -441,13 +409,11 @@ end 'profileMachReleaseMemory'
 
 // profileMachSample is maxon's __prof_mach_sample(task, thread, state, info, window, capacity): the whole suspended window of
 // a sample in one routine, so that every path after a suspend reaches the resume. It refuses the calling thread first, which
-// would never resume itself. Suspended, the thread's ARM_THREAD_STATE64 is read into state; a thread stopped in the signal
-// trampoline (the words after the state span it) has the interrupted registers read from the signal's ucontext into the state
-// instead, so the sample is charged to the code the signal interrupted (machSignalledState). Then its stack is copied from sp
-// into the window, a chunk at a time up to the capacity, its THREAD_BASIC_INFO read into info, and it is resumed. The answer
-// is the bytes copied, or sampleThreadGone, sampleNoRegisters or sampleCallingThread. The scratch is taken before the suspend,
-// and the Mach functions are imports the loader bound at the start: a thread of this process could be suspended holding the
-// loader's or the allocator's lock.
+// would never resume itself. Suspended, the thread's ARM_THREAD_STATE64 is read into state, its stack copied from sp into the
+// window, a chunk at a time up to the capacity, its THREAD_BASIC_INFO read into info, and it is resumed. The answer is the
+// bytes copied, or sampleThreadGone, sampleNoRegisters or sampleCallingThread. The scratch is taken before the suspend, and the
+// Mach functions are imports the loader bound at the start: a thread of this process could be suspended holding the loader's
+// or the allocator's lock.
 function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Count) returns Count
 	#if os(macOS)
 		let task = a0
@@ -459,10 +425,9 @@ function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 
 		let own = machResult(__Raw.callImport0("mach_thread_self"))
 		_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: own)
 		if thread == own then return sampleCallingThread
-		let scratch = allocUncounted(24)
+		let scratch = allocUncounted(16)
 		let countAddress = scratch
 		let sizeAddress = __Raw.wrappingAdd(scratch, right: 8)
-		let contextAddress = __Raw.wrappingAdd(scratch, right: 16)
 		if machResult(__Raw.callImport1("thread_suspend", arg1: thread)) != machSuccessCode 'refused'
 			freeUncounted(scratch)
 			return sampleThreadGone
@@ -471,7 +436,6 @@ function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 
 		__Raw.storeWord(countAddress, offset: 0, value: macosThreadStateWords)
 		let gotState = machResult(__Raw.callImport4("thread_get_state", arg1: thread, arg2: macosArmThreadState64, arg3: state, arg4: countAddress))
 		if gotState == machSuccessCode 'registers'
-			machSignalledState(task, state: state, into: contextAddress, size: sizeAddress)
 			let stackPointer = __Raw.loadWord(state, offset: macosThreadStateSpOffset)
 			var copied = 0 as Count
 			while copied < capacity 'chunks'
@@ -631,9 +595,9 @@ end 'profileSleepMicros'
 #if os(Windows)
 	// What maxon's Windows profiler asks and reads (ProfileRuntime.maxon, HostContextLayout and Sampler.maxon): the access of the
 	// target process (PROCESS_QUERY_INFORMATION and PROCESS_VM_READ) and of each thread the walk hands back (suspend and resume,
-	// get context, query information, limited and full), a CONTEXT's families (its flags word is debuggee.maxon's contextFlagsAt), the words of
-	// the sampler's region record past its MEMORY_BASIC_INFORMATION (the cycles at
-	// the suspend, the saved frame of a switched call), and TH32CS_SNAPMODULE with SNAPMODULE32.
+	// get context, query information, limited and full), a CONTEXT's families (its flags word is debuggee.maxon's contextFlagsAt), the word of
+	// the sampler's region record past its MEMORY_BASIC_INFORMATION (the cycles at the suspend), and TH32CS_SNAPMODULE with
+	// SNAPMODULE32.
 	let profileProcessAccess = 0x0410 as Count
 
 	let profileThreadAccess = 0x084A as Count
@@ -643,36 +607,6 @@ end 'profileSleepMicros'
 	let contextControlInteger = 0x00100003 as Count
 
 	let regionSuspendedCyclesAt = windowsRegionBytes
-
-	let savedCodeBaseAt = 64 as Count
-
-	let savedCodeBytesAt = 72 as Count
-
-	let savedSlotBaseAt = 80 as Count
-
-	let savedRecordFieldAt = 88 as Count
-
-	let savedCopyAt = 96 as Count
-
-	let savedWindowBytesAt = 120 as Count
-
-	let savedThreadInfoAt = 128 as Count
-
-	let savedWordsAt = 176 as Count
-
-	let savedRegionAt = 192 as Count
-
-	let savedFixedRecordAt = 240 as Count
-
-	let savedRecordAddressAt = 248 as Count
-
-	let savedWindowAddressAt = 256 as Count
-
-	let savedRecordBytes = 24 as Count
-
-	let threadBasicInformationBytes = 48 as Count
-
-	let threadTebAt = 8 as Count
 
 	let moduleSnapshotFlags = 0x18 as Count
 
@@ -701,39 +635,6 @@ end 'profileSleepMicros'
 		if dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: source, arg3: destination, arg4: want, arg5: readAddress)) == 0 then return __Raw.loadWord(readAddress, offset: 0)
 		return want
 	end 'windowCopy'
-
-	// savedFrameCopy reads the saved frame of the green thread a sampled machine ran when it switched into a call of the system's
-	// (its record found at a fixed address, or through the machine's thread-local slot), and copies a second window from its sp,
-	// as maxon's __prof_sample does where the library tracks saved frames.
-	function savedFrameCopy(process Count, thread Count, record Count, capacity Count, readAddress Count)
-		var recordAddress = __Raw.loadWord(record, offset: savedFixedRecordAt)
-		if recordAddress == 0 'slot'
-			let threadInfo = __Raw.wrappingAdd(record, right: savedThreadInfoAt)
-			if not ntSuccess(__Raw.callHost5(ntdllFunction("NtQueryInformationThread"), arg1: thread, arg2: 0, arg3: threadInfo, arg4: threadBasicInformationBytes, arg5: 0)) then return
-			let teb = __Raw.loadWord(threadInfo, offset: threadTebAt)
-			let words = __Raw.wrappingAdd(record, right: savedWordsAt)
-			__Raw.storeWord(readAddress, offset: 0, value: 0)
-			if dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: __Raw.loadWord(record, offset: savedSlotBaseAt), arg3: words, arg4: 8, arg5: readAddress)) == 0 then return
-			let slotOffset = __Raw.loadWord(words, offset: 0)
-			if slotOffset == 0 then return
-			if dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: __Raw.wrappingAdd(teb, right: slotOffset), arg3: __Raw.wrappingAdd(words, right: 8), arg4: 8, arg5: readAddress)) == 0 then return
-			let machine = __Raw.loadWord(words, offset: 8)
-			recordAddress = __Raw.wrappingAdd(machine, right: __Raw.loadWord(record, offset: savedRecordFieldAt))
-			__Raw.storeWord(record, offset: savedRecordAddressAt, value: recordAddress)
-			if machine == 0 then return
-		end 'slot' else 'fixed'
-			__Raw.storeWord(record, offset: savedRecordAddressAt, value: recordAddress)
-		end 'fixed'
-		let copy = __Raw.wrappingAdd(record, right: savedCopyAt)
-		if dword(__Raw.callImport5("ReadProcessMemory", arg1: process, arg2: recordAddress, arg3: copy, arg4: savedRecordBytes, arg5: readAddress)) == 0 'unread'
-			__Raw.storeWord(copy, offset: 0, value: 0)
-			return
-		end 'unread'
-		if __Raw.loadWord(copy, offset: 0) == 0 then return
-		let window = __Raw.loadWord(record, offset: savedWindowAddressAt)
-		let copied = windowCopy(process, region: __Raw.wrappingAdd(record, right: savedRegionAt), source: __Raw.loadWord(copy, offset: 8), destination: window, capacity: capacity, readAddress: readAddress)
-		__Raw.storeWord(record, offset: savedWindowBytesAt, value: copied)
-	end 'savedFrameCopy'
 #endif
 
 function profileOpenTarget(a0 Count) returns Count
@@ -782,12 +683,11 @@ function profileThreadCycles(a0 Count) returns Count
 	#endif
 end 'profileThreadCycles'
 
-// profileSample is maxon's __prof_sample(process, thread, context, region, window, capacity): the sampler's only suspension of
-// a thread on Windows, every path after the suspend reaching the one resume. The thread's CONTEXT (control and integer) is read,
-// its stack copied from rsp into the window up to the end of its region, and, where the library tracks saved frames and rip lies
-// outside the program's code, the saved frame of the green thread its machine switched from and a second window from its sp; its
-// cycle count is read into the region record while it is still suspended. The answer is the bytes copied, or sampleThreadGone or
-// sampleNoRegisters.
+// profileSample is maxon's __prof_sample(process, thread, context, region, window, capacity): a capture's suspension of a
+// thread on Windows, every path after the suspend reaching the one resume. The thread's CONTEXT (control and integer) is read,
+// its stack copied from rsp into the window up to the end of its region, and its cycle count read into the region record while
+// it is still suspended. The answer is the bytes copied, or sampleThreadGone or sampleNoRegisters. The scratch is taken before
+// the suspend: a thread of this process could be suspended holding the allocator's lock.
 function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Count) returns Count
 	#if os(Windows)
 		let process = a0
@@ -798,8 +698,6 @@ function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Coun
 		let capacity = a5
 		let scratch = allocUncounted(8)
 		__Raw.storeWord(record, offset: windowsRegionAllocationBaseOffset, value: 0)
-		__Raw.storeWord(record, offset: savedCopyAt, value: 0)
-		__Raw.storeWord(record, offset: savedWindowBytesAt, value: 0)
 		if dword(__Raw.callImport1("SuspendThread", arg1: thread)) == profileSuspendFailed 'refused'
 			freeUncounted(scratch)
 			return sampleThreadGone
@@ -808,9 +706,6 @@ function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Coun
 		__Raw.storeWord(context, offset: contextFlagsAt, value: contextControlInteger)
 		if dword(__Raw.callImport2("GetThreadContext", arg1: thread, arg2: context)) != 0 'registers'
 			result = windowCopy(process, region: record, source: __Raw.loadWord(context, offset: windowsContextRspOffset), destination: window, capacity: capacity, readAddress: scratch)
-			let codeBytes = __Raw.loadWord(record, offset: savedCodeBytesAt)
-			let distance = __Raw.wrappingSub(__Raw.loadWord(context, offset: windowsContextRipOffset), right: __Raw.loadWord(record, offset: savedCodeBaseAt))
-			if codeBytes != 0 and distance >= codeBytes then savedFrameCopy(process, thread: thread, record: record, capacity: capacity, readAddress: scratch)
 		end 'registers'
 		_ = __Raw.callImport2("QueryThreadCycleTime", arg1: thread, arg2: __Raw.wrappingAdd(record, right: regionSuspendedCyclesAt))
 		_ = __Raw.callImport1("ResumeThread", arg1: thread)
@@ -852,6 +747,14 @@ function profileQueryProcess(a0 Count, a1 Count, a2 Count, a3 Count) returns Cou
 		panic("NtQueryInformationProcess was asked of a system that has none")
 	#endif
 end 'profileQueryProcess'
+
+function profileQueryThread(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+	#if os(Windows)
+		return dword(__Raw.callHost5(ntdllFunction("NtQueryInformationThread"), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+	#else
+		panic("NtQueryInformationThread was asked of a system that has none")
+	#endif
+end 'profileQueryThread'
 
 function profileReadRemote(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 	#if os(Windows)

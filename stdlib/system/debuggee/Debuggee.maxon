@@ -321,6 +321,26 @@ function windowsDebugCall(verb WindowsDebugVerb, a0 RegisterWord, a1 RegisterWor
 	#endif
 end 'windowsDebugCall'
 
+// win64SuspendThread and win64ResumeThread hold a thread and let it go: suspensions count, and each needs its resume. False
+// where the system refuses, as it does for a thread that has ended.
+export function win64SuspendThread(thread RegisterWord) returns bool
+	return (windowsDebugCall(WindowsDebugVerb.suspendThread, a0: thread, a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
+end 'win64SuspendThread'
+
+export function win64ResumeThread(thread RegisterWord) returns bool
+	return (windowsDebugCall(WindowsDebugVerb.resumeThread, a0: thread, a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
+end 'win64ResumeThread'
+
+export let Win64ContextControlInteger = Win64ContextControl or Win64ContextInteger
+
+// win64ContextOf is the CONTEXT of a suspended thread, read through scratch at `at` with its flags word set to `flags`: the
+// families it names, in the low dword. None where the system refuses it.
+export function win64ContextOf(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterBlock
+	scratch.setWord(try (at + Win64ContextFlagsOffset) as ScratchOffset otherwise panic("a CONTEXT past the scratch region"), value: flags)
+	if windowsDebugCall(WindowsDebugVerb.readContext, a0: thread, a1: scratch.addressOf(at), a2: 0, a3: 0, a4: 0) != Win32True then return core.Option.none
+	return core.Option.some(RegisterBlock.readFrom(scratch, at: at, length: Win64ContextBytes))
+end 'win64ContextOf'
+
 let DebugScratchBytes = 0x1000 as ScratchBytes
 
 let ContextSlot = 0 as ScratchOffset
@@ -568,11 +588,9 @@ public type DebugPort
 		// The requested families are the low dword of this word and `MxCsr` is the high one, which is kept
 		// as the host left it because `writeContext` writes the whole record back.
 		let held = self.scratch.word(ContextFlagsSlot)
-		self.scratch.setWord(ContextFlagsSlot, value: (try held - (held and LowDwordMask) otherwise panic("out of range")) or (Win64ContextControl or Win64ContextInteger or Win64ContextFloatingPoint))
-		if windowsDebugCall(WindowsDebugVerb.readContext, a0: thread.word(), a1: self.scratch.addressOf(ContextSlot), a2: 0, a3: 0, a4: 0) != Win32True 'theContextIsUnreadable'
-			throw DebuggeeError.unreadable
-		end 'theContextIsUnreadable'
-		return RegisterBlock.readFrom(self.scratch, at: ContextSlot, length: Win64ContextBytes)
+		let read = win64ContextOf(thread.word(), flags: (try held - (held and LowDwordMask) otherwise panic("out of range")) or (Win64ContextControlInteger or Win64ContextFloatingPoint), scratch: self.scratch, at: ContextSlot)
+		if not read.isSome() then throw DebuggeeError.unreadable
+		return read.unwrap()
 	end 'readContext'
 
 	public function writeContext(thread DebugHandle, context RegisterBlock) throws DebuggeeError
@@ -584,11 +602,11 @@ public type DebugPort
 	end 'writeContext'
 
 	public function suspend(thread DebugHandle) returns bool
-		return (windowsDebugCall(WindowsDebugVerb.suspendThread, a0: thread.word(), a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
+		return win64SuspendThread(thread.word())
 	end 'suspend'
 
 	public function resume(thread DebugHandle) returns bool
-		return (windowsDebugCall(WindowsDebugVerb.resumeThread, a0: thread.word(), a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
+		return win64ResumeThread(thread.word())
 	end 'resume'
 
 	public function breakIn(process DebugHandle) returns bool
@@ -660,6 +678,17 @@ end 'stopProcess'
 	public let TraceStackPointerOffset = 248
 
 	public let TraceProgramCounterOffset = 256
+
+	// traceGeneralOffsets are where user_pt_regs holds each general register, by its number: x0 to x30, then sp.
+	export function traceGeneralOffsets() returns RegisterWordArray
+		var offsets = RegisterWordArray.create(0)
+		for number in 0 upto TraceGeneralRegisterCount 'registers'
+			offsets.push(number * WordBytes)
+		end 'registers'
+		return offsets
+	end 'traceGeneralOffsets'
+
+	let TraceGeneralRegisterCount = 32
 #else
 	let GeneralBlockBytes = 216 as ScratchBytes
 
@@ -670,6 +699,12 @@ end 'stopProcess'
 	public let TraceStackPointerOffset = 152
 
 	public let TraceProgramCounterOffset = 128
+
+	// traceGeneralOffsets are where user_regs_struct holds each general register, by its number: rax, rcx, rdx, rbx, rsp, rbp,
+	// rsi, rdi, then r8 to r15. The struct keeps them in its own order, r15 first.
+	export function traceGeneralOffsets() returns RegisterWordArray
+		return [80, 88, 96, 40, 152, 32, 104, 112, 72, 64, 56, 48, 24, 16, 8, 0]
+	end 'traceGeneralOffsets'
 #endif
 
 let TraceScratchBytes = 0x1000 as ScratchBytes

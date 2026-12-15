@@ -13,10 +13,13 @@
 		unknownThread
 		outOfWindow
 		moduleListUnavailable
-		signalTrampolineUnavailable
 		callingThread
 		accessDenied
 		threadNotPinned
+		ownProcess
+		alreadyHeld
+		notHeld
+		cycleCounterStood
 	end 'SamplerError'
 
 	let SampleProcessScratchBytes = 8192
@@ -59,52 +62,6 @@
 		let SampleRegionAllocationBaseSlot = (SampleRegionSlot + ProfileRegionAllocationBaseOffset) as debuggee.ScratchOffset
 
 		let SampleRegionSuspendedCyclesSlot = (SampleRegionSlot + ProfileRegionSuspendedCyclesOffset) as debuggee.ScratchOffset
-
-		let ProfileSavedFrameCodeBaseOffset = 64
-
-		let ProfileSavedFrameCodeBytesOffset = 72
-
-		let ProfileSavedFrameSlotBaseOffset = 80
-
-		let ProfileSavedFrameRecordFieldOffset = 88
-
-		let ProfileSavedFrameCopyOffset = 96
-
-		let ProfileSavedFramePcWord = 0
-
-		let ProfileSavedFrameSpWord = 8
-
-		let ProfileSavedFrameFpWord = 16
-
-		let ProfileSavedFrameWindowBytesOffset = 120
-
-		let ProfileSavedFrameFixedRecordOffset = 240
-
-		let ProfileSavedFrameWindowAddressOffset = 256
-
-		let NoSavedFrame = 0
-
-		let SampleWindowPagesBytes = SampleWindowBytes * 2
-
-		let SampleSavedFrameCodeBaseSlot = (SampleRegionSlot + ProfileSavedFrameCodeBaseOffset) as debuggee.ScratchOffset
-
-		let SampleSavedFrameCodeBytesSlot = (SampleRegionSlot + ProfileSavedFrameCodeBytesOffset) as debuggee.ScratchOffset
-
-		let SampleSavedFrameSlotBaseSlot = (SampleRegionSlot + ProfileSavedFrameSlotBaseOffset) as debuggee.ScratchOffset
-
-		let SampleSavedFrameRecordFieldSlot = (SampleRegionSlot + ProfileSavedFrameRecordFieldOffset) as debuggee.ScratchOffset
-
-		let SampleSavedFramePcSlot = (SampleRegionSlot + ProfileSavedFrameCopyOffset + ProfileSavedFramePcWord) as debuggee.ScratchOffset
-
-		let SampleSavedFrameSpSlot = (SampleRegionSlot + ProfileSavedFrameCopyOffset + ProfileSavedFrameSpWord) as debuggee.ScratchOffset
-
-		let SampleSavedFrameFpSlot = (SampleRegionSlot + ProfileSavedFrameCopyOffset + ProfileSavedFrameFpWord) as debuggee.ScratchOffset
-
-		let SampleSavedFrameWindowBytesSlot = (SampleRegionSlot + ProfileSavedFrameWindowBytesOffset) as debuggee.ScratchOffset
-
-		let SampleSavedFrameFixedRecordSlot = (SampleRegionSlot + ProfileSavedFrameFixedRecordOffset) as debuggee.ScratchOffset
-
-		let SampleSavedFrameWindowAddressSlot = (SampleRegionSlot + ProfileSavedFrameWindowAddressOffset) as debuggee.ScratchOffset
 
 		let ModuleEntryBytes = 1080
 
@@ -165,11 +122,29 @@
 		let NonAsciiPlaceholder = 0x3F
 
 		let ModuleHasNoFileType = 0
+
+		let SampleThreadInformationSlot = 6656
+
+		let ThreadBasicInformationClass = 0
+
+		let ThreadBasicInformationBytes = 48
+
+		let ThreadTebAddressOffset = 8
+
+		let ThreadTebAddressSlot = (SampleThreadInformationSlot + ThreadTebAddressOffset) as debuggee.ScratchOffset
+
+		let TebAbsent = 0
+
+		let Win64GeneralRegisterCount = 16
+
+		// The rate of the thread cycle counter is the fastest of a few short spins: a spin the scheduler preempted counts
+		// fewer cycles in its nanoseconds, never more.
+		let CycleRateSpins = 5
+
+		let CycleRateSpinNanos = 2000000
 	#endif
 
 	#if os(Macos)
-		typealias MachUlebShift = int(0 to 63)
-
 		let MachSuccess = 0
 
 		let MachHighHalfShift = 32
@@ -183,19 +158,6 @@
 		let ModuleListDeadlineNanos = 200000000
 
 		let ModuleListRetryMs = 5
-
-		// The trampoline's spans reach `__prof_mach_sample` in the state record's trailing words because
-		// `__Builtins.profileMachSample` keeps its arity: the pinned seed refuses a tree that changes it.
-		// `MachNoTrampoline` is each of those words for "none", which spans nothing.
-		let MachNoTrampoline = 0 - 1
-
-		// libSystem's `_sigtramp` is read at its first instruction alone, where the kernel's delivery leaves the
-		// ucontext in x4: its code past that keeps no slot this library knows the layout of.
-		let MachInstructionBytes = 4
-
-		let MachExecuteFileType = 2
-
-		let MachProgramTrampolineSymbol = "rt.sigreturn"
 
 		let MachPortSlot = 0
 
@@ -221,21 +183,13 @@
 
 		let MachStateProgramCounterSlot = (MachStateSlot + macosThreadStatePcOffset) as debuggee.ScratchOffset
 
-		let MachStateTrampolineSlot = (MachStateSlot + macosSampleTrampolineOffset) as debuggee.ScratchOffset
-
-		let MachStateContextInRegisterEndSlot = (MachStateSlot + macosSampleContextInRegisterEndOffset) as debuggee.ScratchOffset
-
-		let MachStateContextInSlotEndSlot = (MachStateSlot + macosSampleContextInSlotEndOffset) as debuggee.ScratchOffset
-
 		let MachNanosPerSecond = 1000000000
 
 		let MachNanosPerMicro = 1000
 
 		let MachInfoSecondSlot = (MachInfoSlot + 8) as debuggee.ScratchOffset
 
-		let MachInfoStateSlot = (MachInfoSlot + 24) as debuggee.ScratchOffset
-
-		let MachStateRunning = 1
+		let MachNoThreadHandle = 0
 
 		let MachHeaderCommandsWord = 16
 
@@ -245,57 +199,13 @@
 
 		let MachLoadCommandSegment64 = 0x19
 
-		let MachLoadCommandSymbolTable = 0x2
-
-		let MachLoadCommandFunctionStarts = 0x26
-
-		let MachFunctionStartsLocationOffset = 8
-
-		let MachUlebPayloadMask = 0x7F
-
-		let MachUlebContinuation = 0x80
-
-		let MachUlebPayloadBits = 7
-
-		let MachUlebMaxShift = 56
-
 		let MachSegmentNameOffset = 8
 
 		let MachSegmentSecondNameOffset = 16
 
-		let MachSegmentAddressOffset = 24
-
 		let MachSegmentSizeOffset = 32
 
-		let MachSegmentFileOffsetOffset = 40
-
-		let MachSymbolTableLocationOffset = 8
-
-		let MachSymbolTableStringsOffset = 16
-
 		let MachTextSegmentNameWord = 0x545845545F5F
-
-		let MachLinkEditFirstNameWord = 0x44454B4E494C5F5F
-
-		let MachLinkEditSecondNameWord = 0x5449
-
-		let MachSignalLibraryName = "libsystem_platform.dylib"
-
-		let MachSignalTrampolineSymbol = "__sigtramp"
-
-		let MachSymbolEntryBytes = 16
-
-		let MachSymbolsPerRead = 256
-
-		let MachSymbolNameWindowOffset = MachSymbolsPerRead * MachSymbolEntryBytes
-
-		let MachSymbolTypeShift = 32
-
-		let MachSymbolTypeMask = 0xEE
-
-		let MachSymbolInSection = 0x0E
-
-		let MachSymbolValueOffset = 8
 
 		let MachByteMask = 0xFF
 
@@ -392,10 +302,26 @@
 		end 'StopArrival'
 	#endif
 
-	#if not os(Windows)
-		let StackReadChunkBytes = 4096
+	let StackReadChunkBytes = 4096
 
+	#if not os(Windows)
 		let SamplerNanosPerMilli = 1000000
+	#endif
+
+	// The general registers a hold reads, by their number on the processor: rax to r15 in encoding order on x64, x0 to x30
+	// then sp on arm64.
+	#if arch(x64)
+		let HeldStackPointerNumber = 4
+
+		let HeldFramePointerNumber = 5
+	#else
+		let HeldFramePointerNumber = 29
+
+		let HeldLinkRegisterNumber = 30
+
+		let HeldStackPointerNumber = 31
+
+		let HeldGeneralRegisterCount = 32
 	#endif
 
 	public type SampledThread
@@ -530,55 +456,6 @@
 		end 'ThreadWatch'
 
 		typealias ThreadWatchArray = Array with ThreadWatch
-
-		union ThreadReading
-			running
-			idle(cpuNanos SampleCycles)
-			unreadable
-
-			export function isRunning() returns bool
-				return match self 'which'
-					running gives true
-					idle or
-					unreadable gives false
-				end 'which'
-			end 'isRunning'
-		end 'ThreadReading'
-
-		enum StopKind
-			nothing
-			gone
-			unreadable
-			registers
-			calling
-		end 'StopKind'
-
-		type PendingStop
-			export let id as SampledThreadId
-			export let kind as StopKind
-			export let programCounter as debuggee.RegisterWord
-			export let framePointer as debuggee.RegisterWord
-			export let stackPointer as debuggee.RegisterWord
-			let linkRegister as LinkRegister
-			export let copied as debuggee.RegisterWord
-			let cycles as SampleCycles
-
-			export static function none() returns PendingStop
-				return Self{id: 0, kind: StopKind.nothing, programCounter: 0, framePointer: 0, stackPointer: 0, linkRegister: LinkRegister.absent, copied: 0, cycles: 0}
-			end 'none'
-
-			export static function unreadable(id SampledThreadId, cycles SampleCycles) returns PendingStop
-				return Self{id: id, kind: StopKind.unreadable, programCounter: 0, framePointer: 0, stackPointer: 0, linkRegister: LinkRegister.absent, copied: 0, cycles: cycles}
-			end 'unreadable'
-
-			static function lost(id SampledThreadId) returns PendingStop
-				return Self{id: id, kind: StopKind.gone, programCounter: 0, framePointer: 0, stackPointer: 0, linkRegister: LinkRegister.absent, copied: 0, cycles: 0}
-			end 'lost'
-
-			export static function of(id SampledThreadId, kind StopKind, programCounter debuggee.RegisterWord, framePointer debuggee.RegisterWord, stackPointer debuggee.RegisterWord, linkRegister LinkRegister, copied debuggee.RegisterWord, cycles SampleCycles) returns PendingStop
-				return Self{id: id, kind: kind, programCounter: programCounter, framePointer: framePointer, stackPointer: stackPointer, linkRegister: linkRegister.clone(), copied: copied, cycles: cycles}
-			end 'of'
-		end 'PendingStop'
 	#endif
 
 	public type SampledModule
@@ -602,12 +479,6 @@
 			return Self{block: debuggee.RegisterBlock.readFrom(pages, at: 0, length: try copied as debuggee.ScratchBytes otherwise panic("out of range")), copied: copied}
 		end 'copyOf'
 
-		#if os(Windows) and arch(x64)
-			static function copyOfRegion(pages debuggee.ScratchPages, copied debuggee.RegisterWord, from debuggee.ScratchOffset) returns StackWindow
-				return Self{block: debuggee.RegisterBlock.readFrom(pages, at: from, length: try copied as debuggee.ScratchBytes otherwise panic("out of range")), copied: copied}
-			end 'copyOfRegion'
-		#endif
-
 		public function byteCount() returns debuggee.RegisterWord
 			return self.copied
 		end 'byteCount'
@@ -628,150 +499,96 @@
 		base(address debuggee.RegisterWord)
 	end 'StackReservation'
 
-	#if os(Windows) and arch(x64)
-		public union SavedFrame
-			absent
-			saved(programCounter debuggee.RegisterWord, framePointer debuggee.RegisterWord, stackPointer debuggee.RegisterWord, window StackWindow)
-		end 'SavedFrame'
-
-		public union SavedFrameLocation
-			untracked
-			recordedAt(codeBase debuggee.RegisterWord, codeBytes debuggee.RegisterWord, slotBase debuggee.RegisterWord, recordField debuggee.RegisterWord)
-			fixedAt(codeBase debuggee.RegisterWord, codeBytes debuggee.RegisterWord, record debuggee.RegisterWord)
-		end 'SavedFrameLocation'
-	#endif
-
 	public type SampledStack
 		public let programCounter as debuggee.RegisterWord
 		public let framePointer as debuggee.RegisterWord
 		public let stackPointer as debuggee.RegisterWord
 		public let linkRegister as LinkRegister
 		public let reservation as StackReservation
-		public let suspendedCycles as debuggee.RegisterWord
+		public let suspendedCycles as SampleCycles
 		public let window as StackWindow
-		#if os(Windows) and arch(x64)
-			public let savedFrame as SavedFrame
 
-			export static function of(programCounter debuggee.RegisterWord, framePointer debuggee.RegisterWord, stackPointer debuggee.RegisterWord, linkRegister LinkRegister, reservation StackReservation, suspendedCycles debuggee.RegisterWord, window StackWindow, savedFrame SavedFrame) returns SampledStack
-				return Self{programCounter: programCounter, framePointer: framePointer, stackPointer: stackPointer, linkRegister: linkRegister.clone(), reservation: reservation.clone(), suspendedCycles: suspendedCycles, window: window.clone(), savedFrame: savedFrame.clone()}
-			end 'of'
-		#else
-			export static function of(programCounter debuggee.RegisterWord, framePointer debuggee.RegisterWord, stackPointer debuggee.RegisterWord, linkRegister LinkRegister, reservation StackReservation, suspendedCycles debuggee.RegisterWord, window StackWindow) returns SampledStack
-				return Self{programCounter: programCounter, framePointer: framePointer, stackPointer: stackPointer, linkRegister: linkRegister.clone(), reservation: reservation.clone(), suspendedCycles: suspendedCycles, window: window.clone()}
-			end 'of'
-		#endif
+		export static function of(programCounter debuggee.RegisterWord, framePointer debuggee.RegisterWord, stackPointer debuggee.RegisterWord, linkRegister LinkRegister, reservation StackReservation, suspendedCycles SampleCycles, window StackWindow) returns SampledStack
+			return Self{programCounter: programCounter, framePointer: framePointer, stackPointer: stackPointer, linkRegister: linkRegister.clone(), reservation: reservation.clone(), suspendedCycles: suspendedCycles, window: window.clone()}
+		end 'of'
 	end 'SampledStack'
 
-	/// A sampled thread's link register: `holds` on macOS, `absent` on Windows and Linux.
+	/// A sampled thread's link register: `holds` on arm64, `absent` on x64, which keeps none.
 	public union LinkRegister
 		absent
 		holds(address debuggee.RegisterWord)
-
-		public function isWithin(code SignalTrampoline) returns bool
-			return match self 'which'
-				absent gives false
-				holds(address) gives code.contains(address)
-			end 'which'
-		end 'isWithin'
 	end 'LinkRegister'
 
-	/// The code a thread runs while a signal is delivered to it: `spanning` once located, `unplaced`
-	/// when it cannot be located, and `absent` where there is none to find yet or the host has none.
-	public union SignalTrampoline
-		absent
-		unplaced
-		spanning(start debuggee.RegisterWord, limit debuggee.RegisterWord)
+	public typealias HeldRegisterWords = Array with debuggee.RegisterWord
 
-		public function contains(address debuggee.RegisterWord) returns bool
-			return match self 'which'
-				absent or
-				unplaced gives false
-				spanning(start, limit) gives address >= start and address < limit
-			end 'which'
-		end 'contains'
+	/// The registers of a held thread: its program counter and its general registers by their number on the processor,
+	/// rax to r15 in encoding order on x64, and x0 to x30 then sp on arm64.
+	public type HeldRegisters
+		public let programCounter as debuggee.RegisterWord
+		public let general as HeldRegisterWords
 
-		public function placed() returns SignalTrampoline throws SamplerError
-			match self 'which'
-				absent or
-				spanning then return self.clone()
-				unplaced then throw SamplerError.signalTrampolineUnavailable
-			end 'which'
-		end 'placed'
-	end 'SignalTrampoline'
+		static function of(programCounter debuggee.RegisterWord, general HeldRegisterWords) returns HeldRegisters
+			return Self{programCounter: programCounter, general: general.clone()}
+		end 'of'
+
+		function numbered(number ElementIndex) returns debuggee.RegisterWord
+			return try self.general.get(number) otherwise panic("HeldRegisters: a hold reads every general register, and register {number} is not among them")
+		end 'numbered'
+
+		public function stackPointer() returns debuggee.RegisterWord
+			return self.numbered(HeldStackPointerNumber)
+		end 'stackPointer'
+
+		public function framePointer() returns debuggee.RegisterWord
+			return self.numbered(HeldFramePointerNumber)
+		end 'framePointer'
+
+		public function linkRegister() returns LinkRegister
+			#if arch(x64)
+				return LinkRegister.absent
+			#else
+				return LinkRegister.holds(self.numbered(HeldLinkRegisterNumber))
+			#endif
+		end 'linkRegister'
+	end 'HeldRegisters'
+
+	/// A thread `SampledProcess.hold` stopped: it stays stopped until `resume`. The window is its stack from the stack
+	/// pointer, copied at the stop.
+	public type HeldThread
+		public let thread as SampledThread
+		public let registers as HeldRegisters
+		public let window as StackWindow
+
+		static function of(thread SampledThread, registers HeldRegisters, window StackWindow) returns HeldThread
+			return Self{thread: thread.clone(), registers: registers.clone(), window: window.clone()}
+		end 'of'
+	end 'HeldThread'
+
+	public union SampleHold
+		threadGone
+		unreadable
+		held(thread HeldThread)
+	end 'SampleHold'
+
+	// A hold the process keeps until its resume: on Linux the signal the stop held for delivery, which the detach hands back.
+	type Hold
+		export let thread as SampledThread
+		#if os(Linux)
+			export let owed as debuggee.DebuggeeSignal
+
+			static function of(thread SampledThread, owed debuggee.DebuggeeSignal) returns Hold
+				return Self{thread: thread.clone(), owed: owed}
+			end 'of'
+		#else
+			static function of(thread SampledThread) returns Hold
+				return Self{thread: thread.clone()}
+			end 'of'
+		#endif
+	end 'Hold'
+
+	typealias HoldArray = Array with Hold
 
 	#if os(Macos)
-		/// Where a trampoline holds the ucontext it was delivered, as a stop hands it to `__prof_mach_sample`:
-		/// in x4 from `start` up to `inRegisterEnd`, and in the slot under its frame record from there up to
-		/// `inSlotEnd`.
-		type DeliveredContext
-			let start as debuggee.RegisterWord
-			let inRegisterEnd as debuggee.RegisterWord
-			let inSlotEnd as debuggee.RegisterWord
-
-			static function nowhere() returns DeliveredContext
-				return Self{start: MachNoTrampoline, inRegisterEnd: MachNoTrampoline, inSlotEnd: MachNoTrampoline}
-			end 'nowhere'
-
-			static function ofProgram(start debuggee.RegisterWord) returns DeliveredContext
-				return Self{start: start, inRegisterEnd: try start + macosTrampolinePrologueBytes otherwise panic("out of range"), inSlotEnd: try start + macosTrampolineBytes otherwise panic("out of range")}
-			end 'ofProgram'
-
-			static function ofLibSystem(start debuggee.RegisterWord) returns DeliveredContext
-				let entryEnd = try start + MachInstructionBytes otherwise panic("out of range")
-				return Self{start: start, inRegisterEnd: entryEnd, inSlotEnd: entryEnd}
-			end 'ofLibSystem'
-		end 'DeliveredContext'
-
-		union TrampolineLocation
-			notYet
-			located(code SignalTrampoline, context DeliveredContext)
-
-			function code() returns SignalTrampoline
-				return match self 'which'
-					notYet gives SignalTrampoline.absent
-					located(code, _) gives code.clone()
-				end 'which'
-			end 'code'
-
-			function context() returns DeliveredContext
-				return match self 'which'
-					notYet gives DeliveredContext.nowhere()
-					located(_, context) gives context.clone()
-				end 'which'
-			end 'context'
-
-			// ofProgram is the program's rt.sigreturn from its entry: an executable names the entry and no size.
-			static function ofProgram(start debuggee.RegisterWord) returns TrampolineLocation
-				return TrampolineLocation.located(SignalTrampoline.spanning(start, limit: try start + macosTrampolineBytes otherwise panic("out of range")), context: DeliveredContext.ofProgram(start))
-			end 'ofProgram'
-		end 'TrampolineLocation'
-
-		/// What an image's load commands say of its symbols: the bytes of the commands, how far the image slid, its
-		/// text's addresses as it was linked, where its __LINKEDIT's first byte is in memory, and the symbol table's
-		/// and the strings' words of LC_SYMTAB, each an offset in the file and a size.
-		type MachSymbolTable
-			let commandBytes as debuggee.RegisterWord
-			let slide as debuggee.RegisterWord
-			let textAddress as debuggee.RegisterWord
-			let textLimit as debuggee.RegisterWord
-			let linkEditBase as debuggee.RegisterWord
-			let tableLocation as debuggee.RegisterWord
-			let stringsLocation as debuggee.RegisterWord
-
-			static function of(commandBytes debuggee.RegisterWord, slide debuggee.RegisterWord, textAddress debuggee.RegisterWord, textLimit debuggee.RegisterWord, linkEditBase debuggee.RegisterWord, tableLocation debuggee.RegisterWord, stringsLocation debuggee.RegisterWord) returns MachSymbolTable
-				return Self{commandBytes: commandBytes, slide: slide, textAddress: textAddress, textLimit: textLimit, linkEditBase: linkEditBase, tableLocation: tableLocation, stringsLocation: stringsLocation}
-			end 'of'
-
-			function slid(linked debuggee.RegisterWord) returns debuggee.RegisterWord
-				return try linked + slide otherwise panic("out of range")
-			end 'slid'
-
-			// linkEditAddress is where the part of __LINKEDIT a command's word names starts in memory.
-			function linkEditAddress(location debuggee.RegisterWord) returns debuggee.RegisterWord
-				return try linkEditBase + (location and MachLowHalfMask) otherwise panic("out of range")
-			end 'linkEditAddress'
-		end 'MachSymbolTable'
-
 		union DyldImageList
 			stillLoading
 			listed(count debuggee.RegisterWord, array debuggee.RegisterWord)
@@ -785,7 +602,7 @@
 
 	public union SampleCapture
 		threadGone
-		unreadable(reservation StackReservation, suspendedCycles debuggee.RegisterWord)
+		unreadable(reservation StackReservation, suspendedCycles SampleCycles)
 		captured(stack SampledStack)
 	end 'SampleCapture'
 
@@ -794,9 +611,9 @@
 		at(index ElementIndex)
 	end 'SampledThreadSlot'
 
-	/// Samples the threads of another process. `close()` releases the handles and scratch regions it holds;
-	/// on Linux it also detaches every thread it stopped and unpins the green thread that opened it, so it is
-	/// called on that green thread.
+	/// Samples the threads of another process. `close()` resumes every thread it holds and releases the handles and
+	/// scratch regions it holds; on Linux it also detaches every thread it stopped and unpins the green thread that opened
+	/// it, so it is called on that green thread.
 	public type SampledProcess
 		#if not os(Linux)
 			export var process as debuggee.__ManagedHandle
@@ -805,30 +622,17 @@
 		export var scratch as debuggee.ScratchPages
 		export var window as debuggee.ScratchPages
 		var openThreads as OpenThreadArray
+		var holds as HoldArray
 		#if os(Windows) and arch(x64)
-			var savedFrames = SavedFrameLocation.untracked
+			let cyclesPerNano as FullRangeFloat
 		#endif
 		#if not os(Windows)
 			var watches as ThreadWatchArray
-			export var pending as PendingStop
-		#endif
-		#if os(Macos)
-			var trampoline as TrampolineLocation
 		#endif
 		#if os(Linux)
 			export var trace as debuggee.ProcessTrace
 			var seized as SeizedThreads
 		#endif
-
-		/// True where `cycles` and `suspendedCycles` are CPU nanoseconds (macOS, Linux); false on Windows,
-		/// where they are the thread's cycle counter.
-		public static function cyclesAreNanoseconds() returns bool
-			#if os(Windows)
-				return false
-			#else
-				return true
-			#endif
-		end 'cyclesAreNanoseconds'
 
 		/// True where a frame-pointer walk may continue through code outside the sampled program (macOS,
 		/// Linux); false on Windows, where such code need not keep the chain.
@@ -840,29 +644,12 @@
 			#endif
 		end 'foreignCodeKeepsTheFrameChain'
 
-		#if os(Windows) and arch(x64)
-			public function trackSavedFrames(mutates self, location SavedFrameLocation)
-				self.savedFrames = location.clone()
-			end 'trackSavedFrames'
-		#endif
-
-		/// On macOS the sampled program's own `rt.sigreturn` where its executable names one, as a program
-		/// maxon built does, and libsystem_platform's `_sigtramp` otherwise; kept once located, `absent`
-		/// until libSystem has initialised, and `unplaced` when it cannot be located. `absent` on Windows and
-		/// Linux.
-		public function signalTrampoline(mutates self) returns SignalTrampoline
-			#if os(Macos)
-				return (try self.placedTrampoline() otherwise return SignalTrampoline.unplaced).code()
-			#else
-				return SignalTrampoline.absent
-			#endif
-		end 'signalTrampoline'
-
 		public static function open(pid Pid) returns SampledProcess throws SamplerError
 			#if os(Windows) and arch(x64)
+				let cyclesPerNano = try SampledProcess.cycleRate()
 				let process = debuggee.__ManagedHandle.adopting(__Builtins.profileOpenTarget(pid))
 				if process.handle() == 0 then throw SamplerError.noSuchProcess
-				var sampled = Self{process: process, pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowPagesBytes as debuggee.ScratchBytes), openThreads: OpenThreadArray.create(0)}
+				var sampled = Self{process: process, pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), openThreads: OpenThreadArray.create(0), holds: HoldArray.create(0), cyclesPerNano: cyclesPerNano}
 				if not sampled.scratch.held() or not sampled.window.held() 'noPages'
 					sampled.close()
 					throw SamplerError.noScratch
@@ -884,7 +671,7 @@
 					if not Process.isAlive(pid) then throw SamplerError.noSuchProcess
 					throw SamplerError.accessDenied
 				end 'refused'
-				let sampled = Self{process: debuggee.__ManagedHandle.adopting(taken.unwrap() as FullRangeInt), pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), watches: ThreadWatchArray.create(0), pending: PendingStop.none(), trampoline: TrampolineLocation.notYet}
+				let sampled = Self{process: debuggee.__ManagedHandle.adopting(taken.unwrap() as FullRangeInt), pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), holds: HoldArray.create(0), watches: ThreadWatchArray.create(0)}
 				return sampled
 			#endif
 			#if os(Linux)
@@ -894,7 +681,7 @@
 					pin.release()
 					throw SamplerError.threadNotPinned
 				end 'pinEnded4'
-				var sampled = Self{pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), openThreads: OpenThreadArray.create(0), watches: ThreadWatchArray.create(0), pending: PendingStop.none(), trace: debuggee.ProcessTrace.create(), seized: SeizedThreads.open(pid, pin: pin)}
+				var sampled = Self{pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), openThreads: OpenThreadArray.create(0), holds: HoldArray.create(0), watches: ThreadWatchArray.create(0), trace: debuggee.ProcessTrace.create(), seized: SeizedThreads.open(pid, pin: pin)}
 				if not sampled.scratch.held() or not sampled.window.held() or not sampled.trace.isReady() or not sampled.seized.held() 'noPages'
 					sampled.close()
 					throw SamplerError.noScratch
@@ -964,11 +751,17 @@
 			end 'held'
 		end 'requireHeld'
 
+		/// Let go of a thread `threads()` handed out, resuming it first where this process holds it.
 		public function release(mutates self, thread SampledThread)
 			match self.slotOf(thread) 'held'
 				none then return
-				at(index) then self.dropThread(index)
+				at(index) then break
 			end 'held'
+			self.resumeHold(thread)
+			match self.slotOf(thread) 'stillKnown'
+				none then panic("SampledProcess.release: resuming a thread forgot it")
+				at(index) then self.dropThread(index)
+			end 'stillKnown'
 		end 'release'
 
 		function dropThread(mutates self, index ElementIndex)
@@ -976,28 +769,56 @@
 			dropped.release()
 		end 'dropThread'
 
+		/// The CPU nanoseconds `thread` has run, read without stopping it.
 		public function cycles(mutates self, thread SampledThread) returns SampleCycles throws SamplerError
 			try self.requireHeld(thread)
 			#if os(Windows) and arch(x64)
-				return try __Builtins.profileThreadCycles(thread.rawHandle()) as SampleCycles otherwise panic("out of range")
+				return self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord)
 			#endif
-			#if not os(Windows)
-				self.pending = PendingStop.none()
-				let reading = self.threadReading(thread)
-				if reading.isRunning() 'canBeStopped'
-					#if os(Linux)
-						self.pending = self.stopThread(thread, stateKnown: true)
-					#else
-						self.pending = try self.stopThread(thread)
-					#endif
-				end 'canBeStopped'
-				return match reading 'reading'
-					running or
+			#if os(Macos)
+				if not self.machReadBasicInfo(thread.rawHandle()) then return self.lastCycles(thread.id)
+				return self.settleWatch(thread.id, exact: self.machInfoCpuNanos())
+			#endif
+			#if os(Linux)
+				return match self.schedulerNanos(thread) 'reading'
+					read(nanos) gives self.settleWatch(thread.id, exact: nanos)
 					unreadable gives self.lastCycles(thread.id)
-					idle(cpuNanos) gives self.settleWatch(thread.id, exact: cpuNanos)
 				end 'reading'
 			#endif
 		end 'cycles'
+
+		#if os(Windows) and arch(x64)
+			// cycleRate is what the calling thread's cycle counter counts in a nanosecond of the clock of Clock.nowNanos,
+			// measured on one machine: a green thread that moved between spins would read another thread's counter.
+			static function cycleRate() returns FullRangeFloat throws SamplerError
+				let pin = machinepin.MachinePin.acquire()
+				if not pin.held() 'noMachine'
+					pin.release()
+					throw SamplerError.threadNotPinned
+				end 'noMachine'
+				var fastest = 0.0 as FullRangeFloat
+				for spin in 0 upto CycleRateSpins 'spins'
+					let startedCycles = Clock.threadCpuTicks()
+					let started = Clock.nowNanos()
+					var spun = Clock.elapsedNanos(started)
+					while spun < CycleRateSpinNanos 'spin'
+						spun = Clock.elapsedNanos(started)
+					end 'spin'
+					let counted = Clock.threadCpuTicks()
+					if counted <= startedCycles then continue 'spins'
+					let rate = try ((counted - startedCycles) as FullRangeFloat / (spun as FullRangeFloat)) otherwise panic("a spin lasts CycleRateSpinNanos")
+					if rate > fastest then fastest = rate
+				end 'spins'
+				pin.release()
+				if fastest == 0.0 then throw SamplerError.cycleCounterStood
+				return fastest
+			end 'cycleRate'
+
+			function nanosOfCycles(cycles debuggee.RegisterWord) returns SampleCycles
+				let nanos = try ((cycles as FullRangeFloat) / self.cyclesPerNano) otherwise panic("SampledProcess.open measured the cycle rate above zero")
+				return try trunc(nanos) as SampleCycles otherwise panic("out of range")
+			end 'nanosOfCycles'
+		#endif
 
 		#if not os(Windows)
 			function watchSlotOf(id SampledThreadId) returns SampledThreadSlot
@@ -1034,61 +855,205 @@
 				end 'ranSinceTheLastReading'
 				return watch.cycles
 			end 'settledWatch'
-
-			function takePendingStop(mutates self, id SampledThreadId) returns PendingStop
-				if self.pending.id != id then return PendingStop.none()
-				let taken = PendingStop.of(self.pending.id, kind: self.pending.kind, programCounter: self.pending.programCounter, framePointer: self.pending.framePointer, stackPointer: self.pending.stackPointer, linkRegister: self.pending.linkRegister, copied: self.pending.copied, cycles: self.pending.cycles)
-				self.pending = PendingStop.none()
-				return taken
-			end 'takePendingStop'
-
-			function captureOfStop(stop PendingStop) returns SampleCapture throws SamplerError
-				match stop.kind 'which'
-					calling then throw SamplerError.callingThread
-					gone then return SampleCapture.threadGone
-					unreadable then return SampleCapture.unreadable(StackReservation.unreported, suspendedCycles: try stop.cycles as debuggee.RegisterWord otherwise panic("out of range"))
-					registers then return self.capturedStack(stop.programCounter, framePointer: stop.framePointer, stackPointer: stop.stackPointer, linkRegister: stop.linkRegister, copied: stop.copied, suspendedCycles: try stop.cycles as debuggee.RegisterWord otherwise panic("out of range"))
-					nothing then panic("SampledProcess.captureOfStop: a stop that stopped nothing reached a capture")
-				end 'which'
-			end 'captureOfStop'
 		#endif
 
-		/// Read `thread`'s registers and copy its stack into the window. Throws `unknownThread` for a
-		/// thread `threads()` did not hand out or `release` let go, and `callingThread` for the thread
-		/// making the call.
+		/// Read `thread`'s registers and copy its stack into the window, stopping it for no longer than that takes. Throws
+		/// `unknownThread` for a thread `threads()` did not hand out or `release` let go, `alreadyHeld` for one this process
+		/// holds, and `callingThread` for the thread making the call.
 		public function capture(mutates self, thread SampledThread) returns SampleCapture throws SamplerError
 			try self.requireHeld(thread)
+			if self.holdSlotOf(thread.id).isSome() then throw SamplerError.alreadyHeld
 			#if os(Windows) and arch(x64)
 				if thread.id == (try __Builtins.profileThreadId(CurrentThreadPseudoHandle) as SampledThreadId otherwise panic("out of range")) 'suspendsItself'
 					throw SamplerError.callingThread
 				end 'suspendsItself'
-				self.publishSavedFrameLocation()
 				let windowBytes = __Builtins.profileSample(self.process.handle() as debuggee.RegisterWord, thread.rawHandle(), self.scratch.addressOf(SampleContextSlot), self.scratch.addressOf(SampleRegionSlot), self.window.addressOf(0), SampleWindowBytes)
 				if windowBytes == ProfileSampleThreadGone then return SampleCapture.threadGone
-				let allocationBase = self.scratch.word(SampleRegionAllocationBaseSlot)
-				let suspendedCycles = self.scratch.word(SampleRegionSuspendedCyclesSlot)
-				if windowBytes == ProfileSampleNoRegisters 'nothingToRead'
-					return SampleCapture.unreadable(StackReservation.base(allocationBase), suspendedCycles: suspendedCycles)
-				end 'nothingToRead'
-				let copiedStack = StackWindow.copyOf(self.window, copied: windowBytes as debuggee.RegisterWord)
-				return SampleCapture.captured(SampledStack.of(self.scratch.word(SampleContextRipSlot), framePointer: self.scratch.word(SampleContextRbpSlot), stackPointer: self.scratch.word(SampleContextRspSlot), linkRegister: LinkRegister.absent, reservation: StackReservation.base(allocationBase), suspendedCycles: suspendedCycles, window: copiedStack, savedFrame: self.savedFrameOfSample()))
+				let reservation = StackReservation.base(self.scratch.word(SampleRegionAllocationBaseSlot))
+				let suspendedCycles = self.nanosOfCycles(self.scratch.word(SampleRegionSuspendedCyclesSlot))
+				if windowBytes == ProfileSampleNoRegisters then return SampleCapture.unreadable(reservation, suspendedCycles: suspendedCycles)
+				return SampleCapture.captured(SampledStack.of(self.scratch.word(SampleContextRipSlot), framePointer: self.scratch.word(SampleContextRbpSlot), stackPointer: self.scratch.word(SampleContextRspSlot), linkRegister: LinkRegister.absent, reservation: reservation, suspendedCycles: suspendedCycles, window: StackWindow.copyOf(self.window, copied: windowBytes as debuggee.RegisterWord)))
 			#endif
-			#if not os(Windows)
-				let stop = self.takePendingStop(thread.id)
-				if stop.kind != StopKind.nothing then return try self.captureOfStop(stop)
-				#if os(Linux)
-					return try self.captureOfStop(self.stopThread(thread, stateKnown: false))
-				#else
-					return try self.captureOfStop(try self.stopThread(thread))
-				#endif
+			#if os(Macos)
+				self.scratch.setWord(MachInfoSlot, value: 0)
+				self.scratch.setWord(MachInfoSecondSlot, value: 0)
+				let windowBytes = __Builtins.profileMachSample(self.process.handle() as debuggee.RegisterWord, thread.rawHandle(), self.scratch.addressOf(MachStateSlot), self.scratch.addressOf(MachInfoSlot), self.window.addressOf(0), SampleWindowBytes)
+				if windowBytes == ProfileSampleThreadGone then return SampleCapture.threadGone
+				if windowBytes == ProfileSampleCallingThread then throw SamplerError.callingThread
+				let suspendedCycles = self.settleWatch(thread.id, exact: self.machInfoCpuNanos())
+				if windowBytes == ProfileSampleNoRegisters then return SampleCapture.unreadable(StackReservation.unreported, suspendedCycles: suspendedCycles)
+				return SampleCapture.captured(SampledStack.of(self.scratch.word(MachStateProgramCounterSlot), framePointer: self.scratch.word(MachStateFramePointerSlot), stackPointer: self.scratch.word(MachStateStackPointerSlot), linkRegister: LinkRegister.holds(self.scratch.word(MachStateLinkRegisterSlot)), reservation: StackReservation.unreported, suspendedCycles: suspendedCycles, window: StackWindow.copyOf(self.window, copied: windowBytes as debuggee.RegisterWord)))
+			#endif
+			#if os(Linux)
+				// A ptrace stop holds the thread until this process detaches it, so a capture is a hold, read and resumed.
+				let held = try self.hold(thread)
+				return match held 'held'
+					threadGone gives SampleCapture.threadGone
+					unreadable gives SampleCapture.unreadable(StackReservation.unreported, suspendedCycles: self.lastCycles(thread.id))
+					held(stopped) gives try self.capturedHold(stopped)
+				end 'held'
 			#endif
 		end 'capture'
 
-		#if not os(Windows)
-			function capturedStack(programCounter debuggee.RegisterWord, framePointer debuggee.RegisterWord, stackPointer debuggee.RegisterWord, linkRegister LinkRegister, copied debuggee.RegisterWord, suspendedCycles debuggee.RegisterWord) returns SampleCapture
-				let copiedStack = StackWindow.copyOf(self.window, copied: copied)
-				return SampleCapture.captured(SampledStack.of(programCounter, framePointer: framePointer, stackPointer: stackPointer, linkRegister: linkRegister, reservation: StackReservation.unreported, suspendedCycles: suspendedCycles, window: copiedStack))
-			end 'capturedStack'
+		#if os(Linux)
+			function capturedHold(mutates self, held HeldThread) returns SampleCapture throws SamplerError
+				try self.resume(held)
+				let registers = held.registers.clone()
+				return SampleCapture.captured(SampledStack.of(registers.programCounter, framePointer: registers.framePointer(), stackPointer: registers.stackPointer(), linkRegister: registers.linkRegister(), reservation: StackReservation.unreported, suspendedCycles: try self.cycles(held.thread), window: held.window))
+			end 'capturedHold'
+		#endif
+
+		/// Stop `thread` and keep it stopped until `resume`: its registers, and its stack from the stack pointer, are read at the
+		/// stop. Throws `unknownThread` as `capture` does, `alreadyHeld` for a thread held already, and `ownProcess` where the
+		/// process is the caller's own, whose held thread could hold a lock the caller's next step takes.
+		public function hold(mutates self, thread SampledThread) returns SampleHold throws SamplerError
+			try self.requireHeld(thread)
+			if self.holdSlotOf(thread.id).isSome() then throw SamplerError.alreadyHeld
+			if self.pid == (try Process.id() as debuggee.RegisterWord otherwise panic("out of range")) then throw SamplerError.ownProcess
+			#if os(Windows) and arch(x64)
+				let handle = thread.rawHandle()
+				if not debuggee.win64SuspendThread(handle) then return SampleHold.threadGone
+				let context = debuggee.win64ContextOf(handle, flags: debuggee.Win64ContextControlInteger, scratch: self.scratch, at: SampleContextSlot)
+				if not context.isSome() 'noRegisters'
+					_ = debuggee.win64ResumeThread(handle)
+					return SampleHold.unreadable
+				end 'noRegisters'
+				let block = context.unwrap()
+				var general = HeldRegisterWords.create(0)
+				for number in 0 upto Win64GeneralRegisterCount 'registers'
+					general.push(try block.gpr(number as debuggee.Win64GprIndex) otherwise panic("a CONTEXT read whole holds every general register"))
+				end 'registers'
+				let registers = HeldRegisters.of(try block.programCounter() otherwise panic("a CONTEXT read whole holds the program counter"), general: general)
+				self.holds.push(Hold.of(thread))
+			#endif
+			#if os(Macos)
+				let port = thread.rawHandle()
+				if not debuggee.machSuspendThread(port) then return SampleHold.threadGone
+				let state = debuggee.machStateOf(port, flavor: debuggee.MachStateFlavor.general, scratch: self.scratch, countAt: MachCountSlot, stateAt: MachStateSlot)
+				if not state.isSome() 'noRegisters'
+					_ = debuggee.machResumeThread(port)
+					return SampleHold.unreadable
+				end 'noRegisters'
+				let words = state.unwrap()
+				var general = HeldRegisterWords.create(0)
+				for number in 0 upto HeldGeneralRegisterCount 'registers'
+					general.push(try words.get(number) otherwise panic("ARM_THREAD_STATE64 holds x0 to x30 and sp"))
+				end 'registers'
+				let registers = HeldRegisters.of(try words.get(HeldGeneralRegisterCount) otherwise panic("ARM_THREAD_STATE64 holds pc after sp"), general: general)
+				self.holds.push(Hold.of(thread))
+			#endif
+			#if os(Linux)
+				let id = try thread.rawHandle() as debuggee.DebuggeeThreadId otherwise panic("out of range")
+				match self.seizeForStop(id, stateKnown: false) 'seized'
+					uninterruptible then return SampleHold.unreadable
+					gone then return SampleHold.threadGone
+					held then break
+				end 'seized'
+				let arrival = self.interruptedAndHeld(id)
+				if not arrival.isHeld() 'neverStopped'
+					_ = self.letGo(id, owed: arrival.owedSignal())
+					return SampleHold.unreadable
+				end 'neverStopped'
+				var general = HeldRegisterWords.create(0)
+				for offset in debuggee.traceGeneralOffsets() 'registers'
+					general.push(self.trace.generalRegister(try offset as debuggee.ScratchOffset otherwise panic("out of range")))
+				end 'registers'
+				let registers = HeldRegisters.of(self.trace.generalRegister(debuggee.TraceProgramCounterOffset as debuggee.ScratchOffset), general: general)
+				self.holds.push(Hold.of(thread, owed: arrival.owedSignal()))
+			#endif
+			let copied = self.copiedFrom(registers.stackPointer(), count: SampleWindowBytes)
+			return SampleHold.held(HeldThread.of(thread, registers: registers, window: StackWindow.copyOf(self.window, copied: copied)))
+		end 'hold'
+
+		/// The `count` bytes of the sampled process's memory at `address`, read while `held` is held; none where any of them
+		/// is unreadable. Throws `notHeld` once the thread is resumed, and `outOfWindow` for more bytes than a stack window.
+		public function read(mutates self, held HeldThread, address debuggee.RegisterWord, count debuggee.RegisterWord) returns core.Option with ByteArray throws SamplerError
+			try self.requireHold(held)
+			if count > SampleWindowBytes then throw SamplerError.outOfWindow
+			if self.copiedFrom(address, count: count) != count then return core.Option.none
+			return core.Option.some(self.window.bytesAt(0, count: try count as debuggee.DebuggeeByteCount otherwise panic("out of range")))
+		end 'read'
+
+		/// The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, and its pthread's TSD
+		/// on macOS. None where the system reports none, and on Linux.
+		public function base(mutates self, held HeldThread) returns core.Option with debuggee.RegisterWord throws SamplerError
+			try self.requireHold(held)
+			#if os(Windows) and arch(x64)
+				let status = __Builtins.profileQueryThread(held.thread.rawHandle(), ThreadBasicInformationClass, self.scratch.addressOf(SampleThreadInformationSlot), ThreadBasicInformationBytes) as debuggee.RegisterWord
+				if status != NtStatusSuccess then return core.Option.none
+				let teb = self.scratch.word(ThreadTebAddressSlot)
+				if teb == TebAbsent then return core.Option.none
+				return core.Option.some(teb)
+			#endif
+			#if os(Macos)
+				let identity = debuggee.machIdentityOf(held.thread.rawHandle(), scratch: self.scratch, countAt: MachCountSlot, infoAt: MachInfoSlot)
+				if not identity.isSome() then return core.Option.none
+				let tsd = try identity.unwrap().threadHandle as debuggee.RegisterWord otherwise panic("out of range")
+				if tsd == MachNoThreadHandle then return core.Option.none
+				return core.Option.some(tsd)
+			#endif
+			#if os(Linux)
+				return core.Option.none
+			#endif
+		end 'base'
+
+		/// Let `held` run again. Throws `notHeld` where it was resumed already.
+		public function resume(mutates self, held HeldThread) throws SamplerError
+			try self.requireHold(held)
+			self.resumeHold(held.thread)
+		end 'resume'
+
+		function holdSlotOf(id SampledThreadId) returns core.Option with ElementIndex
+			for (iter, hold) in self.holds.enumerated() 'eachHold'
+				if hold.thread.id == id then return core.Option.some(iter)
+			end 'eachHold'
+			return core.Option.none
+		end 'holdSlotOf'
+
+		function requireHold(held HeldThread) throws SamplerError
+			try self.requireHeld(held.thread)
+			if not self.holdSlotOf(held.thread.id).isSome() then throw SamplerError.notHeld
+		end 'requireHold'
+
+		// resumeHold lets the thread go where this process holds it, and does nothing where it does not.
+		function resumeHold(mutates self, thread SampledThread)
+			let slot = self.holdSlotOf(thread.id)
+			if slot.isSome() then self.resumeAt(slot.unwrap())
+		end 'resumeHold'
+
+		function resumeAt(mutates self, index ElementIndex)
+			let hold = try self.holds.remove(index) otherwise panic("SampledProcess.resumeAt: index {index} came from a search of the table")
+			let raw = hold.thread.rawHandle()
+			#if os(Windows) and arch(x64)
+				_ = debuggee.win64ResumeThread(raw)
+			#endif
+			#if os(Macos)
+				_ = debuggee.machResumeThread(raw)
+			#endif
+			#if os(Linux)
+				_ = self.letGo(try raw as debuggee.DebuggeeThreadId otherwise panic("out of range"), owed: hold.owed)
+			#endif
+		end 'resumeAt'
+
+		// copiedFrom copies up to `count` bytes of the process's memory at `address` into the window, a page at a time, and
+		// stops at the first page it cannot read: the answer is the bytes copied.
+		function copiedFrom(address debuggee.RegisterWord, count debuggee.RegisterWord) returns debuggee.RegisterWord
+			var copied = 0 as debuggee.RegisterWord
+			while copied < count 'eachChunk'
+				let at = try address + copied otherwise panic("out of range")
+				let toBoundary = StackReadChunkBytes - (at mod StackReadChunkBytes)
+				let left = try count - copied otherwise panic("out of range")
+				let wanted = toBoundary if toBoundary < left else left
+				if not self.readRemote(at, windowOffset: copied, count: wanted) then break
+				copied = try copied + wanted otherwise panic("out of range")
+			end 'eachChunk'
+			return copied
+		end 'copiedFrom'
+
+		#if os(Windows) and arch(x64)
+			function readRemote(address debuggee.RegisterWord, windowOffset debuggee.RegisterWord, count debuggee.RegisterWord) returns bool
+				return __Builtins.profileReadRemote(self.process.handle() as debuggee.RegisterWord, address, self.window.addressOf(try windowOffset as debuggee.ScratchOffset otherwise panic("out of range")), count) != ReadProcessMemoryFailed
+			end 'readRemote'
 		#endif
 
 		#if os(Macos)
@@ -1114,39 +1079,6 @@
 				let micros = try (user shr MachHighHalfShift) + (system shr MachHighHalfShift) otherwise panic("out of range")
 				return try (seconds * MachNanosPerSecond + micros * MachNanosPerMicro) as SampleCycles otherwise panic("out of range")
 			end 'machInfoCpuNanos'
-
-			function threadReading(thread SampledThread) returns ThreadReading
-				if not self.machReadBasicInfo(thread.rawHandle()) then return ThreadReading.unreadable
-				let cpuNanos = self.machInfoCpuNanos()
-				let running = (self.scratch.word(MachInfoStateSlot) and MachLowHalfMask) == MachStateRunning
-				if running then return ThreadReading.running
-				return ThreadReading.idle(cpuNanos)
-			end 'threadReading'
-
-			function callerCycles(mutates self, thread SampledThread) returns SampleCycles
-				if not self.machReadBasicInfo(thread.rawHandle()) then return self.lastCycles(thread.id)
-				return self.settleWatch(thread.id, exact: self.machInfoCpuNanos())
-			end 'callerCycles'
-
-			function stopThread(mutates self, thread SampledThread) returns PendingStop throws SamplerError
-				// Placed first: locating reads into the same window this stop copies its stack to.
-				let context = (try self.placedTrampoline() otherwise throw SamplerError.signalTrampolineUnavailable).context()
-				self.scratch.setWord(MachInfoSlot, value: 0)
-				self.scratch.setWord(MachInfoSecondSlot, value: 0)
-				self.scratch.setWord(MachStateTrampolineSlot, value: context.start)
-				self.scratch.setWord(MachStateContextInRegisterEndSlot, value: context.inRegisterEnd)
-				self.scratch.setWord(MachStateContextInSlotEndSlot, value: context.inSlotEnd)
-				let windowBytes = __Builtins.profileMachSample(self.process.handle() as debuggee.RegisterWord, thread.rawHandle(), self.scratch.addressOf(MachStateSlot), self.scratch.addressOf(MachInfoSlot), self.window.addressOf(0), SampleWindowBytes)
-				if windowBytes == ProfileSampleThreadGone then return PendingStop.lost(thread.id)
-				if windowBytes == ProfileSampleCallingThread 'callersOwn'
-					return PendingStop.of(thread.id, kind: StopKind.calling, programCounter: 0, framePointer: 0, stackPointer: 0, linkRegister: LinkRegister.absent, copied: 0, cycles: self.callerCycles(thread))
-				end 'callersOwn'
-				let suspendedCycles = self.settleWatch(thread.id, exact: self.machInfoCpuNanos())
-				if windowBytes == ProfileSampleNoRegisters 'nothingToRead'
-					return PendingStop.unreadable(thread.id, cycles: suspendedCycles)
-				end 'nothingToRead'
-				return PendingStop.of(thread.id, kind: StopKind.registers, programCounter: self.scratch.word(MachStateProgramCounterSlot), framePointer: self.scratch.word(MachStateFramePointerSlot), stackPointer: self.scratch.word(MachStateStackPointerSlot), linkRegister: LinkRegister.holds(self.scratch.word(MachStateLinkRegisterSlot)), copied: windowBytes as debuggee.RegisterWord, cycles: suspendedCycles)
-			end 'stopThread'
 		#endif
 
 		#if os(Linux)
@@ -1162,73 +1094,9 @@
 				return CpuNanos.read(try nanos as SampleCycles otherwise panic("out of range"))
 			end 'schedulerNanos'
 
-			function settledSchedulerCycles(mutates self, thread SampledThread) returns SampleCycles
-				return match self.schedulerNanos(thread) 'reading'
-					read(nanos) gives self.settleWatch(thread.id, exact: nanos)
-					unreadable gives self.lastCycles(thread.id)
-				end 'reading'
-			end 'settledSchedulerCycles'
-
 			export function threadState(id debuggee.RegisterWord) returns debuggee.TraceThreadState
 				return self.trace.threadState(try self.pid as debuggee.DebuggeeProcessId otherwise panic("out of range"), thread: try id as debuggee.DebuggeeThreadId otherwise panic("out of range"))
 			end 'threadState'
-
-			function threadReading(thread SampledThread) returns ThreadReading
-				let state = self.threadState(thread.rawHandle())
-				return match state 'state'
-					absent gives ThreadReading.unreadable
-					present gives self.readingOfLiveThread(thread, running: state.isIn(debuggee.TraceProcessState.running))
-				end 'state'
-			end 'threadReading'
-
-			function readingOfLiveThread(thread SampledThread, running bool) returns ThreadReading
-				if running then return ThreadReading.running
-				return match self.schedulerNanos(thread) 'accounted'
-					read(nanos) gives ThreadReading.idle(nanos)
-					unreadable gives ThreadReading.unreadable
-				end 'accounted'
-			end 'readingOfLiveThread'
-
-			// Copied here, in Maxon, because a ptrace-stopped thread stays stopped until this process detaches
-			// it. macOS copies inside `__prof_mach_sample` instead, the one graph whose every path reaches the
-			// resume.
-			function copyStack(stackPointer debuggee.RegisterWord) returns debuggee.RegisterWord
-				var copied = 0 as debuggee.RegisterWord
-				while copied < SampleWindowBytes 'eachChunk'
-					let address = try stackPointer + copied otherwise panic("out of range")
-					let toBoundary = StackReadChunkBytes - (address mod StackReadChunkBytes)
-					let wanted = toBoundary if toBoundary < (try SampleWindowBytes - copied otherwise panic("out of range")) else (try SampleWindowBytes - copied otherwise panic("out of range"))
-					if not self.readRemote(address, windowOffset: copied, count: wanted) then break
-					copied = try copied + wanted otherwise panic("out of range")
-				end 'eachChunk'
-				return copied
-			end 'copyStack'
-
-			function stopThread(mutates self, thread SampledThread, stateKnown bool) returns PendingStop
-				let id = try thread.rawHandle() as debuggee.DebuggeeThreadId otherwise panic("out of range")
-				match self.seizeForStop(id, stateKnown: stateKnown) 'seized'
-					uninterruptible then return PendingStop.unreadable(thread.id, cycles: self.lastCycles(thread.id))
-					gone then return PendingStop.lost(thread.id)
-					held then break
-				end 'seized'
-				let arrival = self.interruptedAndHeld(id)
-				let stopped = arrival.isHeld()
-				var programCounter = 0 as debuggee.RegisterWord
-				var framePointer = 0 as debuggee.RegisterWord
-				var stackPointer = 0 as debuggee.RegisterWord
-				var copied = 0 as debuggee.RegisterWord
-				if stopped 'registersAreHeld'
-					programCounter = self.trace.generalRegister(debuggee.TraceProgramCounterOffset as debuggee.ScratchOffset)
-					framePointer = self.trace.generalRegister(debuggee.TraceFramePointerOffset as debuggee.ScratchOffset)
-					stackPointer = self.trace.generalRegister(debuggee.TraceStackPointerOffset as debuggee.ScratchOffset)
-					copied = self.copyStack(stackPointer)
-				end 'registersAreHeld'
-				_ = self.letGo(id, owed: arrival.owedSignal())
-				var suspendedCycles = self.lastCycles(thread.id)
-				if stopped then suspendedCycles = self.settledSchedulerCycles(thread)
-				if not stopped then return PendingStop.unreadable(thread.id, cycles: suspendedCycles)
-				return PendingStop.of(thread.id, kind: StopKind.registers, programCounter: programCounter, framePointer: framePointer, stackPointer: stackPointer, linkRegister: LinkRegister.absent, copied: copied, cycles: suspendedCycles)
-			end 'stopThread'
 
 			function canBeTraced() returns TraceProbe
 				let leader = try self.pid as debuggee.DebuggeeThreadId otherwise panic("out of range")
@@ -1331,7 +1199,6 @@
 
 		#if os(Macos)
 			function dyldImageList(mutates self) returns DyldImageList
-				self.pending = PendingStop.none()
 				self.scratch.setWord(MachCountSlot, value: MachTaskDyldInfoWords)
 				if __Builtins.profileMachTaskInfo(self.process.handle() as debuggee.RegisterWord, MachTaskDyldInfo, self.scratch.addressOf(MachDyldInfoSlot), self.scratch.addressOf(MachCountSlot)) != MachSuccess or not self.readRemote(self.scratch.word(MachDyldInfoSlot), windowOffset: 0, count: MachImageInfoHeaderBytes) 'noImageList'
 					return DyldImageList.stillLoading
@@ -1350,25 +1217,6 @@
 					listed(count, array) gives self.loadedImages(count, imageArray: array)
 				end 'images'
 			end 'listedModules'
-
-			// `notYet` is not kept, so the next stop asks again. Answering it before libSystem initialises
-			// is sound: the runtime installs its SIGURG handler in `mrt_runtime_init`, which `mrt_start`
-			// calls before `main` and after dyld has initialised libSystem, so no thread can be at the
-			// trampoline yet. A trampoline that cannot be located is not kept either, and throws.
-			function placedTrampoline(mutates self) returns TrampolineLocation throws SamplerError
-				match self.trampoline 'kept'
-					located then return self.trampoline.clone()
-					notYet then return try self.locatedOnce()
-				end 'kept'
-			end 'placedTrampoline'
-
-			function locatedOnce(mutates self) returns TrampolineLocation throws SamplerError
-				match self.dyldImageList() 'images'
-					stillLoading then return TrampolineLocation.notYet
-					listed(count, array) then self.trampoline = try self.locatedTrampoline(self.loadedImages(count, imageArray: array))
-				end 'images'
-				return self.trampoline.clone()
-			end 'locatedOnce'
 
 			function loadedImages(imageCount debuggee.RegisterWord, imageArray debuggee.RegisterWord) returns SampledModuleArray
 				var modules = SampledModuleArray.create(0)
@@ -1389,30 +1237,6 @@
 		#endif
 
 		#if os(Windows) and arch(x64)
-			function publishSavedFrameLocation()
-				match self.savedFrames 'location'
-					untracked then return
-					recordedAt(codeBase, codeBytes, slotBase, recordField) then self.writeSavedFrameLocation(codeBase, codeBytes: codeBytes, slotBase: slotBase, recordField: recordField, fixedRecord: NoSavedFrame)
-					fixedAt(codeBase, codeBytes, record) then self.writeSavedFrameLocation(codeBase, codeBytes: codeBytes, slotBase: NoSavedFrame, recordField: NoSavedFrame, fixedRecord: record)
-				end 'location'
-			end 'publishSavedFrameLocation'
-
-			function writeSavedFrameLocation(codeBase debuggee.RegisterWord, codeBytes debuggee.RegisterWord, slotBase debuggee.RegisterWord, recordField debuggee.RegisterWord, fixedRecord debuggee.RegisterWord)
-				self.scratch.setWord(SampleSavedFrameCodeBaseSlot, value: codeBase)
-				self.scratch.setWord(SampleSavedFrameCodeBytesSlot, value: codeBytes)
-				self.scratch.setWord(SampleSavedFrameSlotBaseSlot, value: slotBase)
-				self.scratch.setWord(SampleSavedFrameRecordFieldSlot, value: recordField)
-				self.scratch.setWord(SampleSavedFrameFixedRecordSlot, value: fixedRecord)
-				self.scratch.setWord(SampleSavedFrameWindowAddressSlot, value: self.window.addressOf(SampleWindowBytes))
-			end 'writeSavedFrameLocation'
-
-			function savedFrameOfSample() returns SavedFrame
-				let programCounter = self.scratch.word(SampleSavedFramePcSlot)
-				if programCounter == NoSavedFrame then return SavedFrame.absent
-				let windowBytes = self.scratch.word(SampleSavedFrameWindowBytesSlot)
-				return SavedFrame.saved(programCounter, framePointer: self.scratch.word(SampleSavedFrameFpSlot), stackPointer: self.scratch.word(SampleSavedFrameSpSlot), window: StackWindow.copyOfRegion(self.window, copied: windowBytes, from: SampleWindowBytes))
-			end 'savedFrameOfSample'
-
 			// `PEB.Ldr` is non-null and `PEB_LDR_DATA.Initialized` is already 1 while the loader still maps the
 			// import closure; only `ProcessInitializingFlag` clearing marks it finished.
 			function loaderHasInitialized() returns bool
@@ -1494,112 +1318,6 @@
 				return try self.machCommandWord(MachCommandWanted.segment(MachTextSegmentNameWord, secondName: 0), commandBytes: commandBytes, field: MachSegmentSizeOffset) otherwise 0
 			end 'machTextExtent'
 
-			// The program's own trampoline comes first: every signal of a program maxon built is delivered through
-			// it, and only a process its executable names none in delivers through libSystem's.
-			function locatedTrampoline(modules SampledModuleArray) returns TrampolineLocation throws SamplerError
-				for module in modules 'program'
-					if module.fileType != MachExecuteFileType then continue 'program'
-					let symbols = try self.machSymbols(module.base)
-					let named = try self.machSymbolValue(symbols, name: MachProgramTrampolineSymbol)
-					if not named.isSome() then break 'program'
-					return TrampolineLocation.ofProgram(symbols.slid(named.unwrap()))
-				end 'program'
-				for module in modules 'eachModule'
-					if module.name == MachSignalLibraryName then return try self.libSystemTrampoline(module.base)
-				end 'eachModule'
-				throw SamplerError.moduleListUnavailable
-			end 'locatedTrampoline'
-
-			function libSystemTrampoline(base debuggee.RegisterWord) returns TrampolineLocation throws SamplerError
-				let symbols = try self.machSymbols(base)
-				// Read while the window still holds the load commands, which the symbols' reads overwrite.
-				let startsLocation = try self.machCommandWord(MachCommandWanted.ofKind(MachLoadCommandFunctionStarts), commandBytes: symbols.commandBytes, field: MachFunctionStartsLocationOffset)
-				let named = try self.machSymbolValue(symbols, name: MachSignalTrampolineSymbol)
-				if not named.isSome() then throw SamplerError.moduleListUnavailable
-				let start = named.unwrap()
-				let limit = try self.machNextFunctionStart(symbols.linkEditAddress(startsLocation), byteCount: startsLocation shr MachHighHalfShift, textAddress: symbols.textAddress, after: start, textLimit: symbols.textLimit)
-				return TrampolineLocation.located(SignalTrampoline.spanning(symbols.slid(start), limit: symbols.slid(limit)), context: DeliveredContext.ofLibSystem(symbols.slid(start)))
-			end 'libSystemTrampoline'
-
-			// machSymbols reads an image's load commands into the window, where they stay until the next read.
-			function machSymbols(base debuggee.RegisterWord) returns MachSymbolTable throws SamplerError
-				let commandBytes = try self.machReadCommands(base)
-				let text = MachCommandWanted.segment(MachTextSegmentNameWord, secondName: 0)
-				let textAddress = try self.machCommandWord(text, commandBytes: commandBytes, field: MachSegmentAddressOffset)
-				let textSize = try self.machCommandWord(text, commandBytes: commandBytes, field: MachSegmentSizeOffset)
-				let linkEdit = MachCommandWanted.segment(MachLinkEditFirstNameWord, secondName: MachLinkEditSecondNameWord)
-				let linkEditAddress = try self.machCommandWord(linkEdit, commandBytes: commandBytes, field: MachSegmentAddressOffset)
-				let linkEditFileOffset = try self.machCommandWord(linkEdit, commandBytes: commandBytes, field: MachSegmentFileOffsetOffset)
-				let symbolTable = MachCommandWanted.ofKind(MachLoadCommandSymbolTable)
-				let tableLocation = try self.machCommandWord(symbolTable, commandBytes: commandBytes, field: MachSymbolTableLocationOffset)
-				let stringsLocation = try self.machCommandWord(symbolTable, commandBytes: commandBytes, field: MachSymbolTableStringsOffset)
-				let slide = try base - textAddress otherwise panic("out of range")
-				let linkEditBase = try linkEditAddress + slide - linkEditFileOffset otherwise panic("out of range")
-				return MachSymbolTable.of(commandBytes, slide: slide, textAddress: textAddress, textLimit: try textAddress + textSize otherwise panic("out of range"), linkEditBase: linkEditBase, tableLocation: tableLocation, stringsLocation: stringsLocation)
-			end 'machSymbols'
-
-			// The trampoline ends at the next entry of `LC_FUNCTION_STARTS`, never the next symbol: the
-			// symbol table need not list the function that follows, so the next symbol can lie past it and
-			// the span would swallow its samples.
-			function machNextFunctionStart(starts debuggee.RegisterWord, byteCount debuggee.RegisterWord, textAddress debuggee.RegisterWord, after debuggee.RegisterWord, textLimit debuggee.RegisterWord) returns debuggee.RegisterWord throws SamplerError
-				if byteCount > SampleWindowBytes or not self.readRemote(starts, windowOffset: 0, count: byteCount) 'unreadableStarts'
-					throw SamplerError.moduleListUnavailable
-				end 'unreadableStarts'
-				var address = textAddress
-				var delta = 0 as debuggee.RegisterWord
-				var shift = 0 as MachUlebShift
-				for byte in self.window.bytesAt(0, count: try byteCount as debuggee.DebuggeeByteCount otherwise panic("out of range")) 'eachByte'
-					delta = delta or (try ((byte as debuggee.RegisterWord) and MachUlebPayloadMask) shl shift otherwise panic("out of range"))
-					if ((byte as debuggee.RegisterWord) and MachUlebContinuation) != 0 'deltaContinues'
-						if shift >= MachUlebMaxShift then throw SamplerError.moduleListUnavailable
-						shift = (shift + MachUlebPayloadBits) as MachUlebShift
-						continue
-					end 'deltaContinues'
-					address = try address + delta otherwise panic("out of range")
-					if address > after then return address
-					delta = 0
-					shift = 0
-				end 'eachByte'
-				if shift != 0 then throw SamplerError.moduleListUnavailable
-				return textLimit
-			end 'machNextFunctionStart'
-
-			// machSymbolValue is the value, as the image was linked, of the symbol of a section the image's symbol table
-			// names so, and none where it names none.
-			function machSymbolValue(symbols MachSymbolTable, name String) returns core.Option with debuggee.RegisterWord throws SamplerError
-				let table = symbols.linkEditAddress(symbols.tableLocation)
-				let symbolCount = symbols.tableLocation shr MachHighHalfShift
-				let strings = symbols.linkEditAddress(symbols.stringsLocation)
-				var terminated = name.toByteArray()
-				terminated.push(0)
-				var first = 0 as debuggee.RegisterWord
-				while first < symbolCount 'eachBatch'
-					let batch = MachSymbolsPerRead if (try symbolCount - first otherwise panic("out of range")) > MachSymbolsPerRead else (try symbolCount - first otherwise panic("out of range"))
-					if not self.readRemote(try table + first * MachSymbolEntryBytes otherwise panic("out of range"), windowOffset: 0, count: try batch * MachSymbolEntryBytes otherwise panic("out of range")) 'unreadableTable'
-						throw SamplerError.moduleListUnavailable
-					end 'unreadableTable'
-					for entry in 0 upto batch 'eachSymbol'
-						let entryOffset = try (entry * MachSymbolEntryBytes) as debuggee.ScratchOffset otherwise panic("out of range")
-						let identity = self.window.word(entryOffset)
-						let symbolType = (identity shr MachSymbolTypeShift) and MachByteMask
-						if (symbolType and MachSymbolTypeMask) != MachSymbolInSection then continue
-						let value = self.window.word(try entryOffset + MachSymbolValueOffset otherwise panic("out of range"))
-						if self.machNameIs(try strings + (identity and MachLowHalfMask) otherwise panic("out of range"), terminated: terminated) 'theWantedSymbol'
-							return core.Option.some(value)
-						end 'theWantedSymbol'
-					end 'eachSymbol'
-					first = try first + batch otherwise panic("out of range")
-				end 'eachBatch'
-				return core.Option.none
-			end 'machSymbolValue'
-
-			function machNameIs(address debuggee.RegisterWord, terminated ByteArray) returns bool
-				if not self.readRemote(address, windowOffset: MachSymbolNameWindowOffset, count: terminated.count() as debuggee.RegisterWord) 'unreadable'
-					return false
-				end 'unreadable'
-				return self.window.bytesAt(MachSymbolNameWindowOffset as debuggee.ScratchOffset, count: try terminated.count() as debuggee.DebuggeeByteCount otherwise panic("out of range")).equals(terminated)
-			end 'machNameIs'
-
 			function machBaseName(path debuggee.RegisterWord) returns String
 				var name = ByteArray.create(0)
 				var address = path
@@ -1622,6 +1340,9 @@
 		#endif
 
 		public function close(mutates self)
+			while self.holds.count() > 0 'eachHold'
+				self.resumeAt(0)
+			end 'eachHold'
 			#if os(Linux)
 				self.seized.release()
 			#endif

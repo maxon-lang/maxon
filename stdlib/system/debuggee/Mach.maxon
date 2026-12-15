@@ -246,8 +246,8 @@
 		return try (MachHandlersSlot + WordBytes + (index * MachHandlerWords + field) * WordBytes) as ScratchOffset otherwise panic("a handler past the scratch region")
 	end 'handlerSlotOf'
 
-	function stateSlotOf(word MachStateWords) returns ScratchOffset
-		return (MachStateSlot + word * WordBytes) as ScratchOffset
+	function stateSlotOf(at ScratchOffset, word MachStateWords) returns ScratchOffset
+		return try (at + word * WordBytes) as ScratchOffset otherwise panic("a thread's state past the scratch region")
 	end 'stateSlotOf'
 
 	function exceptionKindOf(exception RegisterWord) returns MachExceptionKind
@@ -295,6 +295,29 @@
 		let threadHandle = try scratch.word(slotAfter(infoAt)) as DebuggeeAddress otherwise panic("out of range")
 		return core.Option.some(MachThreadIdentity.of(threadId, threadHandle: threadHandle))
 	end 'machIdentityOf'
+
+	// machSuspendThread and machResumeThread hold a thread and let it go: suspensions count, and each needs its resume. False
+	// where the thread has ended.
+	export function machSuspendThread(port RegisterWord) returns bool
+		return __Builtins.debugMachHold(port, MachHold.threadSuspend.number()) == MachSuccess
+	end 'machSuspendThread'
+
+	export function machResumeThread(port RegisterWord) returns bool
+		return __Builtins.debugMachHold(port, MachHold.threadResume.number()) == MachSuccess
+	end 'machResumeThread'
+
+	// machStateOf is the thread's registers of a flavor, as words, through a word of scratch at countAt and the flavor's words at
+	// stateAt; none where the thread has ended.
+	export function machStateOf(port RegisterWord, flavor MachStateFlavor, scratch ScratchPages, countAt ScratchOffset, stateAt ScratchOffset) returns core.Option with MachRegisterWords
+		let words = flavorWords(flavor)
+		scratch.setWord(countAt, value: words * 2)
+		if __Builtins.debugMachThreadGetState(port, flavorNumber(flavor), scratch.addressOf(stateAt), scratch.addressOf(countAt)) != MachSuccess then return core.Option.none
+		var read = RegisterWordArray.create(0)
+		for word in 0 upto words 'eachWord'
+			read.push(scratch.word(stateSlotOf(stateAt, word: word)))
+		end 'eachWord'
+		return core.Option.some(read)
+	end 'machStateOf'
 
 	/// The task of another process, held through a send right to its port, with a scratch region of pages of its own and
 	/// the claim of its exceptions once `claimExceptions` makes one: `close()` puts back the exception ports the claim
@@ -346,25 +369,18 @@
 
 		/// Hold one thread apart from the task's hold; false where it has ended.
 		public function suspendThread(thread MachThread) returns bool
-			return __Builtins.debugMachHold(thread.name(), MachHold.threadSuspend.number()) == MachSuccess
+			return machSuspendThread(thread.name())
 		end 'suspendThread'
 
 		public function resumeThread(thread MachThread) returns bool
-			return __Builtins.debugMachHold(thread.name(), MachHold.threadResume.number()) == MachSuccess
+			return machResumeThread(thread.name())
 		end 'resumeThread'
 
 		/// The thread's registers of a flavor, as words; `unreadable` where the thread has ended.
 		public function state(thread MachThread, flavor MachStateFlavor) returns MachRegisterWords throws DebuggeeError
-			let words = flavorWords(flavor)
-			self.scratch.setWord(MachCountSlot, value: words * 2)
-			if __Builtins.debugMachThreadGetState(thread.name(), flavorNumber(flavor), self.scratch.addressOf(MachStateSlot), self.scratch.addressOf(MachCountSlot)) != MachSuccess 'unread'
-				throw DebuggeeError.unreadable
-			end 'unread'
-			var read = RegisterWordArray.create(0)
-			for word in 0 upto words 'eachWord'
-				read.push(self.scratch.word(stateSlotOf(word)))
-			end 'eachWord'
-			return read
+			let read = machStateOf(thread.name(), flavor: flavor, scratch: self.scratch, countAt: MachCountSlot, stateAt: MachStateSlot)
+			if not read.isSome() then throw DebuggeeError.unreadable
+			return read.unwrap()
 		end 'state'
 
 		/// Set the thread's registers of a flavor to words that `state` gave, changed; `outOfBounds` for words of another
@@ -373,7 +389,7 @@
 			let count = flavorWords(flavor)
 			if words.count() != (count as ElementIndex) then throw DebuggeeError.outOfBounds
 			for word in 0 upto count 'eachWord'
-				self.scratch.setWord(stateSlotOf(word), value: try words.get(word as ElementIndex) otherwise panic("a state of {count} words was asked for word {word}"))
+				self.scratch.setWord(stateSlotOf(MachStateSlot, word: word), value: try words.get(word as ElementIndex) otherwise panic("a state of {count} words was asked for word {word}"))
 			end 'eachWord'
 			if __Builtins.debugMachThreadSetState(thread.name(), flavorNumber(flavor), self.scratch.addressOf(MachStateSlot), count * 2) != MachSuccess 'unwritten'
 				throw DebuggeeError.unwritable
