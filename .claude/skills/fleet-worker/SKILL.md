@@ -55,7 +55,8 @@ skill and never this one.
 - **A `PAUSE` that says `handover`** means your account is out of usage and another session may finish
   the task. Before you step to `paused`: commit the work to `wip/<task>`, push that branch, and send a
   `PROGRESS` giving its commit, what is done and what is next, complete enough to carry on from with
-  nothing else. An `ASSIGN` that names such a branch is a task to resume: start from the branch and its
+  nothing else. Your survey and plan go in it whole, `file:line` included: your scratchpad stays on your
+  machine, and the session that resumes may be on another. An `ASSIGN` that names such a branch is a task to resume: start from the branch and its
   handover, not from `main`.
 - **Waiting** — for an `ASSIGN`, a `RULING` or a `RESUME` — is `fleet.mjs wait --as <id>` run with
   `run_in_background`: it polls GitHub, not you, so it costs no usage, and its exit wakes you and prints
