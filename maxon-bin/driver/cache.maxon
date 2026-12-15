@@ -266,13 +266,16 @@ type CacheSetup
 	var speculates as bool
 	// now is the file system's time when the compile began, which an entry's time is held to, or none where it cannot be read.
 	var now as Option with Count
+	// keeping decides which modules' places are kept (cachePlaceOf).
+	var keeping as CacheKeeping
 
 	static function off() returns CacheSetup
-		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: Option.none}
+		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: Option.none, keeping: CacheKeeping.all()}
 	end 'off'
 
 	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now Option with Count) returns CacheSetup
-		return CacheSetup{dir: dir, base: base, modules: modules, verifies: verifies, speculates: speculates, now: now}
+		let keeping = CacheKeeping.of(dir)
+		return CacheSetup{dir: dir, base: base, modules: modules, verifies: verifies, speculates: speculates, now: now, keeping: keeping}
 	end 'make'
 
 	function enabled() returns bool
@@ -360,25 +363,94 @@ end 'cacheSetupOf'
 type ModuleDigests
 	var source as table.Digest
 	var shown as table.Digest
-	var place as table.Digest
+	var place as CachePlace
 	var summary as table.Digest
 	var facts as table.Digest
 	// files are what its parse read of each of its files, which a build's record holds (BuildPlan).
 	var files as SourceReads
 
 	static function none() returns ModuleDigests
-		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), place: table.Digest.none(), summary: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0)}
+		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), place: CachePlace.unkept, summary: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0)}
 	end 'none'
 end 'ModuleDigests'
 
-// directoryPlace is the place of a module whose directory is dir, which its slot holds: the digest of the directory's physical
-// identity (identityDigest), as a project's record is found by, since the cache is one per user and a module's path, as
-// `main`, is not one per project. A module of no directory, as the library's root, has no place.
-function directoryPlace(dir String) returns table.Digest
-	if dir == "" then return table.Digest.none()
+// CachePlace is a module's directory as its slot holds it: kept, the digest of the directory's physical identity
+// (identityDigest), as a project's record is found by, since the cache is one per user and a module's path, as `main`, is not
+// one per project; or unkept, a directory no later build names again, whose modules the cache neither reads nor writes
+// (unitNameOf), so that a build of a copy made for one run leaves nothing no other build can hit.
+union CachePlace
+	kept(digest table.Digest)
+	unkept
+
+	function isKept() returns bool
+		return match self 'place'
+			kept gives true
+			unkept gives false
+		end 'place'
+	end 'isKept'
+end 'CachePlace'
+
+// CacheKeeping is what the places of one compile are kept by, which the root of its cache decides: everything, where the root
+// lies in the system's directory of temporary files, as a test's does, whose cache goes with it; and otherwise all but what lies
+// in that directory, which it names by its physical path where the system names one, or in a build directory of `maxon test`.
+type CacheKeeping
+	var keepsAll as bool
+	var temporary as Option with String
+
+	static function all() returns CacheKeeping
+		return CacheKeeping{keepsAll: true, temporary: Option.none}
+	end 'all'
+
+	// of is the keeping of a compile whose cache is the directory cacheDir, or none.
+	static function of(cacheDir String) returns CacheKeeping
+		if cacheDir == "" then return CacheKeeping.all()
+		let area = try Directory.temporary() otherwise return CacheKeeping{keepsAll: false, temporary: Option.none}
+		var places = project.Places.new()
+		let temporary = places.identityOf(project.absolutePath(area.path))
+		if project.pathBelow(places.identityOf(project.absolutePath(cacheDir)), dir: temporary).isSome() then return CacheKeeping.all()
+		return CacheKeeping{keepsAll: false, temporary: Option.some(temporary)}
+	end 'of'
+
+	// keeps is whether a place whose physical path is path is kept.
+	function keeps(path String) returns bool
+		if keepsAll then return true
+		if inTestBuild(path) then return false
+		return match temporary 'temporary'
+			some(area) gives not project.pathBelow(path, dir: area).isSome()
+			none gives true
+		end 'temporary'
+	end 'keeps'
+end 'CacheKeeping'
+
+// cachePlaceOf is the place of a module of p whose directory is dir, and the one maker of a module's place. A directory of a
+// copy that the compiler staged of a project (authoredPath) has its original's place, so that a run that stages the project
+// again finds what the last run kept. A module of no directory, as the library's root, has the place of none.
+function cachePlaceOf(p ast.Project, dir String, keeping CacheKeeping) returns CachePlace
+	if dir == "" then return CachePlace.kept(table.Digest.none())
+	return match consumes authoredPath(p, path: dir) 'authored'
+		some(original) gives keptPlace(original, keeping: keeping)
+		none gives keptPlace(dir, keeping: keeping)
+	end 'authored'
+end 'cachePlaceOf'
+
+// keptPlace is the place of what is at path, which is no part of a staged copy, as keeping keeps it: a build directory of `maxon
+// test` names its staged trees for the run that made them, and a test's directory of temporary files is gone when it ends.
+function keptPlace(path String, keeping CacheKeeping) returns CachePlace
 	var places = project.Places.new()
-	return identityDigest(places.identityOf(project.absolutePath(dir)))
-end 'directoryPlace'
+	let identity = places.identityOf(project.absolutePath(path))
+	if not keeping.keeps(identity) then return CachePlace.unkept
+	return CachePlace.kept(identityDigest(identity))
+end 'keptPlace'
+
+// inTestBuild is whether the absolute path lies in a build directory of `maxon test` (preparedRun).
+function inTestBuild(path String) returns bool
+	var above = ""
+	for name in FilePath.toSlash(path).split("/") 'names'
+		if name == testBuildDirName and above == productsDirName then return true
+		above = name.clone()
+	end 'names'
+	return false
+end 'inTestBuild'
 
 // publicDigest is the digest of a module's public text: its source without its comment lines and without the body of each
 // function, method or test that another module never copies: one that uses no type parameter and stands in no type that does,
@@ -652,17 +724,30 @@ function summaryOf(c Compile, p ast.Project, m Count, own ModuleDigests, leaves 
 end 'summaryOf'
 
 // unitNameOf is the name of kind of module m of p, whose digests are own and whose order inputs are order, with the summaries of
-// the modules it names. The speculation key names the summary the module made the last time its shown text and those summaries
-// were what they are: its summary differs from that one only where the IR of a leaf did.
-function unitNameOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, digests D, order OrderInputs) uses D returns CacheName where D implements NamedDigests
+// the modules it names, and none where its place is unkept. The speculation key names the summary the module made the last time
+// its shown text and those summaries were what they are: its summary differs from that one only where the IR of a leaf did.
+function unitNameOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, digests D, order OrderInputs) uses D returns Option with CacheName where D implements NamedDigests
+	var place as table.Digest
+	match own.place 'place'
+		kept(digest) then place = digest.clone()
+		unkept then return Option.none
+	end 'place'
 	let text = match kind 'kind'
 		unit gives own.source.clone()
 		speculation gives own.shown.clone()
 	end 'kind'
-	var names = unitNaming(c.cache.base, kind: kind, inputs: UnitKeyInputs.of(p.moduleAt(m), order: order), place: own.place, text: text)
+	var names = unitNaming(c.cache.base, kind: kind, inputs: UnitKeyInputs.of(p.moduleAt(m), order: order), place: place, text: text)
 	addNamedSummaries(names.key, c: c, p: p, m: m, digests: digests)
-	return names.name()
+	return Option.some(names.name())
 end 'unitNameOf'
+
+// speculationKeyOf is the speculation key of module m of p, whose unit's name the order made.
+function speculationKeyOf(c Compile, p ast.Project, m Count, own ModuleDigests, digests D, order OrderInputs) uses D returns table.Digest where D implements NamedDigests
+	return match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: own, digests: digests, order: order) 'name'
+		some(name) gives name.key.clone()
+		none panic("driver: module {m}'s unit has a name and its speculation none, though both are made of its place")
+	end 'name'
+end 'speculationKeyOf'
 
 // CacheName is the name of a module's file in the build cache, its slot, and the key its head holds (NameHasher).
 type CacheName
@@ -810,7 +895,7 @@ function inputsDigest(inputs UnitKeyInputs) returns table.Digest
 end 'inputsDigest'
 
 // unitNaming begins every name of a module's unit. Its slot holds base, the compile's (CompileKeyInputs), kind, the module's
-// inputs and the place of its directory (directoryPlace); its key adds text, the digest of its source for its unit's name and of
+// inputs and the place of its directory (cachePlaceOf); its key adds text, the digest of its source for its unit's name and of
 // its shown text for its speculation key. A module that names no other module has the name it gives (the runtime's, which
 // loadedRuntime finds before any stage of its compile has run).
 function unitNaming(base table.Digest, kind UnitKeyKind, inputs UnitKeyInputs, place table.Digest, text table.Digest) returns NameHasher
@@ -1052,7 +1137,11 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if not c.compiled.compiles(m) then continue 'probe'
 		let slot = c.compiled.slotOf(m)
 		if (try reached.get(m) otherwise panic("reached: index out of range")) and namedSettled(c, p: p, m: m, settled: settled, plans: plans) 'named'
-			let name = unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))
+			var name as CacheName
+			match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range")) 'name'
+				some(named) then name = named
+				none then continue 'probe'
+			end 'name'
 			(try plans.get(slot) otherwise panic("plans: index out of range")).entryName = name.clone()
 			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedName = checkedNameOf(checkedBase, p: p, m: m, unit: name)
 			(try plans.get(slot) otherwise panic("plans: index out of range")).found = readEntry(c.cache, name: name)
@@ -1060,7 +1149,7 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
 				try digests.summaries.set(slot, value: foundSummary((try plans.get(slot) otherwise panic("plans: index out of range")).found)) otherwise panic("summaries: index out of range")
 			end 'hit' else if c.cache.speculates 'speculate'
-				match readSpeculation(c.cache, key: unitNameOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range")).key) 'last'
+				match readSpeculation(c.cache, key: speculationKeyOf(c, p: p, m: m, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))) 'last'
 					some(summary) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), summaries: digests.summaries, slot: slot, summary: summary)
 					none then break
 				end 'last'

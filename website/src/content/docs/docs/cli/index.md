@@ -177,7 +177,8 @@ file or directory and `build.why=<text>` where it carries a text. The reason is 
 `optionsChanged` (the options, the absolute path of the program built, and the absolute paths of the compiler's runtime and library
 directories), `sourceChanged` and `sourceMissing` (a file the build read), `listingChanged` (a directory its discovery
 listed), `outputChanged` and `outputMissing` (a file it wrote); or, for a build that keeps no record, `cacheUnused` (the cache
-off, or an option that uses none), `noCacheRoot` and `outputUnidentified` (an output with no identity to key a record by), the last after its warning.
+off, or an option that uses none), `noCacheRoot`, `outputUnkept` (an output in the system's directory of temporary files
+while the cache root is outside it, or in a build directory of `test`, `.maxon/test/`, whose record no later build would read) and `outputUnidentified` (an output with no identity to key a record by), the last after its warning.
 `--count-allocations` builds an executable that counts its live heap boxes (see "Counting allocations" in COMPILER.md); it is for
 development, and `maxon corpus` always uses it. `--count-bounds-tests` (development only, on `build` and `execute`)
 builds an executable that counts the bounds tests it runs, those of an access by index that the range analysis did not prove

@@ -407,6 +407,19 @@ type LayeredProgram
 		if built.errors.count() > 0 then panic("the {what} reports {joinErrors(built.errors)}")
 		return loweredIn(metrics)
 	end 'lowered'
+
+	// stagedCopy is a copy of the program in the staged tree of the run called run in the program's build directory of tests, as
+	// `maxon test` stages a project (RunScratch.stagedTree), which builds to the program's executable and metrics.
+	function stagedCopy(run String) returns LayeredProgram
+		let staged = root.join(productsDirName).join(testBuildDirName).join(run).join(stagedTreeDirName)
+		table.madeDirectory(staged.join("top"))
+		table.madeDirectory(staged.join("base"))
+		let copy = LayeredProgram{root: staged, metrics: metrics.clone(), exe: exe.clone()}
+		for name in [layeredMain, "top", "base"] 'modules'
+			copy.write(name, text: sourceOf(name))
+		end 'modules'
+		return copy
+	end 'stagedCopy'
 end 'LayeredProgram'
 
 // loweredIn is the count of the modules the compiles of a build lowered, as the rows of its metrics file say.
@@ -566,3 +579,113 @@ function headedNames(dir String, ending String, magic String, format Count) retu
 	end 'names'
 	return names.joined(separator: "\n")
 end 'headedNames'
+
+test 'a project staged again in another directory, as each run of maxon test stages it, finds what the last staging kept'
+	var made = TestDirectory.make("cache-staged", of: "layered")
+	var options = cachedOptions(made, name: "cache")
+	var program = LayeredProgram.make(made)
+	options.stagedFrom = program.root.path.clone()
+	let first = program.stagedCopy("scratch-first").lowered(options, what: "build of the first staged copy")
+	let afterFirst = cachedNames(options.cacheDir).count()
+	let second = program.stagedCopy("scratch-second").lowered(options, what: "build of the second staged copy")
+	let afterSecond = cachedNames(options.cacheDir).count()
+	made.ended()
+	if first < 3 then panic("the build of the first staged copy lowered {first} modules, fewer than the program's three")
+	if second != 0 then panic("the build of the second staged copy lowered {second} modules, not none: it took the copy's directory for the place of its modules")
+	if afterSecond != afterFirst then panic("the build of the second staged copy left {afterSecond} files in the build cache, where the first left {afterFirst}")
+end 'a project staged again in another directory, as each run of maxon test stages it, finds what the last staging kept'
+
+// InsideCache is a build cache in the directory that `maxon test` gives a test process inside the project (TestScratch), which
+// lies outside the directory of temporary files, so that the cache keeps no place in that directory.
+type InsideCache
+	let root as FilePath
+	let modules as String
+
+	static function make(name String) returns InsideCache
+		let inside = try TestScratch.insideProject() otherwise panic("the test runs under no maxon test")
+		let root = inside.join(name)
+		let modules = root.join(moduleCacheFolder)
+		table.madeDirectory(modules)
+		return InsideCache{root: root, modules: modules.path.clone()}
+	end 'make'
+
+	// folder is the directory called name in the cache's root, which it makes.
+	function folder(name String) returns String
+		let dir = root.join(name)
+		table.madeDirectory(dir)
+		return dir.path.clone()
+	end 'folder'
+
+	function ended()
+		let stuck = project.removeAfterRun(root.clone())
+		if stuck.count() > 0 then panic("{stuck.count()} entries of the build cache at {root.path} could not be removed")
+	end 'ended'
+end 'InsideCache'
+
+let returnsZero = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// writtenProgram is the directory of a program of one module, written below made's directory in the directory called run.
+function writtenProgram(made TestDirectory, run String) returns String
+	let dir = made.root.join(run).join("program")
+	table.madeDirectory(dir)
+	try File.writeText(dir.join("main.maxon"), content: returnsZero) otherwise panic("the program cannot be written")
+	return dir.path.clone()
+end 'writtenProgram'
+
+// loweredBuilding is the count of the modules the compiles of a build of the program at path to made's executable with options
+// lowered, as their rows of the metrics say.
+function loweredBuilding(made TestDirectory, path String, options Options) returns Count
+	let metrics = made.root.join("metrics.tsv")
+	try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
+	var measured = options.clone()
+	measured.metrics = metrics.path.clone()
+	let built = buildPath(path, output: FilePath.joinedSpelling(made.path, name: "program{executableExtension(hostTarget())}"), options: measured, hold: Option.none).unstopped()
+	if built.errors.count() > 0 then panic("the build of {path} reports {joinErrors(built.errors)}")
+	return loweredIn(metrics)
+end 'loweredBuilding'
+
+test 'a program built twice in the directory of temporary files grows a build cache outside it by nothing, and the library hits'
+	var made = TestDirectory.make("cache-temporary", of: "program")
+	let cache = InsideCache.make("cache-temporary")
+	var options = made.process.options(checkoutHome())
+	options.answersErrors = true
+	takeCache(options, dir: cache.modules, compiler: compilerIdentity())
+	_ = loweredBuilding(made, path: writtenProgram(made, run: "first"), options: options)
+	let afterFirst = cachedNames(cache.modules).count()
+	let second = loweredBuilding(made, path: writtenProgram(made, run: "second"), options: options)
+	let afterSecond = cachedNames(cache.modules).count()
+	cache.ended()
+	made.ended()
+	if afterFirst == 0 then panic("the build of a program on the checkout's library kept nothing of the library or the runtime")
+	if afterSecond != afterFirst then panic("the second build of a program in the directory of temporary files left {afterSecond} files in a build cache outside it, where the first left {afterFirst}")
+	if second != 1 then panic("the second build lowered {second} modules, not the program's one alone: the library and the runtime missed")
+end 'a program built twice in the directory of temporary files grows a build cache outside it by nothing, and the library hits'
+
+// recordsIn is the count of the build records in dir.
+function recordsIn(dir String) returns Count
+	var count = 0 as Count
+	for name in cachedNames(dir) 'names'
+		if name.endsWith(buildRecordExtension) then count = table.successor(count)
+	end 'names'
+	return count
+end 'recordsIn'
+
+test 'a delivered build to an output in the directory of temporary files keeps a record only where the cache root lies in it too'
+	var made = TestDirectory.make("cache-record", of: "program")
+	let cache = InsideCache.make("cache-record")
+	var options = cachedOptions(made, name: "cache")
+	options.deliversBuild = true
+	let program = writtenProgram(made, run: "built")
+	let exe = FilePath.joinedSpelling(made.path, name: "program{executableExtension(hostTarget())}")
+	let outside = cache.folder(buildRecordsFolder)
+	let inside = made.madeBelow(buildRecordsFolder)
+	let unkept = recordedBuild(program, output: exe, options: options, compiler: options.compiler, records: CacheFolder.at(outside.clone()))
+	let kept = recordedBuild(program, output: exe, options: options, compiler: options.compiler, records: CacheFolder.at(inside.clone()))
+	let outsideRecords = recordsIn(outside)
+	let insideRecords = recordsIn(inside)
+	cache.ended()
+	made.ended()
+	if unkept != 0 or kept != 0 then panic("the delivered builds of a sound program exit {unkept} and {kept}")
+	if outsideRecords != 0 then panic("a build to an output in the directory of temporary files kept {outsideRecords} records under a cache root outside it")
+	if insideRecords != 1 then panic("a build to an output in the directory of temporary files kept {insideRecords} records under a cache root in it, not one")
+end 'a delivered build to an output in the directory of temporary files keeps a record only where the cache root lies in it too'

@@ -207,16 +207,23 @@ end 'deliveredBuild'
 function lockedBuild(path String, output String, options Options) returns ExitCode
 	let cached = withCache(options, makesProgram: true)
 	if not usesBuildCache(cached) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.cacheUnused)
+	return recordedBuild(path, output: output, options: options, compiler: cached.compiler, records: cacheFolder(buildRecordsFolder, mode: CacheRootMode.make))
+end 'lockedBuild'
+
+// recordedBuild is lockedBuild where the build cache allows a record, by the compiler of the digest compiler, whose record is kept
+// in records, unless the output's place is unkept (keptPlace).
+function recordedBuild(path String, output String, options Options, compiler table.Digest, consumes records CacheFolder) returns ExitCode
+	if not keepsRecordOf(records, output: output) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.outputUnkept)
 	var place as String
-	match consumes placeByIdentity(cacheFolder(buildRecordsFolder, mode: CacheRootMode.make), path: output, extension: "") 'place'
+	match consumes placeByIdentity(records, path: output, extension: "") 'place'
 		at(found) then place = found
 		none then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.noCacheRoot)
 		unidentified(why) then return unidentifiedBuild(path, output: output, options: options, why: why)
 	end 'place'
 	let record = "{place}{buildRecordExtension}"
-	let key = buildKeyOf(options, compiler: cached.compiler, program: path)
+	let key = buildKeyOf(options, compiler: compiler, program: path)
 	var reason as CompileReason
-	match consumes decision(record, key: key, compiler: cached.compiler, options: options) 'decided'
+	match consumes decision(record, key: key, compiler: compiler, options: options) 'decided'
 		stale(why) then reason = why
 		fresh then return upToDate(output, options: options)
 	end 'decided'
@@ -224,9 +231,20 @@ function lockedBuild(path String, output String, options Options) returns ExitCo
 	// A compile that fails, or writes an output it cannot read back, leaves no record that could find the output up to date.
 	_ = deleteAll([record.clone()])
 	var planned = options.clone()
-	planned.buildRecord = BuildRecording.kept(BuildPlan.make(record.clone(), key: key, compiler: cached.compiler.clone()))
+	planned.buildRecord = BuildRecording.kept(BuildPlan.make(record.clone(), key: key, compiler: compiler.clone()))
 	return buildPath(path, output: output, options: planned, hold: Option.none).unstopped().code
-end 'lockedBuild'
+end 'recordedBuild'
+
+// keepsRecordOf is whether a record of output is kept in records: not where the place of output is unkept for the root that
+// holds records (keptPlace), as no later build would read it.
+function keepsRecordOf(records CacheFolder, output String) returns bool
+	return match records 'records'
+		at(dir) gives keptPlace(output, keeping: CacheKeeping.of(dir)).isKept()
+		off or
+		absent or
+		unmade gives true
+	end 'records'
+end 'keepsRecordOf'
 
 // decision is whether a delivered build with options compiles the output whose record is at record, for key by compiler:
 // --rebuild, then an option that observes the compile, then what the record finds.
@@ -314,6 +332,9 @@ union CompileReason
 	observesCompile
 	cacheUnused
 	noCacheRoot
+	// outputUnkept is an output in a place whose build no later build names again (keptPlace), which would leave a record no
+	// build reads.
+	outputUnkept
 	outputUnidentified(why String)
 
 	function name() returns String
@@ -332,6 +353,7 @@ union CompileReason
 			observesCompile gives "observesCompile"
 			cacheUnused gives "cacheUnused"
 			noCacheRoot gives "noCacheRoot"
+			outputUnkept gives "outputUnkept"
 			outputUnidentified gives "outputUnidentified"
 		end 'reason'
 	end 'name'
@@ -357,7 +379,8 @@ union CompileReason
 			rebuildRequested or
 			observesCompile or
 			cacheUnused or
-			noCacheRoot then break
+			noCacheRoot or
+			outputUnkept then break
 		end 'detail'
 		return attrs
 	end 'attrs'

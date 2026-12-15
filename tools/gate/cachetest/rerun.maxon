@@ -1,0 +1,49 @@
+// The gate's step `cache after a rerun` holds a second `maxon test` of one project to growing the build cache by nothing: each
+// run stages the project in a directory named for its process, and the cache keeps the staged copy at its original's place, so
+// the second run finds everything the first kept. The project and the cache's root are in the checkout's temp/, outside the
+// system's directory of temporary files, whose places a root outside it does not keep.
+
+let rerunPrefix = "cacherun-"
+
+let rerunRuns = 2
+
+let rerunSourceFile = "answer.maxon"
+
+let rerunSource = "export function answer() returns Count\n\treturn 42\nend 'answer'\n"
+
+let rerunTestFile = "answer.maxtest"
+
+let rerunTest = "test 'the answer is 42'\n\tif answer() != 42 then panic(\"the answer is not 42\")\nend 'the answer is 42'\n"
+
+// rerun is the step.
+export function rerun(compiler String) throws sys.Failure
+	var run = Rerun.of(compiler)
+	try sys.inDirectory(try sys.temporaryDirectoryIn(try sys.absolute(stagingParent), prefix: rerunPrefix), work: run)
+end 'rerun'
+
+type Rerun implements sys.DirectoryWork
+	var compiler as String
+
+	static function of(compiler String) returns Rerun
+		return Rerun{compiler: compiler.clone()}
+	end 'of'
+
+	function runIn(mutates self, root String) throws sys.Failure
+		let project = FilePath.joinedSpelling(root, name: projectDirectory)
+		try sys.makeDirectories(project)
+		try sys.writeText(FilePath.joinedSpelling(project, name: rerunSourceFile), text: rerunSource)
+		try sys.writeText(FilePath.joinedSpelling(project, name: rerunTestFile), text: rerunTest)
+		var env = EnvMap.create()
+		env.upsert(selftouch.cacheVariable.clone(), value: FilePath.joinedSpelling(root, name: cacheDirectory))
+		var readings = StringArray.create(0)
+		for _ in 0 upto rerunRuns 'runs'
+			_ = try sys.capture("", env: env, name: compiler, args: ["test", project.clone()])
+			let reported = try sys.ran("", env: env, name: compiler, args: ["cache"])
+			if not reported.succeeded then throw sys.fail("maxon cache: {reported.ending}\n{reported.output}")
+			readings.push(reported.standardOutput.trim().clone())
+		end 'runs'
+		let first = try readings.get(0) otherwise panic("cachetest: no reading of the first run")
+		let second = try readings.get(1) otherwise panic("cachetest: no reading of the second run")
+		if first != second then throw sys.fail("a second `maxon test` of one project grew the build cache: after the first run {first}, after the second {second}")
+	end 'runIn'
+end 'Rerun'

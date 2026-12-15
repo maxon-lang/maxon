@@ -203,7 +203,7 @@ whole run under the interpreter, and `specs unshared`) and every spec file the c
 compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module the
 change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner), `generators' tests` but for a
 generator change, the converter, the fuzz, bench and nightly runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`,
-the cache, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every cross and other-target lane: the compiles of the corpus and of the other units of every
+the cache, `cache after a rerun`, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every cross and other-target lane: the compiles of the corpus and of the other units of every
 target for each other target, and the corpus of each other target but a changed case the host skips. A change whose break only those
 show is fixed forward. The run prints which steps it chose and the paths or cases that called for them, then each step's time, then
 `gate time: total X min; slowest: ...`. The self-build comparison (`gate selfab`) is not a step either: run it by hand when a layout, a

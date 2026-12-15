@@ -510,7 +510,7 @@ the interpreter and the unshared spec step and every spec file the change does n
 debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every
 module the change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner), the generators' tests
 but for a generator change, the converter, the driver files, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self
-compiles for arm64`, the cache, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every
+compiles for arm64`, the cache, `cache after a rerun`, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every
 cross and other-target lane: the compiles of the corpus and of the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
 verdict (the newest commit of main whose `ci/main-verdict` is green or red, "Continuous integration"; read through GitHub's REST API with
@@ -2386,7 +2386,7 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   (`MAXON_SOURCE_ORDER`), which the source's digest, taken in the order of the paths, leaves out, and for a program the
   runtime's source), the module's own inputs
   (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), the
-  physical identity of its directory (`directoryPlace`, as a project's record is found by, since one cache serves every project
+  physical identity of its directory (its place, `cachePlaceOf`, as a project's record is found by, since one cache serves every project
   of a user and a module's path, as `main`, is not one per project), its source and the summaries and shown texts the summary
   holds of other modules. Both are records whose digests `tools/gen/cache` generates (`digest` rows), so a field added to one is
   in every key, and `unitNaming` is the one place a name of a module's unit begins. Every key comes with a *slot*: the digest of
@@ -2398,6 +2398,19 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   again (its IR, every error or every finding of the owner analysis) uses none. A module whose key found an entry
   and that reports an error sited in itself stops the compile with an internal error naming the module and the code: no
   compile that finds an error keeps an entry, so its key leaves out something its check reads.
+- **A build writes nothing that no later build can hit.** One predicate makes every module's place (`cachePlaceOf`): a
+  directory of a copy the compiler staged of a project (`Project.stagedFrom`, the staged tree of `test`) has its original's
+  place, the path the copy was made from (`authoredPath`, which also names the files of the copy's diagnostics), so each run of
+  `test`, which stages in a directory named for its process, finds what the last one kept; a unit holds no absolute path, only
+  module paths and offsets, so the copy's unit is the original's. A place is *unkept* where the cache root lies outside the
+  system's directory of temporary files (`Directory.temporary()`, both compared by their physical paths) and the directory lies
+  in it, or lies in a build directory of `test` (`.maxon/test/`) and is no staged copy: a module there gets no name
+  (`unitNameOf` gives none), so nothing is read or written for it, no entry, checked state or summary, while the library and the
+  runtime it builds on are kept and hit. The library's names index is kept only where the library's place is, and `build` keeps
+  no record of an output whose place is unkept (`outputUnkept`). A cache root that lies in the directory of temporary files, as
+  a test's does, keeps every place. The gate's step `cache after a rerun` (`tools/gate/cachetest/rerun.maxon`) runs `maxon test`
+  of one project twice on a root of its own in the checkout's `temp/` and fails unless `maxon cache` reports the same files and
+  bytes after each run.
 - **The runtime is compiled and keyed with every key option that `cache.tsv` scopes to it.** Its compile's options are the
   program's `runtime` rows (`carryRuntimeKeys`), so its code and its key follow the target, the switches, the source order its
   parse reads (`MAXON_SOURCE_ORDER`), the counted builds' checks, the debug stream, the spans and the check of its IR, and a runtime

@@ -697,7 +697,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	if c.cache.enabled() 'digests'
 		ms.parsed.sourceDigest = definedDigest(ms.parsed.sourceDigest, claims: work.claims, defines: c.options.defines)
 		work.digests.source = ms.parsed.sourceDigest.clone()
-		work.digests.place = directoryPlace(view.moduleAt(m).dir)
+		work.digests.place = cachePlaceOf(view, dir: view.moduleAt(m).dir, keeping: c.cache.keeping)
 		work.digests.files = sourceReadsOf(ms.source.filePaths, digests: fileDigests)
 		if not view.moduleAt(m).tier.isRuntime 'shown'
 			work.digests.shown = definedDigest(publicDigest(ms.source.path, text: ms.parsed.tree.text, files: ms.parsed.files), claims: work.claims, defines: c.options.defines)
@@ -1177,7 +1177,10 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 			work.mispredicted = true
 		end 'differs'
 		if not work.found.isSome() 'kept'
-			writeSpeculation(c.cache.dir, key: unitNameOf(c, p: view, m: m, kind: UnitKeyKind.speculation, own: work.digests, digests: known, order: work.order).key, summary: summary)
+			match consumes unitNameOf(c, p: view, m: m, kind: UnitKeyKind.speculation, own: work.digests, digests: known, order: work.order) 'name'
+				some(name) then writeSpeculation(c.cache.dir, key: name.key, summary: summary)
+				none then break
+			end 'name'
 		end 'kept'
 		work.digests.summary = summary
 	end 'summary'
@@ -1192,9 +1195,9 @@ end 'inlineTask'
 // keepsChecked is whether the inline of the module of work takes the parts of its checked state, which its keep writes beside
 // its entry: in a compile that makes code, wherever the module's stages after its constants run. A module compiled anew, as
 // every one of a compile with an empty cache is, is restored by the next compile in which a module that names it changes, which
-// would otherwise check and lower it again although its source did not change.
+// would otherwise check and lower it again although its source did not change. A module whose place is unkept keeps nothing.
 function keepsChecked(c Compile, work ModuleWork) returns bool
-	return c.cache.enabled() and makesCode(c.goal) and work.reach == Reach.whole
+	return c.cache.enabled() and makesCode(c.goal) and work.reach == Reach.whole and work.digests.place.isKept()
 end 'keepsChecked'
 
 // inlineModule finds the leaves of module m, whose functions fns the optimizer has run on, and replaces the calls of leaves in
@@ -1257,9 +1260,10 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader, view: view)
 	if c.cache.enabled() and not work.found.isSome() 'probe'
-		work.entryName = unitNameOf(c, p: view, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order)
-		work.checkedName = checkedNameOf(checkedKeyBase(c, p: view, known: known), p: view, m: m, unit: work.entryName)
-		work.found = readEntry(c.cache, name: work.entryName)
+		match consumes unitNameOf(c, p: view, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order) 'name'
+			some(name) then probeEntry(c, work: work, p: view, m: m, known: known, name: name)
+			none then break
+		end 'name'
 		if work.found.isSome() and not c.cache.verifies 'hit'
 			work.unit = unitOf(work.found, setup: c.cache, name: work.entryName)
 			return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
@@ -1269,7 +1273,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, clock: timing.emit, errs: errs)
 	backend.carryRoutines(view, ms: ms, u: work.unit)
 	backend.closeUnitTypes(view, ms: ms, u: work.unit)
-	if c.cache.enabled() and errs.count() == 0 'keep'
+	if c.cache.enabled() and errs.count() == 0 and work.digests.place.isKept() 'keep'
 		if work.found.isSome() 'verify'
 			holdToEntry(work.found, unit: work.unit, setup: c.cache, path: work.home.path())
 		end 'verify' else 'write'
@@ -1279,6 +1283,14 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	end 'keep'
 	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 end 'emitModule'
+
+// probeEntry gives the module of work, m of p, its unit's name, the name of its checked state, and the entry the cache holds
+// under the first.
+function probeEntry(c Compile, mutates work ModuleWork, p ast.Project, m Count, known Known, consumes name CacheName)
+	work.checkedName = checkedNameOf(checkedKeyBase(c, p: p, known: known), p: p, m: m, unit: name)
+	work.found = readEntry(c.cache, name: name)
+	work.entryName = name
+end 'probeEntry'
 
 // keepTask keeps the checked state whose parts the module's inline took (keepChecked), once its emit linked its unit or made one
 // without an error: an emit that found one fails, and its keep is skipped. A compile that mispredicted a summary keeps none,

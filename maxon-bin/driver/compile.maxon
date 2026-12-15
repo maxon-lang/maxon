@@ -736,7 +736,12 @@ function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Op
 		none then return Option.none
 	end 'digested'
 	let digest = project.sourceDigest(p.moduleAt(0).path, filePaths: p.moduleAt(0).filePaths, fileDigests: fileDigests)
-	let name = unitNaming(setup.base, kind: UnitKeyKind.unit, inputs: runtimeProbeInputs(), place: directoryPlace(p.moduleAt(0).dir), text: digest).name()
+	var place as table.Digest
+	match consumes cachePlaceOf(p, dir: p.moduleAt(0).dir, keeping: setup.keeping) 'place'
+		kept(digest) then place = digest
+		unkept then return Option.none
+	end 'place'
+	let name = unitNaming(setup.base, kind: UnitKeyKind.unit, inputs: runtimeProbeInputs(), place: place, text: digest).name()
 	let found = readEntry(setup, name: name)
 	if not found.isSome() then return Option.none
 	p.moduleToChange(0).sourceDigest = digest
@@ -913,10 +918,22 @@ function locateAuthoredErrors(p ast.Project, mutates errs diag.ErrorList)
 	if p.stagedFrom == "" then return
 	for i in 0 upto errs.count() 'each'
 		if errs.get(i).file == "" then continue 'each'
-		let below = project.pathBelow(errs.get(i).file, dir: p.root)
-		if below.isSome() then errs.get(i).file = pathAt(p.stagedFrom, relative: FilePath.toSlash(below.unwrap()))
+		match consumes authoredPath(p, path: errs.get(i).file) 'authored'
+			some(original) then errs.get(i).file = original
+			none then continue 'each'
+		end 'authored'
 	end 'each'
 end 'locateAuthoredErrors'
+
+// authoredPath is the path that path, of a file or directory in a staged copy of the project p (Project.stagedFrom), was copied
+// from, and none where path is no part of such a copy.
+function authoredPath(p ast.Project, path String) returns Option with String
+	if p.stagedFrom == "" then return Option.none
+	return match consumes project.pathBelow(path, dir: p.root) 'below'
+		some(rest) gives Option.some(pathAt(p.stagedFrom, relative: FilePath.toSlash(rest)))
+		none gives Option.none
+	end 'below'
+end 'authoredPath'
 
 // hiddenInLibrary makes each error of a program's module that a bare name is undeclared the error that maxon gives, that it
 // is hidden (E3008), where a module of the library declares the name with no visibility mark, or exports it to the library
