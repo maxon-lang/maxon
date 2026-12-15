@@ -30,6 +30,8 @@ enum Arm64StubCall
 	stubProtect
 	stubSignalStack
 	stubSignalAction
+	stubSignalMask
+	stubThreadId
 end 'Arm64StubCall'
 
 // emitArm64StubCall makes a call of the system with the words in x0 to x5; its result is in x0.
@@ -59,6 +61,8 @@ function arm64LinuxStubNumber(call Arm64StubCall) returns FullRangeInt
 		stubProtect gives arm64LinuxSysMprotect
 		stubSignalStack gives arm64LinuxSysSigaltstack
 		stubSignalAction gives arm64LinuxSysRtSigaction
+		stubSignalMask gives arm64LinuxSysRtSigprocmask
+		stubThreadId gives arm64LinuxSysGettid
 	end 'call'
 end 'arm64LinuxStubNumber'
 
@@ -337,7 +341,7 @@ function emitArm64FaultActions(mutates u CodeUnit, system ast.TargetSystem)
 		windows then panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
 	end 'system'
 	for signal in target.caughtSignals(system == ast.TargetSystem.linux) 'signals'
-		emitArm64FaultAction(u, system: system, signal: signalImm(signal, system: system))
+		emitArm64SignalCall(u, system: system, call: Arm64StubCall.stubSignalAction, first: signalImm(signal, system: system), record: recordAtStackPointer)
 	end 'signals'
 	u.asm.arm64ReleaseStack(room)
 end 'emitArm64FaultActions'
@@ -351,14 +355,15 @@ function emitArm64LinuxSigactionFields(mutates u CodeUnit)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionMaskOffset, src: arm64ZeroRegister)
 end 'emitArm64LinuxSigactionFields'
 
-function emitArm64FaultAction(mutates u CodeUnit, system ast.TargetSystem, signal FullRangeInt)
-	u.asm.arm64MovImm(arm64StubArg(0), value: signal)
-	u.asm.arm64Mov(arm64StubArg(1), src: target.Arm64Register.sp)
-	u.asm.arm64MovImm(arm64StubArg(2), value: noOldAction)
-	// rt_sigaction takes the size of the mask too, which libSystem's sigaction does not.
+// emitArm64SignalCall is x64's emitSignalSyscall: on macOS libSystem's sigaction or pthread_sigmask.
+function emitArm64SignalCall(mutates u CodeUnit, system ast.TargetSystem, call Arm64StubCall, first FullRangeInt, record Imm32)
+	u.asm.arm64MovImm(arm64StubArg(0), value: first)
+	u.asm.arm64AddImm(arm64StubArg(1), src: target.Arm64Register.sp, value: record as FullRangeInt)
+	u.asm.arm64MovImm(arm64StubArg(2), value: noOldRecord)
+	// rt_sigaction and rt_sigprocmask take the size of the mask too, which libSystem's calls do not.
 	if system == ast.TargetSystem.linux then u.asm.arm64MovImm(arm64StubArg(3), value: linuxSignalMaskBytes)
-	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubSignalAction)
-end 'emitArm64FaultAction'
+	emitArm64StubCall(u, system: system, call: call)
+end 'emitArm64SignalCall'
 
 // emitArm64FaultHandler writes the handler of the signals it catches (AAPCS64: the signal in x0, the siginfo in x1, the
 // context in x2), on the thread's signal stack: it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard
@@ -373,13 +378,14 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let overflowed = u.asm.newLabel()
 	let near = u.asm.newLabel()
 	let spent = u.asm.newLabel()
-	let frame = target.alignUp(faultFrameSize, alignment: arm64StackAlignment)
+	let frame = target.alignUp(signalFaultFrameSize, alignment: arm64StackAlignment)
 	let line = stubSecond
 	// The walk to a stack's guard is done before line is set.
 	let walk = stubSecond
 	let signals = Arm64SignalLayout.of(system)
 	let info = arm64HostArg(system, index: 1)
 	u.asm.arm64ReserveStack(frame)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: faultCodeSlot, src: arm64HostArg(system, index: 0))
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultRegistersSlot, src: arm64HostArg(system, index: 2))
 	emitArm64StoppedRegister(u, system: system, dst: stubTemp, pc: true)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultAddressSlot, src: stubTemp)
@@ -436,30 +442,14 @@ end 'emitArm64FaultHandler'
 function emitArm64FaultExit(mutates u CodeUnit, system ast.TargetSystem, line target.Arm64Register)
 	let unclaimed = u.asm.newLabel()
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultOpeningSlot, src: line)
+	emitArm64FatalDoorGate(u, system: system)
 	emitArm64LoadContext(u, system: system, dst: arm64ArgWord())
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultContextSlot, src: arm64ArgWord())
 	u.asm.arm64BranchIfZero(arm64ArgWord(), label: unclaimed)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
 	u.asm.bind(unclaimed)
 	u.asm.arm64Load(line, base: target.Arm64Register.sp, disp: faultOpeningSlot)
-	u.asm.arm64Load(arm64StubArg(2), base: line, disp: 0)
-	u.asm.arm64AddImm(arm64StubArg(1), src: line, value: wordBytes)
-	emitArm64StderrWrite(u, system: system)
-	let tail = FaultTail.layout()
-	u.asm.arm64AddressPast(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtCodeStart), addend: 0)
-	u.asm.arm64Store(target.Arm64Register.sp, disp: faultBaseSlot, src: stubTemp)
-	emitArm64AddressDigits(u, from: faultAddressSlot, at: tail.ripAt)
-	u.asm.arm64AddressData(stubSecond, dataOffset: u.data.countedTextOffset(diagBaseTag()))
-	for i in 0 upto tail.tagBytes 'tag'
-		encodeArm64LdrbOff(u.asm.code, dest: stubFourth, base: stubSecond, disp: imm32Of(slotPast(wordBytes, by: i)))
-		encodeArm64StrbOff(u.asm.code, src: stubFourth, base: target.Arm64Register.sp, disp: imm32Of(slotPast(tail.tagAt, by: i)))
-	end 'tag'
-	emitArm64AddressDigits(u, from: faultBaseSlot, at: tail.baseAt)
-	u.asm.arm64MovImm(stubFourth, value: newlineByte)
-	encodeArm64StrbOff(u.asm.code, src: stubFourth, base: target.Arm64Register.sp, disp: imm32Of(tail.newlineAt))
-	u.asm.arm64AddImm(arm64StubArg(1), src: target.Arm64Register.sp, value: faultDigitsSlot)
-	u.asm.arm64MovImm(arm64StubArg(2), value: tail.bytes)
-	emitArm64StderrWrite(u, system: system)
+	emitArm64FaultReport(u, system: system, line: line)
 	let alone = u.asm.newLabel()
 	u.asm.arm64Load(stubFourth, base: target.Arm64Register.sp, disp: faultContextSlot)
 	u.asm.arm64BranchIfZero(stubFourth, label: alone)
@@ -468,6 +458,84 @@ function emitArm64FaultExit(mutates u CodeUnit, system ast.TargetSystem, line ta
 	u.asm.arm64MovImm(arm64StubArg(0), value: fatalExitCode)
 	emitArm64Exit(u, system: system)
 end 'emitArm64FaultExit'
+
+// emitArm64FaultReport writes the fatal line whose counted opening line holds and the fault line's tail after it to standard
+// error, as x64's emitFaultReport does.
+function emitArm64FaultReport(mutates u CodeUnit, system ast.TargetSystem, line target.Arm64Register)
+	u.asm.arm64Load(arm64StubArg(2), base: line, disp: 0)
+	u.asm.arm64AddImm(arm64StubArg(1), src: line, value: wordBytes)
+	emitArm64StderrWrite(u, system: system)
+	let tail = FaultTail.layout()
+	u.asm.arm64AddressPast(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtCodeStart), addend: 0)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: faultBaseSlot, src: stubTemp)
+	emitArm64HexDigits(u, from: faultAddressSlot, at: tail.ripAt, digits: addressDigits)
+	emitArm64CopyText(u, text: diagBaseTag(), at: tail.tagAt)
+	emitArm64HexDigits(u, from: faultBaseSlot, at: tail.baseAt, digits: addressDigits)
+	u.asm.arm64MovImm(stubFourth, value: newlineByte)
+	encodeArm64StrbOff(u.asm.code, src: stubFourth, base: target.Arm64Register.sp, disp: imm32Of(tail.newlineAt))
+	u.asm.arm64AddImm(arm64StubArg(1), src: target.Arm64Register.sp, value: faultDigitsSlot)
+	u.asm.arm64MovImm(arm64StubArg(2), value: tail.bytes)
+	emitArm64StderrWrite(u, system: system)
+end 'emitArm64FaultReport'
+
+// emitArm64FatalDoorGate is x64's emitFatalDoorGate: the running thread's id (pthread_self on macOS, Go's m.procid there) taken
+// into rt.faultThread by a compare-and-swap, the caught signals let through on the thread that took it, and the last-chance
+// path for a fault on the thread that holds it.
+function emitArm64FatalDoorGate(mutates u CodeUnit, system ast.TargetSystem)
+	let inside = u.asm.newLabel()
+	let first = u.asm.newLabel()
+	let thread = stubThird
+	// casal compares with x0 and leaves the word it found there.
+	let found = target.Arm64Register.x0
+	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubThreadId)
+	u.asm.arm64Mov(thread, src: arm64LinuxSyscallResult)
+	u.asm.arm64LoadSymbol(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtFaultThread))
+	u.asm.arm64Cmp(thread, right: stubTemp)
+	u.asm.arm64BranchIf(MCond.equal, label: inside)
+	u.asm.arm64MovImm(found, value: 0)
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtFaultThread))
+	encodeArm64CasalX0(u.asm.code, src: thread, base: stubTemp)
+	u.asm.arm64BranchIfNotZero(found, label: first)
+	emitArm64UnblockFaults(u, system: system)
+	u.asm.arm64Jump(first)
+	u.asm.bind(inside)
+	emitArm64LastChance(u, system: system)
+	u.asm.bind(first)
+end 'emitArm64FatalDoorGate'
+
+// emitArm64UnblockFaults is x64's emitUnblockFaults: rt_sigprocmask on Linux, pthread_sigmask on macOS, whose sigset_t is the
+// lower half of the slot's word.
+function emitArm64UnblockFaults(mutates u CodeUnit, system ast.TargetSystem)
+	u.asm.arm64MovImm(stubTemp, value: caughtSignalSet(system))
+	u.asm.arm64Store(target.Arm64Register.sp, disp: faultDigitsSlot, src: stubTemp)
+	emitArm64SignalCall(u, system: system, call: Arm64StubCall.stubSignalMask, first: Arm64SignalLayout.of(system).unblock, record: imm32Of(faultDigitsSlot))
+end 'emitArm64UnblockFaults'
+
+// emitArm64LastChance is x64's emitLastChance: the last-chance line built in the handler's room (RoomLine), then the exit with
+// the door's code.
+function emitArm64LastChance(mutates u CodeUnit, system ast.TargetSystem)
+	let closing = insideClosing()
+	let line = RoomLine.layout(system, closing: closing)
+	emitArm64CopyText(u, text: codeOpening(system), at: line.textAt)
+	emitArm64HexDigits(u, from: faultCodeSlot, at: line.digitsAt, digits: codeDigits(system))
+	emitArm64CopyText(u, text: closing, at: line.closingAt)
+	u.asm.arm64MovImm(stubTemp, value: line.length)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: faultRoomSlot, src: stubTemp)
+	u.asm.arm64AddImm(stubSecond, src: target.Arm64Register.sp, value: faultRoomSlot)
+	emitArm64FaultReport(u, system: system, line: stubSecond)
+	u.asm.arm64MovImm(arm64StubArg(0), value: fatalExitCode)
+	emitArm64Exit(u, system: system)
+end 'emitArm64LastChance'
+
+// emitArm64CopyText copies the bytes of a text of the data into the handler's frame from at, with x10 and x12, as x64's
+// emitCopyText does.
+function emitArm64CopyText(mutates u CodeUnit, text String, at Count)
+	u.asm.arm64AddressData(stubSecond, dataOffset: u.data.countedTextOffset(text))
+	for i in 0 upto text.byteLength() 'bytes'
+		encodeArm64LdrbOff(u.asm.code, dest: stubFourth, base: stubSecond, disp: imm32Of(slotPast(wordBytes, by: i)))
+		encodeArm64StrbOff(u.asm.code, src: stubFourth, base: target.Arm64Register.sp, disp: imm32Of(slotPast(at, by: i)))
+	end 'bytes'
+end 'emitArm64CopyText'
 
 // emitArm64BesideGuard goes to overflow when the faulting stack pointer in stubThird is within stackFaultReach of the guard
 // whose lowest address is in guard, a register other than stubFifth, which it works in; a guard of 0 is no stack's, and
@@ -489,7 +557,7 @@ end 'emitArm64WithinReach'
 
 // Arm64SignalLayout is what the stub reads and writes of a system's signals: the number of SIGFPE, which its handler tells
 // apart from a memory fault, the si_code of an integer overflow, where a siginfo_t holds si_code and the address of a fault, and where a
-// struct sigaction holds the handler, and its size.
+// struct sigaction holds the handler, and its size, and the how of a change of the signal mask that lets a set through.
 type Arm64SignalLayout
 	var fpe as FullRangeInt
 	var integerOverflow as FullRangeInt
@@ -497,11 +565,12 @@ type Arm64SignalLayout
 	var addressOffset as FullRangeInt
 	var sigactionHandlerOffset as FullRangeInt
 	var sigactionBytes as Count
+	var unblock as FullRangeInt
 
 	static function of(system ast.TargetSystem) returns Arm64SignalLayout
 		return match system 'system'
-			linux gives Arm64SignalLayout{fpe: target.linuxSigfpe, integerOverflow: linuxFpeIntegerOverflow, codeOffset: siginfoCodeOffset, addressOffset: siginfoAddressOffset, sigactionHandlerOffset: linuxSigactionHandlerOffset, sigactionBytes: linuxSigactionBytes}
-			macos gives Arm64SignalLayout{fpe: target.macosSigfpe, integerOverflow: macosFpeIntegerOverflow, codeOffset: macosSiginfoCodeOffset, addressOffset: macosSiginfoAddressOffset, sigactionHandlerOffset: macosSigactionHandlerOffset, sigactionBytes: macosTrampolineActionBytes}
+			linux gives Arm64SignalLayout{fpe: target.linuxSigfpe, integerOverflow: linuxFpeIntegerOverflow, codeOffset: siginfoCodeOffset, addressOffset: siginfoAddressOffset, sigactionHandlerOffset: linuxSigactionHandlerOffset, sigactionBytes: linuxSigactionBytes, unblock: linuxSigUnblock}
+			macos gives Arm64SignalLayout{fpe: target.macosSigfpe, integerOverflow: macosFpeIntegerOverflow, codeOffset: macosSiginfoCodeOffset, addressOffset: macosSiginfoAddressOffset, sigactionHandlerOffset: macosSigactionHandlerOffset, sigactionBytes: macosTrampolineActionBytes, unblock: macosSigUnblock}
 			windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
 		end 'system'
 	end 'of'
@@ -529,20 +598,20 @@ function emitArm64StderrWrite(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubWrite)
 end 'emitArm64StderrWrite'
 
-// emitArm64AddressDigits writes the word in the handler's frame at from as addressDigits hexadecimal digits from at, as
-// x64's does.
-function emitArm64AddressDigits(mutates u CodeUnit, from Count, at Count)
+// emitArm64HexDigits writes the word in the handler's frame at from as its lowest digits hexadecimal digits from at, as x64's
+// emitHexDigits does.
+function emitArm64HexDigits(mutates u CodeUnit, from Count, at Count, digits Count)
 	let value = stubTemp
-	let digits = stubSecond
+	let table = stubSecond
 	let nibble = stubThird
 	let byte = stubFourth
 	u.asm.arm64Load(value, base: target.Arm64Register.sp, disp: arm64Disp(from))
-	u.asm.arm64AddressData(digits, dataOffset: u.data.countedTextOffset(hexDigits))
-	u.asm.arm64AddImm(digits, src: digits, value: wordBytes)
-	for i in 0 upto addressDigits 'digits'
+	u.asm.arm64AddressData(table, dataOffset: u.data.countedTextOffset(hexDigits))
+	u.asm.arm64AddImm(table, src: table, value: wordBytes)
+	for i in 0 upto digits 'digits'
 		encodeArm64AndRegMask(u.asm.code, dest: nibble, src: value, imm: nibbleMask)
-		u.asm.arm64LoadByte(byte, base: digits, index: nibble)
-		encodeArm64StrbOff(u.asm.code, src: byte, base: target.Arm64Register.sp, disp: imm32Of(slotPast(at, by: addressDigits - 1 - i)))
+		u.asm.arm64LoadByte(byte, base: table, index: nibble)
+		encodeArm64StrbOff(u.asm.code, src: byte, base: target.Arm64Register.sp, disp: imm32Of(slotPast(at, by: try digits - 1 - i otherwise panic("backend: a digit past the count"))))
 		encodeArm64UbfmRegReg(u.asm.code, dest: value, src: value, immr: nibbleBits, imms: arm64SignShift)
 	end 'digits'
-end 'emitArm64AddressDigits'
+end 'emitArm64HexDigits'

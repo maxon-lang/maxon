@@ -182,6 +182,9 @@ A row with the role `host-only-gate` (`x64-windows`) makes its gate jobs pass `-
 targets' executables (`x64-linux`'s corpus and behaviours under WSL, `arm64-macos`'s on the Mac) are left out, and the run
 names every step it leaves out, as `corpus on x64-linux: skipped on this host, --host-only: ...`, where a Windows machine without WSL
 fails those steps. The compiles for the other targets (`compiles for x64-linux` and the like) still run, in the cross part.
+Every Windows gate job runs with `MAXON_WER=on` and Windows Error Reporting's `LocalDumps` set to a directory of the job's, so a
+program that an exception ends past the runtime's fault handlers, with no line on standard error, leaves a minidump there, which
+a failed job uploads as its artifact `crash-dumps-<job>-<index>`.
 
 Each job of the gate first sets its host up by the runner's OS. On Windows it turns git's line-ending conversion off, which the runner's git does on, and asks for long paths; the runner's Defender has real-time
 protection off, so nothing scans the executables the gate builds. On macOS it authorizes the developer tools (`DevToolsSecurity -enable`), which a test that samples its child needs.
@@ -5416,7 +5419,8 @@ operators, which each pass walks with a loop (`ast.leftChain`), so a sum of 200,
 the header has the system commit one page when a thread starts (`peStackCommit`, maxon's 4 KB), and a green thread's
 stack starts with one page and its guard. Before `main` the stub has the system show no dialog for a failing program
 (`SetErrorMode` with `SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX` and `SEM_NOOPENFILEERRORBOX`, then Windows Error Reporting's
-`WER_FAULT_REPORTING_NO_UI`, Go's `preventErrorDialogs`), keeps 32 KB past the stack's guard page (`SetThreadStackGuarantee`),
+`WER_FAULT_REPORTING_NO_UI`, Go's `preventErrorDialogs`; `MAXON_WER=on` clears `SEM_NOGPFAULTERRORBOX` as the runtime starts, Go's
+`enableWER`, so a process an exception ends past the handlers below is reported and the `LocalDumps` setting keeps its dump), keeps 32 KB past the stack's guard page (`SetThreadStackGuarantee`),
 registers a vectored exception handler (`rt.fault`) and, to run after every other, a vectored continue handler (`rt.lastFault`,
 Go's `lastcontinuehandler`). `rt.fault` judges an exception as Go's `isgoexception` does: a stack overflow is the program's
 wherever it is, and an access violation, an in-page error, an integer divide fault, an integer overflow, a floating-point
@@ -5426,14 +5430,22 @@ runs. A converted fault writes `panic: stack overflow at rip=0x<address> diag_ba
 memory access`, `integer divide by zero`, `integer overflow`, `floating point error`), or for a breakpoint and an illegal
 instruction `fatal error: trace trap at …` and `fatal error: illegal instruction at …`, to standard error, and exits with 2,
 the panic code, so a program, the compiler among them, never dies without a word; an exception that reaches `rt.lastFault`, which
-no handler took, ends it as `fatal error: exception 0x<code> at rip=0x<address> diag_base=0x<address>` with 2. On Linux the entry
+no handler took, ends it as `fatal error: exception 0x<code> at rip=0x<address> diag_base=0x<address>` and a line
+`module=<file of the faulting address> thread=<green, system or foreign>`, with 2. `rt.lastFault` is the top-level filter too,
+which an exception the system unwinds to a thread's own start meets instead of a continue handler. The first thread through the
+door takes `g.faultThread`; an exception on that thread inside the door, Go's "panic during panic", writes
+`fatal error: exception 0x<code> during the fatal path at …` and the same where line, calls nothing of the runtime, and ends the
+process with `TerminateProcess` and 2. On Linux the entry
 makes the handler (`rt.fault` of `entry_linux.maxon`) the action, as Go's `initsig` makes `sighandler` the action of each signal
 that throws or panics, of every `signal` row of `maxon-bin/backend/abi.tsv` (Go's `sigtable` flags) that has `panic` or `throw`:
 `SIGSEGV`, `SIGBUS` and `SIGFPE` write `panic: <words> at …`, and `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGSYS`, `SIGQUIT` and
 `SIGSTKFLT` (`SIGEMT` on macOS) write `fatal error: <words> at …` with the words of the row (the scheduler's dump handler takes
 `SIGQUIT`'s action over when it starts), each then writing the stack of every green
 thread and exiting with 2 (`emitFaultExit`; `rt_sigaction`, with `SA_ONSTACK` and the
-restorer `rt.sigreturn` that x86-64 requires), and each thread maps a signal stack of the same 32 KB (`sigaltstack`) with a
+restorer `rt.sigreturn` that x86-64 requires). The door's gate is Windows', by the thread's id (Go's `m.procid`: `gettid`, and
+`pthread_self` on macOS): the thread that takes `g.faultThread` lets the caught signals through (Go's `unblocksig`), which the
+handler runs with its own blocked, so a fault of that thread inside the door, anywhere up to its end, re-enters the handler and
+writes `fatal error: signal 0x<number> during the fatal path at …` and exits with 2, calling nothing of the runtime. Each thread maps a signal stack of the same 32 KB (`sigaltstack`) with a
 `PROT_NONE` guard page below it, a signal stack that cannot be mapped ending the program with a line; a
 `SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is
 within 64 KB of the guard of a stack the thread knows, its own (`contextStackGuardOffset`, which the entry and a worker's start

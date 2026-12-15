@@ -111,10 +111,35 @@ jobs:
         name: Gate, the part ${{ matrix.part }}
         if: runner.os != 'Windows'
         run: ./tools/gate.sh check ${{ contains(format(',{0},', matrix.roles), ',host-only-gate,') && '--host-only' || '' }} --part=${{ matrix.part }}
+      # Windows Error Reporting keeps a minidump of a process that an exception ends past the runtime's handlers, one that writes no
+      # line, in the job's directory, which the step after a failed gate uploads. Every program keeps reporting off unless MAXON_WER
+      # is on (docs/CLI_REFERENCE.md), which the gate's step sets.
+      - &windows-crash-dumps
+        name: Keep crash dumps (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $dumps = Join-Path $env:RUNNER_TEMP 'crash-dumps'
+          New-Item -ItemType Directory -Force $dumps | Out-Null
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key -Name DumpFolder -Value $dumps -Type ExpandString
+          Set-ItemProperty $key -Name DumpType -Value 1 -Type DWord
+          Set-ItemProperty $key -Name DumpCount -Value 20 -Type DWord
       - &gate-windows
         name: Gate, the part ${{ matrix.part }} (Windows)
         if: runner.os == 'Windows'
+        env:
+          MAXON_WER: 'on'
         run: .\tools\gate.ps1 check ${{ contains(format(',{0},', matrix.roles), ',host-only-gate,') && '--host-only' || '' }} --part=${{ matrix.part }}
+      - &windows-crash-dumps-upload
+        name: Upload crash dumps (Windows)
+        if: ${{ failure() && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: crash-dumps-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/crash-dumps
+          if-no-files-found: ignore
+          retention-days: 7
       # The VS Code extension's end-to-end suite runs against the compiler the gate just built, on the lanes whose row has the role
       # `vscode-suite`. Each step runs after a gate failure too, so one red step cannot hide the other's result.
       - name: Node for the VS Code extension suite
@@ -165,7 +190,9 @@ jobs:
       - uses: actions/checkout@v5
       - *macos-developer-tools
       - *gate-unix
+      - *windows-crash-dumps
       - *gate-windows
+      - *windows-crash-dumps-upload
 
   # The compiler for the lane with no seed. It does not wait for the gate: the workflow fails if the gate does.
   cross-built-compiler:

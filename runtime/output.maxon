@@ -531,6 +531,28 @@ function refuseVariable(prefix String, value Count, length Count, tail String)
 	exitProgram(refusalExitCode, ending: ProgramEnd.aborted)
 end 'refuseVariable'
 
+// MAXON_WER=on gives a Windows process back to Windows Error Reporting, without its window, as Go's GOTRACEBACK=wer does
+// (enableWER): the entry stub keeps reporting from every process (Go's preventErrorDialogs), so a process that an exception
+// ends past the runtime's handlers, which write no line, leaves no report and no dump of the system's LocalDumps setting.
+// Unset, empty or off leaves it so. Linux and macOS have no such reporting and do not read it.
+let werVariable = "MAXON_WER"
+
+let werRefusalPrefix = "MAXON_WER="
+
+let werRefusalTail = " is not a switch: expected on or off\n"
+
+// werAtStart clears SEM_NOGPFAULTERRORBOX when MAXON_WER is on, or refuses its value.
+function werAtStart()
+	#if os(Windows)
+		var unset = 0 as Count
+		let text = osEnvironmentVariable(werVariable, errorAddress: __Raw.addressOf(unset))
+		if unset != 0 or text == "" or text == switchOff then return
+		if text != switchOn then refuseVariable(werRefusalPrefix, value: __Raw.stringBytes(text), length: __Raw.stringLength(text), tail: werRefusalTail)
+		let mode = dword(__Raw.callImport0("GetErrorMode"))
+		_ = __Raw.callImport1("SetErrorMode", arg1: mode and not windowsErrorModeNoGpFaultBox)
+	#endif
+end 'werAtStart'
+
 // panicIndex is the panic of the array entries when an index is past the end.
 function panicIndex()
 	panicWith(indexOutOfRange)

@@ -1,0 +1,21 @@
+// native-only
+// A fault on the thread that is already in the fault handler's fatal door, here in the exit claim before the first fault's line,
+// is Go's "panic during panic" (startpanic_m): the handler calls nothing more of the runtime, writes the last-chance line with
+// the exception's code or the signal's number, and ends the process, where a second pass through the door would fault again
+// until the stack is spent, or a signal the door blocked would end the process with no word. main runs on the entry's stack,
+// with no scheduler yet.
+// expect-exit: 2
+// expect-stderr: fatal error:
+// expect-stderr:  during the fatal path at rip=0x
+//> the exit claim faults
+
+// unmappedScheduler is an address in the first page, which the system never maps, given as the thread's scheduler.
+let unmappedScheduler = 0x10 as Count
+
+function main() returns ExitCode
+	let context = __Raw.threadContext()
+	write(standardOutputStream, text: "the exit claim faults\n")
+	__Raw.storeWord(context, offset: contextSchedulerOffset, value: unmappedScheduler)
+	let nowhere = __Raw.wrappingSub(__Raw.loadWord(context, offset: contextSchedulerOffset), right: unmappedScheduler)
+	return 0 if __Raw.loadWord(nowhere, offset: 0) == 0 else 1
+end 'main'

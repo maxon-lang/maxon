@@ -1,0 +1,34 @@
+// An exception in a DLL's code on a thread the runtime did not start is unwound to the system's own thread start, whose filter
+// ends the process with no vectored continue handler called: the top-level filter is rt.lastFault too, as Go's lastcontinuehandler
+// is on windows/386, so the line names the code, the faulting module and the thread's kind.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+// expect-exit: 2
+// expect-stderr: fatal error: exception 0xc0000005 at rip=0x
+// expect-stderr: ntdll.dll thread=foreign
+//> starting
+
+// unmappedAddress is in the first page, which the system never maps: RtlInitializeCriticalSection writes there.
+let unmappedAddress = 0x10 as Count
+
+function main() returns ExitCode
+	print("starting\n")
+	faultOnAForeignThread(unmappedAddress)
+	return 0
+end 'main'
+
+#if os(Windows)
+	function faultOnAForeignThread(argument Count)
+		let library = cStringOf("ntdll.dll")
+		let module = __Raw.callImport1("GetModuleHandleA", arg1: library)
+		let name = cStringOf("RtlInitializeCriticalSection")
+		let start = __Raw.callImport2("GetProcAddress", arg1: module, arg2: name)
+		if start == 0 then panic("ntdll has no RtlInitializeCriticalSection")
+		let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: start, arg4: argument, arg5: 0, arg6: 0)
+		if thread == 0 then panic("cannot start a thread")
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: infinite)
+	end 'faultOnAForeignThread'
+#else
+	function faultOnAForeignThread(argument Count)
+		panic("only on Windows")
+	end 'faultOnAForeignThread'
+#endif

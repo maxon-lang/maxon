@@ -162,8 +162,6 @@ function emitLinuxThreadStart(mutates u CodeUnit)
 	emitContextlessPanic(u, at: unstacked, message: signalStackUnmapped)
 end 'emitLinuxThreadStart'
 
-let noOldAction = 0
-
 let noOldStack = 0
 
 // The siginfo the handler gets holds si_code at siginfoCodeOffset, 32 bits, and the faulting address at
@@ -204,18 +202,24 @@ function emitFaultActions(mutates u CodeUnit)
 	u.asm.movImm(rax, imm: 0)
 	u.asm.store(rsp, disp: linuxSigactionMaskOffset, src: rax)
 	for signal in target.caughtSignals(true) 'signals'
-		emitFaultAction(u, signal: signalImm(signal, system: ast.TargetSystem.linux))
+		emitSignalSyscall(u, number: linuxSysRtSigaction, first: signalImm(signal, system: ast.TargetSystem.linux), record: recordAtStackPointer)
 	end 'signals'
 	u.asm.addImm(rsp, imm: linuxSigactionBytes)
 end 'emitFaultActions'
 
-function emitFaultAction(mutates u CodeUnit, signal FullRangeInt)
-	u.asm.movImm(rdi, imm: signal)
-	u.asm.mov(rsi, src: rsp)
-	u.asm.movImm(rdx, imm: noOldAction)
+let recordAtStackPointer = 0 as Imm32
+
+let noOldRecord = 0
+
+// emitSignalSyscall makes rt_sigaction or rt_sigprocmask: first, the record at record above rsp, no old record, and the size of
+// the signal mask.
+function emitSignalSyscall(mutates u CodeUnit, number FullRangeInt, first FullRangeInt, record Imm32)
+	u.asm.movImm(rdi, imm: first)
+	u.asm.lea(rsi, base: rsp, disp: record)
+	u.asm.movImm(rdx, imm: noOldRecord)
 	u.asm.movImm(r10, imm: linuxSignalMaskBytes)
-	stubSyscall(u, number: linuxSysRtSigaction)
-end 'emitFaultAction'
+	stubSyscall(u, number: number)
+end 'emitSignalSyscall'
 
 // emitLinuxFaultHandler writes the handler of the signals it catches (System V: the signal in rdi, the siginfo in rsi, the
 // context in rdx), on the thread's signal stack: it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard
@@ -228,7 +232,8 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	let wild = u.asm.newLabel()
 	let overflowed = u.asm.newLabel()
 	let spent = u.asm.newLabel()
-	u.asm.subImm(rsp, imm: faultFrameSize)
+	u.asm.subImm(rsp, imm: signalFaultFrameSize)
+	u.asm.store(rsp, disp: faultCodeSlot, src: rdi)
 	u.asm.store(rsp, disp: faultRegistersSlot, src: rdx)
 	u.asm.load(r11, base: rdx, disp: linuxUcontextPcOffset)
 	u.asm.store(rsp, disp: faultAddressSlot, src: r11)
@@ -267,8 +272,16 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	u.asm.bind(wild)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.accessViolation)))
 	u.asm.bind(report)
-	emitFaultExit(u, system: ast.TargetSystem.linux)
+	emitFaultExit(u, system: ast.TargetSystem.linux, whereLine: false)
 end 'emitLinuxFaultHandler'
+
+// emitUnblockFaults lets the signals the handler catches through on the running thread, Go's unblocksig, with the set in the
+// slot the fault line's tail is built in later.
+function emitUnblockFaults(mutates u CodeUnit)
+	u.asm.movImm(rax, imm: caughtSignalSet(ast.TargetSystem.linux))
+	u.asm.store(rsp, disp: faultDigitsSlot, src: rax)
+	emitSignalSyscall(u, number: linuxSysRtSigprocmask, first: linuxSigUnblock, record: imm32Of(faultDigitsSlot))
+end 'emitUnblockFaults'
 
 // emitBesideGuard goes to overflow when the faulting stack pointer in rcx is within stackFaultReach of the guard whose
 // lowest address is in guard, a register other than r9, which it works in; a guard of 0 is no stack's, and never near it.

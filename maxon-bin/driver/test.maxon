@@ -1300,11 +1300,36 @@ function sameLines(actual ast.StringList, expected ast.StringList) returns bool
 	return true
 end 'sameLines'
 
-// exitCodeText is an exit code as a signed number, as the system reports a crash.
+// exitCodeText is an exit code as a signed number, as the system reports a crash, and one with the sign bit set, which only a
+// Windows process that dies of an exception exits with, as its NTSTATUS in hexadecimal and the exception's name.
 function exitCodeText(code ExitCode) returns String
-	if code >= signBit then return "-{exitCodeRange - code}"
-	return "{code}"
+	if code < signBit then return "{code}"
+	let status = "0x{code:08x}"
+	return match exceptionName(code) 'name'
+		some(name) gives "-{exitCodeRange - code} ({status} {name})"
+		none gives "-{exitCodeRange - code} ({status})"
+	end 'name'
 end 'exitCodeText'
+
+// exceptionName is the name of a Windows exception code that a process dies of, none for a code not named here.
+function exceptionName(code ExitCode) returns Option with String
+	if code == 0xC0000005 then return Option.some("access violation")
+	if code == 0xC00000FD then return Option.some("stack overflow")
+	if code == 0xC0000409 then return Option.some("stack buffer overrun or fast fail")
+	if code == 0xC0000374 then return Option.some("heap corruption")
+	if code == 0xC000001D then return Option.some("illegal instruction")
+	if code == 0xC0000096 then return Option.some("privileged instruction")
+	if code == 0xC0000094 then return Option.some("integer divide by zero")
+	if code == 0xC0000095 then return Option.some("integer overflow")
+	if code == 0xC0000006 then return Option.some("in-page error")
+	if code == 0x80000001 then return Option.some("guard page violation")
+	if code == 0x80000003 then return Option.some("breakpoint")
+	if code == 0xC000013A then return Option.some("control-C exit")
+	if code == 0xC0000135 then return Option.some("DLL not found")
+	if code == 0xC0000139 then return Option.some("entry point not found")
+	if code == 0xC0000142 then return Option.some("DLL initialization failed")
+	return Option.none
+end 'exceptionName'
 
 // How long the executable of a test may run before it is ended, in milliseconds. A spec
 // test that starts a slow tool has the longer slowToolDeadlineMs on Windows (specRunDeadlineMs).

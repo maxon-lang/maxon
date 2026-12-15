@@ -1,0 +1,28 @@
+// native-only
+// MAXON_WER=on clears SEM_NOGPFAULTERRORBOX, which the entry stub sets in every process, as Go's GOTRACEBACK=wer does (enableWER),
+// so that an exception that ends the process past the runtime's handlers is Windows Error Reporting's, and a LocalDumps setting
+// keeps its dump; empty or off leave the bit set, and any other value ends the program with exit 1 and the refusal's line. The
+// program sets the bit as the stub does before each value, since the run's own MAXON_WER decided it at the program's start.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+// expect-exit: 1
+// expect-stderr: MAXON_WER=maybe is not a switch: expected on or off
+//> empty: reporting off
+//> off: reporting off
+//> on: reporting on
+
+function reportUnder(value String, label String)
+	let mode = dword(__Raw.callImport0("GetErrorMode"))
+	_ = __Raw.callImport1("SetErrorMode", arg1: mode or windowsErrorModeNoGpFaultBox)
+	if not osSetEnvironmentVariable(werVariable, value: value) then panic("the variable cannot be set")
+	werAtStart()
+	let kept = (dword(__Raw.callImport0("GetErrorMode")) and windowsErrorModeNoGpFaultBox) != 0
+	write(standardOutputStream, text: "{label}: {"reporting off" if kept else "reporting on"}\n")
+end 'reportUnder'
+
+function main() returns ExitCode
+	reportUnder("", label: "empty")
+	reportUnder("off", label: "off")
+	reportUnder("on", label: "on")
+	reportUnder("maybe", label: "maybe")
+	return 0
+end 'main'
