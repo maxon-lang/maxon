@@ -176,7 +176,7 @@ type Strand
 	// earlierText is where the earlier file is, as E6002 names it.
 	function earlierText() returns String
 		return match earlier 'earlier'
-			some(path) gives path.toString()
+			some(path) gives path.path.clone()
 			none gives nothingEarlier.clone()
 		end 'earlier'
 	end 'earlierText'
@@ -290,7 +290,7 @@ end 'stageAll'
 // stageOnce is one pass of stageAll; a refused write removes what the pass wrote.
 function stageOnce(placings Placings, output String, entry FilePath, staging FilePath) returns Staging
 	try makeEntry(output, staging: staging, entry: entry) otherwise (e) 'unmade'
-		let step = "making the staging directory {staging.toString()}"
+		let step = "making the staging directory {staging.path}"
 		let failure = Failure.of(step, reason: createRefusal(e))
 		return match e 'why'
 			notADirectory gives Staging.refused(failure)
@@ -302,7 +302,7 @@ function stageOnce(placings Placings, output String, entry FilePath, staging Fil
 			for written in placings 'written'
 				try File.delete(written.staged) otherwise ignore
 			end 'written'
-			return stagingRefusal(Failure.of("writing {placing.staged.toString()}", reason: replaceRefusal(e)), error: e)
+			return stagingRefusal(Failure.of("writing {placing.staged.path}", reason: replaceRefusal(e)), error: e)
 		end 'unwritten'
 	end 'files'
 	return Staging.staged
@@ -343,9 +343,9 @@ end 'movedAsideFrom'
 // placingRefusal is the failure of the rename of the file staged at staged to target by error, with the earlier file it strands
 // where error moved it aside and could not move it back.
 function placingRefusal(error ReplaceError, staged FilePath, target FilePath) returns Failure
-	var failure = Failure.of("renaming {staged.toString()} to {target.toString()}", reason: replaceRefusal(error))
+	var failure = Failure.of("renaming {staged.path} to {target.path}", reason: replaceRefusal(error))
 	match error 'why'
-		stranded(_, aside) then failure.strands.push(Strand.make(Option.some(aside.clone()), fresh: staged, reason: "moving {aside.toString()} back to {target.toString()} was refused"))
+		stranded(_, aside) then failure.strands.push(Strand.make(Option.some(aside.clone()), fresh: staged, reason: "moving {aside.path} back to {target.path} was refused"))
 		unwritten or
 		unrenamed or
 		unmovedAside then break
@@ -377,14 +377,14 @@ end 'putBack'
 // deleteNew deletes the new file placed at target, where nothing was before it; a refusal is added to strands.
 function deleteNew(target FilePath, mutates strands Strands)
 	try File.delete(target.clone()) otherwise (e) 'undeleted'
-		strands.push(Strand.make(Option.none, fresh: target, reason: "deleting the new {target.toString()}: {deleteRefusal(e)}"))
+		strands.push(Strand.make(Option.none, fresh: target, reason: "deleting the new {target.path}: {deleteRefusal(e)}"))
 	end 'undeleted'
 end 'deleteNew'
 
 // moveBack renames the earlier file at aside back over the new one at target; a refusal is added to strands.
 function moveBack(aside FilePath, target FilePath, mutates strands Strands)
 	try File.rename(aside.clone(), to: target.clone()) otherwise (e) 'unmoved'
-		strands.push(Strand.make(Option.some(aside.clone()), fresh: target, reason: "moving {aside.toString()} back to {target.toString()}: {renameRefusal(e)}"))
+		strands.push(Strand.make(Option.some(aside.clone()), fresh: target, reason: "moving {aside.path} back to {target.path}: {renameRefusal(e)}"))
 	end 'unmoved'
 end 'moveBack'
 
@@ -393,10 +393,10 @@ function strandedPaths(strands Strands) returns StringList
 	var paths = StringList.create(0)
 	for strand in strands 'strands'
 		match strand.earlier 'earlier'
-			some(path) then paths.push(path.toString())
+			some(path) then paths.push(path.path.clone())
 			none then break
 		end 'earlier'
-		paths.push(strand.fresh.toString())
+		paths.push(strand.fresh.path.clone())
 	end 'strands'
 	return paths
 end 'strandedPaths'
@@ -410,7 +410,7 @@ function refusalOf(output String, failure Failure) returns DeliveryRefusal
 	for strand in failure.strands 'strands'
 		putBacks.push(strand.reason.clone())
 		earlier.push(strand.earlierText())
-		fresh.push(strand.fresh.toString())
+		fresh.push(strand.fresh.path.clone())
 	end 'strands'
 	return DeliveryRefusal.stranded(output.clone(), step: failure.step.clone(), reason: failure.reason.clone(), putBack: putBacks.joined(separator: strandSeparator), earlier: earlier.joined(separator: strandSeparator), fresh: fresh.joined(separator: strandSeparator))
 end 'refusalOf'
@@ -430,10 +430,10 @@ let strandedPrefix = "stranded-"
 // output's lock (outputLockOf).
 function leave(placings Placings, asides FilePathArray, keep StringList, entry FilePath)
 	for placing in placings 'staged'
-		if not keep.contains(placing.staged.toString()) then try File.delete(placing.staged.clone()) otherwise ignore
+		if not keep.contains(placing.staged.path) then try File.delete(placing.staged.clone()) otherwise ignore
 	end 'staged'
 	for aside in asides 'asides'
-		if not keep.contains(aside.toString()) then try File.delete(aside.clone()) otherwise ignore
+		if not keep.contains(aside.path) then try File.delete(aside.clone()) otherwise ignore
 	end 'asides'
 	try Directory.delete(entry.clone()) otherwise ignore
 end 'leave'
@@ -443,7 +443,7 @@ end 'leave'
 function strandedOutOf(path FilePath, staging FilePath) returns FilePath
 	let entry = try path.parent() otherwise return path.clone()
 	let parent = try entry.parent() otherwise return path.clone()
-	if parent.toString() != staging.toString() or not entry.filename().startsWith(stagingEntryPrefix) then return path.clone()
+	if parent.path != staging.path or not entry.filename().startsWith(stagingEntryPrefix) then return path.clone()
 	let kept = staging.join("{strandedPrefix}{path.filename()}")
 	try File.renameNew(path.clone(), to: kept.clone()) otherwise return path.clone()
 	return kept
@@ -493,7 +493,7 @@ end 'makeOne'
 // createRefusal is the reason the system gave for making no directory, in words.
 export function createRefusal(e DirectoryCreateError) returns String
 	return match e 'why'
-		notADirectory(path) gives "{path.toString()} is there and is not a directory"
-		createFailed(path) gives "the system refused to make {path.toString()}"
+		notADirectory(path) gives "{path.path} is there and is not a directory"
+		createFailed(path) gives "the system refused to make {path.path}"
 	end 'why'
 end 'createRefusal'

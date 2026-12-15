@@ -493,7 +493,7 @@ Top-level let with `Type from "literal"` syntax (runtime-initialized via `__modu
 let path = FilePath from "test.txt"
 
 function main() returns ExitCode
-	print("{path}")
+	print("{path.path}")
 	return 0
 end 'main'
 ```

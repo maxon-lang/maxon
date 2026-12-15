@@ -35,8 +35,8 @@ end 'TemporaryDirectoryError'
 /// Why `Directory.createAll` made no directory: `notADirectory` carries the path of an entry that is there and is not a
 /// directory, and `createFailed` the path of a directory that the system refused to make and that no other creator made.
 public union DirectoryCreateError implements Error
-	notADirectory(path FilePath)
-	createFailed(path FilePath)
+	notADirectory(path filepath.FilePath)
+	createFailed(path filepath.FilePath)
 end 'DirectoryCreateError'
 
 // How many names createTemporary tries before it gives up, as Go's os.MkdirTemp does.
@@ -79,32 +79,32 @@ extension Directory
 	public static let afterRunWait = WaitDeadline.within(2000)
 
 	/// Whether `path` is an existing directory: a path that names an entry that is not a directory is not one.
-	public static function isDirectory(path FilePath) returns bool
+	public static function isDirectory(path filepath.FilePath) returns bool
 		return __Builtins.directoryIsDirectory(path.path)
 	end 'isDirectory'
 
 	/// The same as `isDirectory`.
-	public static function exists(path FilePath) returns bool
+	public static function exists(path filepath.FilePath) returns bool
 		return __Builtins.directoryIsDirectory(path.path)
 	end 'exists'
 
 	/// The working directory.
-	public static function currentPath() returns FilePath
-		return FilePath.spelledAs(__Builtins.directoryCurrentPath())
+	public static function currentPath() returns filepath.FilePath
+		return filepath.FilePath.spelledAs(__Builtins.directoryCurrentPath())
 	end 'currentPath'
 
 	/// Remove an empty directory: one that still holds an entry throws `notEmpty`, and a file or a link at `path` throws
 	/// `deleteFailed`.
-	public static function delete(path FilePath) throws DirectoryDeleteError
+	public static function delete(path filepath.FilePath) throws DirectoryDeleteError
 		try __Builtins.directoryDelete(path.path)
 	end 'delete'
 
 	/// The entries of a directory, each the directory's path joined to its name.
-	public static function list(path FilePath) returns FilePathArray throws DirectoryListError
+	public static function list(path filepath.FilePath) returns filepath.FilePathArray throws DirectoryListError
 		var names = try __Builtins.directoryList(path.path)
-		var paths = FilePathArray.create(names.count(), zeroed: false)
+		var paths = filepath.FilePathArray.create(names.count(), zeroed: false)
 		for i in 0 upto names.count() 'names'
-			paths.push(FilePath.spelledAs(exchange(names.get(i), value: "")))
+			paths.push(filepath.FilePath.spelledAs(exchange(names.get(i), value: "")))
 		end 'names'
 		return paths
 	end 'list'
@@ -113,9 +113,9 @@ extension Directory
 	/// USERPROFILE, then the Windows directory), without the separator at its end unless it is a drive's root, throwing
 	/// `unnamed` where the system names none; elsewhere TMPDIR, or /tmp where that is unset or empty. Whether the directory
 	/// exists is not asked.
-	public static function temporary() returns FilePath throws TemporaryDirectoryError
+	public static function temporary() returns filepath.FilePath throws TemporaryDirectoryError
 		let path = try __Builtins.directorySystemTemporaryPath() otherwise throw TemporaryDirectoryError.unnamed
-		return FilePath.spelledAs(path)
+		return filepath.FilePath.spelledAs(path)
 	end 'temporary'
 
 	/// Make the directory `path` and the parents it is missing, as Go's `os.MkdirAll` does: a directory that is there already
@@ -123,7 +123,7 @@ extension Directory
 	/// `notADirectory` with its path. A parent is made first; the root and a one-name relative path have none to make. A
 	/// directory that another creator makes while this call does is accepted, and one that the system refuses throws
 	/// `createFailed` with its path.
-	public static function createAll(path FilePath) throws DirectoryCreateError
+	public static function createAll(path filepath.FilePath) throws DirectoryCreateError
 		if Directory.isDirectory(path) then return
 		if File.exists(path) then throw DirectoryCreateError.notADirectory(path.clone())
 		let parent = try path.parent() otherwise 'rootless'
@@ -141,7 +141,7 @@ extension Directory
 	/// A pattern with a path separator throws `badPattern`; a name that is taken is replaced by another, up to
 	/// 10000 times, and a directory that cannot be made for any other reason, a `parent` that is not a directory
 	/// among them, throws `createFailed`.
-	public static function createTemporary(pattern String, parent FilePath = FilePath.empty()) returns FilePath throws TemporaryDirectoryError
+	public static function createTemporary(pattern String, parent filepath.FilePath = filepath.FilePath.empty()) returns filepath.FilePath throws TemporaryDirectoryError
 		if Directory.holdsSeparator(pattern) then throw TemporaryDirectoryError.badPattern
 		var base = parent.clone()
 		if base.path == "" then base = try Directory.temporary()
@@ -155,20 +155,20 @@ extension Directory
 	end 'createTemporary'
 
 	// The one directory of createAll, taken as made when another creator got there first.
-	static function createHere(path FilePath) throws DirectoryCreateError
+	static function createHere(path filepath.FilePath) throws DirectoryCreateError
 		if __Builtins.directoryCreate(path.path) or Directory.isDirectory(path) then return
 		throw DirectoryCreateError.createFailed(path.clone())
 	end 'createHere'
 
 	// Whether anything is at the path, a link that names nothing included, which File.exists does not see.
-	static function entryAt(path FilePath) returns bool
+	static function entryAt(path filepath.FilePath) returns bool
 		_ = try File.linkMode(path) otherwise return false
 		return true
 	end 'entryAt'
 
 	static function holdsSeparator(pattern String) returns bool
 		for at in 0 upto pattern.byteLength() 'bytes'
-			if FilePath.isSeparator(pattern.byteAtOrPanic(at)) then return true
+			if filepath.FilePath.isSeparator(pattern.byteAtOrPanic(at)) then return true
 		end 'bytes'
 		return false
 	end 'holdsSeparator'
@@ -195,25 +195,25 @@ extension Directory
 	/// entry and never followed. `waitForBusy` `none` removes in one pass; `within(ms)` asks an entry
 	/// refused as `busy` again, at growing pauses, until it goes or the deadline, which covers the whole
 	/// call, passes. Any other reason an entry stays ends the wait at once.
-	public static function removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns FilePathArray
+	public static function removeTree(path filepath.FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns filepath.FilePathArray
 		return Directory.removeReporting(path, scope: RemovalScope.tree, waitForBusy: waitForBusy)
 	end 'removeTree'
 
 	/// Remove everything inside the directory `path` and keep the directory, answering the entries that
 	/// could not be removed and waiting for busy entries as `removeTree` does.
-	public static function removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns FilePathArray
+	public static function removeContents(path filepath.FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns filepath.FilePathArray
 		return Directory.removeReporting(path, scope: RemovalScope.contents, waitForBusy: waitForBusy)
 	end 'removeContents'
 
-	static function removeReporting(path FilePath, scope RemovalScope, waitForBusy WaitDeadline) returns FilePathArray
+	static function removeReporting(path filepath.FilePath, scope RemovalScope, waitForBusy WaitDeadline) returns filepath.FilePathArray
 		return match waitForBusy 'bound'
 			none gives Directory.removeOnce(path, scope: scope)
 			within(timeoutMs) gives Directory.removeWaitingForBusy(path, scope: scope, deadlineMs: timeoutMs)
 		end 'bound'
 	end 'removeReporting'
 
-	static function removeOnce(path FilePath, scope RemovalScope) returns FilePathArray
-		var unremoved = FilePathArray.create(0)
+	static function removeOnce(path filepath.FilePath, scope RemovalScope) returns filepath.FilePathArray
+		var unremoved = filepath.FilePathArray.create(0)
 		match scope 'reach'
 			tree then Directory.removeEntry(path, unremoved: unremoved)
 			contents then Directory.removeContentsOf(path, unremoved: unremoved)
@@ -221,11 +221,11 @@ extension Directory
 		return unremoved
 	end 'removeOnce'
 
-	static function removeContentsOf(directory FilePath, mutates unremoved FilePathArray)
+	static function removeContentsOf(directory filepath.FilePath, mutates unremoved filepath.FilePathArray)
 		if Directory.exists(directory) then Directory.removeEntriesOf(directory, unremoved: unremoved)
 	end 'removeContentsOf'
 
-	static function removeWaitingForBusy(path FilePath, scope RemovalScope, deadlineMs Count) returns FilePathArray
+	static function removeWaitingForBusy(path filepath.FilePath, scope RemovalScope, deadlineMs Count) returns filepath.FilePathArray
 		let started = Clock.nowMs()
 		var unremoved = Directory.removeOnce(path, scope: scope)
 		var pause = DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs)
@@ -244,7 +244,7 @@ extension Directory
 
 	// Every entry is asked even once the answer is decided: a re-ask can itself delete a just-released
 	// file, and the answer is then `gone`, which makes the caller run the pass again.
-	static function reaskStuck(unremoved FilePathArray) returns StuckAnswer
+	static function reaskStuck(unremoved filepath.FilePathArray) returns StuckAnswer
 		var answer = StuckAnswer.stillBusy
 		for entry in unremoved 'eachStuck'
 			answer = Directory.outweighing(answer, entryAnswer: Directory.reaskEntry(entry))
@@ -260,7 +260,7 @@ extension Directory
 		end 'sofar'
 	end 'outweighing'
 
-	static function reaskEntry(entry FilePath) returns StuckAnswer
+	static function reaskEntry(entry filepath.FilePath) returns StuckAnswer
 		return match Directory.deleteOneEntry(entry) 'deletion'
 			deleted gives StuckAnswer.gone
 			busy gives StuckAnswer.stillBusy
@@ -273,7 +273,7 @@ extension Directory
 		sleep.sleep((pauseMs if pauseMs < remainingMs else remainingMs) as sleep.Milliseconds)
 	end 'pauseForBusyFiles'
 
-	static function removeEntriesOf(directory FilePath, mutates unremoved FilePathArray)
+	static function removeEntriesOf(directory filepath.FilePath, mutates unremoved filepath.FilePathArray)
 		let entries = try Directory.list(directory) otherwise (e) 'unlistable'
 			match e 'why'
 				notFound then return
@@ -287,7 +287,7 @@ extension Directory
 		end 'eachEntry'
 	end 'removeEntriesOf'
 
-	static function removeEntry(entry FilePath, mutates unremoved FilePathArray)
+	static function removeEntry(entry filepath.FilePath, mutates unremoved filepath.FilePathArray)
 		match Directory.deleteOneEntry(entry) 'deletion'
 			deleted then return
 			filled then Directory.removeFilledDirectory(entry, unremoved: unremoved)
@@ -300,7 +300,7 @@ extension Directory
 	// directory, goes in one of those two calls as one entry, so the walk never enters a link and removes
 	// nothing outside the tree. `Directory.delete` refuses a busy file as no directory, so the file's own
 	// refusal decides there.
-	static function deleteOneEntry(entry FilePath) returns EntryDeletion
+	static function deleteOneEntry(entry filepath.FilePath) returns EntryDeletion
 		try File.delete(entry) otherwise (asFile) 'notAFile'
 			if asFile == FileAccessError.notFound then return EntryDeletion.deleted
 			try Directory.delete(entry) otherwise (asDirectory) 'notADirectory'
@@ -315,7 +315,7 @@ extension Directory
 		return EntryDeletion.deleted
 	end 'deleteOneEntry'
 
-	static function removeFilledDirectory(directory FilePath, mutates unremoved FilePathArray)
+	static function removeFilledDirectory(directory filepath.FilePath, mutates unremoved filepath.FilePathArray)
 		let before = unremoved.count()
 		Directory.removeEntriesOf(directory, unremoved: unremoved)
 		if unremoved.count() > before then return

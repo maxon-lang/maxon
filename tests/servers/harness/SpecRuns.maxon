@@ -191,7 +191,7 @@ end 'StagedSpecs'
 // ranSpecTest runs `spec-test` over the staged specs with the arguments, under the environment, which names the hash pair
 // a failure line ends with unless a case needs to name more, with the standard input of the run itself.
 public function ranSpecTest(staged StagedSpecs, arguments StringArray, environment Environment = pinnedHashEnvironment(), standardInput InputSource = InputSource.none, binary FilePath = testedCompilerPath()) returns MxCollectedOutput
-	var command = [SpecTestCommandWord, "{staged.specs}"]
+	var command = [SpecTestCommandWord, "{staged.specs.path}"]
 	command.append(arguments.clone())
 	return spawnCompiler(command, staged: staged.dir, what: "`maxon {joined(command, separator: Space)}`", binary: binary, environment: environment, standardInput: standardInput)
 end 'ranSpecTest'
@@ -199,7 +199,7 @@ end 'ranSpecTest'
 // expectSpecRun holds a run to its exit code and both streams, and the case's directory to the spec files it was staged
 // with.
 public function expectSpecRun(staged StagedSpecs, ran MxCollectedOutput, exitCode Count, stdout String, stderr String)
-	expectRun(ran, staged: staged.dir, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: staged.files, what: "the spec-test run over {staged.specs}")
+	expectRun(ran, staged: staged.dir, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: staged.files, what: "the spec-test run over {staged.specs.path}")
 end 'expectSpecRun'
 
 // specRunEnds stages the spec files, runs `spec-test` over them with the arguments, holds the run to its exit code and
@@ -342,7 +342,7 @@ end 'skippedByReason'
 // expectSpecRunLeaving is expectSpecRun for a run that changes the directory it was staged in: the directory is held to
 // `tree`.
 public function expectSpecRunLeaving(staged StagedSpecs, ran MxCollectedOutput, exitCode Count, stdout String, stderr String, tree TreeFileArray)
-	expectRun(ran, staged: staged.dir, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: tree, what: "the spec-test run over {staged.specs}")
+	expectRun(ran, staged: staged.dir, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: tree, what: "the spec-test run over {staged.specs.path}")
 end 'expectSpecRunLeaving'
 
 public let RunDirectoryPrefix = ".spec-run-"
@@ -448,10 +448,10 @@ end 'detachingCase'
 // wrote none, and the run's report says why.
 public function recordedPid(staged StagedSpecs, fileName String, ran MxCollectedOutput) returns Pid
 	let path = staged.dir.join(fileName)
-	if not File.exists(path) then panic("the gate could not run — the case wrote no {path}, so it did not run to there. The run said: {ran.stdout}{ran.stderr}")
+	if not File.exists(path) then panic("the gate could not run — the case wrote no {path.path}, so it did not run to there. The run said: {ran.stdout}{ran.stderr}")
 	let spelled = fileText(path).trim().clone()
-	try File.delete(path) otherwise panic("the gate could not run — could not remove {path}.")
-	return try Pid.fromString(spelled) otherwise panic("the gate could not run — {path} holds '{spelled}', which is not a process id.")
+	try File.delete(path) otherwise panic("the gate could not run — could not remove {path.path}.")
+	return try Pid.fromString(spelled) otherwise panic("the gate could not run — {path.path} holds '{spelled}', which is not a process id.")
 end 'recordedPid'
 
 // requireEnded holds a process to having ended by the time a run returned, and ends it before it says it had not, with what the run
@@ -484,7 +484,7 @@ public let EndedProcessId = 2147483647 as Pid
 	// fileHeld starts a process that holds `path` open against deletion and returns once it holds it, which is the hold point: no
 	// clock is waited on before the run starts. `releasedWhen` is the rest of its script, what it waits for before it lets go.
 	function fileHeld(path FilePath, releasedWhen String) returns StreamingSubprocess
-		let opened = "[System.IO.File]::Open('{path}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)"
+		let opened = "[System.IO.File]::Open('{path.path}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)"
 		let script = "$ErrorActionPreference = 'Stop'; $held = {opened}; [Console]::Out.WriteLine('{HolderAnnouncement}'); [Console]::Out.Flush(); {releasedWhen}; $held.Dispose()"
 		var holder = try StreamingSubprocess.spawn(Executable.name(HolderShellName), arguments: ["-NoProfile", "-Command", script]) otherwise (e) 'notStarted'
 			panic("{spawnFailureMessage("the file holder", failure: e)}")
@@ -497,7 +497,7 @@ public let EndedProcessId = 2147483647 as Pid
 			line(text) gives withoutCarriageReturns(text)
 			ended gives ""
 		end 'announced'
-		if said != HolderAnnouncement then panic("the gate could not run — the file holder announced '{said}', not '{HolderAnnouncement}', so it may not hold {path}.")
+		if said != HolderAnnouncement then panic("the gate could not run — the file holder announced '{said}', not '{HolderAnnouncement}', so it may not hold {path.path}.")
 		return holder
 	end 'fileHeld'
 
@@ -510,7 +510,7 @@ public let EndedProcessId = 2147483647 as Pid
 	// run's removal must wait for. A run removes a directory's entries in name order, so `path` must sort before `marker`
 	// for the first attempt at `path` to be refused before the release.
 	public function fileHeldPastRemovalOf(path FilePath, marker FilePath) returns StreamingSubprocess
-		return fileHeld(path, releasedWhen: "while (Test-Path -LiteralPath '{marker}') \{ Start-Sleep -Milliseconds {HolderMarkerPollMs} \}")
+		return fileHeld(path, releasedWhen: "while (Test-Path -LiteralPath '{marker.path}') \{ Start-Sleep -Milliseconds {HolderMarkerPollMs} \}")
 	end 'fileHeldPastRemovalOf'
 
 	public function releasedFile(mutates holder StreamingSubprocess)

@@ -93,9 +93,9 @@ or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the ca
 ```maxon
 function main() returns ExitCode
 	let dir = FilePath from "scratch"
-	try Directory.createAll(dir) otherwise panic("cannot make {dir}")
+	try Directory.createAll(dir) otherwise panic("cannot make {dir.path}")
 	let notes = dir.join("notes.txt")
-	try File.writeText(notes, content: "hello") otherwise panic("cannot write {notes}")
+	try File.writeText(notes, content: "hello") otherwise panic("cannot write {notes.path}")
 	let text = try File.readText(notes) otherwise ""
 	let info = try File.info(notes) otherwise panic("just written")
 	print("{text} {info.size} {info.isDirectory}\n")
@@ -243,8 +243,9 @@ What `FileLock.tryAcquire` found: the lock, or that another holds a lock that ke
 `FilePath` is a filesystem path. On Linux and macOS `/` is the one separator and `\` is a byte of a name, which
 construction, every method, `File` and `Directory` keep; on Windows both `\` and `/` separate, and construction writes
 each as `\`. Construction accepts `file://` URLs, which are converted to paths with their percent escapes decoded
-(`file:///tmp/a%20b` is `/tmp/a b`, and `%5C` is a `\`). It implements `Equatable`, `Hashable`,
-`Stringable` and `InitableFromStringLiteral`. Equality and hashing follow the host filesystem:
+(`file:///tmp/a%20b` is `/tmp/a b`, and `%5C` is a `\`). It implements `Equatable`, `Hashable`
+and `InitableFromStringLiteral`. Its text is the field `path`: it has no `toString` and is not interpolated, so
+`"{p.path}"` writes it. Equality and hashing follow the host filesystem:
 case-insensitive on Windows, byte-exact elsewhere. A path of any length is a valid `FilePath`, and on
 Windows every `File` and `Directory` method takes it, and so does a `Subprocess` start of the program it names: the runtime resolves a relative path, or one of 248
 units or more, with the operating system and hands it the extended form (`\\?\`, or `\\?\UNC\` for a
@@ -256,6 +257,7 @@ already spelled `\\?\` or `\\.\` is passed as written.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `FilePath from "a/b.txt"` | `FilePath` | From a literal; an invalid path panics. |
+| `FilePath.init(value String)` | `FilePath` | The literal initializer that `FilePath from "a/b.txt"` calls: `from`, which panics on a path it would refuse. |
 | `FilePath.from(path String)` | `FilePath` | Throws `FilePathError.invalidCharacter` on Windows for a control character (NUL included) or one of `< > " \| ? *`, `notFileURL` for a URL whose scheme is other than `file`, or `malformedURL` for text holding `://` that `URL.parse` refuses. |
 | `FilePath.empty()` | `FilePath` | The empty path. |
 | `FilePath.separator()` | `String` | The host separator. |
@@ -287,7 +289,6 @@ already spelled `\\?\` or `\\.\` is passed as written.
 | `resolvedPhysically()` | `FilePath` | The path's one physical spelling, which the filesystem answers: every symbolic link along it is followed, every `..` is taken against the directory the walk has reached, and a relative path is taken against the working directory. Two spellings of one file answer the same path, so it is the path to key a cache or a lock by; the lexical `normalize()` gives each spelling a key of its own. On Windows the `\\?\` prefix is dropped and a network path comes back as `\\server\share\…`; a volume reachable only as `\\?\Volume{…}\` throws `failed`. Throws `PathResolveError.notFound` when the path names nothing, `accessDenied` when the process may not look it up, and `failed` for any other refusal, which on Linux includes an unmounted `/proc`. Refused on `wasm32-wasi` with E3104 ([Target support](/docs/stdlib/#target-support)). |
 | `relativeTo(base FilePath)` | `FilePath` | The part after `base`, matched by `comparisonSpelling()`. Throws `FilePathError.noParent` when the path is not inside `base`. |
 | `normalize()` | `FilePath` | The path folded lexically, without asking the filesystem: `.` components removed, each `..` cancelling the component before it, repeated separators collapsed and a trailing one dropped. A `..` above an absolute path's root is dropped; a leading one in a relative path is kept. A relative path that folds away entirely is `.`. |
-| `toString()` | `String` | The path text. |
 
 ### Queries
 

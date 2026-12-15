@@ -164,7 +164,7 @@ end 'ExecutableError'
 /// relative to the child's working directory.
 public union Executable
 	name(value String)
-	path(value FilePath)
+	path(value filepath.FilePath)
 
 	/// Wrap either arm as a `FilePath`, without resolving anything. For
 	/// `.path(p)` this is `p` unchanged; for `.name(n)` it is the name as
@@ -177,9 +177,9 @@ public union Executable
 	/// "Is this tool installed?" built on `resolve()` answers a confident
 	/// `notFound` for a tool that is plainly on PATH. To probe for a tool,
 	/// spawn it.
-	public function resolve() returns FilePath throws ExecutableError
+	public function resolve() returns filepath.FilePath throws ExecutableError
 		return match self 'r'
-			name(n) gives try FilePath.from(n) otherwise throw ExecutableError.notFound
+			name(n) gives try filepath.FilePath.from(n) otherwise throw ExecutableError.notFound
 			path(p) gives p.clone()
 		end 'r'
 	end 'resolve'
@@ -197,7 +197,7 @@ end 'Executable'
 /// relative to the parent's. An empty `path` fails the spawn with `MxSubprocessError.spawnFailed`.
 public union WorkingDirectory
 	inherit
-	at(path FilePath)
+	at(path filepath.FilePath)
 end 'WorkingDirectory'
 
 // =============================================================================
@@ -305,7 +305,7 @@ public union InputSource
 	none
 	inherit
 	bytes(data String)
-	file(path FilePath)
+	file(path filepath.FilePath)
 	hold
 end 'InputSource'
 
@@ -322,7 +322,7 @@ public union OutputDestination
 	discard
 	inherit
 	collect(limitBytes ByteLimit)
-	file(path FilePath)
+	file(path filepath.FilePath)
 end 'OutputDestination'
 
 // =============================================================================
@@ -876,7 +876,7 @@ extension Subprocess
 	end 'runWithDeadline'
 
 	/// `runWithDeadline`, with the child started in `directory`, relative to this process's working directory.
-	public static function runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
+	public static function runInDirectory(executable Executable, arguments StringArray, directory filepath.FilePath, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
 		return try __Builtins.subprocessRunInDirectory(executable.displayName(), arguments, directory.path, deadline)
 	end 'runInDirectory'
 end 'Subprocess'
@@ -928,7 +928,7 @@ end 'resolveExecutablePath'
 // path is made ABSOLUTE here and reads the same either way. The directory is anchored to the parent's own
 // first, because a relative directory joined onto a relative path would be applied twice by a child that
 // has already entered it. An inherited `workingDirectory` is the parent's, which the OS already resolves against.
-function launchPathInWorkingDirectory(executablePath FilePath, workingDirectory WorkingDirectory) returns String
+function launchPathInWorkingDirectory(executablePath filepath.FilePath, workingDirectory WorkingDirectory) returns String
 	if executablePath.isAbsolute() then return executablePath.path.clone()
 	return match workingDirectory 'directory'
 		inherit gives executablePath.path.clone()
@@ -944,7 +944,7 @@ end 'launchPathInWorkingDirectory'
 // On POSIX a bare name the walk misses is not found: `execve` reads a slash-less path against the
 // working directory, and would run a file there that shadows the tool.
 function resolveByName(name String, workingDirectory WorkingDirectory) returns String throws MxSubprocessError
-	let asPath = try FilePath.from(name) otherwise throw MxSubprocessError.executableNotFound(name.clone())
+	let asPath = try filepath.FilePath.from(name) otherwise throw MxSubprocessError.executableNotFound(name.clone())
 	let carriesDirectory = carriesADirectory(asPath.path)
 	let lookup = launchPathInWorkingDirectory(asPath, workingDirectory: workingDirectory) if carriesDirectory else name.clone()
 	#if os(Windows)
@@ -960,9 +960,9 @@ end 'resolveByName'
 
 // Whether a path's spelling names a directory as well as a name: it has a root or a separator.
 function carriesADirectory(spelling String) returns bool
-	if FilePath.rootLengthOf(spelling) > 0 then return true
+	if filepath.FilePath.rootLengthOf(spelling) > 0 then return true
 	for at in 0 upto spelling.byteLength() 'eachByte'
-		if FilePath.isSeparator(spelling.byteAtOrPanic(at)) then return true
+		if filepath.FilePath.isSeparator(spelling.byteAtOrPanic(at)) then return true
 	end 'eachByte'
 	return false
 end 'carriesADirectory'
@@ -1015,7 +1015,7 @@ function requireNulFreeSpawn(executable Executable, arguments StringArray, worki
 	end 'env'
 end 'requireNulFreeSpawn'
 
-function requireNamedWorkingDirectory(path FilePath) throws MxSubprocessError
+function requireNamedWorkingDirectory(path filepath.FilePath) throws MxSubprocessError
 	if path.path.byteLength() == 0 'empty'
 		throw MxSubprocessError.spawnFailed("the working directory is the empty path, which names no directory; pass WorkingDirectory.inherit to start the child in the parent's working directory")
 	end 'empty'

@@ -2342,7 +2342,7 @@ empty=0 named=hello
 let source = FilePath from "input.txt"
 
 function main() returns ExitCode
-	print("{source}\n")
+	print("{source.path}\n")
 	return 0
 end 'main'
 ```

@@ -1732,8 +1732,8 @@
 - `ByteArray` is a built-in typealias (`maxon-bin/ast/builtins_types.tsv`), and the minimaxon `Bytes` buffer is
   gone for it. It is a brand of the library as maxon's is, and a built-in's `ByteArray` parameters and results wear it as
   maxon's library declares them (`String.from`, `toByteArray`, `File.readBinary`, the crypto and byte-order built-ins),
-  so a value of a program's `typealias Bytes = Array with Byte` reaches them as `bytes as ByteArray`. So are the library's
-  `StringArray` and `FilePathArray`, which `CommandLine.args()` and `Directory.list` give and the `arguments` of
+  so a value of a program's `typealias Bytes = Array with Byte` reaches them as `bytes as ByteArray`. So is the library's
+  `StringArray`, which `CommandLine.args()` gives and the `arguments` of
   `Subprocess.run`, `runWithDeadline` and `runInDirectory` take (`ByteArrays` and `FullRangeIntArray` are built in too, but
   no built-in names them), so a program's own `typealias StringArray = Array with String` is another type there; where the
   two sides of a mismatch print alike each is named with its module, as maxon names them (`expected 'stdlib.StringArray',
@@ -1930,7 +1930,6 @@
 - **A float pattern in a `match`.** It is not in the grammar; a float is matched by an `if` chain (#427).
 - **`if let _ = try f()`.** An `if let` binds a name; the discard `_` is not in the grammar (#428).
 - **A swap as a match's subject.** `match swap x with y 'm'` is not read; the program swaps first and matches the value it took (#429).
-- **`FilePath` as the library's type.** `FilePath` is a built-in record that keeps its `toString` (the row `FilePathToString` in `maxon-bin/ast/builtins_functions.tsv`), and the library extends it with maxon's methods (`stdlib/system/filepath/FilePath.maxon`) (#420).
 - **A send of a kind that holds a value that cannot be dropped through an `I.handle`.** Such a kind is sent through its service's own handle; a service that has one does not become an `I.handle` (`E3177`) (#430).
 - **A `PendingView`'s `age(i)`.** It is not provided; a policy reads a waiting message's place, size and hops (#431).
 - **Naming a message's compiler-made error in a type.** A program cannot; it keeps an array of such replies only as `[first]` and `push` infer its type (#432).
@@ -2078,8 +2077,8 @@
   built-in type itself, from the value's own type (an unsigned 64-bit value as its unsigned digits), measured and put in the one
   buffer of the interpolation with no String of its own, so the library's `toString` of those types is only what a bound calls.
   The converter writes maxon's `x.toString()` as `"{x}"`. A type of the program that has a `toString()` giving a String is interpolated
-  by calling it, and may still be called. `FilePath`, a built-in record, has a `toString` row (`FilePathToString`) beside the
-  interpolation that writes it.
+  by calling it, and may still be called. `FilePath` has no `toString` and is not `Stringable`, where maxon's is: its text is
+  its field `path`, read as `"{p.path}"`.
 - **HeapStats reads only what the heap counts.** minimaxon's heap is Go's page heap with per-thread size classes
   (`runtime/heap.maxon`, `runtime/pages.maxon`), so maxon's slab, census and raw-allocation figures have no counterpart:
   `HeapStats` (module `heap`) gives the allocations made, freed and live and their bytes, for the running thread and the

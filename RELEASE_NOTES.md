@@ -368,6 +368,10 @@ release's version as its heading when the release is cut.
   view borrows to a local first.
 - `MxExecutable` is `Executable`.
   Fix: write `Executable`.
+- `FilePath` has no `toString()` and is not interpolated: `"{p}"` is `E3016` and `p.toString()` is `E4006`. It is no longer
+  `Stringable`, so a generic bound `where T implements Stringable` refuses it, and an `Array with FilePath` has no
+  `joined(separator:)`.
+  Fix: write `p.path`, `"{p.path}"`.
 
 ### Fixed
 

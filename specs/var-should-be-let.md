@@ -375,15 +375,15 @@ end 'main'
 ```
 
 <!-- test: returned-alias-of-a-let-receiver-field -->
-A method that returns one of its receiver's fields hands back the receiver's storage. `FilePath.toString()`
-returns its `path` field, and the `var` made from it holds a copy of its own.
+An interpolation of one part reads that part's storage: `"{fp.path}"` reads the `path` field of a `let`, and the `var`
+made from it holds a copy of its own.
 ```maxon
 
 function main() returns ExitCode
 	let fp = try FilePath.from("somedir") otherwise panic("a relative path is valid")
-	var s = "{fp}"
+	var s = "{fp.path}"
 	s = "{s} more"
-	print("{s} {fp}\n")
+	print("{s} {fp.path}\n")
 	return 0
 end 'main'
 ```
@@ -650,9 +650,9 @@ holds, and `fp` is read after it.
 
 public function helper() returns ExitCode
 	let fp = try FilePath.from("some/dir") otherwise panic("a relative path is valid")
-	var s = "{fp}"
+	var s = "{fp.path}"
 	s = "{s} more"
-	print("{s} {fp}\n")
+	print("{s} {fp.path}\n")
 	return 0
 end 'helper'
 
@@ -670,8 +670,8 @@ The accepted twin of the case above: the same unreached function, reading the st
 
 public function helper() returns ExitCode
 	let fp = try FilePath.from("some/dir") otherwise panic("a relative path is valid")
-	let s = "{fp}"
-	print("{s} {fp}\n")
+	let s = "{fp.path}"
+	print("{s} {fp.path}\n")
 	return 0
 end 'helper'
 

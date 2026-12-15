@@ -2258,13 +2258,13 @@ bytes that owns none, made in place with no allocation (`rt.str.view`: the addre
 receiver's ASCII bit and the view bit), which the call lends as a function that `returns borrowed` lends a place (see
 "Ownership"), so it is kept only by a copy, `.clone()`; the copy of a view copies its bytes, where the copy of a literal is
 the literal. A `var` bound to a view is given views of the same String as code narrows what it reads, with no copy. A String is built by interpolation: there is no `append` and no `StringBuilder` (see
-"Where it differs from Maxon"). An interpolation writes an integer, a float, a bool, a String, an enum, a union and a
-`FilePath` itself, and a value of any other type that has a `toString()` giving a String, a type parameter's through its
+"Where it differs from Maxon"). An interpolation writes an integer, a float, a bool, a String, an enum and a union
+itself, and a value of any other type that has a `toString()` giving a String, a type parameter's through its
 bound, by calling it (`Typing.hooks`). An interpolation measures its parts (a String's length, a literal's
 known one, an integer's digit count by `rt.decimalLength`), allocates once (`rt.str.joinRoom`) and puts each part in place
 (`rt.str.joinPut`, and `rt.str.joinDigits`, which writes an integer's digits into the buffer with no String of their own),
 its ASCII bit the AND of the parts'; an interpolation that is a part of another with no format of its own gives the outer
-one its parts (`maxon-bin/ir/joins.maxon`). A part that is an unquoted String, or a `FilePath`, is joined from the String it
+one its parts (`maxon-bin/ir/joins.maxon`). A part that is an unquoted String is joined from the String it
 reads, kept as a handle until the one join after the last part, so the place it reads is held until then; the checker's
 ownership pass holds each such part the same way, nested parts included (`strLitOwn`), and both ask the same question of a
 part, `ast.textPartBorrows` (with `ast.nestedTextParts` for the parts a nested literal gives), so the two cannot disagree on
@@ -2500,12 +2500,14 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   `/dev/shm` on Linux), and the interpreter stops at each of them.
 - **`FilePath`** is a record holding the path's `String` (`path`), which every `File` and `Directory` function takes. It
   is made with `FilePath.from`, or from a string literal with `FilePath from "text"`, which panics where `from` would throw.
-  The rest of maxon's `FilePath` (`join`, `parent`, `filename`, `fileExtension`, `stem`, `normalize`, `resolve`,
-  `relativeTo`, `isInside`, `startsWith`, `equals`, `hash`...) is maxon's, converted as an extension of the built-in record
-  (`stdlib/system/filepath/FilePath.maxon`, which has graduated and is edited by hand), `resolvedPhysically` among them, over the library's `__ManagedDirectory.resolve`.
-  The record itself, with its `from`, `init` and `toString` rows, is built in (`maxon-bin/ast/builtins_types.tsv`,
-  `builtins_functions.tsv`), and the OS rows (`File`, `Directory`, `Process.executablePath`, `Subprocess.runInDirectory`,
-  `FilePathArray`) name it.
+  It is the library's type (`stdlib/system/filepath/FilePath.maxon`, which has graduated and is edited by hand), with the
+  rest of maxon's `FilePath` (`join`, `parent`, `filename`, `fileExtension`, `stem`, `normalize`, `resolve`, `relativeTo`,
+  `isInside`, `startsWith`, `equals`, `hash`...), `resolvedPhysically` among them, over the library's
+  `__ManagedDirectory.resolve`, and `FilePathArray` is its `Array with FilePath`. `from` goes over the raw row
+  `__Builtins.pathFrom`; a path the system gives (`Directory.currentPath`, `list` and `temporary`,
+  `Process.executablePath`) is taken as it is through the library's own `FilePath.spelledAs`. No row of the compiler names
+  `FilePath`: the OS rows take and give a path's text as a `String`. It has no `toString` and is not `Stringable`, where
+  maxon's is: its text is `path`.
 - **`Process`** is a built-in record with the rows above, and the library's `stdlib/system/process` (`Process.maxon`, graduated) extends
   it with maxon's `currentEnvironmentEntries()` (`StringArray`, one `NAME=VALUE` entry per element in the order the system
   reports them, `environmentUnreadable` where it hands over none), `envEntryName(entry)`, `envEntryValue(entry)` (an entry

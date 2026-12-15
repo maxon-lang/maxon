@@ -55,17 +55,62 @@ enum ParentComponentRule
 	keptForTheFilesystem
 end 'ParentComponentRule'
 
-extension FilePath
+public typealias FilePathArray = Array with FilePath
+
+/// A path of the file system, held as its text, `path`.
+public type FilePath implements InitableFromStringLiteral, core.Equatable, core.Hashable
+	public let path as String
+
+	/// The path `path` names: a file URL's decoded path, and on Windows each separator written as a backslash. A
+	/// path the system refuses throws `FilePathError`.
+	public static function from(path String) returns FilePath throws FilePathError
+		let text = try __Builtins.pathFrom(path)
+		return FilePath{path: text}
+	end 'from'
+
+	/// `FilePath from "text"`: `from`, which stops the program where it would throw.
+	public static function init(value String) returns FilePath
+		return try from(value) otherwise panic("FilePath: invalid path")
+	end 'init'
+
 	/// The empty path.
 	public static function empty() returns FilePath
 		return FilePath{path: ""}
 	end 'empty'
 
-	// spelledAs is the path a system call gave as text, taken as it is: the system named it, so FilePath.from's check of its
-	// characters is not asked.
+	// The system named the text, so from's check of it is not asked.
 	export static function spelledAs(consumes text String) returns FilePath
 		return FilePath{path: text}
 	end 'spelledAs'
+
+	/// `s` in the form the host filesystem compares paths in. Windows: lower-cased (NTFS treats
+	/// `C:\Foo` and `c:\foo` as the same path). POSIX: returned as-is.
+	public static function canonicalForCompare(s String) returns String
+		#if os(Windows)
+			return s.toLower()
+		#else
+			return s.clone()
+		#endif
+	end 'canonicalForCompare'
+
+	/// This path as the host compares paths: lower-cased on Windows, as written on POSIX.
+	/// `equals`, `hash`, `isInside`, `startsWith` and `relativeTo` compare this spelling.
+	public function comparisonSpelling() returns String
+		return canonicalForCompare(path)
+	end 'comparisonSpelling'
+
+	/// Path equality matching the host filesystem's semantics:
+	/// case-insensitive on Windows, exact byte match on POSIX.
+	public function equals(other FilePath) returns bool
+		return comparisonSpelling() == other.comparisonSpelling()
+	end 'equals'
+
+	/// Hash that agrees with `equals`: case-insensitive on Windows
+	/// so map lookups find an entry inserted with `C:\foo` when
+	/// queried with `c:\Foo`.
+	public function hash() returns core.HashValue
+		return comparisonSpelling().hash()
+	end 'hash'
 
 	/// The platform-native path separator string.
 	public static function separator() returns String

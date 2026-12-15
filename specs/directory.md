@@ -47,7 +47,7 @@ function main() returns ExitCode
 		return 1
 	end 'err'
 	for f in files 'loop'
-		print("{f}\n")
+		print("{f.path}\n")
 	end 'loop'
 	return 0
 end 'main'
@@ -129,7 +129,7 @@ Get the current working directory as a FilePath.
 ```maxon
 function main() returns ExitCode
 	let cwd = Directory.currentPath()
-	print("{cwd}\n")
+	print("{cwd.path}\n")
 	return 0
 end 'main'
 ```
@@ -292,11 +292,11 @@ function hostRefusesListing(directory FilePath) returns bool
 	#if os(Windows)
 		arguments.push("-NoProfile")
 		arguments.push("-Command")
-		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
+		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.path}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
 		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#else
 		arguments.push("-r")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#endif
 	if result.succeeded() 'listable'
@@ -327,13 +327,13 @@ end 'tokenBypassesDenial'
 function denyListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		arguments.push("/deny")
 		arguments.push("*S-1-1-0:(RD)")
 		return runTool("icacls", arguments: arguments)
 	#else
 		arguments.push("000")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		return runTool("chmod", arguments: arguments)
 	#endif
 end 'denyListing'
@@ -341,13 +341,13 @@ end 'denyListing'
 function restoreListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		arguments.push("/remove:d")
 		arguments.push("*S-1-1-0")
 		return runTool("icacls", arguments: arguments)
 	#else
 		arguments.push("755")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		return runTool("chmod", arguments: arguments)
 	#endif
 end 'restoreListing'
@@ -434,7 +434,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let cwd = Directory.currentPath()
-	if "{cwd}".count() > 0 'ok'
+	if "{cwd.path}".count() > 0 'ok'
 		return 42
 	end 'ok'
 	return 0
@@ -585,8 +585,8 @@ let linkToolTimeoutMs = 30000
 function plantLink(link FilePath, target FilePath) returns bool
 	var arguments = StringArray.create(0)
 	arguments.push("-s")
-	arguments.push("{target}")
-	arguments.push("{link}")
+	arguments.push("{target.path}")
+	arguments.push("{link.path}")
 	let result = try MxSubprocess.run(Executable.name("ln"), arguments: arguments, deadline: MxWaitDeadline.within(linkToolTimeoutMs)) otherwise return false
 	return result.succeeded()
 end 'plantLink'
@@ -635,7 +635,7 @@ let testToolTimeoutMs = 30000
 function hostFindsAnEntryAt(path FilePath) returns bool
 	var arguments = StringArray.create(0)
 	arguments.push("-e")
-	arguments.push("{path}")
+	arguments.push("{path.path}")
 	let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(testToolTimeoutMs)) otherwise panic("the host's existence test could not run")
 	if result.succeeded() 'found'
 		return true
@@ -854,13 +854,13 @@ function plantDirectoryLink(link FilePath, target FilePath) returns bool
 		arguments.push("/c")
 		arguments.push("mklink")
 		arguments.push("/J")
-		arguments.push("{link}")
-		arguments.push("{target}")
+		arguments.push("{link.path}")
+		arguments.push("{target.path}")
 		let tool = "cmd"
 	#else
 		arguments.push("-s")
-		arguments.push("{target}")
-		arguments.push("{link}")
+		arguments.push("{target.path}")
+		arguments.push("{link.path}")
 		let tool = "ln"
 	#endif
 	let result = try MxSubprocess.run(Executable.name(tool), arguments: arguments, deadline: MxWaitDeadline.within(linkToolTimeoutMs)) otherwise return false
@@ -924,11 +924,11 @@ function hostRefusesListing(directory FilePath) returns bool
 	#if os(Windows)
 		arguments.push("-NoProfile")
 		arguments.push("-Command")
-		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
+		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.path}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
 		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#else
 		arguments.push("-r")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#endif
 	if result.succeeded() 'listable'
@@ -959,13 +959,13 @@ end 'tokenBypassesDenial'
 function denyListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		arguments.push("/deny")
 		arguments.push("*S-1-1-0:(RD)")
 		return runAccessTool("icacls", arguments: arguments)
 	#else
 		arguments.push("000")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		return runAccessTool("chmod", arguments: arguments)
 	#endif
 end 'denyListing'
@@ -973,13 +973,13 @@ end 'denyListing'
 function restoreListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		arguments.push("/remove:d")
 		arguments.push("*S-1-1-0")
 		return runAccessTool("icacls", arguments: arguments)
 	#else
 		arguments.push("755")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		return runAccessTool("chmod", arguments: arguments)
 	#endif
 end 'restoreListing'
@@ -1061,11 +1061,11 @@ function hostRefusesListing(directory FilePath) returns bool
 	#if os(Windows)
 		arguments.push("-NoProfile")
 		arguments.push("-Command")
-		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
+		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.path}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
 		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#else
 		arguments.push("-r")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#endif
 	if result.succeeded() 'listable'
@@ -1096,13 +1096,13 @@ end 'tokenBypassesDenial'
 function denyListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		arguments.push("/deny")
 		arguments.push("*S-1-1-0:(RD)")
 		return runAccessTool("icacls", arguments: arguments)
 	#else
 		arguments.push("000")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		return runAccessTool("chmod", arguments: arguments)
 	#endif
 end 'denyListing'
@@ -1110,13 +1110,13 @@ end 'denyListing'
 function restoreListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		arguments.push("/remove:d")
 		arguments.push("*S-1-1-0")
 		return runAccessTool("icacls", arguments: arguments)
 	#else
 		arguments.push("755")
-		arguments.push("{directory}")
+		arguments.push("{directory.path}")
 		return runAccessTool("chmod", arguments: arguments)
 	#endif
 end 'restoreListing'
@@ -1203,7 +1203,7 @@ function holderArguments(file FilePath) returns StringArray
 	arguments.push("-NoProfile")
 	arguments.push("-NonInteractive")
 	arguments.push("-Command")
-	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file}', 'Open', 'Read', 'Read'); try \{ [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); Start-Sleep -Milliseconds {holdMs} \} finally \{ $held.Dispose() \}")
+	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file.path}', 'Open', 'Read', 'Read'); try \{ [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); Start-Sleep -Milliseconds {holdMs} \} finally \{ $held.Dispose() \}")
 	return arguments
 end 'holderArguments'
 
@@ -1224,7 +1224,7 @@ end 'endedCleanly'
 function answersOnly(unremoved FilePathArray, file FilePath) returns bool
 	var namesFile = false
 	for stuck in unremoved 'eachStuck'
-		namesFile = namesFile or "{stuck}" == "{file}"
+		namesFile = namesFile or "{stuck.path}" == "{file.path}"
 	end 'eachStuck'
 	return unremoved.count() == 1 and namesFile
 end 'answersOnly'
@@ -1301,7 +1301,7 @@ function holderArguments(file FilePath) returns StringArray
 	arguments.push("-NoProfile")
 	arguments.push("-NonInteractive")
 	arguments.push("-Command")
-	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file}', 'Open', 'Read', 'Read'); try \{ [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); [void][Console]::In.ReadToEnd() \} finally \{ $held.Dispose() \}")
+	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file.path}', 'Open', 'Read', 'Read'); try \{ [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); [void][Console]::In.ReadToEnd() \} finally \{ $held.Dispose() \}")
 	return arguments
 end 'holderArguments'
 
@@ -1322,7 +1322,7 @@ end 'endedCleanly'
 function answersOnly(unremoved FilePathArray, file FilePath) returns bool
 	var namesFile = false
 	for stuck in unremoved 'eachStuck'
-		namesFile = namesFile or "{stuck}" == "{file}"
+		namesFile = namesFile or "{stuck.path}" == "{file.path}"
 	end 'eachStuck'
 	return unremoved.count() == 1 and namesFile
 end 'answersOnly'
@@ -1395,7 +1395,7 @@ function holderArguments(held FilePath, release FilePath) returns StringArray
 	arguments.push("-NoProfile")
 	arguments.push("-NonInteractive")
 	arguments.push("-Command")
-	arguments.push("$ErrorActionPreference = 'Stop'; [System.IO.Directory]::SetCurrentDirectory('{held}'); [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); while ([System.IO.File]::Exists('{release}')) \{ Start-Sleep -Milliseconds 10 \}")
+	arguments.push("$ErrorActionPreference = 'Stop'; [System.IO.Directory]::SetCurrentDirectory('{held.path}'); [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); while ([System.IO.File]::Exists('{release.path}')) \{ Start-Sleep -Milliseconds 10 \}")
 	return arguments
 end 'holderArguments'
 
@@ -1423,7 +1423,7 @@ end 'deleteOutcome'
 function answersOnly(unremoved FilePathArray, entry FilePath) returns bool
 	var namesEntry = false
 	for stuck in unremoved 'eachStuck'
-		namesEntry = namesEntry or "{stuck}" == "{entry}"
+		namesEntry = namesEntry or "{stuck.path}" == "{entry.path}"
 	end 'eachStuck'
 	return unremoved.count() == 1 and namesEntry
 end 'answersOnly'
@@ -1496,22 +1496,22 @@ end 'runAccessTool'
 function plantLink(link FilePath, target FilePath) returns bool
 	var arguments = StringArray.create(0)
 	arguments.push("-s")
-	arguments.push("{target}")
-	arguments.push("{link}")
+	arguments.push("{target.path}")
+	arguments.push("{link.path}")
 	return runAccessTool("ln", arguments: arguments)
 end 'plantLink'
 
 function setMode(mode String, directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	arguments.push(mode.clone())
-	arguments.push("{directory}")
+	arguments.push("{directory.path}")
 	return runAccessTool("chmod", arguments: arguments)
 end 'setMode'
 
 function hostRefusesWriting(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	arguments.push("-w")
-	arguments.push("{directory}")
+	arguments.push("{directory.path}")
 	let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's access test did not run")
 	if result.succeeded() 'writable'
 		return false
@@ -1546,7 +1546,7 @@ function main() returns ExitCode
 	let unremoved = Directory.removeTree(base)
 	var reportedTheLink = false
 	for stuck in unremoved 'eachStuck'
-		reportedTheLink = reportedTheLink or "{stuck}" == "{link}"
+		reportedTheLink = reportedTheLink or "{stuck.path}" == "{link.path}"
 	end 'eachStuck'
 	let expectedUnremoved = 1 if hostRefuses else 0
 	let matches = unremoved.count() == expectedUnremoved and reportedTheLink == hostRefuses and Directory.exists(base) == hostRefuses
@@ -1631,7 +1631,7 @@ function main() returns ExitCode
 	for i in 0 upto 12 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
-	print("past the limit {deep.toString().byteLength() > 260}\n")
+	print("past the limit {deep.path.byteLength() > 260}\n")
 	try Directory.createAll(deep) otherwise return 3
 	print("exists {Directory.exists(deep)}\n")
 	let file = deep.join("file.txt")
@@ -1645,7 +1645,7 @@ function main() returns ExitCode
 	let detour = deep.join("detour")
 	try Directory.createAll(detour) otherwise return 12
 	let sep = FilePath.separator()
-	let detoured = try FilePath.from("{deep}{sep}.{sep}detour{sep}..{sep}{sep}file.txt") otherwise return 6
+	let detoured = try FilePath.from("{deep.path}{sep}.{sep}detour{sep}..{sep}{sep}file.txt") otherwise return 6
 	let again = try File.readText(detoured) otherwise return 7
 	print("detoured read {again}\n")
 	let listed = try Directory.list(deep) otherwise return 8
@@ -1687,7 +1687,7 @@ function main() returns ExitCode
 	for i in 0 upto 11 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
-	print("past the limit {deep.toString().byteLength() > 260}\n")
+	print("past the limit {deep.path.byteLength() > 260}\n")
 	try Directory.createAll(deep) otherwise return 3
 	let file = deep.join("file.txt")
 	try File.writeText(file, content: "hello") otherwise (e) 'noWrite'
@@ -1747,7 +1747,7 @@ end 'listedCount'
 
 function probe(label String, dir FilePath) returns bool
 	let sep = FilePath.separator()
-	let text = "{dir}"
+	let text = "{dir.path}"
 	let forward = text.replace(sep, with: "/")
 	print("{label} past the limit {text.byteLength() > 260}\n")
 	try Directory.createAll(dir) otherwise return false
@@ -1836,7 +1836,7 @@ end 'readOrNone'
 function probe(label String, parent FilePath) returns bool
 	let sep = FilePath.separator()
 	let dir = parent.join(leafName)
-	let text = "{dir}"
+	let text = "{dir.path}"
 	print("{label} past the limit {text.byteLength() > 260}\n")
 	try Directory.createAll(dir) otherwise return false
 	try File.writeText(dir.join("file.txt"), content: "hello") otherwise return false
@@ -1844,7 +1844,7 @@ function probe(label String, parent FilePath) returns bool
 	let spacedDirectory = spell("{text} ")
 	let dottedFile = spell("{text}{sep}file.txt.")
 	let spacedFile = spell("{text}{sep}file.txt ")
-	let dottedSegment = spell("{parent}{sep}{leafName}.{sep}file.txt")
+	let dottedSegment = spell("{parent.path}{sep}{leafName}.{sep}file.txt")
 	print("{label} directory with a trailing dot {Directory.exists(dottedDirectory)}\n")
 	print("{label} directory with a trailing space {Directory.exists(spacedDirectory)}\n")
 	print("{label} file with a trailing dot {readOrNone(dottedFile)}\n")
@@ -1908,7 +1908,7 @@ function probe(label String, drive String, rooted String, segments Count) return
 	end 'segments'
 	let relativeDirectory = spell(relativeName)
 	let absoluteDirectory = Directory.currentPath().joinPath(relativeDirectory)
-	print("{label} past the limit {absoluteDirectory.toString().byteLength() > 260}\n")
+	print("{label} past the limit {absoluteDirectory.path.byteLength() > 260}\n")
 	try Directory.createAll(relativeDirectory) otherwise return false
 	try File.writeText(relativeDirectory.join("file.txt"), content: "hello") otherwise return false
 	let driveRelative = spell("{drive}:{relativeName}{sep}file.txt")
@@ -1921,7 +1921,7 @@ function probe(label String, drive String, rooted String, segments Count) return
 end 'probe'
 
 function main() returns ExitCode
-	let parts = "{Directory.currentPath()}".split(":")
+	let parts = "{Directory.currentPath().path}".split(":")
 	if parts.count() != 2 'notDriveRooted'
 		return 3
 	end 'notDriveRooted'
@@ -1982,7 +1982,7 @@ end 'readOrNone'
 
 function main() returns ExitCode
 	let working = Directory.currentPath()
-	let workingUnits = try "{working}".byteLength() as Units otherwise panic("out of range")
+	let workingUnits = try "{working.path}".byteLength() as Units otherwise panic("out of range")
 	if workingUnits > PaddedUnits - 1 'tooDeep'
 		return 3
 	end 'tooDeep'
@@ -2106,4 +2106,34 @@ list inside
 read
 rename
 delete
+```
+
+### A listed name that reads as a file URL is the entry's own name
+
+`Directory.list` gives each entry the name the system gave it, as it is: an entry named `file:%41` is listed as
+`file:%41`, not read as the file URL that `FilePath.from` decodes. Windows refuses `:` in a name.
+
+<!-- test: a-listed-name-that-reads-as-a-file-url-is-the-entry-s-own-name -->
+<!-- unsupported-targets: x64-windows -->
+```maxon
+function main() returns ExitCode
+	let base = try FilePath.from("test_file_url_names_5c1e") otherwise return 1
+	_ = Directory.removeTree(base)
+	try Directory.createAll(base) otherwise return 2
+	let entry = base.join("file:%41")
+	try File.writeText(entry, content: "listed") otherwise return 3
+	let entries = try Directory.list(base) otherwise return 4
+	for listed in entries 'eachEntry'
+		let content = try File.readText(listed) otherwise "unread"
+		print("{listed.filename()} {listed == entry} {content}\n")
+	end 'eachEntry'
+	if not Directory.removeTree(base).isEmpty() then return 5
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+file:%41 true listed
 ```

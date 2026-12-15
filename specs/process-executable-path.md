@@ -258,7 +258,7 @@ panic from inside the wasm backend.
 ```maxon
 function main() returns ExitCode
 	let path = try Process.executablePath() otherwise return 1
-	return "{path}".byteLength() as ExitCode
+	return "{path.path}".byteLength() as ExitCode
 end 'main'
 ```
 ```maxoncstderr

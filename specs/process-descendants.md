@@ -102,7 +102,7 @@ function runShell(script String, exePath FilePath) returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push(script.clone())
-	argv.push("{exePath}")
+	argv.push("{exePath.path}")
 	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
 	return result.status.code() as ExitCode
 end 'runShell'

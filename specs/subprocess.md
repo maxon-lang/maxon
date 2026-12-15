@@ -1103,7 +1103,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("\"$0\" member & exit 0")
-	argv.push("{exePath}")
+	argv.push("{exePath.path}")
 	var shell = try StreamingSubprocess.spawn(sh, arguments: argv) otherwise return 5
 	var reader = try shell.takeStdout() otherwise return 6
 	let read = try reader.readLine() otherwise return 6
@@ -1786,8 +1786,8 @@ function main() returns ExitCode
 	if mode == programMode then return startLeftovers(me, lingers: false)
 	if mode == lingeringMode then return startLeftovers(me, lingers: true)
 	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise return 6)
-	print("{ending(shell, path: path.toString())}\n")
-	print("{try hangup(shell, path: path.toString()) otherwise return 7}\n")
+	print("{ending(shell, path: path.path)}\n")
+	print("{try hangup(shell, path: path.path) otherwise return 7}\n")
 	return 0
 end 'main'
 ```
@@ -4517,7 +4517,7 @@ function main() returns ExitCode
 	for i in 0 upto 12 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
-	print("past the limit {deep.toString().byteLength() > 260}\n")
+	print("past the limit {deep.path.byteLength() > 260}\n")
 	try Directory.createAll(deep) otherwise return 6
 	let target = deep.join("out.txt")
 	let exe = Executable.path(try Process.executablePath() otherwise return 3)

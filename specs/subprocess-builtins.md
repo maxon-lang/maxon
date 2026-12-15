@@ -2303,7 +2303,7 @@ function main() returns ExitCode
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
-	appendToken(argv, token: "{exe}")
+	appendToken(argv, token: "{exe.path}")
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = ByteArray.create(0)
@@ -2408,7 +2408,7 @@ function main() returns ExitCode
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
-	appendToken(argv, token: "{exe}")
+	appendToken(argv, token: "{exe.path}")
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = ByteArray.create(0)
@@ -2459,7 +2459,7 @@ function main() returns ExitCode
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
-	appendToken(argv, token: "{exe}")
+	appendToken(argv, token: "{exe.path}")
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = ByteArray.create(0)
@@ -2511,7 +2511,7 @@ function main() returns ExitCode
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
-	appendToken(argv, token: "{exe}")
+	appendToken(argv, token: "{exe.path}")
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = ByteArray.create(0)
@@ -2567,7 +2567,7 @@ function main() returns ExitCode
 	end 'childMode'
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
-	appendToken(argv, token: "{exe}")
+	appendToken(argv, token: "{exe.path}")
 	appendToken(argv, token: "emit")
 	let empty = ""
 	let envBlock = ByteArray.create(0)

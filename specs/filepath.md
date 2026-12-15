@@ -18,9 +18,9 @@ Create a `FilePath` from a string literal or via `FilePath.from()`:
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "C:\\Users\\test.txt"
-	print("{p}\n")
+	print("{p.path}\n")
 	let q = try FilePath.from("hello.maxon") otherwise panic("bad path")
-	print("{q}\n")
+	print("{q.path}\n")
 	return 0
 end 'main'
 ```
@@ -43,7 +43,7 @@ function main() returns ExitCode
 	print("{p.fileExtension()}\n")
 	print("{p.stem()}\n")
 	let parent = try p.parent() otherwise panic("no parent")
-	print("{parent}\n")
+	print("{parent.path}\n")
 	return 0
 end 'main'
 ```
@@ -65,7 +65,7 @@ Use `join()` to append components with the platform separator:
 function main() returns ExitCode
 	let base = FilePath from "C:\\Users"
 	let full = base.join("docs").join("readme.md")
-	print("{full}\n")
+	print("{full.path}\n")
 	return 0
 end 'main'
 ```
@@ -89,7 +89,7 @@ relative path that folds away entirely is `.`, and the empty path stays empty.
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "C:\\test.txt"
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -104,7 +104,7 @@ C:\test.txt
 ```maxon
 function main() returns ExitCode
 	let p = try FilePath.from("hello.maxon") otherwise panic("bad path")
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -232,7 +232,7 @@ stem:'.gitignore'
 function main() returns ExitCode
 	let p = FilePath from "C:\\Users\\test.txt"
 	if let parent = try p.parent() 'hasParent'
-		print("{parent}\n")
+		print("{parent.path}\n")
 	end 'hasParent' else 'noParent'
 		print("caught noParent\n")
 	end 'noParent'
@@ -254,7 +254,7 @@ caught noParent
 function main() returns ExitCode
 	let p = FilePath from "C:/Users/test.txt"
 	let parent = try p.parent() otherwise panic("no parent")
-	print("{parent}\n")
+	print("{parent.path}\n")
 	return 0
 end 'main'
 ```
@@ -291,7 +291,7 @@ caught noParent
 function main() returns ExitCode
 	let p = FilePath from "/foo"
 	let parent = try p.parent() otherwise panic("no parent")
-	print("{parent}\n")
+	print("{parent.path}\n")
 	return 0
 end 'main'
 ```
@@ -328,7 +328,7 @@ caught noParent
 function main() returns ExitCode
 	let p = FilePath from "C:\\foo"
 	if let parent = try p.parent() 'hasParent'
-		print("{parent}\n")
+		print("{parent.path}\n")
 	end 'hasParent' else 'noParent'
 		print("caught noParent\n")
 	end 'noParent'
@@ -350,7 +350,7 @@ caught noParent
 function main() returns ExitCode
 	let p = FilePath from "C:\\"
 	if let parent = try p.parent() 'hasParent'
-		print("{parent}\n")
+		print("{parent.path}\n")
 	end 'hasParent' else 'noParent'
 		print("caught noParent\n")
 	end 'noParent'
@@ -369,7 +369,7 @@ caught noParent
 function main() returns ExitCode
 	let p = FilePath from "\\\\server\\share\\foo"
 	if let parent = try p.parent() 'hasParent'
-		print("{parent}\n")
+		print("{parent.path}\n")
 	end 'hasParent' else 'noParent'
 		print("caught noParent\n")
 	end 'noParent'
@@ -418,7 +418,7 @@ function main() returns ExitCode
 			print("empty parent at {steps}\n")
 			return 1
 		end 'empty'
-		print("{above}\n")
+		print("{above.path}\n")
 		level = above
 		steps = steps + 1
 	end 'upwards'
@@ -447,7 +447,7 @@ top after 3
 function main() returns ExitCode
 	let base = FilePath from "C:\\Users"
 	let full = base.join("test")
-	print("{full}\n")
+	print("{full.path}\n")
 	return 0
 end 'main'
 ```
@@ -466,7 +466,7 @@ C:\Users/test
 function main() returns ExitCode
 	let base = FilePath from "C:\\Users\\"
 	let full = base.join("test")
-	print("{full}\n")
+	print("{full.path}\n")
 	return 0
 end 'main'
 ```
@@ -485,7 +485,7 @@ C:\Users\/test
 function main() returns ExitCode
 	let base = FilePath from "C:\\Users"
 	let full = base.join("docs").join("readme.md")
-	print("{full}\n")
+	print("{full.path}\n")
 	return 0
 end 'main'
 ```
@@ -558,7 +558,7 @@ relative
 function main() returns ExitCode
 	let p = FilePath from "file.txt"
 	let q = p.changeExtension(".md")
-	print("{q}\n")
+	print("{q.path}\n")
 	return 0
 end 'main'
 ```
@@ -574,7 +574,7 @@ file.md
 function main() returns ExitCode
 	let p = FilePath from "file"
 	let q = p.changeExtension(".exe")
-	print("{q}\n")
+	print("{q.path}\n")
 	return 0
 end 'main'
 ```
@@ -590,7 +590,7 @@ file.exe
 function main() returns ExitCode
 	let p = FilePath from "C:\\Users\\file.txt"
 	let q = p.changeExtension(".md")
-	print("{q}\n")
+	print("{q.path}\n")
 	return 0
 end 'main'
 ```
@@ -606,7 +606,7 @@ C:\Users\file.md
 function main() returns ExitCode
 	let p = FilePath from "C:/Users/test"
 	let n = p.normalize()
-	print("{n}\n")
+	print("{n.path}\n")
 	return 0
 end 'main'
 ```
@@ -625,7 +625,7 @@ C:/Users/test
 function main() returns ExitCode
 	for spelled in ["a/./b/../c", "a//b/", "../a/../../b", "a/..", "./", ""] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
-		print("[{p.normalize()}]\n")
+		print("[{p.normalize().path}]\n")
 	end 'eachPath'
 	return 0
 end 'main'
@@ -660,7 +660,7 @@ function main() returns ExitCode
 	#endif
 	for spelled in spellings 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
-		print("[{p.normalize()}]\n")
+		print("[{p.normalize().path}]\n")
 	end 'eachPath'
 	return 0
 end 'main'
@@ -723,7 +723,7 @@ not equal
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "hello.txt"
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -818,7 +818,7 @@ function main() returns ExitCode
 	let base = FilePath from "C:\\Users"
 	let rel = FilePath from "docs"
 	let resolved = rel.resolve(base)
-	print("{resolved}\n")
+	print("{resolved.path}\n")
 	return 0
 end 'main'
 ```
@@ -838,7 +838,7 @@ function main() returns ExitCode
 	let base = FilePath from "C:\\Other"
 	let abs = FilePath from "C:\\Users\\file.txt"
 	let resolved = abs.resolve(base)
-	print("{resolved}\n")
+	print("{resolved.path}\n")
 	return 0
 end 'main'
 ```
@@ -864,9 +864,9 @@ function main() returns ExitCode
 	#endif
 	for spelled in ["./runtime/Clock.maxon", "runtime/./Clock.maxon", "../../runtime/Clock.maxon", "."] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
-		print("[{p.resolve(base)}]\n")
+		print("[{p.resolve(base).path}]\n")
 	end 'eachPath'
-	print("[{absolute.resolve(base)}]\n")
+	print("[{absolute.resolve(base).path}]\n")
 	return 0
 end 'main'
 ```
@@ -901,7 +901,7 @@ function main() returns ExitCode
 	for spelled in ["C:src/main.maxon", "c:src/../lib", "C:"] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		let elsewhere = p.resolve(otherDrive)
-		print("[{p.resolve(sameDrive)}] [{elsewhere}] {elsewhere.isAbsolute()}\n")
+		print("[{p.resolve(sameDrive).path}] [{elsewhere.path}] {elsewhere.isAbsolute()}\n")
 	end 'eachPath'
 	return 0
 end 'main'
@@ -932,9 +932,9 @@ function main() returns ExitCode
 	#endif
 	for spelled in ["./runtime/Clock.maxon", "runtime/./Clock.maxon", "a//b/", "../../runtime/Clock.maxon", "a/../b", ".", ""] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
-		print("[{p.anchoredAt(base)}]\n")
+		print("[{p.anchoredAt(base).path}]\n")
 	end 'eachPath'
-	print("[{absolute.anchoredAt(base)}]\n")
+	print("[{absolute.anchoredAt(base).path}]\n")
 	return 0
 end 'main'
 ```
@@ -976,12 +976,12 @@ function main() returns ExitCode
 	#endif
 	for spelled in roots 'eachRoot'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
-		print("[{p.anchoredAt(sameDrive)}]\n")
+		print("[{p.anchoredAt(sameDrive).path}]\n")
 	end 'eachRoot'
 	for spelled in ["C:src/main.maxon", "c:src/../lib", "C:", "C:./x"] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		let elsewhere = p.anchoredAt(otherDrive)
-		print("[{p.anchoredAt(sameDrive)}] [{elsewhere}] {elsewhere.isAbsolute()}\n")
+		print("[{p.anchoredAt(sameDrive).path}] [{elsewhere.path}] {elsewhere.isAbsolute()}\n")
 	end 'eachPath'
 	return 0
 end 'main'
@@ -1200,7 +1200,7 @@ function main() returns ExitCode
 	let base = FilePath from "C:\\Users"
 	let child = FilePath from "docs"
 	let full = base.joinPath(child)
-	print("{full}\n")
+	print("{full.path}\n")
 	return 0
 end 'main'
 ```
@@ -1219,7 +1219,7 @@ C:\Users/docs
 function main() returns ExitCode
 	let base = FilePath from ""
 	let full = base.join("test.txt")
-	print("{full}\n")
+	print("{full.path}\n")
 	return 0
 end 'main'
 ```
@@ -1237,7 +1237,7 @@ function main() returns ExitCode
 		print("caught error\n")
 		return 0
 	end 'err'
-	print("{p}\n")
+	print("{p.path}\n")
 	return 1
 end 'main'
 ```
@@ -1252,7 +1252,7 @@ caught error
 ```maxon
 function main() returns ExitCode
 	let p = try FilePath.from("C:\\valid\\path.txt") otherwise panic("unexpected error")
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -1271,7 +1271,7 @@ C:\valid\path.txt
 ```maxon
 function main() returns ExitCode
 	let p = try FilePath.from("file:///tmp/test.txt") otherwise panic("bad path")
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -1289,7 +1289,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "file:///tmp/test.txt"
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -1307,7 +1307,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let p = try FilePath.from("file:///home/user/file.txt") otherwise panic("bad path")
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -1325,7 +1325,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let p = try FilePath.from("file:///tmp/a%20b/%C3%A9t%C3%A9.txt") otherwise panic("bad path")
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -1343,7 +1343,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let p = try FilePath.from("file:///c%3A/Users/file.txt") otherwise panic("bad path")
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -1395,7 +1395,7 @@ caught malformedURL
 ```maxon
 function main() returns ExitCode
 	let p = try FilePath.from("C:\\Users\\normal\\path.txt") otherwise panic("bad path")
-	print("{p}\n")
+	print("{p.path}\n")
 	return 0
 end 'main'
 ```
@@ -1410,7 +1410,7 @@ C:\Users\normal\path.txt
 ```maxon
 function main() returns ExitCode
 	let p = try FilePath.from("file:///") otherwise panic("bad path")
-	print("path='{p}'\n")
+	print("path='{p.path}'\n")
 	print("empty={p.isEmpty()}\n")
 	return 0
 end 'main'
@@ -1488,7 +1488,7 @@ function main() returns ExitCode
 		print("outside\n")
 		return 0
 	end 'outside'
-	print("[{relative}]\n")
+	print("[{relative.path}]\n")
 	return 0
 end 'main'
 ```

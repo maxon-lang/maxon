@@ -1063,11 +1063,10 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `stdlib/files.txt` lists the files converted so far, each with the library module it goes to (its directory under
   `stdlib/`, group included) and, where two files of one module would share a name, the name it takes (`StringHash.maxon`), and the word `graduated` last on the line of a file that has graduated; `stdlib/split.txt`
   is the record of the declarations of a converted file that went to another module than the file's, which the converter's `--split`
-  moved while a file with such a line was converted (the conformance halves of `String.maxon`, `Array.maxon` and
-  `FilePath.maxon` are the core's, the methods stay): each of those files has graduated, so no run reads
+  moved while a file with such a line was converted (the conformance halves of `String.maxon` and `Array.maxon` are the core's, the methods stay): each of those files has graduated, so no run reads
   the table and the flag is gone. Its lines stay as the record of the layout the conversions gave (the conformance halves are
-  `stdlib/core/String.maxon`, `stdlib/core/Array.maxon` and `stdlib/core/FilePath.maxon`, the methods
-  `stdlib/text/string/String.maxon`, `stdlib/collections/array/Array.maxon` and `stdlib/system/filepath/FilePath.maxon`). The conversion of maxon's library ended when its last file graduated (below): every file of `stdlib/` is edited by hand, and
+  `stdlib/core/String.maxon` and `stdlib/core/Array.maxon`, the methods
+  `stdlib/text/string/String.maxon` and `stdlib/collections/array/Array.maxon`). The conversion of maxon's library ended when its last file graduated (below): every file of `stdlib/` is edited by hand, and
   nothing converts one again. `tools/convert/` stays, for porting code of the old compiler from git history: it walks `.maxon`
   and `.maxtest` files, and converts the Maxon source a string literal of them holds as it converts a file, to the current
   syntax and layout, with a warning beside the literal where it moved lines or left the literal as written (one that does
@@ -1149,9 +1148,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `FileFailure`, the failure mappers and `File`'s `openRead` and `createText`; the five errors, `FileInfo`, `FileSize`,
   `Timestamp`, `ByteArray`, `FilePermission` and `File`'s `readText`, `readBinary`, `writeText`, `writeBinary`, `exists`,
   `delete`, `rename`, `renameNew` and `info` are the compiler's, so the file is an extension of each (the errors' `failure()`,
-  `FileInfo.create`, which takes a `FileCreatedTime`). `filepath/FilePath.maxon` with `core/FilePath.maxon`, its core's half
-  (`canonicalForCompare`, `comparisonSpelling`, `equals` and `hash`), is an extension of the built-in record, which has
-  `from`, `init` and `toString`; `resolvedPhysically` calls the library's `__ManagedDirectory`
+  `FileInfo.create`, which takes a `FileCreatedTime`). `filepath/FilePath.maxon` declares `FilePath`, the record of a path's
+  text `path`, whole: `from` over the raw row `__Builtins.pathFrom`, `init`, `spelledAs` and maxon's methods; `resolvedPhysically` calls the library's `__ManagedDirectory`
   (`filepath/managedDirectory.maxon`). `heap/HeapStats.maxon` has every reading of the heap's counters, and leaves out what has
   no counterpart (see "Where it differs from Maxon" in DIFFERENCES.md): `HeapCensusMode`, `SlabUsage`, `SlabCensus`, `slab()`, `census(mode)` and the raw
   allocations. The rules of the converter that acted on them went with them (`extendedBuiltinRecords`, `extendedBuiltinEnums`,
