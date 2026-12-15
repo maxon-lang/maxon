@@ -75,6 +75,7 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Heap profile (`--heap-profile`, `maxon heap`) | Go `runtime/mprof.go` (`MemProfileRate`, `nextSample`, `mProf_Malloc`/`mProf_Free`, `profstackdepth`); `runtime/pprof/protomem.go` (`scaleHeapSample`) |
 | Layout and formatter (`maxon fmt`, #714) | gofmt (`gofmt -l`, its idempotence tests); the old compiler's `Formatter.maxon`; Python's implicit line joining inside brackets |
 | Checked state contents (#721) | Go's export data (`noder/linker.go`, `exportBody`) |
+| Building from source, the bootstrap (`maxon run build`, #713) | Go's `make.bash`/`make.bat` and `cmd/dist` (held to the API its minimum bootstrap toolchain compiles; most commands' output collected and shown when each ends); `cmd/go/internal/toolchain` (a pinned toolchain fetched from public storage and checksum-verified) |
 
 ## Where the sources are
 
