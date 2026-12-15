@@ -3381,8 +3381,8 @@ a vector lexer can test as they are.
 
 ### Layout
 
-Layout is what `fmt` writes; the compiler requires only indentation, one statement per line, labels, directives at the
-start of their line, and the encoding rules. A code line indented with a space, or more than one tab deeper than the line
+Layout is what `fmt` writes; the compiler requires only indentation, one statement per line (a line break inside
+brackets is no line end), labels, directives at the start of their line, and the encoding rules. A code line indented with a space, or more than one tab deeper than the line
 above, is `E2001`; a second statement on a line, a directive that does not start its line, a directive branch that is
 not indented and an attribute on the line of what it applies to are the parser's generic `E2010`. `check`, `build` and
 the language server report no other layout diagnostic: they accept several spaces or a tab between tokens, trailing
@@ -3395,10 +3395,17 @@ whitespace, blank lines anywhere, CRLF line endings, a missing final newline, an
 - Tokens on a line are separated by exactly one space, or by none: after `(` and `{`, before `)`, `}`, `,` and
   `:`, around `.` and `[`, before `]`, before the `(` of a call, a declaration's parameters or `int(...)`, and after a unary `-`.
   There is no trailing whitespace, no tab inside a line, and the line ends are LF.
-- A line break is only where the grammar has one, never inside parentheses (`E2001`). Parentheses that never close are no
-  line break: the line stands as written, and the parser refuses the token that cannot continue what they hold.
+- A line break inside `(`, `[` or `{` is whitespace, and `fmt` writes what the brackets hold on one line: the lexer counts
+  one depth over the three, and the next line's indentation is none. A line break joins only inside brackets that close
+  later in the file: after one that never closes, the line ends there, as if the bracket were not there, so the parser
+  refuses that line and reads the declarations after it. The line of a `#if` or `#elseif` never joins the next, so a
+  condition with a bracket left open is the directive's to refuse.
 - A comment is a `//` comment: on its own line, indented like the line after it, or after code, separated from
-  it by one space. A `/* */` comment is an error (`E2001`), and one that the file ends `E1007`.
+  it by one space. A `/* */` comment is whitespace to the compiler, wherever it stands, and a block comment inside an
+  interpolation is accepted; one that the file ends is `E1007`. `fmt` writes a block comment as `//` lines (one for each of its lines,
+  trimmed, a leading `*` dropped, an empty one `//`); a comment taken out from between two tokens of a line, from a
+  joined break, from an interpolation or from after a directive's words goes after that line, one `//` comment for all
+  of them in the order of the text, and one before the code of its line goes on the line above.
 - Exactly one blank line separates two top-level declarations, and a comment block after the last one. Inside a
   type, an enum or a union, exactly one blank line comes before each function (a method or a static function), unless
   it is the first line of the body; a comment above the function goes after the blank line. Where a blank line comes

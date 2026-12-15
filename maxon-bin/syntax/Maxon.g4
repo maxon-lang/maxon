@@ -4,6 +4,9 @@
 // of each keyword in an editor, the editor's grammar (vscode-extension/syntaxes/maxon.tmLanguage.json). Regenerate with `.\tools\gate.ps1 generate`
 // after editing it.
 //
+// Layout is not in the grammar's rules but in the lexer's: a newline ends a line of code unless a `(`, `[` or `{` is open
+// that closes later in the file, where it is whitespace, and `//` and `/* */` comments are whitespace wherever they stand.
+//
 // The notation is a subset of ANTLR 4. What each construct means here:
 //
 //   x=elem, x+=elem    A field of the node being built. Its type follows from the element: a node rule gives a
@@ -48,7 +51,7 @@
 //   x=elem{name}       An action: the hand-written parser method name takes the token the label stores before it is
 //                      stored, and may refuse it, as `declares` refuses a name that no declaration may take. After a
 //                      rule it is called once the rule is parsed: with the rule's node in an alternative that builds no
-//                      node, as `grouped` counts the parentheses an expression is written in, and with nothing elsewhere.
+//                      node, as `grouped` records the parentheses an expression is written in, and with nothing elsewhere.
 //   {name}?           A predicate: at the start of the only alternative of an optional group, the group is entered only where the
 //                      hand-written parser method name is also true, as `atHandlerBinding` decides what the tokens cannot; at the
 //                      start of an alternative of a set rule, that alternative is chosen only where it is true, and it does not

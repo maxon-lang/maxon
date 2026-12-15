@@ -86,13 +86,83 @@ end 'strings and interpolation'
 
 test 'errors'
 	expectError("  let x = 1\n", expectedMessage: "a line is indented with a space; indent with tabs only", label: "spaceIndent")
-	expectError("let x = /* no */ 1\n", expectedMessage: "a block comment is not allowed; write // comments on their own lines or after code", label: "blockComment")
-	expectError("let x = (\n1)\n", expectedMessage: "a line breaks inside parentheses; keep what they hold on one line", label: "breakInParens")
 	expectError("let x = 0x\n", expectedMessage: "incomplete integer", label: "incompleteHex")
 	expectError("let s = \"oops\n", expectedMessage: "Unterminated string literal", label: "unterminatedStr")
 	expectError("let s = \"\{x:04x\"\n", expectedMessage: "Unescaped '\{' in string literal — use '\\\{' for a literal brace", label: "unterminatedFormatSpec")
 	expectError("let s = \"\}\"\n", expectedMessage: "a '\}' in a string is written '\\\}'", label: "bareBrace")
 end 'errors'
+
+typealias Places = Array with Count
+
+typealias Kinds = Array with TokenKind
+
+// expectKinds lexes src and checks that the token at each place of at is of the kind at the same place of kinds.
+function expectKinds(src String, label String, at Places, kinds Kinds)
+	let toks = expectOk(src, label: label)
+	for i in 0 upto at.count() 'each'
+		assertKind(toks, index: at.get(i), expected: try kinds.get(i) otherwise panic("{label}: fewer kinds than places"), label: label)
+	end 'each'
+end 'expectKinds'
+
+test 'a bracket that never closes ends its line'
+	expectKinds("let x = f(1,\nfunction g()\n\treturn\nend 'g'\n", label: "unclosed", at: [7, 8, 12, 13], kinds: [TokenKind.newline, TokenKind.kw_function, TokenKind.newline, TokenKind.indent])
+	expectKinds("let a = (\n1)\nlet x = f(\nlet b = [\n2]\n", label: "between", at: [6, 12, 13, 17, 19], kinds: [TokenKind.newline, TokenKind.newline, TokenKind.kw_let, TokenKind.integer, TokenKind.newline])
+	// The inner bracket closes on the next line, but the outer one never does, so the line ends at the first break.
+	expectKinds("let x = f(g(\n1)\nlet y = 2\n", label: "nested", at: [7, 8, 9, 10, 11], kinds: [TokenKind.newline, TokenKind.integer, TokenKind.rParen, TokenKind.newline, TokenKind.kw_let])
+end 'a bracket that never closes ends its line'
+
+test 'a directive line never joins the next'
+	expectKinds("let x = f(\n#if a(\n)\n", label: "after", at: [5, 6, 9, 10], kinds: [TokenKind.newline, TokenKind.hashIf, TokenKind.newline, TokenKind.rParen])
+	expectKinds("#if a(\n)\n", label: "first", at: [3, 4], kinds: [TokenKind.newline, TokenKind.rParen])
+end 'a directive line never joins the next'
+
+// linesOf is the code lines the lexer reads in text, each written begin-until.
+function linesOf(text String) returns String
+	var errs = diag.ErrorList.create(0)
+	let lexed = try lexSourceLines(sourceOf(text.clone(), path: ""), errs: errs) otherwise panic("linesOf: the lexer refused the text")
+	var written = ""
+	for line in lexed.lines 'lines'
+		written = "{written} {line.begin}-{line.until}"
+	end 'lines'
+	return written
+end 'linesOf'
+
+// A line runs from the start of its first line to the break that ends it, a joined break inside it; a bracket that never
+// closes, which the lexer finds only after reading on and going back, ends its line where it opened, as does a directive's.
+test 'the lexer records each code line it reads'
+	table.assertEqStr(linesOf("f(\n\ta)\n\n// c\nx\n"), expected: " 0-6 13-14", label: "joined")
+	table.assertEqStr(linesOf("let y = 1\n\tlet x = f(\ny\n"), expected: " 0-9 10-21 22-23", label: "unclosed")
+	table.assertEqStr(linesOf("#if a\n\tf(\n#endif\nx\n"), expected: " 0-5 6-9 10-16 17-18", label: "directive")
+	table.assertEqStr(linesOf("#if a\n\tf(\n#endif\n\ng(\n\t1)\n"), expected: " 0-5 6-9 10-16 18-24", label: "a bracket closed after one left open")
+end 'the lexer records each code line it reads'
+
+// unclosedDoublings is how many times the line of an unclosed bracket is doubled: 4096 lines.
+let unclosedDoublings = 12
+
+let unclosedLine = "let x = f(\n"
+
+let unclosedLineTokens = 6 as Count
+
+test 'thousands of brackets that never close are lexed in linear time'
+	var text = unclosedLine
+	for _ in 0 upto unclosedDoublings 'doubling'
+		text = "{text}{text}"
+	end 'doubling'
+	let toks = expectOk(text, label: "thousands")
+	let lines = text.byteLength() / unclosedLine.byteLength()
+	for line in 0 upto lines 'each'
+		assertKind(toks, index: line * unclosedLineTokens + unclosedLineTokens - 1, expected: TokenKind.newline, label: "thousands")
+	end 'each'
+	let src = sourceOf(text.clone(), path: "")
+	var lx = Lexer.make(0 as Count, pos: 0 as Count, limit: 0 as Count, inline: false)
+	try 'lexed'
+		lx.lexFile(src, index: 0, from: 0 as Count, until: text.byteLength())
+	end 'lexed' otherwise 'refused'
+		panic("thousands: the lexer refused the file")
+	end 'refused'
+	// One rewind reads the file a second time at most; one for each bracket would read it thousands of times.
+	if lx.rewinds != 1 then panic("thousands: expected one rewind, got {lx.rewinds}")
+end 'thousands of brackets that never close are lexed in linear time'
 
 function endsWithMaxon(name String) returns bool
 	let suffix = ".maxon"

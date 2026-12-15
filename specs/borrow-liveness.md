@@ -2012,7 +2012,7 @@ end 'main'
 ```
 
 <!-- test: a-merged-borrow-carries-every-arms-storage-to-the-call -->
-<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A value MERGED from two arms, handed beside the array one arm read from
 The `match` produces a new value — the element its chosen arm read, counted — rather than a view of
 either array's storage, so the call hands `clobber` one view of `b` and the clear leaves `borrowed`
@@ -2046,7 +2046,7 @@ function main() returns ExitCode
 	a.push(build(4))
 	b.push(build(10))
 	let m = Mode.second
-	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let out = clobber(b, borrowed: match m 'pick'
 		first gives try a.get(0) otherwise ""
 		second gives try b.get(0) otherwise ""

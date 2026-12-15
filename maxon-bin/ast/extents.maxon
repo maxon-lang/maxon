@@ -24,6 +24,8 @@ let byteStringPrefixByte = 98 as Byte
 
 let slashByte = 47 as Byte
 
+let starByte = 42 as Byte
+
 let newlineByte = 10 as Byte
 
 let tabByte = 9 as Byte
@@ -80,14 +82,38 @@ export function isClosing(c Byte) returns bool
 	return c == closeParenByte or c == closeBracketByte or c == closeBraceByte
 end 'isClosing'
 
-// skipSpace is the first byte at or after at that is not white space.
+// skipSpace is the first byte at or after at that is neither white space nor inside a comment.
 export function skipSpace(text String, at Count) returns Count
 	var i = at
-	while i < text.byteLength() and isSpaceByte(text.byteAt(i)) 'space'
-		i = i + 1
+	while i < text.byteLength() 'space'
+		if isSpaceByte(text.byteAt(i)) 'blank'
+			i = i + 1
+		end 'blank' else if startsComment(text, at: i) 'comment'
+			i = commentSpanEnd(text, at: i)
+		end 'comment' else 'code'
+			return i
+		end 'code'
 	end 'space'
 	return i
 end 'skipSpace'
+
+function startsComment(text String, at Count) returns bool
+	if text.byteAt(at) != slashByte or table.successor(at) >= text.byteLength() then return false
+	let next = text.byteAt(table.successor(at))
+	return next == slashByte or next == starByte
+end 'startsComment'
+
+// commentSpanEnd is past the comment that starts at at: a line comment ends where its line does, and a block comment, which does
+// not nest, after its first `*/` (the lexer's BlockComment), or at the end of the text where it is unclosed.
+function commentSpanEnd(text String, at Count) returns Count
+	if text.byteAt(table.successor(at)) == slashByte then return lineEnd(text, at: at)
+	var i = table.successor(table.successor(at))
+	while i < text.byteLength() 'block'
+		if text.byteAt(i) == starByte and table.successor(i) < text.byteLength() and text.byteAt(table.successor(i)) == slashByte then return table.successor(table.successor(i))
+		i = i + 1
+	end 'block'
+	return i
+end 'commentSpanEnd'
 
 // wordEnd is past the run of word bytes at at.
 export function wordEnd(text String, at Count) returns Count
@@ -173,6 +199,62 @@ export function lineEnd(text String, at Count) returns Count
 	return i
 end 'lineEnd'
 
+// closesOuter is whether a bracket from from until until closes one that opens before from: whether from stands inside
+// brackets that close by until.
+export function closesOuter(text String, from Count, until Count) returns bool
+	var depth = 0 as Count
+	var i = from
+	while i < until 'tokens'
+		let c = text.byteAt(i)
+		if isOpening(c) 'open'
+			depth = table.successor(depth)
+		end 'open' else if isClosing(c) 'close'
+			if depth == 0 then return true
+			depth = table.predecessor(depth)
+		end 'close'
+		i = tokenEnd(text, at: i)
+	end 'tokens'
+	return false
+end 'closesOuter'
+
+// lineHolding is the code line of t.lines that holds at, or none where at stands on a line that holds no code.
+function lineHolding(t Tree, at Count) returns Option with LineSpan
+	var low = 0 as Count
+	var high = t.lines.count()
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		if ((try t.lines.get(middle) otherwise panic("lines: index out of range")).until as Count) < at 'before'
+			low = table.successor(middle)
+		end 'before' else 'atOrAfter'
+			high = middle
+		end 'atOrAfter'
+	end 'search'
+	if low < t.lines.count() and (t.lines.get(low).begin as Count) <= at then return Option.some(t.lines.get(low).clone())
+	return Option.none
+end 'lineHolding'
+
+// logicalLineBegin is where the line that holds at starts as the lexer reads lines (Tree.lines): a line that starts inside
+// brackets that close later continues the one before it, and a line that holds no code, blank or a comment, stands alone.
+export function logicalLineBegin(t Tree, at Count) returns Count
+	let held = lineHolding(t, at: at)
+	if held.isSome() then return held.unwrap().begin as Count
+	return lineBegin(t.text, at: at)
+end 'logicalLineBegin'
+
+// logicalLineEnd is the newline that ends the line that holds at as the lexer reads lines, or the end of the text.
+export function logicalLineEnd(t Tree, at Count) returns Count
+	let held = lineHolding(t, at: at)
+	if held.isSome() then return held.unwrap().until as Count
+	return lineEnd(t.text, at: at)
+end 'logicalLineEnd'
+
+// logicalLineAfter is where the line after the one that holds at starts as the lexer reads lines, or the end of the text.
+export function logicalLineAfter(t Tree, at Count) returns Count
+	let finish = logicalLineEnd(t, at: at)
+	if finish < t.text.byteLength() and t.text.byteAt(finish) == newlineByte then return table.successor(finish)
+	return finish
+end 'logicalLineAfter'
+
 // lineBegin is where the line that holds at starts.
 export function lineBegin(text String, at Count) returns Count
 	var i = at
@@ -220,9 +302,7 @@ function tokenEnd(text String, at Count) returns Count
 	if c == quoteByte then return stringEnd(text, at: at)
 	// A label, a test name and a character are one token of the lexer's, and a character may hold an escaped apostrophe.
 	if c == apostropheByte then return quotedEnd(text, from: table.successor(at), close: apostropheByte, interpolates: false)
-	if c == slashByte and table.successor(at) < text.byteLength() and text.byteAt(table.successor(at)) == slashByte 'comment'
-		return lineEnd(text, at: at)
-	end 'comment'
+	if startsComment(text, at: at) then return commentSpanEnd(text, at: at)
 	if not isWordByte(c) then return table.successor(at)
 	let word = wordEnd(text, at: at)
 	if c == byteStringPrefixByte and word == table.successor(at) and word < text.byteLength() and text.byteAt(word) == quoteByte 'byteString'
@@ -280,16 +360,11 @@ export function equalsBefore(t Tree, value NodeID) returns diag.U32
 end 'equalsBefore'
 
 // exprStart is where the expression starts as it is written: at the first of the grouping parentheses it stands in, or at its
-// first token. The lexer refuses a line break inside parentheses, so only blanks of a line stand between a grouping
-// parenthesis and what it holds: no comment, which runs to the line's end.
+// first token.
 export function exprStart(t Tree, e NodeID) returns Count
-	var at = innerStart(t, e: e)
-	for _ in 0 upto t.groupingOf(e) 'groups'
-		let opening = blanksBefore(t.text, at: at)
-		if opening == 0 or t.text.byteAt(opening - 1) != openParenByte then panic("ast: the {t.kindOf(e).name} {e} at {innerStart(t, e: e)} stands in a grouping parenthesis that is not before it")
-		at = opening - 1
-	end 'groups'
-	return at
+	let parentheses = t.parenthesesOf(e)
+	if parentheses.isSome() then return parentheses.unwrap().opens
+	return innerStart(t, e: e)
 end 'exprStart'
 
 // exprEnd is past the expression as it is written, the grouping parentheses it stands in with it, or nothing for an expression
@@ -303,32 +378,10 @@ end 'exprEnd'
 
 // groupedEnd is past the grouping parentheses that the expression e stands in, inner being past its own text.
 export function groupedEnd(t Tree, e NodeID, inner Count) returns Count
-	var at = inner
-	for _ in 0 upto t.groupingOf(e) 'groups'
-		let closing = blanksAfter(t.text, at: at)
-		if closing >= t.text.byteLength() or t.text.byteAt(closing) != closeParenByte then panic("ast: the {t.kindOf(e).name} {e} at {innerStart(t, e: e)} stands in a grouping parenthesis that is not after it")
-		at = table.successor(closing)
-	end 'groups'
-	return at
+	let parentheses = t.parenthesesOf(e)
+	if parentheses.isSome() then return parentheses.unwrap().closes
+	return inner
 end 'groupedEnd'
-
-// blanksBefore is at, back past the blanks of its line before it.
-function blanksBefore(text String, at Count) returns Count
-	var i = at
-	while i > 0 and isLineBlank(text.byteAt(i - 1)) 'blanks'
-		i = i - 1
-	end 'blanks'
-	return i
-end 'blanksBefore'
-
-// blanksAfter is at, past the blanks of its line from it.
-function blanksAfter(text String, at Count) returns Count
-	var i = at
-	while i < text.byteLength() and isLineBlank(text.byteAt(i)) 'blanks'
-		i = table.successor(i)
-	end 'blanks'
-	return i
-end 'blanksAfter'
 
 // innerExtent is the expression's own text, without the grouping parentheses it stands in, or nothing where exprEnd is.
 export function innerExtent(t Tree, e NodeID) returns Option with Extent
@@ -515,74 +568,28 @@ export function exprExtent(t Tree, e NodeID) returns Option with Extent
 	return Option.some(Extent.make(textOffset(exprStart(t, e: e)), until: textOffset(found.unwrap())))
 end 'exprExtent'
 
-// isOperand is whether the expression stands as an operand of an operator or the value of a cast, which is to say it is not
-// written whole where an expression ends: whether a word or a symbol of an operator stands just before it or just after it.
-// An expression that is wrapped there needs parentheses around the whole, since the wrapping would take the operator's
-// other operand into it.
-export function isOperand(t Tree, extent Extent) returns bool
-	return operatorBefore(t.text, at: extent.begin as Count) or continuesAfter(t.text, at: extent.until as Count)
+// isOperand is whether the expression e stands as an operand: of an operator, a negation or a conditional, as the value of a
+// cast, or as what a member or a call is taken from. An expression that is wrapped there needs parentheses around the whole,
+// since the wrapping would take the other operand into it. It is the tree that says so, where a break, a comment or an
+// operator of the line before or after may stand between the expression and its neighbour.
+export function isOperand(t Tree, e NodeID) returns bool
+	return parentTaking(t, e: e, search: ParentSearch.anyOperand) != 0
 end 'isOperand'
 
-let operatorBytes = "+-*/<>=!"
+// ParentSearch is which node parentTaking looks for: the spawn that e is the call of, that spawn or the arithmetic operation or
+// cast that takes e as an operand, or any node that e is an operand of.
+enum ParentSearch
+	spawnCall
+	arithmeticOperand
+	anyOperand
+end 'ParentSearch'
 
-let operatorWords = "and or not xor mod shl shr as if else"
-
-let assignText = "="
-
-function operatorBefore(text String, at Count) returns bool
-	let i = blanksBefore(text, at: at)
-	if i == 0 then return false
-	let last = i - 1
-	if isWordByte(text.byteAt(last)) 'word'
-		var first = last
-		while first > 0 and isWordByte(text.byteAt(first - 1)) 'back'
-			first = first - 1
-		end 'back'
-		return holdsWord(operatorWords, word: text.sliceBytes(first, endPos: i))
-	end 'word'
-	var first = i
-	while first > 0 and holdsByte(operatorBytes, c: text.byteAt(first - 1)) 'symbols'
-		first = first - 1
-	end 'symbols'
-	return first < i and text.sliceBytes(first, endPos: i) != assignText
-end 'operatorBefore'
-
-function continuesAfter(text String, at Count) returns bool
-	let i = blanksAfter(text, at: at)
-	if i >= text.byteLength() then return false
-	let c = text.byteAt(i)
-	if isWordByte(c) then return holdsWord(operatorWords, word: text.sliceBytes(i, endPos: wordEnd(text, at: i)))
-	return holdsByte(operatorBytes, c: c) or c == dotByte or c == openBracketByte or c == openParenByte
-end 'continuesAfter'
-
-function holdsByte(set String, c Byte) returns bool
-	for i in 0 upto set.byteLength() 'each'
-		if set.byteAt(i) == c then return true
-	end 'each'
-	return false
-end 'holdsByte'
-
-// holdsWord is whether the space-separated list of words holds word.
-function holdsWord(list String, word String) returns bool
-	var start = 0 as Count
-	let n = list.byteLength()
-	for i in 0 upto table.successor(n) 'scan'
-		if i == n or list.byteAt(i) == 32 'cut'
-			if list.sliceBytes(start, endPos: i) == word then return true
-			start = table.successor(i)
-		end 'cut'
-	end 'scan'
-	return false
-end 'holdsWord'
-
-// coveringParent is the spawn that e is the call of, or, with arithmetic, the operation or the cast that takes e as an
-// operand, or 0 when e is none of them: an arithmetic failure of e is covered by a try around the whole arithmetic
-// expression it is part of, as a person writes one, since every failure in it is an ArithmeticError, and a spawn's call by
-// a try around the spawn, since a try cannot be the call that a spawn names. The parser makes a binary operation or a cast
-// once its left operand is made, and a negation, a spawn or a binary operation before its right operand, so the parent is
-// next to the operand's subtree, before or after it: the walk goes out from e both ways, and the climb of coveredByTry up
-// a long chain of operations takes a step for each, where a walk from the start of the tree took the whole tree for each.
-function coveringParent(t Tree, e NodeID, arithmetic bool) returns NodeID
+// parentTaking is the node that search names and that takes e, or 0 when none does. The parser makes a binary operation, a
+// cast, a member or a call once its left operand is made, and a negation, a spawn or a binary operation before its right
+// operand, so the parent is next to the operand's subtree, before or after it: the walk goes out from e both ways, and the
+// climb of coveredByTry up a long chain of operations takes a step for each, where a walk from the start of the tree took the
+// whole tree for each.
+function parentTaking(t Tree, e NodeID, search ParentSearch) returns NodeID
 	let n = t.records.count()
 	var before = e as Count
 	var after = e as Count
@@ -590,29 +597,51 @@ function coveringParent(t Tree, e NodeID, arithmetic bool) returns NodeID
 		if before > 1 'down'
 			before = before - 1
 			let node = nodeOf(before)
-			if takesOperand(t, node: node, e: e, arithmetic: arithmetic) then return node
+			if takesOperand(t, node: node, e: e, search: search) then return node
 		end 'down'
 		if table.successor(after) < n 'up'
 			after = table.successor(after)
 			let node = nodeOf(after)
-			if takesOperand(t, node: node, e: e, arithmetic: arithmetic) then return node
+			if takesOperand(t, node: node, e: e, search: search) then return node
 		end 'up'
 	end 'out'
 	return 0 as NodeID
-end 'coveringParent'
+end 'parentTaking'
 
-// takesOperand is whether node is a spawn whose call e is or, with arithmetic, an arithmetic operation or a cast that takes e
-// as an operand.
-function takesOperand(t Tree, node NodeID, e NodeID, arithmetic bool) returns bool
+// takesOperand is whether node is the kind of parent that search names and takes e.
+function takesOperand(t Tree, node NodeID, e NodeID, search ParentSearch) returns bool
+	return match search 'search'
+		spawnCall gives takesSpawnCall(t, node: node, e: e)
+		arithmeticOperand gives takesSpawnCall(t, node: node, e: e) or takesArithmeticOperand(t, node: node, e: e)
+		anyOperand gives takesAnyOperand(t, node: node, e: e)
+	end 'search'
+end 'takesOperand'
+
+function takesSpawnCall(t Tree, node NodeID, e NodeID) returns bool
+	return t.kindOf(node) == NodeKind.spawnExpr and spawnExprCall(t, id: node) == e
+end 'takesSpawnCall'
+
+// takesArithmeticOperand is whether node is an arithmetic operation, a negation or a cast that takes e as an operand.
+function takesArithmeticOperand(t Tree, node NodeID, e NodeID) returns bool
 	let k = t.kindOf(node)
-	if k == NodeKind.spawnExpr then return spawnExprCall(t, id: node) == e
-	if not arithmetic then return false
 	if k == NodeKind.binaryExpr 'binary'
 		return (binaryExprL(t, id: node) == e or binaryExprR(t, id: node) == e) and isArithmetic(binaryExprOp(t, id: node))
 	end 'binary'
 	if k == NodeKind.unaryExpr then return unaryExprE(t, id: node) == e and unaryExprOp(t, id: node) == "-"
 	return k == NodeKind.castExpr and castExprE(t, id: node) == e
-end 'takesOperand'
+end 'takesArithmeticOperand'
+
+// takesAnyOperand is whether node is an expression that e is an operand of. A member whose text writes its value after it (a
+// method named by its type) takes that value as an argument, not as an operand.
+function takesAnyOperand(t Tree, node NodeID, e NodeID) returns bool
+	let k = t.kindOf(node)
+	if k == NodeKind.binaryExpr then return binaryExprL(t, id: node) == e or binaryExprR(t, id: node) == e
+	if k == NodeKind.unaryExpr then return unaryExprE(t, id: node) == e
+	if k == NodeKind.castExpr then return castExprE(t, id: node) == e
+	if k == NodeKind.condExpr then return condExprThen(t, id: node) == e or condExprCond(t, id: node) == e or condExprElse(t, id: node) == e
+	if k == NodeKind.callExpr then return callExprCallee(t, id: node) == e
+	return k == NodeKind.memberExpr and memberExprObj(t, id: node) == e and t.startOf(node) > t.startOf(e)
+end 'takesAnyOperand'
 
 export function isArithmetic(op String) returns bool
 	return op == "+" or op == "-" or op == "*" or op == "/" or op == "mod" or op == "shl" or op == "shr"
@@ -632,11 +661,12 @@ end 'isComparisonOp'
 // coveredByTry is what a try that covers a failure of e goes around: with arithmetic, the whole arithmetic expression that e
 // is part of, and the spawn around that if it is a spawn's call.
 export function coveredByTry(t Tree, e NodeID, arithmetic bool) returns NodeID
+	let search = ParentSearch.arithmeticOperand if arithmetic else ParentSearch.spawnCall
 	var at = e
-	var parent = coveringParent(t, e: at, arithmetic: arithmetic)
+	var parent = parentTaking(t, e: at, search: search)
 	while parent != 0 'climb'
 		at = parent
-		parent = coveringParent(t, e: at, arithmetic: arithmetic)
+		parent = parentTaking(t, e: at, search: search)
 	end 'climb'
 	return at
 end 'coveredByTry'
@@ -669,12 +699,11 @@ let whereWord = "where"
 
 let commaByte = 44 as Byte
 
-// boundPlace is where a bound on the type parameter param goes in the header of the function that starts at at, which the
-// layout keeps on one line: after the last bound of param's constraint, after the last constraint of the where clause, or
-// at the end of the header when there is no where clause. A header that ends in a comment, after which nothing can be
-// written, has none.
-export function boundPlace(text String, at Count, param String) returns Option with BoundPlace
-	let finish = lineEnd(text, at: at)
+// boundPlace is where a bound on the type parameter param goes in the header of the function that starts at at and ends at
+// finish, its line as the lexer reads it: after the last bound of param's constraint, after the last constraint of the where
+// clause, or at the end of the header when there is no where clause. A header that ends in a comment, after which nothing can
+// be written, has none.
+export function boundPlace(text String, at Count, finish Count, param String) returns Option with BoundPlace
 	var clause = finish
 	var depth = 0 as Count
 	var i = at

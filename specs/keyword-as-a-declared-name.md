@@ -368,7 +368,7 @@ end 'main'
 ```
 
 <!-- test: a-keyword-case-arm-whose-value-is-a-PARENTHESIZED-match -->
-<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ⚠⚠ **`function gives (…)` SPELLS `function <name> (` CHARACTER FOR CHARACTER**, because `function` is a
 legal case NAME and `gives` is word-shaped. Taken at its word, a match ARM reads as a function declaration
 and the parenthesized expression as its parameter list — and everything inside it, the nested `match` and
@@ -394,7 +394,7 @@ end 'Pick'
 
 function classify(k Kw, p Pick) returns Integer
 	return match k 'outer'
-		// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+		// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 		function gives(match p 'inner'
 			one gives 40
 			two gives 2

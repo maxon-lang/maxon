@@ -175,6 +175,25 @@ function codepointText(cp Count) returns String
 	return "U+{cp:04x}"
 end 'codepointText'
 
+typealias Closes = Array with bool
+
+// Hold is where the lexer goes back to when the brackets of a line it joins never close: the first break it joined there,
+// with its counts at that break.
+type Hold
+	var at as Count
+	var tokens as Count
+	var lines as Count
+	var errors as Count
+	var bang as Count
+	var depth as Count
+	var brackets as Count
+	var began as Count
+
+	static function make() returns Hold
+		return Hold{at: 0 as Count, tokens: 0 as Count, lines: 0 as Count, errors: 0 as Count, bang: 0 as Count, depth: 0 as Count, brackets: 0 as Count, began: 0 as Count}
+	end 'make'
+end 'Hold'
+
 type Lexer
 	var file as Count
 	var pos as Count
@@ -182,16 +201,36 @@ type Lexer
 	// inline is set for an interpolation.
 	var inline as bool
 	var depth as Count
+	// brackets counts the brackets read in the file, opening and closing, and so names each by its place among them.
+	var brackets as Count
+	// opener is the place among the brackets of the one that took depth from 0, and openerToken its token's index.
+	var opener as Count
+	var openerToken as Count
+	// holding is set while the lexer joins the lines of brackets it has not seen close, from the first break among them,
+	// which held records.
+	var holding as bool
+	var held as Hold
+	// Once the lexer has read to the end of a file with a bracket open, closing says, for each bracket from the place
+	// closingFrom on, whether it opens and closes later in the file, and decided is set.
+	var decided as bool
+	var closing as Closes
+	var closingFrom as Count
+	// rewinds counts the times the lexer went back to a hold, which happens once in a file at most.
+	var rewinds as Count
 	// indent is the indentation, in tabs, of the last code line.
 	var indent as Count
+	// began is where the code line being read starts, its indentation included; lines holds every code line read, which the
+	// lexer alone decides where they end (ast.Tree.lines).
+	var began as Count
 	var tokens as Tokens
+	var lines as ast.LineSpans
 	var errors as diag.ErrorList
 	// bang holds the error for the first '!' with no '=' after it, or none: maxon lexes it as a token that its parser refuses,
 	// after its lexer has read the whole file, so a character that starts no token anywhere in the file is refused first (E1010).
 	var bang as diag.ErrorList
 
 	static function make(file Count, pos Count, limit Count, inline bool) returns Lexer
-		return Lexer{file: file, pos: pos, limit: limit, inline: inline, depth: 0 as Count, indent: 0 as Count, tokens: Tokens.create(0), errors: diag.ErrorList.create(0), bang: diag.ErrorList.create(0)}
+		return Lexer{file: file, pos: pos, limit: limit, inline: inline, depth: 0 as Count, brackets: 0 as Count, opener: 0 as Count, openerToken: 0 as Count, holding: false, held: Hold.make(), decided: false, closing: Closes.create(0), closingFrom: 0 as Count, rewinds: 0 as Count, indent: 0 as Count, began: 0 as Count, tokens: Tokens.create(0), lines: ast.LineSpans.create(0), errors: diag.ErrorList.create(0), bang: diag.ErrorList.create(0)}
 	end 'make'
 
 	// fail records the error at the offset, which is what the lexer then throws.
@@ -213,6 +252,9 @@ type Lexer
 		pos = from
 		limit = until
 		depth = 0 as Count
+		brackets = 0 as Count
+		holding = false
+		decided = false
 		indent = 0 as Count
 		var codeFrom = from
 		if startsWithByteOrderMark(src.text, at: from, limit: until) then codeFrom = try from + byteOrderMarkLength otherwise panic("a source offset overflows")
@@ -240,33 +282,35 @@ type Lexer
 	end 'emit'
 
 	// lineStart reads the blank lines and comment lines before the next code line, and that line's indentation. A code line
-	// is indented with tabs only, at most one more than the code line before it; a line of whitespace alone, or of a comment,
-	// is indented as it likes.
+	// is indented with tabs only, at most one more than the code line before it, and a block comment before its code is
+	// whitespace; a line of whitespace and comments alone is indented as it likes.
 	function lineStart(mutates self, src Source) throws SyntaxError
 		while pos < limit 'lines'
 			let lineBegin = pos
-			while src.text.byteAt(pos) == byteTab 'tabs'
+			while pos < limit and src.text.byteAt(pos) == byteTab 'tabs'
 				pos = table.successor(pos)
 			end 'tabs'
 			let tabs = try pos - lineBegin otherwise panic("a line starts after its tabs")
-			let c = src.text.byteAt(pos)
+			let first = pos
+			let at = try self.skipSpace(src, from: first)
+			if at >= limit 'fileEnd'
+				pos = at
+				return
+			end 'fileEnd'
+			let c = src.text.byteAt(at)
 			if c == ast.byteNewline 'blank'
-				pos = table.successor(pos)
+				pos = table.successor(at)
 				continue 'lines'
 			end 'blank'
-			if c == byteSpace or c == byteCR 'spaceLine'
-				let skipped = try self.skipSpaceLine(src)
-				if skipped then continue 'lines'
-			end 'spaceLine'
-			let at = pos
-			if c == byteSpace 'space'
-				throw self.fail(src, message: "a line is indented with a space; indent with tabs only", at: at)
-			end 'space'
-			if c == byteSlash and src.text.byteAt(table.successor(at)) == byteSlash 'comment'
+			if c == byteSlash and table.successor(at) < limit and src.text.byteAt(table.successor(at)) == byteSlash 'comment'
 				let stop = try self.comment(src, start: at)
 				pos = table.successor(stop)
 				continue 'lines'
 			end 'comment'
+			if src.text.byteAt(first) == byteSpace 'space'
+				throw self.fail(src, message: "a line is indented with a space; indent with tabs only", at: first)
+			end 'space'
+			pos = at
 			let deeper = table.successor(indent)
 			if tabs > deeper 'tooDeep'
 				throw self.fail(src, message: "a line is indented more than one tab deeper than the line above", at: lineBegin)
@@ -278,66 +322,73 @@ type Lexer
 				end 'dedents'
 			end 'dedented'
 			indent = tabs
+			began = lineBegin
 			return
 		end 'lines'
 	end 'lineStart'
 
-	// skipSpaceLine skips the line at pos if it holds only whitespace, or whitespace and a comment, whatever its
-	// indentation: neither says anything the formatter cannot put right. It reports whether it did.
-	function skipSpaceLine(mutates self, src Source) returns bool throws SyntaxError
-		var at = pos
-		var c = src.text.byteAt(at)
-		while c == byteSpace or c == byteTab or c == byteCR 'blanks'
-			if c == byteCR then _ = try textCharacter(src, errs: errors, file: file, at: at, limit: limit)
-			at = table.successor(at)
-			c = src.text.byteAt(at)
-		end 'blanks'
-		if c == ast.byteNewline 'blank'
-			pos = table.successor(at)
-			return true
-		end 'blank'
-		if c == byteSlash and src.text.byteAt(table.successor(at)) == byteSlash 'comment'
-			let stop = try self.comment(src, start: at)
-			pos = table.successor(stop)
-			return true
-		end 'comment'
-		return false
-	end 'skipSpaceLine'
+	// skipSpace is where the text from `from` holds more than spaces, tabs, carriage returns before a newline and block
+	// comments, which are whitespace wherever they stand.
+	function skipSpace(mutates self, src Source, from Count) returns Count throws SyntaxError
+		var at = from
+		while at < limit 'space'
+			let c = src.text.byteAt(at)
+			if c == byteSpace or c == byteTab 'blank'
+				at = table.successor(at)
+			end 'blank' else if c == byteCR 'cr'
+				at = try textCharacter(src, errs: errors, file: file, at: at, limit: limit)
+			end 'cr' else if c == byteSlash and table.successor(at) < limit and src.text.byteAt(table.successor(at)) == byteStar 'block'
+				var state = dfaStart
+				let stop = longestMatch(src.text, from: at, limit: limit, state: state)
+				if dfaAccept(state) != TokenKind.blockComment then throw self.unfinished(src, state: state, start: at)
+				at = try self.blockComment(src, start: at, stop: stop)
+			end 'block' else 'other'
+				return at
+			end 'other'
+		end 'space'
+		return at
+	end 'skipSpace'
 
-	// closesLater is whether the parentheses and braces left open at the end of a line, left of them, close in a later line of
-	// the file, from: what they hold breaks across lines. The text of strings and comments is passed over.
-	function closesLater(src Source, from Count, left Count) returns bool
-		var open = left
-		var i = from
-		while i < limit 'scan'
-			let c = src.text.byteAt(i)
-			if c == byteQuote 'string'
-				i = quotedEnd(src.text, from: i + 1, limit: limit)
-			end 'string' else if c == byteSlash and table.successor(i) < limit and src.text.byteAt(table.successor(i)) == byteSlash 'comment'
-				while i < limit and src.text.byteAt(i) != ast.byteNewline 'line'
-					i = i + 1
-				end 'line'
-			end 'comment' else if c == byteLParen or c == byteLBrace 'opens'
-				open = table.successor(open)
-			end 'opens' else if c == byteRParen or c == byteRBrace 'closes'
-				open = table.predecessor(open)
-				if open == 0 then return true
-			end 'closes'
-			i = table.successor(i)
-		end 'scan'
-		return false
-	end 'closesLater'
+	// blockComment checks the text of the block comment from start until stop, which may hold newlines, and returns stop.
+	function blockComment(mutates self, src Source, start Count, stop Count) returns Count throws SyntaxError
+		var at = start
+		while at < stop 'lines'
+			at = try textRunEnd(src, errs: errors, file: file, from: at, limit: stop, close: ast.byteNewline)
+			if at < stop then at = table.successor(at)
+		end 'lines'
+		return stop
+	end 'blockComment'
 
 	// comment checks the text of the comment at start, which runs to the end of its line, and returns where the line ends.
 	function comment(mutates self, src Source, start Count) returns Count throws SyntaxError
 		return try textRunEnd(src, errs: errors, file: file, from: start, limit: limit, close: ast.byteNewline)
 	end 'comment'
 
-	// lexLine runs the generated DFA (tokens_gen.maxon) from each position to the longest token there, up to the end
-	// of the line. It never backs off: a match that stops in a state accepting no token is an error naming the
-	// unfinished token.
+	// lexLine reads a line, and the lines its brackets join to it. A break inside brackets joins the next line only when
+	// every bracket open at it closes later in the file; after one that never closes, the line ends there, as if the bracket
+	// were not there, so the parser refuses that line alone. The lexer joins at first, holding the first break of the
+	// brackets, and only a file that ends with a bracket open since that break, or that fails since it, sends the lexer
+	// back there once, with every bracket after it decided.
 	function lexLine(mutates self, src Source) throws SyntaxError
 		let lineFirst = tokens.count()
+		var refused = false
+		try 'read'
+			self.lexTokens(src, lineFirst: lineFirst)
+		end 'read' otherwise 'refused'
+			refused = true
+		end 'refused'
+		if holding 'unclosed'
+			self.rewind()
+			try self.lexTokens(src, lineFirst: lineFirst)
+		end 'unclosed' else if refused 'failed'
+			throw SyntaxError.refused
+		end 'failed'
+	end 'lexLine'
+
+	// lexTokens runs the generated DFA (tokens_gen.maxon) from each position to the longest token there, up to the end
+	// of the line. It never backs off: a match that stops in a state accepting no token is an error naming the
+	// unfinished token.
+	function lexTokens(mutates self, src Source, lineFirst Count) throws SyntaxError
 		while pos < limit 'tokens'
 			var start = pos
 			// Most tokens follow one space; step over it here rather than in a round of the DFA. Any other
@@ -347,13 +398,7 @@ type Lexer
 				if c != byteSpace and c != byteTab and c != byteCR and c != ast.byteNewline then start = table.successor(start)
 			end 'oneSpace'
 			var state = dfaStart
-			var i = start
-			while i < limit 'run'
-				let next = dfaNext(state, class: dfaClass(src.text.byteAt(i)))
-				if next == 0 then break 'run'
-				state = next
-				i = i + 1
-			end 'run'
+			var i = longestMatch(src.text, from: start, limit: limit, state: state)
 			var kind = dfaAccept(state)
 			if self.isIntegerBeforePoint(src, kind: kind, start: start, stop: i) 'integer'
 				kind = TokenKind.integer
@@ -368,35 +413,33 @@ type Lexer
 				continue 'tokens'
 			end 'bang'
 			if kind == TokenKind.noToken then throw self.unfinished(src, state: state, start: start)
-			if kind == TokenKind.whitespace or kind == TokenKind.lineComment 'skipped'
+			if kind == TokenKind.whitespace or kind == TokenKind.lineComment or kind == TokenKind.blockComment 'skipped'
 				let resume = try self.skipped(src, kind: kind, start: start, stop: i)
 				pos = resume
 				continue 'tokens'
 			end 'skipped'
-			if kind == TokenKind.blockComment 'block'
-				throw self.fail(src, message: "a block comment is not allowed; write // comments on their own lines or after code", at: start)
-			end 'block'
 			if inTokenSet(tokenScanned, kind: kind) 'scanned'
 				i = try scanRest(src, errs: errors, file: file, kind: kind, start: start)
 			end 'scanned'
 			pos = i
 			if kind == TokenKind.newline 'newline'
-				if depth > 0 and self.opensDirective(lineFirst) 'directive'
-					// A condition with a parenthesis left open is the directive's to refuse, at the token that closes none.
-					depth = 0 as Count
-				end 'directive'
-				if depth > 0 and self.closesLater(src, from: i, left: depth) 'inParens'
-					throw self.fail(src, message: "a line breaks inside parentheses; keep what they hold on one line", at: start)
-				end 'inParens'
-				// Parentheses that never close leave the line as it stands, for the parser to refuse the token that cannot continue
-				// what they hold, as maxon's does.
-				depth = 0 as Count
-				try self.emit(src, kind: kind, start: start, stop: i)
+				// A joined break is whitespace, and the next line's leading whitespace is no indentation.
+				if depth > 0 and self.joins(lineFirst, at: start) then continue 'tokens'
+				try self.endLine(src, start: start, stop: i)
 				return
-			end 'newline' else if kind == TokenKind.lParen or kind == TokenKind.lBrace 'open'
+			end 'newline' else if opensBracket(kind) 'open'
+				if depth == 0 'first'
+					opener = brackets
+					openerToken = tokens.count()
+				end 'first'
 				depth = table.successor(depth)
-			end 'open' else if kind == TokenKind.rParen or kind == TokenKind.rBrace 'close'
-				if depth > 0 then depth = depth - 1
+				brackets = table.successor(brackets)
+			end 'open' else if closesBracket(kind) 'close'
+				if depth > 0 'inside'
+					depth = depth - 1
+					if depth == 0 then holding = false
+				end 'inside'
+				brackets = table.successor(brackets)
 			end 'close' else if kind == TokenKind.label or kind == TokenKind.testName 'label'
 				// A label's or a test name's token is the text between its quotes.
 				start = table.successor(start)
@@ -406,12 +449,77 @@ type Lexer
 			end 'label'
 			try self.emit(src, kind: kind, start: start, stop: i)
 		end 'tokens'
+		// The brackets held never closed: lexLine goes back to their first break before the line ends.
+		if holding then return
 		if not inline 'unended'
 			// The last line of a file that ends with no newline ends at the file's end.
-			depth = 0 as Count
-			try self.emit(src, kind: TokenKind.newline, start: limit, stop: limit)
+			try self.endLine(src, start: limit, stop: limit)
 		end 'unended'
-	end 'lexLine'
+	end 'lexTokens'
+
+	// endLine ends the code line being read with the newline from start until stop.
+	function endLine(mutates self, src Source, start Count, stop Count) throws SyntaxError
+		depth = 0 as Count
+		try self.emit(src, kind: TokenKind.newline, start: start, stop: stop)
+		lines.push(ast.LineSpan.make(try began as diag.U32 otherwise panic("a line starts past U32"), until: try start as diag.U32 otherwise panic("a line ends past U32")))
+	end 'endLine'
+
+	// joins is whether the break at `at`, inside brackets, joins the next line to this one. Brackets close in the order
+	// they opened, so every bracket open at the break closes later exactly when the opener does.
+	function joins(mutates self, lineFirst Count, at Count) returns bool
+		// A directive line never joins the next: a condition with a bracket left open is the directive's to refuse.
+		if self.opensDirective(lineFirst) then return false
+		if decided then return try closing.get(try opener - closingFrom otherwise panic("a bracket opens before the first one decided")) otherwise panic("a bracket was read past the ones decided")
+		if not holding 'hold'
+			holding = true
+			held.at = at
+			held.tokens = tokens.count()
+			held.lines = lines.count()
+			held.errors = errors.count()
+			held.bang = bang.count()
+			held.depth = depth
+			held.brackets = brackets
+			held.began = began
+		end 'hold'
+		return true
+	end 'joins'
+
+	// rewind goes back to the break held, after the lexer read on from it to the end of the file, or to an error, with the
+	// opener never closed. Read from the last bracket back, an opening bracket closes later exactly when a closing one after
+	// it is left over for it; that decides every break from the hold on, so no break is read a third time.
+	function rewind(mutates self)
+		let count = try brackets - opener otherwise panic("the brackets read are fewer than the opener's place")
+		closing = Closes.create(count)
+		var place = count
+		var pending = 0 as Count
+		var at = tokens.count()
+		while at > openerToken 'back'
+			at = table.predecessor(at)
+			let kind = (try tokens.get(at) otherwise panic("tokens: index out of range")).kind
+			if closesBracket(kind) 'close'
+				place = table.predecessor(place)
+				pending = table.successor(pending)
+			end 'close' else if opensBracket(kind) 'open'
+				place = table.predecessor(place)
+				if pending > 0 'closes'
+					try closing.set(place, value: true) otherwise panic("closing: a bracket past the ones counted")
+					pending = table.predecessor(pending)
+				end 'closes'
+			end 'open'
+		end 'back'
+		closingFrom = opener
+		decided = true
+		holding = false
+		rewinds = table.successor(rewinds)
+		tokens.truncate(held.tokens)
+		lines.truncate(held.lines)
+		errors.truncate(held.errors)
+		bang.truncate(held.bang)
+		pos = held.at
+		depth = held.depth
+		brackets = held.brackets
+		began = held.began
+	end 'rewind'
 
 	// opensDirective is whether the line whose first token is the one at first is a `#if`.
 	function opensDirective(first Count) returns bool
@@ -433,8 +541,7 @@ type Lexer
 	end 'isIntegerBeforePoint'
 
 	// skipped is where lexLine goes on after the whitespace or the comment from start to stop, which are not tokens. They are
-	// checked here, off lexLine's path: a carriage return that ends no line is a control character, and a comment inside an
-	// interpolation is refused.
+	// checked here, off lexLine's path: a carriage return that ends no line is a control character.
 	function skipped(mutates self, src Source, kind TokenKind, start Count, stop Count) returns Count throws SyntaxError
 		if kind == TokenKind.whitespace 'space'
 			for at in start upto stop 'each'
@@ -444,9 +551,7 @@ type Lexer
 			end 'each'
 			return stop
 		end 'space'
-		if inline 'interpolation'
-			throw self.fail(src, message: "a comment inside an interpolation; move it after the line", at: start)
-		end 'interpolation'
+		if kind == TokenKind.blockComment then return try self.blockComment(src, start: start, stop: stop)
 		return try self.comment(src, start: start)
 	end 'skipped'
 
@@ -492,6 +597,38 @@ export function afterShebang(text String, from Count, until Count) returns Count
 	end 'line'
 	return at
 end 'afterShebang'
+
+// longestMatch runs the generated DFA (tokens_gen.maxon) over text from `from` to the longest token there, leaving in state
+// the state it stopped in, and returns where that token ends.
+function longestMatch(text String, from Count, limit Count, mutates state Count) returns Count
+	var i = from
+	while i < limit 'run'
+		let next = dfaNext(state, class: dfaClass(text.byteAt(i)))
+		if next == 0 then return i
+		state = next
+		i = i + 1
+	end 'run'
+	return i
+end 'longestMatch'
+
+export function opensBracket(kind TokenKind) returns bool
+	return kind == TokenKind.lParen or kind == TokenKind.lBracket or kind == TokenKind.lBrace
+end 'opensBracket'
+
+export function closesBracket(kind TokenKind) returns bool
+	return kind == TokenKind.rParen or kind == TokenKind.rBracket or kind == TokenKind.rBrace
+end 'closesBracket'
+
+// commentEnd is where the comment that starts at at, between two tokens the lexer read, ends: a line comment where its line
+// does, a block comment after its `*/`. The lexer's DFA decides it, so every reader of the text between tokens agrees with
+// the compiler.
+export function commentEnd(text String, at Count, limit Count) returns Count
+	var state = dfaStart
+	let stop = longestMatch(text, from: at, limit: limit, state: state)
+	let kind = dfaAccept(state)
+	if kind != TokenKind.lineComment and kind != TokenKind.blockComment then panic("the text between two tokens holds a slash that starts no comment")
+	return stop
+end 'commentEnd'
 
 // textRunEnd is where the text from `from` stops before limit, at a newline or at the byte close, with every character on the
 // way checked as text: printable ASCII passes, and textCharacter decides any other byte. The inliner copies no body whose hot
@@ -548,6 +685,28 @@ end 'scanByteString'
 // with an indent, and one indented less starts with a dedent for each tab. Each file ends with a fileEnd and the module
 // with an eof.
 export function lexSource(src Source, mutates errs diag.ErrorList) returns Tokens throws SyntaxError
+	var lx = try lexFiles(src, errs: errs)
+	return exchange(lx.tokens, value: Tokens.create(0))
+end 'lexSource'
+
+// Lexed is the tokens of a source and its code lines as the lexer read them (ast.Tree.lines).
+export type Lexed
+	export var toks as Tokens
+	export var lines as ast.LineSpans
+
+	export static function make(consumes toks Tokens, consumes lines ast.LineSpans) returns Lexed
+		return Lexed{toks: toks, lines: lines}
+	end 'make'
+end 'Lexed'
+
+// lexSourceLines is lexSource with the code lines it read.
+export function lexSourceLines(src Source, mutates errs diag.ErrorList) returns Lexed throws SyntaxError
+	var lx = try lexFiles(src, errs: errs)
+	return Lexed.make(exchange(lx.tokens, value: Tokens.create(0)), lines: exchange(lx.lines, value: ast.LineSpans.create(0)))
+end 'lexSourceLines'
+
+// lexFiles is the lexer that has read every file of src, or the error it stopped at, moved to errs.
+function lexFiles(src Source, mutates errs diag.ErrorList) returns Lexer throws SyntaxError
 	var lx = Lexer.make(0 as Count, pos: 0 as Count, limit: 0 as Count, inline: false)
 	var failed = false
 	try 'files'
@@ -558,8 +717,9 @@ export function lexSource(src Source, mutates errs diag.ErrorList) returns Token
 	end 'files' otherwise 'refused'
 		failed = true
 	end 'refused'
-	return try lexed(lx, failed: failed, errs: errs)
-end 'lexSource'
+	try refuseFailed(lx, failed: failed, errs: errs)
+	return lx
+end 'lexFiles'
 
 // lexInterpolation lexes the expression of an interpolation from begin to until in the file of the index: part of one
 // line, with no layout of its own.
@@ -573,11 +733,12 @@ export function lexInterpolation(src Source, mutates errs diag.ErrorList, file C
 	end 'line' otherwise 'refused'
 		failed = true
 	end 'refused'
-	return try lexed(lx, failed: failed, errs: errs)
+	try refuseFailed(lx, failed: failed, errs: errs)
+	return exchange(lx.tokens, value: Tokens.create(0))
 end 'lexInterpolation'
 
-// lexed is the tokens of a lexer that is done, or the error it failed with, moved to errs.
-function lexed(mutates lx Lexer, failed bool, mutates errs diag.ErrorList) returns Tokens throws SyntaxError
+// refuseFailed throws the error a lexer that is done failed with, moved to errs.
+function refuseFailed(mutates lx Lexer, failed bool, mutates errs diag.ErrorList) throws SyntaxError
 	if lx.bang.count() > 0 and not (failed and lx.errorAt(table.predecessor(lx.errors.count())).code == diag.errUnexpectedCharacter) 'bang'
 		// The token maxon's parser refuses, where no character that its lexer refuses comes after it.
 		errs.push(lx.bang.pop())
@@ -587,8 +748,7 @@ function lexed(mutates lx Lexer, failed bool, mutates errs diag.ErrorList) retur
 		errs.push(try lx.errors.pop() otherwise panic("the lexer failed with no error"))
 		throw SyntaxError.refused
 	end 'refused'
-	return exchange(lx.tokens, value: Tokens.create(0))
-end 'lexed'
+end 'refuseFailed'
 
 // sourceOf is the source of a module with one file.
 export function sourceOf(consumes text String, path String) returns Source

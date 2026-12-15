@@ -21,14 +21,31 @@ end 'Record'
 
 export typealias RecordList = Array with Record
 
+// LineSpan is a code line as the lexer reads it (syntax.Lexer): from the start of its first line to the newline that ends it,
+// past every break inside brackets that the lexer joined.
+export type LineSpan
+	export var begin as diag.U32
+	export var until as diag.U32
+
+	export static function make(begin diag.U32, until diag.U32) returns LineSpan
+		return LineSpan{begin: begin, until: until}
+	end 'make'
+end 'LineSpan'
+
+export typealias LineSpans = Array with LineSpan
+
 // GroupedNode is an expression written in pairs of grouping parentheses, depth of them: `((a))` is a in two. The parser
-// accepts any nesting, so the depth has no record's room and is held apart.
+// accepts any nesting, so the depth has no record's room and is held apart. opens is where the outermost `(` stands and
+// closes is past its `)`: what lies between a parenthesis and the expression is any run of whitespace and comments, so
+// the text cannot be scanned back from the expression to find it.
 export type GroupedNode
 	export var node as NodeID
 	export var depth as Count
+	export var opens as Count
+	export var closes as Count
 
-	export static function make(node NodeID, depth Count) returns GroupedNode
-		return GroupedNode{node: node, depth: depth}
+	export static function make(node NodeID, depth Count, opens Count, closes Count) returns GroupedNode
+		return GroupedNode{node: node, depth: depth, opens: opens, closes: closes}
 	end 'make'
 end 'GroupedNode'
 
@@ -169,13 +186,16 @@ export type Tree
 	export var inactiveNames as NameUses
 	// grouped holds the expressions written in grouping parentheses, in the order of their nodes.
 	export var grouped as GroupedNodes
+	// lines are the module's code lines in the order of the text, every one the lexer read, a directive's and those of the
+	// branches the target leaves out included: the one record of where a line that brackets span starts and ends.
+	export var lines as LineSpans
 
 	export static function new(module diag.ModuleID, consumes text String) returns Tree
 		var recs = RecordList.create(0)
 		recs.push(Record.make(NodeKind.none, start: 0 as diag.U32))
 		var ls = U32List.create(0)
 		ls.push(0 as diag.U32)
-		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), refusedMembers: NodeIDList.create(0), inactiveNames: NameUses.create(0), grouped: GroupedNodes.create(0)}
+		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), refusedMembers: NodeIDList.create(0), inactiveNames: NameUses.create(0), grouped: GroupedNodes.create(0), lines: LineSpans.create(0)}
 	end 'new'
 
 	// rewind drops the records, list words and strings made after the tree held as many as the counts: what the parse of a
@@ -212,24 +232,36 @@ export type Tree
 		return (try grouped.get(at) otherwise panic("grouped: index out of range")).depth
 	end 'groupingOf'
 
-	export function group(mutates self, id NodeID)
+	// parenthesesOf is the outermost grouping parentheses the expression id is written in, or none where it is written in
+	// none.
+	export function parenthesesOf(id NodeID) returns Option with GroupedNode
+		let at = self.groupedFrom(id)
+		if not self.holdsAt(at, id: id) then return Option.none
+		let held = try grouped.get(at) otherwise panic("grouped: index out of range")
+		return Option.some(GroupedNode.make(held.node, depth: held.depth, opens: held.opens, closes: held.closes))
+	end 'parenthesesOf'
+
+	// group records that the expression id is written in one more pair of parentheses, which stand from opens until closes
+	// and enclose the pairs it was in.
+	export function group(mutates self, id NodeID, opens Count, closes Count)
 		let at = self.groupedFrom(id)
 		if self.holdsAt(at, id: id) 'deeper'
 			let depth = table.successor((try grouped.get(at) otherwise panic("grouped: index out of range")).depth)
-			(try grouped.get(at) otherwise panic("grouped: index out of range")).depth = depth
+			try grouped.set(at, value: GroupedNode.make(id, depth: depth, opens: opens, closes: closes)) otherwise panic("grouped: index out of range")
 		end 'deeper' else 'first'
-			grouped.insert(at, value: GroupedNode.make(id, depth: 1 as Count))
+			grouped.insert(at, value: GroupedNode.make(id, depth: 1 as Count, opens: opens, closes: closes))
 		end 'first'
 	end 'group'
 
 	// regroup writes the node by, which the check makes in place of the expression replaced, in the parentheses that one is
 	// written in, so that its extent is still the text written there.
 	export function regroup(mutates self, replaced NodeID, by NodeID)
-		let depth = self.groupingOf(replaced)
-		if depth == 0 then return
+		let parentheses = self.parenthesesOf(replaced)
+		if not parentheses.isSome() then return
 		let at = self.groupedFrom(by)
 		if self.holdsAt(at, id: by) then panic("regroup: the node {by} that the check made is written in parentheses of its own")
-		grouped.insert(at, value: GroupedNode.make(by, depth: depth))
+		let held = parentheses.unwrap()
+		grouped.insert(at, value: GroupedNode.make(by, depth: held.depth, opens: held.opens, closes: held.closes))
 	end 'regroup'
 
 	export function refusesBody(id NodeID) returns bool

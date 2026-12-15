@@ -3551,7 +3551,7 @@ xé
 ### A static member's initializer ends at the line holding the closing bracket of a kept `match` block
 
 <!-- test: error.a-match-expression-in-a-call-argument-of-a-static-let -->
-<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `tag`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -3565,7 +3565,7 @@ function tag(text String, tail String) returns String
 end 'tag'
 
 type Holder
-	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	static let LABEL = tag(match Mode.loud 'm'
 		quiet gives "quiet"
 		loud gives "loud"

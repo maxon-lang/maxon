@@ -142,9 +142,10 @@ string literals and comments, every character belongs to a token. Any other char
 // A comment on its own line is written one line at a time.
 ```
 
-A block comment (`/* ... */`) is refused (**E2001**, `a block comment is not allowed; write // comments on
-their own lines or after code`); an unterminated one is **E1007**. `maxon fmt` writes a comment after code one space
-after it, and a comment on its own line indented like the line after it.
+A block comment (`/* ... */`) is whitespace wherever it stands, an interpolation included; an unterminated one is
+**E1007**. `maxon fmt` writes it as `//` comment lines, one for each of its lines, and a comment between two tokens of a
+line after that line. It writes a comment after code one space after it, and a comment on its own line indented like the
+line after it.
 
 ### Doc Comments
 
@@ -3938,10 +3939,12 @@ same label. A missing label is **E2010** (`Expected a label`), and an `end` that
 ### Line Breaks Inside Brackets
 
 Layout is what `maxon fmt` writes; the compiler requires only indentation, one statement per line, labels, directives
-at the start of their line, and the encoding rules. A line break is only where the grammar has one, and never
-inside parentheses, brackets or braces: a call, a parameter list, a tuple, a literal and a parenthesized
-expression are written on one line (**E2001**, `a line breaks inside parentheses; keep what they hold on one line`).
-A code line indented with a space, or more than one tab deeper than the line above, is **E2001** too. Spacing and blank
+at the start of their line, and the encoding rules. A line break inside parentheses, brackets or braces is whitespace:
+a call, a parameter list, a tuple, a literal and a parenthesized expression may be written across lines, and `fmt` writes
+what they hold on one line. A line break joins only inside brackets that close later in the file: after one that never
+closes, the line ends there, as if the bracket were not there, so that line is refused and the declarations after it are
+read.
+A code line indented with a space, or more than one tab deeper than the line above, is **E2001**. Spacing and blank
 lines are not checked: the compiler accepts several spaces or a tab between tokens, trailing whitespace and blank lines
 anywhere, and `fmt` writes the normal form:
 
@@ -3951,15 +3954,11 @@ anywhere, and `fmt` writes the normal form:
 - One blank line separates two top-level declarations and comes before each function of a type, an enum or a union;
   there are no other blank lines, none inside a function body.
 
-```maxon error
-let total = add(
-	1,
-	b: 2
-) // error E2001: a line breaks inside parentheses; keep what they hold on one line
-```
+`fmt` turns `add(`, `1,`, `b: 2` and `)` on four lines into `add(1, b: 2)`, and a comment between them into a `//`
+comment after the line.
 
-A `match` or a labelled `otherwise` handler keeps its own lines up to its `end`: one arm or statement per line.
-The condition of a `#if` is written on one line.
+A block handler inside brackets, as in an argument, is not supported: its statements are one per line, which the joined
+lines do not keep, so the block's value is bound on a line of its own. The condition of a `#if` is written on one line.
 
 ### Expression Statements
 

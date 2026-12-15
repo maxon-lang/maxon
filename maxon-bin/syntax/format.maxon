@@ -29,10 +29,53 @@ function trimmedEnd(text String, begin Count, until Count) returns Count
 	return stop
 end 'trimmedEnd'
 
-// startsWithComment is whether the text from at until until starts a comment.
-function startsWithComment(text String, at Count, until Count) returns bool
-	return table.successor(at) < until and text.byteAt(at) == byteSlash and text.byteAt(table.successor(at)) == byteSlash
-end 'startsWithComment'
+// blockCommentDelimiter is the length of `/*` and of `*/`.
+let blockCommentDelimiter = 2 as Count
+
+// emptyComment is a comment line that holds no text.
+let emptyComment = "//"
+
+// commentLines is the comment from at until stop, one the lexer skipped, in the normal form: a // comment as it is written
+// less its trailing whitespace, and a block comment as a // line for each line of its body, each trimmed and without a
+// leading `*`, its empty first and last lines left out. A block comment that holds no text is one empty //.
+function commentLines(text String, at Count, stop Count) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	if text.byteAt(table.successor(at)) == byteSlash 'line'
+		lines.push(text.sliceBytes(at, endPos: trimmedEnd(text, begin: at, until: stop)).clone())
+		return lines
+	end 'line'
+	let bodyEnd = try stop - blockCommentDelimiter otherwise panic("a block comment ends before its */")
+	var lineBegin = try at + blockCommentDelimiter otherwise panic("a source offset overflows")
+	var bodies = ast.StringList.create(0)
+	while true 'lines'
+		let lineEnd = Markdown.indexOfByte(text, c: ast.byteNewline, at: lineBegin, until: bodyEnd)
+		var first = skipSourceWhitespace(text, begin: lineBegin, until: lineEnd)
+		if first < lineEnd and text.byteAt(first) == byteStar then first = skipSourceWhitespace(text, begin: table.successor(first), until: lineEnd)
+		bodies.push(text.sliceBytes(first, endPos: trimmedEnd(text, begin: first, until: lineEnd)).clone())
+		if lineEnd >= bodyEnd then break 'lines'
+		lineBegin = table.successor(lineEnd)
+	end 'lines'
+	var from = 0 as Count
+	var until = bodies.count()
+	if bodies.get(0) == "" then from = 1
+	if until > from and (try bodies.get(table.predecessor(until)) otherwise panic("bodies: index out of range")) == "" then until = table.predecessor(until)
+	for i in from upto until 'each'
+		let body = try bodies.get(i) otherwise panic("bodies: index out of range")
+		lines.push(emptyComment if body == "" else "{emptyComment} {body}")
+	end 'each'
+	if lines.count() == 0 then lines.push(emptyComment)
+	return lines
+end 'commentLines'
+
+// joinedComment is comments as the one comment of a line: each after the one before it, one space between them.
+function joinedComment(comments ast.StringList) returns String
+	var out = ByteArray.create(0)
+	for i in 0 upto comments.count() 'each'
+		if i > 0 then out.push(byteSpace)
+		out.append(comments.get(i).toByteArray())
+	end 'each'
+	return String.from(out)
+end 'joinedComment'
 
 // Formatter is the output of a parser that formats: the tokens of the program, each after the gap the layout puts before
 // it.
@@ -44,9 +87,12 @@ type Formatter
 	var tokenStart as Count
 	// regions is the number of `#if` regions around the line being written; a line is indented a tab for each.
 	var regions as Count
+	// displaced is the comments taken out of the line being written, from between two of its tokens, at a break inside its
+	// brackets or from an interpolation, in the order of the text. They go after the line (endLine).
+	var displaced as ast.StringList
 
 	static function new() returns Formatter
-		return Formatter{out: ByteArray.create(0), depth: 0 as Count, tokenStart: 0 as Count, regions: 0 as Count}
+		return Formatter{out: ByteArray.create(0), depth: 0 as Count, tokenStart: 0 as Count, regions: 0 as Count, displaced: ast.StringList.create(0)}
 	end 'new'
 
 	// tabsAt is the indentation of a line at the level, which the `#if` regions around it add to.
@@ -73,27 +119,40 @@ type Formatter
 		_ = try out.pop() otherwise panic("the formatter's output ran out while it dropped a blank line")
 	end 'dropBlankLine'
 
-	// gapLine writes a line of the gap before a line of code: a blank line, or a comment line indented like the code.
-	function gapLine(mutates self, text String, begin Count, until Count, blank bool, tabs Count)
+	// gapLine writes a line of the gap before a line of code: a blank line, or the comment line text indented like the code.
+	function gapLine(mutates self, text String, blank bool, tabs Count)
 		if blank 'blank'
 			self.blankLine()
 			return
 		end 'blank'
 		self.indent(tabs)
-		let first = skipSourceWhitespace(text, begin: begin, until: until)
-		appendRange(out, text: text, begin: first, until: trimmedEnd(text, begin: first, until: until))
+		out.append(text.toByteArray())
 		out.push(ast.byteNewline)
 	end 'gapLine'
 
-	// trailingComment writes the comment after code, if the text from begin until until, which ends where the line does,
-	// holds one: one space after the code, with its own text unchanged.
-	function trailingComment(mutates self, text String, begin Count, until Count)
-		let first = skipSourceWhitespace(text, begin: begin, until: until)
-		if startsWithComment(text, at: first, until: until) 'comment'
-			out.push(byteSpace)
-			appendRange(out, text: text, begin: first, until: trimmedEnd(text, begin: first, until: until))
-		end 'comment'
-	end 'trailingComment'
+	// takeComments takes the comments of the text from begin until until, which stands between two tokens of one line, out of
+	// that line: they go after it (endLine).
+	function takeComments(mutates self, text String, begin Count, until Count)
+		var at = begin
+		while at < until 'gap'
+			if text.byteAt(at) == byteSlash 'comment'
+				let stop = commentEnd(text, at: at, limit: until)
+				displaced.append(commentLines(text, at: at, stop: stop))
+				at = stop
+			end 'comment' else 'space'
+				at = table.successor(at)
+			end 'space'
+		end 'gap'
+	end 'takeComments'
+
+	// endLine ends a line whose last token ends at begin and whose end is at until: the comments taken out of the line and those
+	// after its code are one comment after it, one space after the code, in the order of the text.
+	function endLine(mutates self, text String, begin Count, until Count)
+		self.takeComments(text, begin: begin, until: until)
+		if displaced.count() == 0 then return
+		out.push(byteSpace)
+		out.append(joinedComment(exchange(displaced, value: ast.StringList.create(0))).toByteArray())
+	end 'endLine'
 
 	// replaceString rewrites the string literal t, the last token written, with each interpolation formatted: formatted
 	// holds the text of each of the string's interpolations, in order, and parts are its parts.
@@ -122,9 +181,10 @@ type Formatter
 end 'Formatter'
 
 // formatSource returns text, a Maxon source file, in its normal form, the one layout: one space or none between tokens, one
-// tab per indentation level, and blank lines exactly where the rules put them. It changes only the whitespace between
-// tokens, the blank lines and the position of comments; every token, and every comment's text, stays. Line endings become
-// LF, a byte order mark goes, and the file ends with a newline. Whatever the lexer or the parser refuses, such as
+// tab per indentation level, each logical line on one line, and blank lines exactly where the rules put them. It changes
+// only the whitespace between tokens, the blank lines and the place and spelling of comments; every token, and the text of
+// every comment, stays. A block comment becomes // lines (commentLines), and a comment from inside a line goes after it.
+// Line endings become LF, a byte order mark goes, and the file ends with a newline. Whatever the lexer or the parser refuses, such as
 // indentation with spaces or a syntax error, is returned as errors.
 export function formatSource(file String, text String) returns FormatResult
 	var errs = diag.ErrorList.create(0)

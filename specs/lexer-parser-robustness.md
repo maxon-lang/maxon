@@ -47,7 +47,7 @@ error E2010: specs/lexer-parser-robustness/truncated-after-function-name.maxon:2
 ```
 
 <!-- test: truncated-mid-param-list -->
-<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+<!-- skip: language difference: a bracket that never closes ends its line, so the parser refuses the line's end, where maxon reads on across the break and refuses the token after it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main(
 ```
@@ -56,7 +56,7 @@ error E2010: specs/lexer-parser-robustness/truncated-mid-param-list.maxon:3:1: E
 ```
 
 <!-- test: truncated-after-param-name -->
-<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+<!-- skip: language difference: a bracket that never closes ends its line, so the parser refuses the line's end, where maxon reads on across the break and refuses the token after it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main(x
 ```
@@ -148,7 +148,7 @@ error E2010: specs/lexer-parser-robustness/truncated-after-dot.maxon:3:14: Expec
 ```
 
 <!-- test: truncated-after-open-paren -->
-<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+<!-- skip: language difference: a bracket that never closes ends its line, so the parser refuses the line's end, where maxon reads on across the break and refuses the token after it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = (
@@ -158,7 +158,7 @@ error E2004: specs/lexer-parser-robustness/truncated-after-open-paren.maxon:4:1:
 ```
 
 <!-- test: truncated-after-arg-comma -->
-<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+<!-- skip: language difference: a bracket that never closes ends its line, so the parser refuses the line's end, where maxon reads on across the break and refuses the token after it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = f(1,
@@ -828,4 +828,33 @@ end 'main'
 ```
 ```maxoncstderr
 error E1004: specs/lexer-parser-robustness/non-hex-unicode-escape.maxon:3:10: Invalid unicode escape '\uZZZZ': expected 4 hex digits in string interpolation
+```
+
+<!-- test: a-grouping-parenthesis-holds-its-expression-across-lines-and-comments -->
+Lines join inside parentheses and a comment between them is whitespace, so a grouping parenthesis may stand on a line of its own, apart from what it groups.
+```maxon
+typealias Total = int(0 to 1000)
+
+function main() returns ExitCode
+	let a = (
+		1 + 2 // sum
+	) as Total
+	let b = (3 +
+		4 /* four */) as Total
+	var u = 5 as Total
+	u = (
+		u + 1
+	)
+	let c = ((
+		a + b
+	))
+	print("{a + b + u + c}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+26
 ```

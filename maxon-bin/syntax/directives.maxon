@@ -32,14 +32,16 @@ let hashElseText = "#else"
 let hashEndifText = "#endif"
 
 // Resolved is the tokens of a module once its directives are resolved, the text of each directive line in the order of
-// the source, which a formatting parser writes back, and the names written in the branches the target leaves out (inactive).
+// the source, which a formatting parser writes back, the names written in the branches the target leaves out (inactive), and
+// the code lines the lexer read, of every branch (codeLines).
 export type Resolved
 	export var toks as Tokens
 	export var lines as ast.StringList
 	export var inactive as ast.NameUses
+	export var codeLines as ast.LineSpans
 
 	export static function make(consumes toks Tokens, consumes lines ast.StringList) returns Resolved
-		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0)}
+		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0), codeLines: ast.LineSpans.create(0)}
 	end 'make'
 end 'Resolved'
 
@@ -176,20 +178,21 @@ type DirectiveWalker
 	end 'describeAt'
 
 	// lineText is the directive line from the token at first until the one at until, with one space between its tokens
-	// where the layout puts one, and the comment after it.
+	// where the layout puts one, and its comments after it (Formatter.endLine).
 	function lineText(first Count, until Count) returns String
 		var text = ByteArray.create(0)
 		var prev = TokenKind.newline
+		var f = Formatter.new()
 		for i in first upto until 'each'
 			let kind = self.kindAt(i)
+			if i > first then f.takeComments(src.text, begin: (try raw.get(table.predecessor(i)) otherwise panic("raw: index out of range")).endOffset(), until: (try raw.get(i) otherwise panic("raw: index out of range")).start as Count)
 			if i > first and not (inTokenSet(tokenNoSpaceAfter, kind: prev) or inTokenSet(tokenNoSpaceBefore, kind: kind) or (kind == TokenKind.lParen and prev == TokenKind.name)) 'space'
 				text.push(byteSpace)
 			end 'space'
 			text.append(self.textOf(i).toByteArray())
 			prev = kind
 		end 'each'
-		var f = Formatter.new()
-		f.trailingComment(src.text, begin: (try raw.get(table.predecessor(until)) otherwise panic("raw: index out of range")).endOffset(), until: (try raw.get(until) otherwise panic("raw: index out of range")).start as Count)
+		f.endLine(src.text, begin: (try raw.get(table.predecessor(until)) otherwise panic("raw: index out of range")).endOffset(), until: (try raw.get(until) otherwise panic("raw: index out of range")).start as Count)
 		text.append(f.out)
 		return String.from(text)
 	end 'lineText'
@@ -390,8 +393,10 @@ end 'BuildConditions'
 // everyBranch every branch kept. Whatever reads the declarations of a source for a build reads them here, so that it never
 // sees one that the build leaves out or misses one that the build compiles.
 export function buildTokens(src Source, conditions BuildConditions, everyBranch bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
-	let toks = try lexSource(src, errs: errs)
-	return try resolveBuildDirectives(src, toks: toks, conditions: conditions, formatting: everyBranch, errs: errs)
+	var lexed = try lexSourceLines(src, errs: errs)
+	var resolved = try resolveBuildDirectives(src, toks: exchange(lexed.toks, value: Tokens.create(0)), conditions: conditions, formatting: everyBranch, errs: errs)
+	resolved.codeLines = exchange(lexed.lines, value: ast.LineSpans.create(0))
+	return resolved
 end 'buildTokens'
 
 // resolveBuildDirectives is resolveDirectives of a build under conditions, which the conditions of the directives read.

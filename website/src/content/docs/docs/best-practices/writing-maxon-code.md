@@ -40,7 +40,7 @@ if (x > 0) { ... }             if x > 0 'label' ... end 'label'
 null / nil / None              (does not exist: use try...otherwise, or declare a union)
 a / b   (b may be zero)        try a / b otherwise ...   (`/` and `mod` throw ArithmeticError.divisionByZero)
 xs[i]                          xs.get(i)   (there is no subscript: `a[i]` is a syntax error)
-;                              (no semicolons: newline-delimited; a line never breaks inside parentheses)
+;                              (no semicolons: newline-delimited; a line break inside brackets is whitespace)
 func(a, b, c)                  func(a, b: b, c: c)
 param int                      param SomeTypealias
 returns int                    returns SomeTypealias
@@ -51,7 +51,7 @@ mutable param                  mutates param  (`mutates`, `consumes` and `sets` 
 import / include               (does not exist: a module is a directory, and another module's names are written qualified: geometry.area())
 defer                          (does not exist)
 global var / static var        (do not exist: a local `var` passed to a `mutates` parameter, a field, or a service's fields)
-/* block comment */            // line comment   (a block comment is E2001)
+/* block comment */            // line comment   (`fmt` writes a block comment as `//` lines)
 ```
 
 ## Mandatory Rules
@@ -1654,7 +1654,7 @@ the start of their line, and the encoding rules. The normal form:
 - A line is indented with tabs, one per level. A blank line holds nothing.
 - Tokens on a line are separated by exactly one space, or by none: after `(`, before `)` and `,`, before the `(` of a call,
   around `.`. No trailing whitespace, no tab inside a line.
-- A line breaks only where the grammar has a break, never inside parentheses (E2001): a long call stays on one line.
+- A line breaks only where the grammar has a break: `fmt` writes a long call on one line, and joins what a bracket holds across lines.
 - Exactly one blank line separates top-level declarations. Inside a type, enum or union, one blank line comes before each
   function (unless it is the first line of the body). There are no other blank lines: none between fields or cases, none inside a function.
 - A file ends with one newline and starts with no byte order mark.

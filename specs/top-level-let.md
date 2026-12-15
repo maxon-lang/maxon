@@ -3269,7 +3269,7 @@ error E3005: <fragment>:11:9: argument type mismatch for 'n': expected 'Small', 
 ```
 
 <!-- test: error.a-match-expression-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->
-<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `tag`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -3282,7 +3282,7 @@ function tag(text String, tail String) returns String
 	return "{text}{tail}"
 end 'tag'
 
-// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 let LABEL = tag(match Mode.loud 'm'
 	quiet gives "quiet"
 	loud gives "loud"
@@ -3328,14 +3328,14 @@ loud next
 ```
 
 <!-- test: a-match-expression-in-an-array-element-ends-a-top-level-let-at-its-own-line -->
-<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ```maxon
 enum Mode
 	quiet
 	loud
 end 'Mode'
 
-// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 let LABELS = [match Mode.loud 'm'
 	quiet gives "quiet"
 	loud gives "loud"
@@ -3361,7 +3361,7 @@ next
 ```
 
 <!-- test: error.a-handler-block-otherwise-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->
-<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 <!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `parse`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
@@ -3380,7 +3380,7 @@ function tag(n Count, tail String) returns String
 	return "{n}{tail}"
 end 'tag'
 
-// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 let LABEL = tag(try parse(3) otherwise 'bad'
 	print("recovering\n")
 	panic("unreachable")
@@ -3660,7 +3660,7 @@ error E3217: <fragment>:19:10: the message `Maker.make` returns a function value
 ```
 
 <!-- test: error.a-spawn-refusal-beside-another-methods-abandoned-body-is-still-reported -->
-<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+<!-- skip: language difference: a bracket that never closes ends its line, so the parser refuses the line's end, where maxon reads on across the break and refuses the token after it, and a generic type is no service, so its spawn is E3134, where maxon refuses what the message returns (E3217) (docs/DIFFERENCES.md: A syntax error is the grammar's; A service is declared with `service`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3694,6 +3694,45 @@ end 'main'
 ```maxoncstderr
 error E2004: <fragment>:21:2: Expected expression but got 'end'
 error E3217: <fragment>:25:10: the message `Maker.make` returns a `Maker.Items` with no capability word, and this `spawn` makes `Maker` a service — whose reply is handed to the green thread that awaits it, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `returns isolated …` or `returns immutable …`
+```
+
+<!-- test: error.an-unclosed-bracket-in-a-method-body-keeps-the-types-other-members -->
+A `(` that never closes ends its line, so the parse error abandons only the method body it is in: the type keeps
+its other members, and the `spawn` that makes it a service is still refused for what `make` returns.
+```maxon
+typealias Tally = int(0 to 1000)
+
+typealias Op = function(Tally) returns Tally
+
+service Maker uses T
+	var seen as Tally
+
+	static function create(seed T) returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	function other() returns Tally
+		return add(self.seen,
+	end 'other'
+
+	export function make() returns Op
+		self.seen = try self.seen + 1 otherwise panic("out of range")
+		return function(n Tally) gives try n + 1 otherwise panic("out of range")
+	end 'make'
+end 'Maker'
+
+function main() returns ExitCode
+	let h = spawn Maker.create(1 as Tally)
+	let op = try await h.make() otherwise panic("the maker is running")
+	let result = op(1) as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return result
+end 'main'
+```
+```maxoncstderr
+error E2004: <fragment>:14:24: Expected expression but got '\n'
+error E3217: <fragment>:17:18: the message 'make' replies with a 'Op', which cannot cross back to the sender: 'Op' is a function value, a closure that a message could call only by waiting on what it cannot see; reply with the value it is derived from
 ```
 
 <!-- test: error.a-spawn-refusal-beside-an-unrelated-error-builds-no-loop-for-the-refused-instance -->
@@ -3734,7 +3773,7 @@ error E3217: <fragment>:25:10: the message `Maker.make` returns a `Maker.Items` 
 ```
 
 <!-- test: error.an-unclosed-bracket-ends-at-a-column-one-module-function -->
-<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+<!-- skip: language difference: a bracket that never closes ends its line, so the parser refuses the line's end, where maxon reads on across the break and refuses the token after it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Digit = int(0 to 9)
 

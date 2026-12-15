@@ -25,7 +25,7 @@ function expectParses(label String, input String)
 end 'expectParses'
 
 // expectSameContent checks that input and got, the layout written for it, lex to the same tokens, the same directive
-// lines and the same comments, each comment's text without the whitespace around it. The input is compared once its line
+// lines and the same comments, in the order of the text, each in its normal form. The input is compared once its line
 // endings are LF, its byte order mark is dropped and its last line ends, as the layout's rule "line endings are first
 // made LF" has the formatter do before it lexes: a carriage return or a byte order mark is not a token the lexer reads.
 function expectSameContent(label String, input String, got String)
@@ -34,7 +34,7 @@ function expectSameContent(label String, input String, got String)
 	let out = sourceOf(got.clone(), path: "{label}.maxon")
 	let toks = try lexSource(source, errs: errs) otherwise panic("{label}: the input does not lex")
 	let again = try lexSource(out, errs: errs) otherwise panic("{label}: the layout does not lex")
-	table.assertEqStr(gapText(out.text, toks: again), expected: gapText(source.text, toks: toks), label: "{label}: its comments")
+	table.assertEqStr(gapText(out, toks: again), expected: gapText(source, toks: toks), label: "{label}: its comments")
 	let resolved = try resolveDirectives(source, toks: toks, target: ast.Target.windowsX64(), formatting: true, errs: errs) otherwise panic("{label}: the input's directives do not resolve")
 	let resolvedAgain = try resolveDirectives(out, toks: again, target: ast.Target.windowsX64(), formatting: true, errs: errs) otherwise panic("{label}: the layout's directives do not resolve")
 	table.assertEqStr("{resolvedAgain.lines.count()} directive lines", expected: "{resolved.lines.count()} directive lines", label: label)
@@ -47,34 +47,52 @@ function expectSameContent(label String, input String, got String)
 	end 'difference'
 end 'expectSameContent'
 
-// gapText is what text holds between its tokens toks, the comments and a shebang line, one line each without the
-// whitespace around it.
-function gapText(text String, toks Tokens) returns String
-	var out = ByteArray.create(0)
-	var at = 0 as Count
-	for i in 0 upto toks.count() 'each'
-		let t = toks.get(i)
-		if (t.start as Count) > at then gapLines(text, begin: at, until: t.start as Count, out: out)
-		if t.endOffset() > at then at = t.endOffset()
-	end 'each'
-	gapLines(text, begin: at, until: text.byteLength(), out: out)
-	return String.from(out)
+// gapText is what src holds between its tokens toks, those of its interpolations included: its comments, each in its normal
+// form (commentLines), and a shebang line, in the order of the text with one space between them, as the formatter may move a
+// comment to the end of its line and join it to the others there.
+function gapText(src Source, toks Tokens) returns String
+	var pieces = ast.StringList.create(0)
+	gapPieces(src, toks: toks, until: src.text.byteLength(), pieces: pieces)
+	return joinedComment(pieces)
 end 'gapText'
 
-// gapLines appends to out each line of the text from begin until until that holds more than whitespace, without it.
-function gapLines(text String, begin Count, until Count, mutates out ByteArray)
-	var lineBegin = begin
-	while lineBegin < until 'lines'
-		let lineEnd = Markdown.indexOfByte(text, c: ast.byteNewline, at: lineBegin, until: until)
-		let first = skipSourceWhitespace(text, begin: lineBegin, until: lineEnd)
-		let last = trimmedEnd(text, begin: first, until: lineEnd)
-		if last > first 'held'
-			appendRange(out, text: text, begin: first, until: last)
-			out.push(ast.byteNewline)
-		end 'held'
-		lineBegin = table.successor(lineEnd)
-	end 'lines'
-end 'gapLines'
+// gapPieces adds to pieces what src holds between its tokens toks, which end before until, and inside the interpolations of
+// their strings.
+function gapPieces(src Source, toks Tokens, until Count, mutates pieces ast.StringList)
+	var at = 0 as Count
+	if toks.count() > 0 then at = toks.get(0).start as Count
+	for i in 0 upto toks.count() 'each'
+		let t = toks.get(i)
+		if (t.start as Count) > at then commentPieces(src.text, begin: at, until: t.start as Count, pieces: pieces)
+		if t.kind == TokenKind.string 'string'
+			for span in interpolationsOf(src, t: t) 'interpolations'
+				gapPieces(src, toks: interpolationTokens(src, span: span), until: span.until, pieces: pieces)
+			end 'interpolations'
+		end 'string'
+		if t.endOffset() > at then at = t.endOffset()
+	end 'each'
+	if until > at then commentPieces(src.text, begin: at, until: until, pieces: pieces)
+end 'gapPieces'
+
+// commentPieces adds to pieces each comment of the text from begin until until, and a line that holds no comment and more than
+// whitespace, a shebang line, without it.
+function commentPieces(text String, begin Count, until Count, mutates pieces ast.StringList)
+	var at = begin
+	while at < until 'gap'
+		let c = text.byteAt(at)
+		if c == byteSlash 'comment'
+			let stop = commentEnd(text, at: at, limit: until)
+			pieces.append(commentLines(text, at: at, stop: stop))
+			at = stop
+		end 'comment' else if ast.isLineBlank(c) or c == ast.byteNewline 'space'
+			at = table.successor(at)
+		end 'space' else 'line'
+			let lineEnd = Markdown.indexOfByte(text, c: ast.byteNewline, at: at, until: until)
+			pieces.push(text.sliceBytes(at, endPos: trimmedEnd(text, begin: at, until: lineEnd)).clone())
+			at = lineEnd
+		end 'line'
+	end 'gap'
+end 'commentPieces'
 
 // expectRefusal checks that the formatter refuses input for something it cannot lay out, and so writes nothing.
 function expectRefusal(label String, input String, expectedMessage String)
@@ -129,8 +147,8 @@ end 'format strings'
 test 'format refusals'
 	expectRefusal("indented with spaces", input: "function f()\n  let a = 1\nend 'f'\n", expectedMessage: "a line is indented with a space; indent with tabs only")
 	expectRefusal("indented too deep", input: "function f()\n\t\tlet a = 1\nend 'f'\n", expectedMessage: "a line is indented more than one tab deeper than the line above")
-	expectRefusal("a line break inside parentheses", input: "let a = f(1,\n2)\n", expectedMessage: "a line breaks inside parentheses; keep what they hold on one line")
-	expectRefusal("a block comment", input: "/* no */\nlet a = 1\n", expectedMessage: "a block comment is not allowed; write // comments on their own lines or after code")
+	expectRefusal("a block inside brackets", input: "function main() returns ExitCode\n\treturn f(match a 'a'\n\t\ttrue then 1\n\t\tdefault then 2\n\tend 'a')\nend 'main'\n", expectedMessage: "Expected the end of the line but got 'true'")
+	expectRefusal("an unterminated block comment", input: "let a = 1 /* open\n", expectedMessage: "Unterminated block comment")
 	expectRefusal("a syntax error", input: "let = 1\n", expectedMessage: "Expected a name but got '='")
 	expectRefusal("an unterminated string", input: "let a = \"x\n", expectedMessage: "Unterminated string literal")
 end 'format refusals'

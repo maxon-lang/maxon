@@ -4,3 +4,32 @@ test 'extents'
 	let call = "f('\\'', b\"\{\", ')') + 1"
 	table.assertEqStr(call.sliceBytes(1, endPos: closingEnd(call, at: 1)), expected: "('\\'', b\"\{\", ')')", label: "extents: a call's arguments")
 end 'extents'
+
+// A comment is white space wherever it stands, so a quote or a bracket in a block comment opens nothing, and a newline in a
+// bracket or a comment ends no line.
+test 'a comment and a break inside brackets are white space to the scan'
+	let call = "f(a, /* ) \" */ b // )\n\t, c) + 1"
+	table.assertEqStr(call.sliceBytes(1, endPos: closingEnd(call, at: 1)), expected: "(a, /* ) \" */ b // )\n\t, c)", label: "extents: a call's arguments across comments and lines")
+	let spaced = "x /* a\n */ // b\n\ty"
+	table.assertEqStr(spaced.sliceBytes(skipSpace(spaced, at: 1), endPos: spaced.byteLength()), expected: "y", label: "extents: skipSpace past comments")
+	let bounded = "function f(a T,\n\tb T) returns T where T: Eq\nend 'f'"
+	let place = boundPlace(bounded, at: 0, finish: lineEnd(bounded, at: 16), param: "T")
+	table.assertEqStr(bounded.sliceBytes(0, endPos: place.unwrap().at), expected: "function f(a T,\n\tb T) returns T where T: Eq", label: "extents: a bound after a parameter list across lines")
+end 'a comment and a break inside brackets are white space to the scan'
+
+// A line is the lexer's (Tree.lines): an offset on a line that brackets join is on the line they join it to, and one on a line
+// that holds no code, or after a bracket the lexer found unclosed or a stray one, is on its own line.
+test 'a logical line is the one the lexer read'
+	var tree = Tree.new(0 as diag.ModuleID, text: "f(\n\tg(a,\n\t\tb)\n// c\n)\nx\n")
+	tree.lines.push(LineSpan.make(0 as diag.U32, until: 2 as diag.U32))
+	tree.lines.push(LineSpan.make(3 as diag.U32, until: 13 as diag.U32))
+	tree.lines.push(LineSpan.make(19 as diag.U32, until: 20 as diag.U32))
+	tree.lines.push(LineSpan.make(21 as diag.U32, until: 22 as diag.U32))
+	table.assertEqStr("{logicalLineBegin(tree, at: 11)}", expected: "3", label: "lines: a joined line starts with its first")
+	table.assertEqStr("{logicalLineEnd(tree, at: 4)}", expected: "13", label: "lines: a joined line ends with its last")
+	table.assertEqStr("{logicalLineAfter(tree, at: 0)}", expected: "3", label: "lines: an unclosed bracket ends its line")
+	table.assertEqStr("{logicalLineBegin(tree, at: 16)}", expected: "14", label: "lines: a comment line stands alone")
+	table.assertEqStr("{logicalLineBegin(tree, at: 19)}", expected: "19", label: "lines: a stray bracket starts its own line")
+	table.assertEqStr("{logicalLineBegin(tree, at: 21)}", expected: "21", label: "lines: the line after a stray bracket")
+	table.assertEqStr("{logicalLineAfter(tree, at: 21)}", expected: "23", label: "lines: the last line")
+end 'a logical line is the one the lexer read'

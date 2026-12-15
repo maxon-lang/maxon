@@ -145,9 +145,10 @@ string literals and comments, every character belongs to a token. Any other char
 // A comment on its own line is written one line at a time.
 ```
 
-A block comment (`/* ... */`) is refused (**E2001**, `a block comment is not allowed; write // comments on
-their own lines or after code`); an unterminated one is **E1007**. `maxon fmt` writes a comment after code one space
-after it, and a comment on its own line indented like the line after it.
+A block comment (`/* ... */`) is whitespace wherever it stands, an interpolation included; an unterminated one is
+**E1007**. `maxon fmt` writes it as `//` comment lines, one for each of its lines, and a comment between two tokens of a
+line after that line. It writes a comment after code one space after it, and a comment on its own line indented like the
+line after it.
 
 ### Doc Comments
 

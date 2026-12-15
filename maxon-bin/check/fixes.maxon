@@ -221,7 +221,7 @@ function wrapEdits(t ast.Tree, e ast.NodeID, before String, after String) return
 	let extent = found.unwrap()
 	var open = before.clone()
 	var close = after.clone()
-	if ast.isOperand(t, extent: extent) 'grouped'
+	if ast.isOperand(t, e: e) 'grouped'
 		open = "({before}"
 		close = "{after})"
 	end 'grouped'
@@ -275,13 +275,10 @@ function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, consumes kin
 		if compound then return wrapFix(t, kind: kind, e: e, before: "{before}(", after: "){after}")
 		return wrapFix(t, kind: kind, e: e, before: before, after: after)
 	end 'covered'
-	let lineStart = ast.lineBegin(t.text, at: extent.begin as Count)
-	var start = lineStart
-	while start < extent.begin as Count and t.text.byteAt(start) == tabByte 'indent'
-		start = start + 1
-	end 'indent'
-	let indent = t.text.sliceBytes(lineStart, endPos: start)
-	let lineEnd = ast.lineAfter(t.text, at: start)
+	let line = LineHead.of(t, at: extent.begin as Count)
+	let start = line.start
+	let indent = line.indent(t)
+	let lineEnd = ast.logicalLineAfter(t, at: start)
 	if fn == ast.noFunc then return diag.Fix.none()
 	let counted = countedTries(ms, p: p, fn: fn)
 	var bindings = ""
@@ -306,7 +303,7 @@ function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, consumes kin
 	if compound and not wholeHoisted then written = "({written})"
 	var open = before.clone()
 	var close = after.clone()
-	if ast.isOperand(t, extent: extent) 'grouped'
+	if ast.isOperand(t, e: e) 'grouped'
 		open = "({before}"
 		close = "{after})"
 	end 'grouped'
@@ -429,6 +426,26 @@ function indentWidth(text String, begin Count) returns Count
 	return try i - begin otherwise panic("fixes: a line before its start")
 end 'indentWidth'
 
+// LineHead is the line that holds an offset, as the lexer reads it: where it begins, and where the tabs that indent it end
+// (start), which a binding written before its statement is indented by.
+type LineHead
+	var begin as Count
+	var start as Count
+
+	static function of(t ast.Tree, at Count) returns LineHead
+		let begin = ast.logicalLineBegin(t, at: at)
+		var start = begin
+		while start < at and t.text.byteAt(start) == tabByte 'indent'
+			start = table.successor(start)
+		end 'indent'
+		return LineHead{begin: begin, start: start}
+	end 'of'
+
+	function indent(t ast.Tree) returns String
+		return t.text.sliceBytes(begin, endPos: start).clone()
+	end 'indent'
+end 'LineHead'
+
 // holdsAt is whether text holds word at at.
 function holdsAt(text String, at Count, word String) returns bool
 	let past = try at + word.byteLength() otherwise panic("fixes: an offset past a module")
@@ -449,28 +466,31 @@ function countedTries(ms ast.ModuleState, p ast.Project, fn ast.FuncID) returns 
 		let found = ast.exprExtent(t, e: node)
 		if not found.isSome() then continue 'nodes'
 		let extent = found.unwrap()
-		if isWholeStatement(t.text, tried: extent) and not isTriedBinding(t.text, tried: extent) then continue 'nodes'
+		if isWholeStatement(t, tried: extent) and not isTriedBinding(t, tried: extent) then continue 'nodes'
 		counted.push(node)
 	end 'nodes'
 	return counted
 end 'countedTries'
 
+// statementHead is the text of the line that holds at, as the lexer reads it, from past its indentation until at, trimmed.
+function statementHead(t ast.Tree, at Count) returns String
+	let begin = ast.logicalLineBegin(t, at: at)
+	return table.blankTrimmed(t.text.sliceBytes(offsetPast(begin, by: indentWidth(t.text, begin: begin)), endPos: at), fromStart: true, fromEnd: true).clone()
+end 'statementHead'
+
 // isWholeStatement is whether the try is all of its statement's value: nothing follows it on its line, and what is before it
 // is a return, a binding or an assignment.
-function isWholeStatement(text String, tried ast.Extent) returns bool
-	let begin = ast.lineBegin(text, at: tried.begin as Count)
-	let first = offsetPast(begin, by: indentWidth(text, begin: begin))
-	let rest = table.blankTrimmed(text.sliceBytes(tried.until as Count, endPos: ast.lineAfter(text, at: tried.begin as Count)), fromStart: true, fromEnd: true)
+function isWholeStatement(t ast.Tree, tried ast.Extent) returns bool
+	let rest = table.blankTrimmed(t.text.sliceBytes(tried.until as Count, endPos: ast.logicalLineAfter(t, at: tried.begin as Count)), fromStart: true, fromEnd: true)
 	if rest != "" then return false
-	let head = table.blankTrimmed(text.sliceBytes(first, endPos: tried.begin as Count), fromStart: true, fromEnd: true)
+	let head = statementHead(t, at: tried.begin as Count)
 	if head == "" or head == "return" then return true
 	return head.endsWith(" =") and not head.contains("(")
 end 'isWholeStatement'
 
 // isTriedBinding is whether the try is the value of a binding coverFix wrote: `let tried<number> = ` before it.
-function isTriedBinding(text String, tried ast.Extent) returns bool
-	let begin = ast.lineBegin(text, at: tried.begin as Count)
-	let head = table.blankTrimmed(text.sliceBytes(offsetPast(begin, by: indentWidth(text, begin: begin)), endPos: tried.begin as Count), fromStart: true, fromEnd: true)
+function isTriedBinding(t ast.Tree, tried ast.Extent) returns bool
+	let head = statementHead(t, at: tried.begin as Count)
 	let prefix = "{letKeyword} {hoistBase}"
 	if not head.startsWith(prefix) or not head.endsWith(" =") then return false
 	let digits = head.sliceBytes(prefix.byteLength(), endPos: head.byteLength() - 2)
@@ -559,7 +579,7 @@ function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
 	let until = ast.textOffset(ast.groupedEnd(t, e: site, inner: finish))
 	var open = ""
 	var close = ""
-	if needsGrouping and ast.isOperand(t, extent: ast.Extent.make(begin, until: until)) 'grouped'
+	if needsGrouping and ast.isOperand(t, e: site) 'grouped'
 		open = "("
 		close = ")"
 	end 'grouped'
@@ -889,13 +909,11 @@ function bindAs(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, 
 	if not found.isSome() then return diag.Fix.none()
 	let extent = found.unwrap()
 	let begin = extent.begin as Count
-	var start = ast.lineBegin(t.text, at: begin)
-	while start < begin and t.text.byteAt(start) == tabByte 'indent'
-		start = start + 1
-	end 'indent'
-	let indent = t.text.sliceBytes(ast.lineBegin(t.text, at: begin), endPos: start)
+	let line = LineHead.of(t, at: begin)
+	let start = line.start
+	let indent = line.indent(t)
 	let before = hoistWords(t, from: start, until: begin, before: true)
-	let after = hoistWords(t, from: extent.until as Count, until: ast.lineAfter(t.text, at: begin), before: false)
+	let after = hoistWords(t, from: extent.until as Count, until: ast.logicalLineAfter(t, at: begin), before: false)
 	if before == HoistWord.misplaced or after == HoistWord.misplaced or not factory and (before == HoistWord.conditional or after == HoistWord.conditional) 'unbound'
 		return diag.Fix.none()
 	end 'unbound'
@@ -915,13 +933,10 @@ end 'shadowCloneFix'
 
 function shadowCloneEdits(t ast.Tree, e ast.NodeID, name String) returns diag.FixEdits
 	let begin = ast.exprStart(t, e: e)
-	var start = ast.lineBegin(t.text, at: begin)
-	while start < begin and t.text.byteAt(start) == tabByte 'indent'
-		start = start + 1
-	end 'indent'
+	let line = LineHead.of(t, at: begin)
+	let start = line.start
 	if hoistWords(t, from: start, until: begin, before: true) == HoistWord.misplaced then return diag.FixEdits.create(0)
-	let lineStart = ast.lineBegin(t.text, at: begin)
-	let indent = t.text.sliceBytes(lineStart, endPos: start)
+	let indent = line.indent(t)
 	if nameReadAfter(t, name: name, at: begin, tabs: indent.byteLength()) then return diag.FixEdits.create(0)
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(start), text: "{letKeyword} {name} = {name}.clone()\n{indent}"))
@@ -930,12 +945,13 @@ end 'shadowCloneEdits'
 
 // nameReadAfter is whether the word name is written after the closure that starts at the byte at, in the block of the statement
 // that holds it, which is indented by tabs: the rest of the line is the closure, and so are the lines that follow it more
-// deeply indented, and the block ends at the first line indented less.
+// deeply indented, and the block ends at the first line indented less. A line is the lexer's, so the lines that brackets join
+// are judged by the indentation of their first.
 function nameReadAfter(t ast.Tree, name String, at Count, tabs Count) returns bool
-	var line = ast.lineAfter(t.text, at: at)
+	var line = ast.logicalLineAfter(t, at: at)
 	var inClosure = true
 	while line < t.text.byteLength() 'lines'
-		let next = ast.lineAfter(t.text, at: line)
+		let next = ast.logicalLineAfter(t, at: line)
 		var body = line
 		while body < next and t.text.byteAt(body) == tabByte 'indent'
 			body = body + 1
@@ -977,7 +993,8 @@ function hoistWords(t ast.Tree, from Count, until Count, before bool) returns Ho
 	while at < until 'words'
 		let past = ast.wordEnd(t.text, at: at)
 		if past == at 'punctuation'
-			at = at + 1
+			let next = ast.skipSpace(t.text, at: at)
+			at = next if next > at else at + 1
 			continue 'words'
 		end 'punctuation'
 		let word = hoistWord(t.text.sliceBytes(at, endPos: past), first: at == from, before: before)
@@ -1122,12 +1139,12 @@ export function borrowedResultFix(t ast.Tree, method ast.NodeID) returns diag.Fi
 	if method == 0 or t.kindOf(method) != ast.NodeKind.funcDecl then return diag.Fix.none()
 	let written = "{returnsKeyword} "
 	var at = t.startOf(method) as Count
-	while at < t.text.byteLength() and t.text.byteAt(at) != newlineByte 'scan'
-		let past = at + written.byteLength()
-		if past <= t.text.byteLength() and t.text.sliceBytes(at, endPos: past) == written 'returns'
-			return insertFix(t, kind: fixKindBorrowed, at: ast.textOffset(past), text: "{borrowedKeyword} ")
+	let header = ast.logicalLineEnd(t, at: at)
+	while at < header 'scan'
+		if holdsAt(t.text, at: at, word: written) 'returns'
+			return insertFix(t, kind: fixKindBorrowed, at: ast.textOffset(offsetPast(at, by: written.byteLength())), text: "{borrowedKeyword} ")
 		end 'returns'
-		at = at + 1
+		at = table.successor(at)
 	end 'scan'
 	return diag.Fix.none()
 end 'borrowedResultFix'
@@ -1194,25 +1211,18 @@ end 'toStringFix'
 export function endingFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U32, name String, call String, label String, value ast.NodeID) returns diag.Fix
 	let t = ms.tree()
 	let start = at as Count
-	var lineStart = start
-	while lineStart > 0 'back'
-		let prev = lineStart - 1
-		if t.text.byteAt(prev) == newlineByte then break 'back'
-		lineStart = prev
-	end 'back'
-	var indentEnd = lineStart
-	while indentEnd < start and ast.isLineBlank(t.text.byteAt(indentEnd)) 'indent'
-		indentEnd = indentEnd + 1
-	end 'indent'
-	let indent = t.text.sliceBytes(lineStart, endPos: indentEnd).clone()
+	let line = LineHead.of(t, at: start)
+	let indentEnd = line.start
+	let indent = line.indent(t)
+	let lineAfter = ast.logicalLineAfter(t, at: start)
 	var edits = diag.FixEdits.create(0)
 	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
 	if before.startsWith("{ifKeyword} ") and before.endsWith(" {thenKeyword}") 'lineIf'
 		let thenAt = try indentEnd + before.byteLength() - thenKeyword.byteLength() otherwise panic("fixes: a then before its line")
-		let read = mentionsWord(t.text, from: start, until: ast.lineAfter(t.text, at: start), word: name)
+		let read = mentionsWord(t.text, from: start, until: lineAfter, word: name)
 		return lineIfExitFix(t, at: at, thenAt: thenAt, indent: indent, call: call, label: unusedLabel(t, base: label, at: start), value: value if read else 0 as ast.NodeID, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0) if read else "")
 	end 'lineIf'
-	if mentionsWord(t.text, from: start, until: ast.lineAfter(t.text, at: start), word: name) 'used'
+	if mentionsWord(t.text, from: start, until: lineAfter, word: name) 'used'
 		if indentEnd != start then return diag.Fix.none()
 		return returnedAfterFix(t, at: at, value: value, indent: indent, call: call, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0))
 	end 'used'
@@ -1232,10 +1242,10 @@ function lineIfExitFix(t ast.Tree, at diag.U32, thenAt Count, indent String, cal
 	var edits = diag.FixEdits.create(0)
 	if result == "" 'plain'
 		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(thenAt), until: at, text: "'{label}'\n{indent}\t{call}\n{indent}\t"))
-		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(ast.lineEnd(t.text, at: at as Count)), text: "\n{indent}end '{label}'"))
+		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(ast.logicalLineEnd(t, at: at as Count)), text: "\n{indent}end '{label}'"))
 		return fixOf(fixKindEnding, edits: edits)
 	end 'plain'
-	if not t.text.sliceBytes(at as Count, endPos: ast.lineAfter(t.text, at: at as Count)).startsWith("{returnKeyword} ") then return diag.Fix.none()
+	if not t.text.sliceBytes(at as Count, endPos: ast.logicalLineAfter(t, at: at as Count)).startsWith("{returnKeyword} ") then return diag.Fix.none()
 	let found = valueEndingLine(t, value: value, at: at)
 	if not found.isSome() then return diag.Fix.none()
 	let extent = found.unwrap()
@@ -1249,10 +1259,10 @@ end 'lineIfExitFix'
 // number past that which the module's text writes nowhere, so that a block of an earlier round keeps its name too.
 function unusedLabel(t ast.Tree, base String, at Count) returns String
 	var place = 1 as Count
-	var line = ast.lineBegin(t.text, at: at)
+	var line = ast.logicalLineBegin(t, at: at)
 	while line > 0 'lines'
-		line = ast.lineBegin(t.text, at: line - 1)
-		let text = table.blankTrimmed(t.text.sliceBytes(line, endPos: ast.lineEnd(t.text, at: line)), fromStart: true, fromEnd: true)
+		line = ast.logicalLineBegin(t, at: line - 1)
+		let text = table.blankTrimmed(t.text.sliceBytes(line, endPos: ast.logicalLineEnd(t, at: line)), fromStart: true, fromEnd: true)
 		if text.startsWith("function ") or text.contains(" function ") then break 'lines'
 		if text.startsWith("{ifKeyword} ") and text.contains(" {thenKeyword} ") then place = table.successor(place)
 	end 'lines'
@@ -1274,19 +1284,8 @@ function handlerExitFix(t ast.Tree, at diag.U32, indentEnd Count, indent String,
 	let start = at as Count
 	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
 	if not before.endsWith(otherwiseKeyword) then return diag.Fix.none()
-	var lineEnd = start
-	var opens = 0 as Count
-	var closes = 0 as Count
-	while lineEnd < t.text.byteLength() and t.text.byteAt(lineEnd) != newlineByte and t.text.byteAt(lineEnd) != carriageReturnByte 'rest'
-		let b = t.text.byteAt(lineEnd)
-		if b == openParenByte or b == openBracketByte 'open'
-			opens = table.successor(opens)
-		end 'open' else if b == closeParenByte or b == closeBracketByte 'close'
-			closes = table.successor(closes)
-		end 'close'
-		lineEnd = lineEnd + 1
-	end 'rest'
-	if closes > opens then return diag.Fix.none()
+	let lineEnd = ast.logicalLineEnd(t, at: start)
+	if ast.closesOuter(t.text, from: start, until: lineEnd) then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
 	if valueBegin > start 'bound'
 		edits.push(diag.FixEdit.make(t.module, begin: at, until: ast.textOffset(valueBegin), text: "'{label}'\n{indent}\t{letKeyword} {result} = "))
@@ -1304,7 +1303,7 @@ function valueEndingLine(t ast.Tree, value ast.NodeID, at diag.U32) returns Opti
 	let found = ast.exprExtent(t, e: value)
 	if not found.isSome() then return Option.none
 	let extent = found.unwrap()
-	if table.blankTrimmed(t.text.sliceBytes(extent.until as Count, endPos: ast.lineAfter(t.text, at: at as Count)), fromStart: true, fromEnd: true) == "" then return Option.some(extent)
+	if isBlank(t.text.sliceBytes(extent.until as Count, endPos: ast.logicalLineAfter(t, at: at as Count))) then return Option.some(extent)
 	return Option.none
 end 'valueEndingLine'
 
@@ -1339,17 +1338,17 @@ end 'mentionsWord'
 // action of a match arm, the statement, which becomes the 'break' that leaves the match. A discard that is the one
 // statement of its block, which may not be empty, or that shares its line otherwise, has none.
 function discardFix(t ast.Tree, s ast.NodeID, inArm bool, sole bool) returns diag.Fix
-	let found = ast.exprExtent(t, e: ast.discardStmtValue(t, id: s))
+	let value = ast.discardStmtValue(t, id: s)
+	let found = ast.exprExtent(t, e: value)
 	if not found.isSome() then return diag.Fix.none()
-	let begin = t.startOf(s) as Count
-	let until = found.unwrap().until as Count
-	var edits = diag.FixEdits.create(0)
 	if inArm 'arm'
-		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(begin), until: ast.textOffset(until), text: "break"))
+		var edits = diag.FixEdits.create(0)
+		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(s), until: found.unwrap().until, text: "break"))
 		return fixOf(fixKindDiscard, edits: edits)
 	end 'arm'
-	if sole or not aloneOnItsLine(t, begin: begin, until: until) then return diag.Fix.none()
-	return deletedLinesFix(t.module, begin: ast.textOffset(ast.lineBegin(t.text, at: begin)), until: ast.textOffset(ast.lineAfter(t.text, at: until)))
+	let lines = StatementLines.of(t, statement: s, value: value)
+	if sole or not lines.alone then return diag.Fix.none()
+	return deletedLinesFix(t.module, begin: lines.linesBegin, until: lines.linesUntil)
 end 'discardFix'
 
 // deletedLinesFix deletes the lines of module from begin until until, which a statement that does nothing stands alone on.
@@ -1365,13 +1364,18 @@ end 'deletedLinesFix'
 // code that stays, so neither has a fix.
 function unreachableFix(t ast.Tree, first ast.NodeID) returns diag.Fix
 	let begin = t.startOf(first) as Count
-	let lineStart = ast.lineBegin(t.text, at: begin)
+	let lineStart = ast.logicalLineBegin(t, at: begin)
 	let indent = indentWidth(t.text, begin: lineStart)
 	if indent == 0 or not isGrouping(t.text, begin: offsetPast(lineStart, by: indent), until: begin) then return diag.Fix.none()
 	var at = lineStart
 	while at < t.text.byteLength() and indentWidth(t.text, begin: at) >= indent 'lines'
-		if ast.trailsComment(t.text, at: at) then return diag.Fix.none()
-		at = ast.lineAfter(t.text, at: at)
+		let next = ast.logicalLineAfter(t, at: at)
+		var physical = at
+		while physical < next 'physical'
+			if ast.trailsComment(t.text, at: physical) then return diag.Fix.none()
+			physical = ast.lineAfter(t.text, at: physical)
+		end 'physical'
+		at = next
 	end 'lines'
 	return replaceFix(t, kind: fixKindUnreachable, begin: ast.textOffset(lineStart), until: ast.textOffset(at), text: "")
 end 'unreachableFix'
@@ -1435,32 +1439,23 @@ type StatementLines
 		let found = ast.exprExtent(t, e: value)
 		let until = found.clone().unwrap().until as Count if found.isSome() else begin
 		let alone = found.isSome() and aloneOnItsLine(t, begin: begin, until: until)
-		return StatementLines{begin: ast.textOffset(begin), linesBegin: ast.textOffset(ast.lineBegin(t.text, at: begin)), linesUntil: ast.textOffset(ast.lineAfter(t.text, at: until)), alone: alone}
+		return StatementLines{begin: ast.textOffset(begin), linesBegin: ast.textOffset(ast.logicalLineBegin(t, at: begin)), linesUntil: ast.textOffset(ast.logicalLineAfter(t, at: until)), alone: alone}
 	end 'of'
 end 'StatementLines'
 
 // aloneOnItsLine is whether only blanks stand on the line of the text from begin until until, before and after it.
 function aloneOnItsLine(t ast.Tree, begin Count, until Count) returns bool
-	var at = begin
-	while at > 0 'before'
-		let prev = at - 1
-		let b = t.text.byteAt(prev)
-		if b == newlineByte then break 'before'
-		if not ast.isLineBlank(b) then return false
-		at = prev
-	end 'before'
-	at = until
-	while at < t.text.byteLength() and t.text.byteAt(at) != newlineByte 'after'
-		if not ast.isLineBlank(t.text.byteAt(at)) then return false
-		at = at + 1
-	end 'after'
-	return true
+	return isBlank(t.text.sliceBytes(ast.logicalLineBegin(t, at: begin), endPos: begin)) and isBlank(t.text.sliceBytes(until, endPos: ast.logicalLineEnd(t, at: until)))
 end 'aloneOnItsLine'
+
+function isBlank(text String) returns bool
+	return table.blankTrimmed(text, fromStart: true, fromEnd: true) == ""
+end 'isBlank'
 
 // afterThen is whether the text from begin until until ends its line and follows the 'then' on it of a match arm or of a
 // single-line if.
 function afterThen(t ast.Tree, begin Count, until Count) returns bool
-	let line = ast.lineBegin(t.text, at: begin)
+	let line = ast.logicalLineBegin(t, at: begin)
 	let before = table.blankTrimmed(t.text.sliceBytes(line, endPos: begin), fromStart: false, fromEnd: true)
 	if not before.endsWith(" {thenKeyword}") or not aloneOnItsLine(t, begin: line, until: until) then return false
 	return true
@@ -1483,30 +1478,21 @@ end 'isDottedName'
 function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList) returns diag.Fix
 	if td.endRef == 0 then return diag.Fix.none()
 	let start = t.startOf(td.id) as Count
-	var lineEnd = start
-	while lineEnd < t.text.byteLength() and t.text.byteAt(lineEnd) != newlineByte and t.text.byteAt(lineEnd) != carriageReturnByte 'header'
-		lineEnd = lineEnd + 1
-	end 'header'
+	let lineEnd = headerEnd(t, at: start)
 	var at = lineEnd
 	if td.whereList.count() > 0 'where'
 		let clause = " where "
 		var scan = start
-		var past = clause.byteLength()
-		past = past + scan
-		while past <= lineEnd 'scan'
-			if t.text.sliceBytes(scan, endPos: past) == clause 'found'
+		while scan < lineEnd 'scan'
+			if holdsAt(t.text, at: scan, word: clause) 'found'
 				at = scan
 				break 'scan'
 			end 'found'
 			scan = table.successor(scan)
-			past = past + 1
 		end 'scan'
 	end 'where'
 	let named = ", Ends" if td.conforms != 0 else " implements Ends"
-	var endLine = t.startOf(td.endRef) as Count
-	while endLine > 0 and t.text.byteAt(endLine - 1) != newlineByte 'back'
-		endLine = endLine - 1
-	end 'back'
+	let endLine = ast.lineBegin(t.text, at: t.startOf(td.endRef) as Count)
 	var indentEnd = endLine
 	while ast.isLineBlank(t.text.byteAt(indentEnd)) 'indent'
 		indentEnd = table.successor(indentEnd)
@@ -1553,7 +1539,7 @@ export function boundFix(t ast.Tree, decl ast.NodeID, param String, bound String
 	if decl == 0 or not (t.kindOf(decl) == ast.NodeKind.funcDecl or t.kindOf(decl) == ast.NodeKind.typeDecl or t.kindOf(decl) == ast.NodeKind.unionDecl) 'noHeader'
 		return diag.Fix.none()
 	end 'noHeader'
-	match consumes ast.boundPlace(t.text, at: t.startOf(decl) as Count, param: param) 'place'
+	match consumes ast.boundPlace(t.text, at: t.startOf(decl) as Count, finish: ast.logicalLineEnd(t, at: t.startOf(decl) as Count), param: param) 'place'
 		some(place) then return fixOf(fixKindBound, edits: boundEdits(t, place: place, param: param, bound: bound))
 		none then return diag.Fix.none()
 	end 'place'
@@ -1614,13 +1600,19 @@ end 'requiresServiceFix'
 // requiresServiceHeaderFix writes 'requires service' at the end of the header of the interface declared at decl, before a
 // comment that ends the line.
 function requiresServiceHeaderFix(t ast.Tree, decl ast.NodeID) returns diag.Fix
-	var at = t.startOf(decl) as Count
-	let size = t.text.byteLength()
-	while at < size and t.text.byteAt(at) != newlineByte and not holdsAt(t.text, at: at, word: "//") 'header'
-		at = at + 1
-	end 'header'
-	while at > 0 and (t.text.byteAt(at - 1) == spaceByte or t.text.byteAt(at - 1) == tabByte or t.text.byteAt(at - 1) == carriageReturnByte) 'blank'
-		at = at - 1
-	end 'blank'
-	return insertFix(t, kind: fixKindRequiresService, at: ast.textOffset(at), text: " {fixKindRequiresService}")
+	return insertFix(t, kind: fixKindRequiresService, at: ast.textOffset(headerEnd(t, at: t.startOf(decl) as Count)), text: " {fixKindRequiresService}")
 end 'requiresServiceHeaderFix'
+
+// headerEnd is where the code of the header of the declaration that starts at at ends, on its line as the lexer reads it: before
+// a comment that ends the line and the blanks before it, where words written after the header still belong to it.
+function headerEnd(t ast.Tree, at Count) returns Count
+	let finish = ast.logicalLineEnd(t, at: at)
+	var code = at
+	while code < finish and not holdsAt(t.text, at: code, word: "//") 'header'
+		code = table.successor(code)
+	end 'header'
+	while code > at and ast.isLineBlank(t.text.byteAt(code - 1)) 'blank'
+		code = code - 1
+	end 'blank'
+	return code
+end 'headerEnd'

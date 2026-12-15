@@ -493,14 +493,35 @@ function loadArrayOfGroupedNode(mutates r table.CacheReader) returns Array with 
 	var a as Array with GroupedNode
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(12, count: n)
+	let first = r.block(28, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 12 otherwise panic("cache: a place past memory")
+		let at = try first + i * 28 otherwise panic("cache: a place past memory")
 		a.push(GroupedNode.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
 end 'loadArrayOfGroupedNode'
+
+function storeArrayOfLineSpan(mutates w table.CacheWriter, v Array with LineSpan)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeLineSpan(w, v: item)
+	end 'items'
+end 'storeArrayOfLineSpan'
+
+function loadArrayOfLineSpan(mutates r table.CacheReader) returns Array with LineSpan
+	let n = r.items()
+	var a as Array with LineSpan
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(8, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 8 otherwise panic("cache: a place past memory")
+		a.push(LineSpan.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfLineSpan'
 
 function storeArrayOfLocalEntry(mutates w table.CacheWriter, v Array with LocalEntry)
 	w.word64(v.count() as Word64)
@@ -1357,19 +1378,25 @@ end 'FuncLocals'
 function storeGroupedNode(mutates w table.CacheWriter, v GroupedNode)
 	w.word32(v.node as Word64)
 	w.word64(v.depth as Word64)
+	w.word64(v.opens as Word64)
+	w.word64(v.closes as Word64)
 end 'storeGroupedNode'
 
 extension GroupedNode
 	static function cacheLoad(mutates r table.CacheReader) returns GroupedNode
 		let theNode = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		let theDepth = r.word64() as Count
-		return GroupedNode{node: theNode, depth: theDepth}
+		let theOpens = r.word64() as Count
+		let theCloses = r.word64() as Count
+		return GroupedNode{node: theNode, depth: theDepth, opens: theOpens, closes: theCloses}
 	end 'cacheLoad'
 
 	static function cacheLoadAt(r table.CacheReader, at Count) returns GroupedNode
 		let theNode = try (r.word32At(at, offset: 0) as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		let theDepth = r.word64At(at, offset: 4) as Count
-		return GroupedNode{node: theNode, depth: theDepth}
+		let theOpens = r.word64At(at, offset: 12) as Count
+		let theCloses = r.word64At(at, offset: 20) as Count
+		return GroupedNode{node: theNode, depth: theDepth, opens: theOpens, closes: theCloses}
 	end 'cacheLoadAt'
 end 'GroupedNode'
 
@@ -2433,6 +2460,25 @@ extension IterationInfo
 	end 'cacheLoad'
 end 'IterationInfo'
 
+function storeLineSpan(mutates w table.CacheWriter, v LineSpan)
+	w.word32(v.begin as Word64)
+	w.word32(v.until as Word64)
+end 'storeLineSpan'
+
+extension LineSpan
+	static function cacheLoad(mutates r table.CacheReader) returns LineSpan
+		let theBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theUntil = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		return LineSpan{begin: theBegin, until: theUntil}
+	end 'cacheLoad'
+
+	static function cacheLoadAt(r table.CacheReader, at Count) returns LineSpan
+		let theBegin = try (r.word32At(at, offset: 0) as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theUntil = try (r.word32At(at, offset: 4) as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		return LineSpan{begin: theBegin, until: theUntil}
+	end 'cacheLoadAt'
+end 'LineSpan'
+
 function storeLocalEntry(mutates w table.CacheWriter, v LocalEntry)
 	w.word32(v.id as Word64)
 	w.text(v.name)
@@ -2827,6 +2873,7 @@ function storeTree(mutates w table.CacheWriter, v Tree)
 	storeArrayOfDiagU32(w, v: v.lists)
 	storeArrayOfString(w, v: v.strings)
 	storeArrayOfGroupedNode(w, v: v.grouped)
+	storeArrayOfLineSpan(w, v: v.lines)
 end 'storeTree'
 
 extension Tree
@@ -2841,7 +2888,8 @@ extension Tree
 		let theRefusedMembers = NodeIDList.create(0)
 		let theInactiveNames = NameUses.create(0)
 		let theGrouped = loadArrayOfGroupedNode(r)
-		return Tree{module: theModule, text: theText, records: theRecords, lists: theLists, strings: theStrings, refusedBodies: theRefusedBodies, abandoned: theAbandoned, refusedMembers: theRefusedMembers, inactiveNames: theInactiveNames, grouped: theGrouped}
+		let theLines = loadArrayOfLineSpan(r)
+		return Tree{module: theModule, text: theText, records: theRecords, lists: theLists, strings: theStrings, refusedBodies: theRefusedBodies, abandoned: theAbandoned, refusedMembers: theRefusedMembers, inactiveNames: theInactiveNames, grouped: theGrouped, lines: theLines}
 	end 'cacheLoad'
 end 'Tree'
 

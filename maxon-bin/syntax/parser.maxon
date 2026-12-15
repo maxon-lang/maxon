@@ -49,6 +49,29 @@ end 'GapLine'
 
 typealias GapLines = Array with GapLine
 
+// GapScan is the lines of the gap before a line of code, in order, each with its text: empty for a blank line, the comment line
+// the formatter writes, or the directive line as written.
+type GapScan
+	var kinds as GapLines
+	var texts as ast.StringList
+
+	static function new() returns GapScan
+		return GapScan{kinds: GapLines.create(0), texts: ast.StringList.create(0)}
+	end 'new'
+
+	function add(mutates self, kind GapLine, consumes text String)
+		kinds.push(kind)
+		texts.push(text)
+	end 'add'
+
+	function holdsDirective() returns bool
+		for kind in kinds 'kinds'
+			if isDirectiveLine(kind) then return true
+		end 'kinds'
+		return false
+	end 'holdsDirective'
+end 'GapScan'
+
 // isDirectiveLine is whether the line of a gap is a directive.
 function isDirectiveLine(kind GapLine) returns bool
 	return kind != GapLine.blank and kind != GapLine.comment
@@ -248,10 +271,13 @@ type Parser
 				format.indent(format.tabsAt(depth))
 			end 'code'
 		end 'lines' else if gap == Gap.endOfLine 'endOfLine'
-			format.trailingComment(src.text, begin: prevEnd, until: start)
+			format.endLine(src.text, begin: prevEnd, until: start)
 		end 'endOfLine' else if gap == Gap.oneSpace 'space'
+			format.takeComments(src.text, begin: prevEnd, until: start)
 			format.out.push(byteSpace)
-		end 'space'
+		end 'space' else 'joined'
+			format.takeComments(src.text, begin: prevEnd, until: start)
+		end 'joined'
 		format.tokenStart = format.out.count()
 		if kind == TokenKind.newline 'newline'
 			format.out.push(ast.byteNewline)
@@ -334,9 +360,9 @@ type Parser
 		var i = table.successor(pos)
 		while i < toks.count() and toks.get(i).kind != TokenKind.fileEnd and toks.get(i).kind != TokenKind.eof 'scan'
 			let kind = toks.get(i).kind
-			if kind == TokenKind.lParen or kind == TokenKind.lBracket or kind == TokenKind.lBrace 'open'
+			if opensBracket(kind) 'open'
 				depth = table.successor(depth)
-			end 'open' else if kind == TokenKind.rParen or kind == TokenKind.rBracket or kind == TokenKind.rBrace 'close'
+			end 'open' else if closesBracket(kind) 'close'
 				if depth == 0 then return ParenScan.make(hasComma, closing: i)
 				depth = depth - 1
 			end 'close' else if kind == TokenKind.comma and depth == 0 'comma'
@@ -369,9 +395,9 @@ type Parser
 		while i > 0 'scan'
 			i = i - 1
 			let kind = (try toks.get(i) otherwise panic("toks: index out of range")).kind
-			if kind == TokenKind.rParen or kind == TokenKind.rBracket or kind == TokenKind.rBrace 'close'
+			if closesBracket(kind) 'close'
 				depth = table.successor(depth)
-			end 'close' else if kind == TokenKind.lParen or kind == TokenKind.lBracket or kind == TokenKind.lBrace 'open'
+			end 'close' else if opensBracket(kind) 'open'
 				if depth == 0 then return true
 				depth = depth - 1
 			end 'open' else if kind == TokenKind.kw_in and depth == 0 'header'
@@ -671,6 +697,7 @@ type Parser
 	// blankLines writes the blank lines and comment lines between the last line and the one that starts at lineStart, as the
 	// rule parseProgram set for it allows.
 	function blankLines(mutates self, lineStart Count)
+		if format.displaced.count() > 0 then panic("the formatter took comments out of a line that did not end")
 		var rule = blanks
 		blanks = BlankRule.noBlanks
 		if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.startsFunction() and not self.followsAttributeLine() 'function'
@@ -678,40 +705,82 @@ type Parser
 		end 'function' else if rule == BlankRule.noBlanks and prevKind == TokenKind.newline and self.followsLeadingClauses() 'clauses'
 			rule = BlankRule.afterClauses
 		end 'clauses'
-		if self.gapHoldsDirective(lineStart) 'directives'
-			self.directiveGap(rule, lineStart: lineStart)
+		let gap = self.gapLines(lineStart)
+		if gap.holdsDirective() 'directives'
+			self.directiveGap(rule, gap: gap)
 			return
 		end 'directives'
 		let depth = self.depthAfterIndentTokens()
-		var at = prevEnd
 		var kept = 0 as Count
 		var lastBlank = false
-		while at < lineStart 'lines'
-			var stop = at
-			while stop < lineStart and src.text.byteAt(stop) != ast.byteNewline 'scan'
-				stop = stop + 1
-			end 'scan'
-			if stop == lineStart then break 'lines'
-			self.keepGapLine(rule, kept: kept, lastBlank: lastBlank, blank: isBlankLine(src.text, from: at, until: stop), begin: at, stop: stop, tabs: depth)
-			at = table.successor(stop)
+		for j in 0 upto gap.kinds.count() 'lines'
+			self.keepGapLine(rule, kept: kept, lastBlank: lastBlank, blank: gap.kinds.get(j) == GapLine.blank, text: try gap.texts.get(j) otherwise panic("texts: index out of range"), tabs: depth)
 		end 'lines'
 		self.endSegment(rule, kept: kept, lastBlank: lastBlank, atFileEnd: self.at(TokenKind.fileEnd))
 	end 'blankLines'
 
-	// keepGapLine is the line of a gap, between begin and stop, that follows kept lines under rule, the last one blank or not as
-	// lastBlank says, and moves the two on past it: it writes the blank line the rule lacks before the line, leaves out a blank
-	// line the rule does not allow, and writes the line at tabs.
-	function keepGapLine(mutates self, rule BlankRule, mutates kept Count, mutates lastBlank bool, blank bool, begin Count, stop Count, tabs Count)
+	// keepGapLine is the line of a gap, blank or the comment line text, that follows kept lines under rule, the last one blank or
+	// not as lastBlank says, and moves the two on past it: it writes the blank line the rule lacks before the line, leaves out a
+	// blank line the rule does not allow, and writes the line at tabs.
+	function keepGapLine(mutates self, rule BlankRule, mutates kept Count, mutates lastBlank bool, blank bool, text String, tabs Count)
 		let fault = lineFault(rule, kept: kept, blank: blank, lastBlank: lastBlank)
 		if fault == BlankFault.extraBlank then return
 		if fault == BlankFault.missingBlank 'missing'
 			format.blankLine()
 			kept = table.successor(kept)
 		end 'missing'
-		format.gapLine(src.text, begin: begin, until: stop, blank: blank, tabs: tabs)
+		format.gapLine(text, blank: blank, tabs: tabs)
 		kept = table.successor(kept)
 		lastBlank = blank
 	end 'keepGapLine'
+
+	// gapLines is the lines of the gap from prevEnd until lineStart, the start of a line of code. The comments of one line of the
+	// text are one comment line, each line of a block comment's body is a line of its own, and the comments before the code on
+	// its line are a line above it.
+	function gapLines(lineStart Count) returns GapScan
+		var gap = GapScan.new()
+		var pending = ast.StringList.create(0)
+		var held = false
+		var at = prevEnd
+		while at < lineStart 'gap'
+			let c = src.text.byteAt(at)
+			if c == ast.byteNewline 'lineEnd'
+				if pending.count() > 0 'comment'
+					gap.add(GapLine.comment, text: joinedComment(exchange(pending, value: ast.StringList.create(0))))
+				end 'comment' else if not held 'blank'
+					gap.add(GapLine.blank, text: "")
+				end 'blank'
+				held = false
+				at = table.successor(at)
+			end 'lineEnd' else if ast.isLineBlank(c) 'space'
+				at = table.successor(at)
+			end 'space' else if c == byteSlash 'comment'
+				let stop = commentEnd(src.text, at: at, limit: lineStart)
+				let lines = commentLines(src.text, at: at, stop: stop)
+				for i in 0 upto lines.count() 'lines'
+					if i > 0 then gap.add(GapLine.comment, text: joinedComment(exchange(pending, value: ast.StringList.create(0))))
+					pending.push(lines.get(i).clone())
+				end 'lines'
+				held = true
+				at = stop
+			end 'comment' else if self.isShebangAt(at) 'shebang'
+				let stop = self.lineEndWithin(at, lineStart: lineStart)
+				pending.push(src.text.sliceBytes(at, endPos: trimmedEnd(src.text, begin: at, until: stop)).clone())
+				held = true
+				at = stop
+			end 'shebang' else if c == byteHash 'directive'
+				if pending.count() > 0 then gap.add(GapLine.comment, text: joinedComment(exchange(pending, value: ast.StringList.create(0))))
+				let stop = self.directiveLineEnd(at, lineStart: lineStart)
+				gap.add(self.directiveKindAt(at, stop: stop), text: src.text.sliceBytes(at, endPos: stop).clone())
+				held = true
+				at = stop
+			end 'directive' else 'other'
+				panic("the gap before a line holds text that is no comment and no directive")
+			end 'other'
+		end 'gap'
+		if pending.count() > 0 then gap.add(GapLine.comment, text: joinedComment(pending))
+		return gap
+	end 'gapLines'
 
 	// lineEndWithin is where the line that starts at begin ends, or lineStart when the gap ends before the line does.
 	function lineEndWithin(begin Count, lineStart Count) returns Count
@@ -722,19 +791,18 @@ type Parser
 		return stop
 	end 'lineEndWithin'
 
-	// gapHoldsDirective is whether a line of the gap before the line that starts at lineStart is a directive line. Such a
-	// gap holds the directive lines, and the code of the branches that are left out, between two tokens of the program.
-	function gapHoldsDirective(lineStart Count) returns bool
-		var at = prevEnd
-		while at < lineStart 'lines'
-			let stop = self.lineEndWithin(at, lineStart: lineStart)
-			if stop == lineStart then return false
-			let first = skipSourceWhitespace(src.text, begin: at, until: stop)
-			if first < stop and src.text.byteAt(first) == byteHash and not self.isShebangAt(first) then return true
-			at = table.successor(stop)
-		end 'lines'
-		return false
-	end 'gapHoldsDirective'
+	// directiveLineEnd is where the directive line that starts at begin ends: at its newline, past the comments it holds.
+	function directiveLineEnd(begin Count, lineStart Count) returns Count
+		var stop = begin
+		while stop < lineStart and src.text.byteAt(stop) != ast.byteNewline 'scan'
+			if src.text.byteAt(stop) == byteSlash 'comment'
+				stop = commentEnd(src.text, at: stop, limit: lineStart)
+			end 'comment' else 'text'
+				stop = table.successor(stop)
+			end 'text'
+		end 'scan'
+		return stop
+	end 'directiveLineEnd'
 
 	// isShebangAt is whether a file of the source starts at at with maxon's shebang line, which the layout keeps as it keeps a
 	// comment line, since it is no directive.
@@ -745,14 +813,10 @@ type Parser
 		return false
 	end 'isShebangAt'
 
-	// directiveKindAt is what the line of the gap from begin until stop is: a blank line, a comment line, or the directive
-	// line it holds.
+	// directiveKindAt is the kind of the directive line from begin until stop.
 	function directiveKindAt(begin Count, stop Count) returns GapLine
-		if isBlankLine(src.text, from: begin, until: stop) then return GapLine.blank
-		let first = skipSourceWhitespace(src.text, begin: begin, until: stop)
-		if src.text.byteAt(first) != byteHash or self.isShebangAt(first) then return GapLine.comment
-		if self.startsWithWord(first, until: stop, word: hashEndifText) then return GapLine.closes
-		if self.startsWithWord(first, until: stop, word: hashElseText) then return GapLine.alternates
+		if self.startsWithWord(begin, until: stop, word: hashEndifText) then return GapLine.closes
+		if self.startsWithWord(begin, until: stop, word: hashElseText) then return GapLine.alternates
 		return GapLine.opens
 	end 'directiveKindAt'
 
@@ -765,30 +829,17 @@ type Parser
 	// `#if`, its branch one tab deeper; no blank line comes before an `#else` or an `#endif` or after an `#if` or an `#else`, and
 	// the blank lines before an `#if` and after an `#endif` are those the line the `#if` stands for would have, which is the line
 	// the gap ends with: its rule.
-	function directiveGap(mutates self, rule BlankRule, lineStart Count)
-		var begins = Offsets.create(0)
-		var stops = Offsets.create(0)
-		var kinds = GapLines.create(0)
-		var at = prevEnd
-		while at < lineStart 'gather'
-			let stop = self.lineEndWithin(at, lineStart: lineStart)
-			if stop == lineStart then break 'gather'
-			begins.push(at)
-			stops.push(stop)
-			kinds.push(self.directiveKindAt(at, stop: stop))
-			at = table.successor(stop)
-		end 'gather'
-		let tabs = self.directiveTabs(kinds)
+	function directiveGap(mutates self, rule BlankRule, gap GapScan)
+		let tabs = self.directiveTabs(gap.kinds)
 		var segment = rule
-		if kinds.count() > 0 and (try kinds.get(firstDirective(kinds)) otherwise panic("kinds: index out of range")) != GapLine.opens then segment = BlankRule.noBlanks
+		if gap.kinds.count() > 0 and (try gap.kinds.get(firstDirective(gap.kinds)) otherwise panic("kinds: index out of range")) != GapLine.opens then segment = BlankRule.noBlanks
 		var kept = 0 as Count
 		var lastBlank = false
-		for j in 0 upto kinds.count() 'lines'
-			let kind = kinds.get(j)
-			let begin = try begins.get(j) otherwise panic("begins: index out of range")
+		for j in 0 upto gap.kinds.count() 'lines'
+			let kind = gap.kinds.get(j)
 			let lineTabs = try tabs.get(j) otherwise panic("tabs: index out of range")
 			if kind == GapLine.blank or kind == GapLine.comment 'plain'
-				self.keepGapLine(segment, kept: kept, lastBlank: lastBlank, blank: kind == GapLine.blank, begin: begin, stop: try stops.get(j) otherwise panic("stops: index out of range"), tabs: lineTabs)
+				self.keepGapLine(segment, kept: kept, lastBlank: lastBlank, blank: kind == GapLine.blank, text: try gap.texts.get(j) otherwise panic("texts: index out of range"), tabs: lineTabs)
 				continue 'lines'
 			end 'plain'
 			self.endSegment(segment, kept: kept, lastBlank: lastBlank, atFileEnd: false)
@@ -797,7 +848,7 @@ type Parser
 			format.out.append(text.toByteArray())
 			format.out.push(ast.byteNewline)
 			directiveNext = table.successor(directiveNext)
-			if kind == GapLine.closes and (nextDirectiveOpens(kinds, line: j) or not hasDirectiveAfter(kinds, line: j)) 'afterClose'
+			if kind == GapLine.closes and (nextDirectiveOpens(gap.kinds, line: j) or not hasDirectiveAfter(gap.kinds, line: j)) 'afterClose'
 				segment = rule
 			end 'afterClose' else 'branch'
 				segment = BlankRule.noBlanks
@@ -913,8 +964,27 @@ type Parser
 	end 'initialized'
 
 	function grouped(mutates self, e ast.NodeID) throws SyntaxError
-		tree.group(e)
+		try self.require(TokenKind.rParen, what: "')'")
+		let closing = try toks.get(pos) otherwise panic("toks: index out of range")
+		tree.group(e, opens: self.openingBefore(pos), closes: lexemeEnd(closing))
 	end 'grouped'
+
+	// openingBefore is where the `(` stands that the `)` at index close closes.
+	function openingBefore(close Count) returns Count
+		var depth = 1 as Count
+		var at = close
+		while at > 0 'back'
+			at = table.predecessor(at)
+			let t = try toks.get(at) otherwise panic("toks: index out of range")
+			if t.kind == TokenKind.rParen 'closes'
+				depth = table.successor(depth)
+			end 'closes' else if t.kind == TokenKind.lParen 'opens'
+				depth = table.predecessor(depth)
+				if depth == 0 then return t.start as Count
+			end 'opens'
+		end 'back'
+		panic("the parenthesis that groups an expression has no opening one")
+	end 'openingBefore'
 
 	// leavesFunction refuses a return in the initializer of a module-level or static let, which is in no function to leave.
 	function leavesFunction(mutates self, t Token) throws SyntaxError
@@ -1222,15 +1292,6 @@ function isLineBoundary(kind TokenKind) returns bool
 	return kind == TokenKind.newline or kind == TokenKind.indent or kind == TokenKind.dedent
 end 'isLineBoundary'
 
-// isBlankLine is whether a line holds nothing but whitespace.
-function isBlankLine(text String, from Count, until Count) returns bool
-	for i in from upto until 'each'
-		let c = text.byteAt(i)
-		if c != byteSpace and c != byteTab and c != ast.byteNewline then return false
-	end 'each'
-	return true
-end 'isBlankLine'
-
 function addTextPart(mutates p Parser, mutates parts ast.StrPartsBuilder, text String, begin Count, raw bool)
 	if raw 'raw'
 		let offset = try begin as diag.U32 otherwise panic("a string part starts past U32")
@@ -1268,6 +1329,8 @@ function parseInterpolationAt(mutates p Parser, begin Count, until Count, mutate
 		failed = true
 	end 'refused'
 	addNameUses(p.nameUses, toks: p.toks, keywords: p.nameWords, from: keywordsBefore)
+	// The comments after the interpolation's last token are its own, which go after the line that holds its string.
+	if p.formatting and not failed then p.format.takeComments(p.src.text, begin: p.prevEnd, until: until)
 	p.toks = savedToks
 	p.pos = savedPos
 	p.prevEnd = savedEnd
@@ -1276,7 +1339,10 @@ function parseInterpolationAt(mutates p Parser, begin Count, until Count, mutate
 	p.blanks = savedBlanks
 	let sub = exchange(p.format, value: savedFormat)
 	if failed then throw SyntaxError.refused
-	if p.formatting then formatted.push(String.from(sub.out))
+	if p.formatting 'formatting'
+		formatted.push(String.from(sub.out))
+		p.format.displaced.append(sub.displaced)
+	end 'formatting'
 	return e
 end 'parseInterpolationAt'
 
@@ -1991,6 +2057,7 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	var m = ast.ParsedModule.new(module, text: "", files: files)
 	m.tree = exchange(p.tree, value: ast.Tree.new(module, text: ""))
 	m.tree.inactiveNames = exchange(resolved.inactive, value: ast.NameUses.create(0))
+	m.tree.lines = exchange(resolved.codeLines, value: ast.LineSpans.create(0))
 	m.decls = decls
 	m.nameUses = exchange(p.nameUses, value: ast.NameUses.create(0))
 	if p.errors.count() > 0 'recovered'

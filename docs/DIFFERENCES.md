@@ -1931,8 +1931,9 @@
   refusal such as a brace escape in a byte string). Here the parser is generated from the grammar (`maxon-bin/syntax/Maxon.g4`)
   and indentation is part of it ("Layout"), so a source it cannot read is refused where the grammar stops, with the generic
   message `Expected X but got Y` and the generic code (`E2010`, or the lexer's `E2001` for a character it cannot take),
-  and none of those forms reaches a later pass: parentheses that a line leaves open end there, where maxon reads on across
-  the line break and refuses what it finds on the next line, and the layout ends a block at its dedent, so a block whose
+  and none of those forms reaches a later pass: a bracket that never closes in the file ends its line, so the parser refuses
+  that line's end and reads the declarations after it, where maxon reads on across the break and refuses the token after
+  it, and the layout ends a block at its dedent, so a block whose
   `end` is missing is refused at the line that dedents, where maxon reads the lines after it into the block and refuses
   what it finds there. The spec tests that expect maxon's code for such a source, or that expect a later pass's code for
   a form the grammar refuses, are skipped with this reason; one that expects maxon's `E2010` and gets it at another place, where

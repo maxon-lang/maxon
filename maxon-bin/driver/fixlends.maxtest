@@ -138,3 +138,20 @@ test 'a copy no program can tell from a share is the only change'
 	requireOnlyChange("temporary.maxon", text: temporaryPartProgram, code: diag.errMoveOutOfField)
 	requireFixed("temporary.maxon", text: temporaryPartProgram, choices: false, written: "keep(Pair.make().left.clone())")
 end 'a copy no program can tell from a share is the only change'
+
+// A line break and a comment inside brackets are white space, so the operator that makes an expression an operand may stand on
+// another line than it: the try fix wraps `a - b` in parentheses as an operand of `<` or `>` wherever the operator is written.
+let operandAcrossLinesProgram = "function over(a Count, b Count) returns bool\n\treturn (5 < // the limit\n\t\ta - b)\nend 'over'\n\nfunction under(a Count, b Count) returns bool\n\treturn (a - b\n\t\t> 5)\nend 'under'\n\nfunction main() returns ExitCode\n\tprint(\"\{over(1, b: 2)\} \{under(1, b: 2)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'an operand whose operator is on another line of a bracket is wrapped in parentheses'
+	requireFixed("operands.maxon", text: operandAcrossLinesProgram, choices: false, written: "(5 < (try a - b otherwise panic(\"out of range\")))")
+	requireFixed("operands.maxon", text: operandAcrossLinesProgram, choices: false, written: "((try a - b otherwise panic(\"out of range\")) > 5)")
+end 'an operand whose operator is on another line of a bracket is wrapped in parentheses'
+
+// A try that a fix binds first is bound on the line before its statement, whichever line of the statement's brackets it stands
+// on: a line that starts inside brackets continues the statement and takes no binding.
+let bindAcrossLinesProgram = "enum Failure implements Error\n\trefused\nend 'Failure'\n\nfunction wide(n Count) returns Count throws Failure\n\tif n == 0 'refused'\n\t\tthrow Failure.refused\n\tend 'refused'\n\treturn n\nend 'wide'\n\nfunction keep(a Count, b Byte) returns Byte\n\treturn b\nend 'keep'\n\nfunction cast(n Count) returns Byte throws Failure\n\tlet small = keep(\n\t\t0, // the base\n\t\tb: (try wide(n)) as Byte)\n\treturn small\nend 'cast'\n\nfunction main() returns ExitCode\n\tprint(\"\{try cast(3) otherwise 0\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a try bound first goes before the statement that its brackets span'
+	requireFixed("bindings.maxon", text: bindAcrossLinesProgram, choices: false, written: "\tlet tried1 = try wide(n)\n\tlet small = keep(0, b: try tried1 as Byte otherwise panic(\"out of range\")) // the base\n")
+end 'a try bound first goes before the statement that its brackets span'

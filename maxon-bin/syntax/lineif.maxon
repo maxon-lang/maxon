@@ -18,26 +18,36 @@ let continuationMask = 192 as Byte
 
 let continuationBits = 128 as Byte
 
-// commentStarts is where each comment of the source starts, in text order. The lexer skips a comment, so a comment is a /
-// that no token covers: what else stands between tokens is white space and the apostrophes of labels.
-function commentStarts(text String, toks Tokens) returns Offsets
-	var starts = Offsets.create(0)
+// commentEdges is where each comment of the source starts and where its last byte is, in text order, so that a range of the
+// text holds one of them wherever a comment reaches into it, a block comment that begins on a line above included. The lexer
+// skips a comment, so a comment is a / that no token covers: what else stands between tokens is white space and the
+// apostrophes of labels.
+function commentEdges(text String, toks Tokens) returns Offsets
+	var edges = Offsets.create(0)
 	var at = 0 as Count
 	for i in 0 upto toks.count() 'tokens'
 		let begin = toks.get(i).start as Count
-		addSlashes(text, begin: at, until: begin, starts: starts)
+		addComments(text, begin: at, until: begin, edges: edges)
 		if toks.get(i).endOffset() > at then at = toks.get(i).endOffset()
 	end 'tokens'
-	addSlashes(text, begin: at, until: text.byteLength(), starts: starts)
-	return starts
-end 'commentStarts'
+	addComments(text, begin: at, until: text.byteLength(), edges: edges)
+	return edges
+end 'commentEdges'
 
-// addSlashes adds to starts where each / of the text from begin until until is.
-function addSlashes(text String, begin Count, until Count, mutates starts Offsets)
-	for i in begin upto until 'bytes'
-		if text.byteAt(i) == byteSlash then starts.push(i)
-	end 'bytes'
-end 'addSlashes'
+// addComments adds to edges the start and the last byte of each comment of the text from begin until until.
+function addComments(text String, begin Count, until Count, mutates edges Offsets)
+	var at = begin
+	while at < until 'gap'
+		if text.byteAt(at) == byteSlash 'comment'
+			let stop = commentEnd(text, at: at, limit: until)
+			edges.push(at)
+			edges.push(table.predecessor(stop))
+			at = stop
+		end 'comment' else 'space'
+			at = table.successor(at)
+		end 'space'
+	end 'gap'
+end 'addComments'
 
 // holdsOffset is whether an offset of the sorted offsets is from begin until until.
 function holdsOffset(offsets Offsets, begin Count, until Count) returns bool
@@ -110,7 +120,7 @@ end 'lineIfEdit'
 // source they were applied to are none. A source that the lexer or the parser refuses throws, with its errors in errs.
 export function singleLineIfEdits(src Source, mutates errs diag.ErrorList) returns Edits throws SyntaxError
 	let toks = try lexSource(src, errs: errs)
-	let comments = commentStarts(src.text, toks: toks)
+	let comments = commentEdges(src.text, toks: toks)
 	let p = try layoutParser(src.clone(), toks: toks, formatting: false, errs: errs)
 	var edits = Edits.create(0)
 	for n in 1 upto p.tree.records.count() 'nodes'

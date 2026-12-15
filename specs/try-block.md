@@ -3356,7 +3356,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-in-a-boxed-arm-does-not-see-the-handlers-error-union -->
-<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -3398,7 +3398,7 @@ function inArm(n Tally) returns Tally
 	end 'work' otherwise (e) 'handler'
 		match e 'kind'
 			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
-			// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+			// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 			BoxErr.boxed then total = run(function() gives (n + n + n + n + n + n) * 0 + match e 'outer'
 				boxed(e) gives match e 'inner'
 					"big 9" gives 1 as Tally
@@ -3430,7 +3430,7 @@ inArm 1 7 3
 ```
 
 <!-- test: a-closure-in-a-scalar-arm-does-not-see-the-handlers-error-union -->
-<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -3476,7 +3476,7 @@ function inArm(n Tally) returns Tally
 			BoxErr.boxed then total = 50
 			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
 			Plain.flat then total = 100
-			// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+			// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 			Plain.sharp then total = run(function() gives (n + n) * 0 + match s 'outer'
 				boxed(e) gives match e 'inner'
 					"big 9" gives 1 as Tally
