@@ -80,10 +80,11 @@ team aims at the changed surface only.
 **Check every claim about today's behaviour in the code.** When a ruling or a plan rests on what the
 compiler, a script or a workflow does now, read the code that does it, cite it as `file:line` in what you
 return, and list separately what you assumed without reading. A ruling built on an unchecked claim is not
-finished.
+finished. The same holds for every construct a ruling prescribes (a typealias, a declaration form, an
+`export`, a row): find the rule or spec that accepts it where the ruling puts it, or compile it, and cite that.
 
-**Say where added work goes.** A defect found during a task is fixed in that task (in files another open
-task owns, in that one), so a ruling never sends one to a new issue. New work that is not a defect is
+**Say where added work goes.** A defect found during a task is fixed in that task (one another open task's
+change is already fixing joins that task), so a ruling never sends one to a new issue. New work that is not a defect is
 named as a new task, unless the task's red set cannot go green without it.
 
 Your final message is all the orchestrator sees. It holds one or both of these, as the work needs, or a
