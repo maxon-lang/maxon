@@ -36,20 +36,26 @@ export function writeRefusal(e FileWriteError) returns String
 end 'writeRefusal'
 
 // ReplaceError is why a file was not replaced: the write of the new file (writeNew), its rename into place, or the move aside of
-// the file there (renameInto) was refused; stranded is a rename into place refused after the file there was moved aside to aside,
-// which could not be moved back.
+// the file there (renameInto) was refused; directoryThere is a rename into place refused because a directory is at the path, which
+// the system reports as a denied access (EISDIR, and ERROR_ACCESS_DENIED on Windows); stranded is a rename into place refused after
+// the file there was moved aside to aside, which could not be moved back.
 export union ReplaceError implements Error
 	unwritten(refusal FileWriteError)
 	unrenamed(refusal FileRenameError)
+	directoryThere
 	unmovedAside(refusal FileRenameError)
 	stranded(refusal FileRenameError, aside FilePath)
 end 'ReplaceError'
+
+// directoryThereReason is the reason of a rename refused because a directory is at its target.
+let directoryThereReason = "a directory is at that path, which a file cannot replace"
 
 // replaceRefusal is the reason the system gave for refusing to replace a file, in words.
 export function replaceRefusal(e ReplaceError) returns String
 	return match e 'error'
 		unwritten(refusal) gives writeRefusal(refusal)
 		unrenamed(refusal) gives renameRefusal(refusal)
+		directoryThere gives directoryThereReason.clone()
 		unmovedAside(refusal) gives "{renameRefusal(refusal)}, moving the file that was there aside"
 		stranded(refusal, aside) gives "{renameRefusal(refusal)}, and the file that was there could not be moved back from {aside.path}"
 	end 'error'
@@ -149,7 +155,7 @@ function renameInto(from FilePath, to FilePath, aside FilePath, keepsEarlier boo
 		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()))
 	end 'keeps'
 	try File.rename(from.clone(), to: to.clone()) otherwise (e) 'refused'
-		if not holdsFile(to) then throw ReplaceError.unrenamed(e)
+		if not holdsFile(to) then throw renameRefused(e, to: to)
 		try File.rename(to.clone(), to: aside.clone()) otherwise throw ReplaceError.unrenamed(e)
 		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()))
 	end 'refused'
@@ -165,10 +171,16 @@ function renamedAfter(from FilePath, to FilePath, consumes displaced Displaced) 
 			nothingThere or
 			renamedOver then break
 		end 'displaced'
-		throw ReplaceError.unrenamed(e)
+		throw renameRefused(e, to: to)
 	end 'unplaced'
 	return displaced
 end 'renamedAfter'
+
+// renameRefused is the error of a rename into to that the system refused with e: directoryThere where a directory is at to.
+function renameRefused(e FileRenameError, to FilePath) returns ReplaceError
+	if Directory.isDirectory(to.clone()) then return ReplaceError.directoryThere
+	return ReplaceError.unrenamed(e)
+end 'renameRefused'
 
 // holdsFile is whether a file that is not a directory is at path.
 function holdsFile(path FilePath) returns bool
