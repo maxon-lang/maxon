@@ -1,0 +1,315 @@
+// The timeline of a compile that runs as behaviours, which --trace=<file> writes in Chrome's trace format (chrome://tracing,
+// Perfetto): a span for what the compile did before its tasks (the runtime's compile and the discovery), one for each task
+// that ran, named by its stage and module, with the tasks it waited on, and the time between them that a processor ran no task.
+// A lane is a processor. The runtime's run log records each run of a green thread on a processor and each task's span, and a
+// task is laid as one slice for each run of its green thread between its start and its finish, on the lane of that run's
+// processor: a task that was preempted or put off its processor is one slice per stretch it held one. Slices on one lane never
+// overlap, so there are never more lanes than processors. The layout is begun as the log turns on and laid before the tasks
+// start, so that whichever end of the process writes the trace (TraceLayout.write), the compile's own or an order's, needs
+// nothing of the compile.
+
+// nanosPerMicro is the trace format's unit, the microsecond, in the clock's nanoseconds.
+let nanosPerMicro = 1000 as Count
+
+// microDigits is how many digits of nanoseconds follow a time's point in microseconds.
+let microDigits = 3 as Count
+
+// traceProcess is the one process the trace's spans belong to.
+let traceProcess = 1 as Count
+
+// beforeLane is the lane of the span of what the compile did before its tasks.
+let beforeLane = 0 as Count
+
+// drainRecords is how many records one drain of the run log takes at most.
+let drainRecords = 4096 as Count
+
+// The run record's words, as the runSegment rows of maxon-bin/backend/abi.tsv lay them.
+let recordWordBytes = 8 as Count
+
+let recordGreenWord = 0 as Count
+
+let recordProcessorWord = 1 as Count
+
+let recordStartWord = 2 as Count
+
+let recordFinishWord = 3 as Count
+
+let recordKindWord = 4 as Count
+
+let recordTaskWord = 5 as Count
+
+let recordWords = 6 as Count
+
+// The kinds of a run record, the runKindRun and runKindTask rows of maxon-bin/backend/abi.tsv.
+let runKindRun = 0 as Count
+
+let runKindTask = 1 as Count
+
+// TracedTask is what the trace says of a task of the compile's graph: its stage, which is its category, the module it is of, by
+// its number, and the arguments of its event.
+export type TracedTask
+	let stage as String
+	let module as Count
+	let args as String
+
+	export static function make(stage String, module Count, args String) returns TracedTask
+		return TracedTask{stage: stage.clone(), module: module, args: args.clone()}
+	end 'make'
+end 'TracedTask'
+
+export typealias TracedTasks = Array with TracedTask
+
+// ModuleNames are the modules' paths, by module, which name a task with its stage.
+export typealias ModuleNames = Array with String
+
+// TaskSpan is a task that ran on a green thread, from start to finish on the clock, as its task record names it.
+export type TaskSpan
+	export var task as Count
+	export var green as Count
+	export var start as Count
+	export var finish as Count
+
+	export static function make(task Count, green Count, start Count, finish Count) returns TaskSpan
+		return TaskSpan{task: task, green: green, start: start, finish: finish}
+	end 'make'
+end 'TaskSpan'
+
+export typealias TaskSpans = Array with TaskSpan
+
+// RunSegment is a run of a green thread on a processor, from start to finish on the clock, as the run log drains it.
+export type RunSegment
+	export var green as Count
+	export var processor as Count
+	export var start as Count
+	export var finish as Count
+
+	export static function make(green Count, processor Count, start Count, finish Count) returns RunSegment
+		return RunSegment{green: green, processor: processor, start: start, finish: finish}
+	end 'make'
+end 'RunSegment'
+
+export typealias RunSegments = Array with RunSegment
+
+// TraceSlice is the stretch from start to finish of the span at an index of the spans, on the lane of the processor it ran on.
+export type TraceSlice
+	export var span as Count
+	export var lane as Count
+	export var start as Count
+	export var finish as Count
+
+	export static function make(span Count, lane Count, start Count, finish Count) returns TraceSlice
+		return TraceSlice{span: span, lane: lane, start: start, finish: finish}
+	end 'make'
+end 'TraceSlice'
+
+export typealias TraceSlices = Array with TraceSlice
+
+// TraceLayout is the trace of a compile before its tasks run: the file it is written to, the clock when the compile began
+// (origin) and when its tasks could begin (prepared), the names of its modules, and what the trace says of each task of the
+// graph, by its number. One that is only begun (begun) has no task laid yet: written, its span before the tasks lasts until the
+// write.
+export type TraceLayout
+	let path as String
+	let origin as Count
+	let prepared as Count
+	let modules as ModuleNames
+	var tasks as TracedTasks
+	let laid as bool
+
+	export static function make(path String, origin Count, prepared Count, consumes modules ModuleNames, consumes tasks TracedTasks) returns TraceLayout
+		return TraceLayout{path: path.clone(), origin: origin, prepared: prepared, modules: modules, tasks: tasks, laid: true}
+	end 'make'
+
+	// begun is the trace of a compile that began at origin, whose tasks are not laid yet.
+	export static function begun(path String, origin Count) returns TraceLayout
+		return TraceLayout{path: path.clone(), origin: origin, prepared: origin, modules: ModuleNames.create(0), tasks: TracedTasks.create(0), laid: false}
+	end 'begun'
+
+	export function isLaid() returns bool
+		return laid
+	end 'isLaid'
+
+	// write stops the run log and writes the trace of what it recorded (writeStopped).
+	export function write()
+		stopped()
+		self.writeStopped()
+	end 'write'
+
+	// writeStopped writes the trace of what the stopped run log recorded. A task that had not ended when the log stopped left no
+	// task record, and is not in the trace.
+	export function writeStopped()
+		var spans = TaskSpans.create(0)
+		var runs = RunSegments.create(0)
+		drained(spans, runs: runs)
+		let before = prepared if laid else (Clock.nowNanos() as Count)
+		ast.writeOutputText(path, content: self.text(spans, slices: slicesOf(spans, segments: runs), before: before))
+	end 'writeStopped'
+
+	function text(spans TaskSpans, slices TraceSlices, before Count) returns String
+		var text = ByteArray.create(0)
+		text.append("\{\"displayTimeUnit\":\"ms\",\"traceEvents\":[\n".toByteArray())
+		text.append(laneName(beforeLane).toByteArray())
+		for i in 0 upto slices.count() 'names'
+			let lane = slices.get(i).lane
+			if lane == beforeLane or (i > 0 and slices.get(i - 1).lane == lane) then continue 'names'
+			text.append(laneName(lane).toByteArray())
+		end 'names'
+		text.append(self.event("before the tasks", category: "driver", lane: beforeLane, start: origin, finish: before, args: "").toByteArray())
+		var idleFrom = before
+		for i in 0 upto slices.count() 'events'
+			let slice = slices.get(i)
+			if i == 0 or slices.get(i - 1).lane != slice.lane then idleFrom = before
+			if slice.start > idleFrom 'gap'
+				text.append(",\n".toByteArray())
+				text.append(self.event("idle", category: "idle", lane: slice.lane, start: idleFrom, finish: slice.start, args: "").toByteArray())
+			end 'gap'
+			idleFrom = slice.finish
+			let span = try spans.get(slice.span) otherwise panic("spans: index out of range")
+			let task = try tasks.get(span.task) otherwise panic("timeline: a task record names task {span.task}, past the {tasks.count()} tasks of the compile")
+			text.append(",\n".toByteArray())
+			let module = try modules.get(task.module) otherwise panic("timeline: task {span.task} is of module {task.module}, past the {modules.count()} modules of the compile")
+			text.append(self.event("{task.stage} {module}", category: task.stage, lane: slice.lane, start: slice.start, finish: slice.finish, args: task.args).toByteArray())
+		end 'events'
+		text.append("\n]\}\n".toByteArray())
+		return String.from(text)
+	end 'text'
+
+	// event is a span of the trace from start to finish on lane.
+	function event(name String, category String, lane Count, start Count, finish Count, args String) returns String
+		let at = microsText(try start - origin otherwise panic("timeline: a span starts before the compile"))
+		let lasts = microsText(try finish - start otherwise panic("timeline: a span ends before it starts"))
+		return "\{\"name\":\"{name}\",\"cat\":\"{category}\",\"ph\":\"X\",\"pid\":{traceProcess},\"tid\":{lane},\"ts\":{at},\"dur\":{lasts}{args}\}"
+	end 'event'
+end 'TraceLayout'
+
+// extended is layout with tasks after its own, which the compile's order added to its graph.
+export function extended(consumes layout TraceLayout, consumes tasks TracedTasks) returns TraceLayout
+	if not layout.laid then panic("timeline: tasks the order added extend a trace whose tasks were never laid")
+	var grown = layout
+	grown.tasks.append(tasks)
+	return grown
+end 'extended'
+
+// started turns the run log on and is the clock as it does.
+export function started() returns Count
+	__Builtins.schedRunLogStart()
+	return Clock.nowNanos() as Count
+end 'started'
+
+// stopped turns the run log off, keeping what it recorded for a drain.
+export function stopped()
+	__Builtins.schedRunLogStop()
+end 'stopped'
+
+// emptied stops the run log and drops what it recorded, for a compile that is done again and traces anew.
+export function emptied()
+	stopped()
+	var spans = TaskSpans.create(0)
+	var runs = RunSegments.create(0)
+	drained(spans, runs: runs)
+end 'emptied'
+
+// laneName is the event that names lane by its processor.
+function laneName(lane Count) returns String
+	return "\{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":{traceProcess},\"tid\":{lane},\"args\":\{\"name\":\"processor {lane}\"\}\},\n"
+end 'laneName'
+
+// drained takes every record of the stopped run log, its task records into spans and its run segments into runs.
+function drained(mutates spans TaskSpans, mutates runs RunSegments)
+	let roomBytes = drainRecords * recordWords * recordWordBytes
+	var room = ByteArray.create(0)
+	target.pushZeros(room, n: roomBytes)
+	var written = __Builtins.schedRunLogDrain(room.managed, roomBytes)
+	while written != 0 'drains'
+		var at = 0 as Count
+		while at < written 'records'
+			let green = recordWord(room, at: at, word: recordGreenWord)
+			let start = recordWord(room, at: at, word: recordStartWord)
+			let finish = recordWord(room, at: at, word: recordFinishWord)
+			let kind = recordWord(room, at: at, word: recordKindWord)
+			if kind == runKindTask 'task'
+				spans.push(TaskSpan.make(recordWord(room, at: at, word: recordTaskWord), green: green, start: start, finish: finish))
+			end 'task' else if kind == runKindRun 'run'
+				runs.push(RunSegment.make(green, processor: recordWord(room, at: at, word: recordProcessorWord), start: start, finish: finish))
+			end 'run' else 'unknown'
+				panic("timeline: a run record of kind {kind}, which is neither a run nor a task")
+			end 'unknown'
+			at = try at + recordWords * recordWordBytes otherwise panic("timeline: a run record past the drained bytes")
+		end 'records'
+		written = __Builtins.schedRunLogDrain(room.managed, roomBytes)
+	end 'drains'
+end 'drained'
+
+// recordWord is the word of the run record at an offset of the drained bytes.
+function recordWord(room ByteArray, at Count, word Count) returns Count
+	return target.readLittle(room, at: try at + word * recordWordBytes otherwise panic("timeline: a run record past the drained bytes"), width: recordWordBytes)
+end 'recordWord'
+
+// slicesOf is each span as a slice for each run of its green thread between its start and finish, on the lane of the run's
+// processor, by lane and then by start; a span that took no time on the clock is one slice of no length, in the run that holds
+// its instant. Two slices of one lane that overlap are a broken run log.
+export function slicesOf(spans TaskSpans, segments RunSegments) returns TraceSlices
+	var runs = segments.clone()
+	runs.sortBy(function(a RunSegment, b RunSegment) gives runOrder(a, b: b))
+	var slices = TraceSlices.create(0)
+	for s in 0 upto spans.count() 'spans'
+		let span = spans.get(s)
+		let instant = span.start == span.finish
+		var r = firstRunEnding(runs, green: span.green, after: span.start, holding: instant)
+		while r < runs.count() and runs.get(r).green == span.green and (runs.get(r).start < span.finish or (instant and runs.get(r).start == span.finish)) 'runs'
+			let run = runs.get(r)
+			let start = run.start if run.start > span.start else span.start
+			let finish = run.finish if run.finish < span.finish else span.finish
+			if start < finish or instant then slices.push(TraceSlice.make(s, lane: run.processor, start: start, finish: finish))
+			if instant then break 'runs'
+			r = r + 1
+		end 'runs'
+	end 'spans'
+	slices.sortBy(function(a TraceSlice, b TraceSlice) gives sliceOrder(a, b: b))
+	for i in 1 upto slices.count() 'apart'
+		let before = slices.get(i - 1)
+		let slice = slices.get(i)
+		if before.lane == slice.lane and slice.start < before.finish 'overlap'
+			panic("timeline: two slices of processor {slice.lane}'s lane overlap: {before.start} to {before.finish} and {slice.start} to {slice.finish}")
+		end 'overlap'
+	end 'apart'
+	return slices
+end 'slicesOf'
+
+// firstRunEnding is the index of the first of runs, ordered by runOrder, of the green thread green that ends after a time, or at
+// it where the run is to hold it (holding), or of the first run past them. One green thread's runs never overlap, so they end in
+// the order they start.
+function firstRunEnding(runs RunSegments, green Count, after Count, holding bool) returns Count
+	var low = 0 as Count
+	var high = runs.count()
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		let run = try runs.get(middle) otherwise panic("runs: index out of range")
+		if run.green < green or (run.green == green and (run.finish < after or (run.finish == after and not holding))) 'below'
+			low = middle + 1
+		end 'below' else 'above'
+			high = middle
+		end 'above'
+	end 'search'
+	return low
+end 'firstRunEnding'
+
+// runOrder orders runs by their green thread and then by start.
+function runOrder(a RunSegment, b RunSegment) returns Ordering
+	return table.countOrderAfter(table.countOrder(a.green, b: b.green), a: a.start, b: b.start)
+end 'runOrder'
+
+// sliceOrder orders slices by lane, then by start, then by finish, so that a slice of no length comes before one it starts.
+function sliceOrder(a TraceSlice, b TraceSlice) returns Ordering
+	let byStart = table.countOrderAfter(table.countOrder(a.lane, b: b.lane), a: a.start, b: b.start)
+	return table.countOrderAfter(byStart, a: a.finish, b: b.finish)
+end 'sliceOrder'
+
+// microsText is a time in microseconds, to the nanosecond.
+function microsText(nanos Count) returns String
+	var fraction = "{nanos mod nanosPerMicro}"
+	while fraction.byteLength() < microDigits 'pad'
+		fraction = "0{fraction}"
+	end 'pad'
+	return "{nanos / nanosPerMicro}.{fraction}"
+end 'microsText'

@@ -1,0 +1,41 @@
+let RefusedStartCaseDirName = "relay-refused-start"
+
+let RefusedStartGatesDirName = "relay-refused-start-gates"
+
+let RefusedStartDocumentText = "refused"
+
+let RefusedStartReportNeedle = "could not start the compiler"
+
+// The relay's first start of the slot compiler is refused, by its spawn gate, as a scanner that holds a compiler just written
+// refuses it; the gate then opens with no change to the file and no notification of one.
+test 'relay: a compiler whose start was refused is started once the refusal clears, though its file is unchanged and no notification follows'
+	let caseDir = stagedRelayCase(RefusedStartCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	let gate = WorkGate.closedOnSpawnOf(relaySlotPath(caseDir), gatesDirName: RefusedStartGatesDirName)
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let observed = try startedOnceTheRefusalClears(client, caseDir: caseDir, gate: gate) 'observed'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(caseDir)
+		try Expect.notEqual(observed.0, expected: RelayFakeServerName, message: "a compiler whose start was refused answered initialize.")
+		try Expect.equal(observed.1, expected: 1, message: "the refused start was not reported to the client once, across the {RelayRetriedStarts} starts the relay had tried.")
+		try Expect.equal(observed.2, expected: "generation 1 saw: {RefusedStartDocumentText}", message: "the compiler whose start was refused was not started once the refusal cleared, with its file unchanged and no notification of it.")
+	end 'observed' else (e) 'failed'
+		gate.discard()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a compiler whose start was refused is started once the refusal clears, though its file is unchanged and no notification follows'
+
+function startedOnceTheRefusalClears(mutates client LspClient, caseDir FilePath, gate WorkGate) returns (String, ElementIndex, String) throws LspClientError
+	let uri = fileUriOf(relayCheckout(caseDir).join(harness.OneFileName))
+	let advertised = try client.initializeAtRoot(relayCheckout(caseDir))
+	let served = try advertised.serverIdentity.serverName()
+	try client.initialized()
+	try client.openDocument(uri, content: RefusedStartDocumentText)
+	try relayWatchSettled(client, uri: uri)
+	try relayStartsTried(client, gate: gate, tried: RelayRetriedStarts, uri: uri)
+	let reported = (try client.takeLogMessages(RefusedStartReportNeedle)).count()
+	gate.open()
+	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: RefusedStartDocumentText))
+	return (served, reported, published)
+end 'startedOnceTheRefusalClears'

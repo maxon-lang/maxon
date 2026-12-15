@@ -90,6 +90,8 @@ let ChildOutputClosedReason = "its output closed"
 
 let ReplacedText = "the compiler serving this checkout was replaced; ask again"
 
+let SpawnHeldReason = "its spawn gate holds it"
+
 typealias Generation = int(0 to u64.max)
 
 typealias IdKeys = Array with String
@@ -105,6 +107,8 @@ typealias RelayDocuments = Array with RelayDocument
 typealias DocumentVersion = Option with JsonInt
 
 typealias WriteWait = Option with checkout.SlotWait
+
+typealias RetryWait = Option with DoublingPause
 
 typealias Position = Option with ElementIndex
 
@@ -149,6 +153,7 @@ union AttachOutcome
 	detached
 	beingWritten
 	failed(reason String)
+	refusedAgain
 end 'AttachOutcome'
 
 enum WatchSupport
@@ -361,6 +366,7 @@ type Relay
 	let initializeId as jsonrpc.RequestId
 	let inProcessAnswer as String
 	let watch as WatchSupport
+	let gates as project.WorkGates
 	var initializeAnswered as bool
 	var initializedBody as Option with String
 	var stateNotices as StringArray
@@ -373,12 +379,13 @@ type Relay
 	var spawnFailed as FileStamp
 	var unreadableTold as Option with String
 	var slotWrite as WriteWait
+	var retry as RetryWait
 	var recheckArmed as bool
 	var shutdownRequested as bool
 	var arrivals as RelayArrivals
 
-	static function make(input jsonrpc.ClientInput.handle, route SessionRoute, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport) returns Relay
-		return Self{input: input.clone(), route: route.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), children: RelayChildren.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, spawnFailed: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, recheckArmed: false, shutdownRequested: false, arrivals: RelayArrivals.create(0)}
+	static function make(input jsonrpc.ClientInput.handle, route SessionRoute, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport, gates project.WorkGates) returns Relay
+		return Self{input: input.clone(), route: route.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), children: RelayChildren.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, spawnFailed: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, retry: RetryWait.none, recheckArmed: false, shutdownRequested: false, arrivals: RelayArrivals.create(0)}
 	end 'make'
 
 	function report(reason String)
@@ -402,7 +409,8 @@ type Relay
 		match self.attach(stamp, initial: true) 'attachment'
 			attached then return
 			detached or
-			beingWritten then self.answerInitializeInProcess()
+			beingWritten or
+			refusedAgain then self.answerInitializeInProcess()
 			failed(reason) then self.answerInitializeThenReport(reason)
 		end 'attachment'
 	end 'begin'
@@ -699,11 +707,12 @@ type Relay
 			return
 		end 'unreadable'
 		self.unreadableTold = Option.none
-		if stamp.exists() and stamp.changedSince(self.attached) and stamp.changedSince(self.spawnFailed) 'replaced'
+		if stamp.exists() and stamp.changedSince(self.attached) 'replaced'
 			match self.attach(stamp, initial: false) 'attachment'
 				beingWritten then return
 				attached or
-				detached then break
+				detached or
+				refusedAgain then break
 				failed(reason) then self.report(reason)
 			end 'attachment'
 		end 'replaced'
@@ -712,7 +721,11 @@ type Relay
 
 	function slotUnreadable(mutates self, failure FileAccessError)
 		self.tellUnreadable(failure)
-		if self.slotWrite.isSome() or checkout.readFoundTheSlotBusy(failure) then self.awaitTheWrite()
+		if self.slotWrite.isSome() or checkout.readFoundTheSlotBusy(failure) 'written'
+			self.awaitTheWrite()
+			return
+		end 'written'
+		self.retryLater()
 	end 'slotUnreadable'
 
 	function tellUnreadable(mutates self, failure FileAccessError)
@@ -731,21 +744,36 @@ type Relay
 		if wait.newlyLong() 'long'
 			self.report("the compiler at {self.slot.path} is still open for writing; it will be started when the write finishes.")
 		end 'long'
-		if not self.recheckArmed 'arm'
-			self.recheckArmed = true
-			let pauseMs = wait.nextPauseMs()
-			self.arrivals.push(async arrivalAfter(pauseMs, arrival: RelayArrival.recheck))
-		end 'arm'
+		if not self.recheckArmed then self.armRecheck(wait.nextPauseMs())
 		self.slotWrite = Option.some(wait)
 	end 'awaitTheWrite'
 
+	// retryLater looks at the slot again after a pause that doubles from one refusal to the next: what refused a read or a start
+	// of it other than a write (a scanner holding a new image, a permission) can clear with no change to the file and no notice.
+	function retryLater(mutates self)
+		if self.recheckArmed then return
+		var pause = match consumes exchange(self.retry, value: RetryWait.none) 'retry'
+			some(held) gives held
+			none gives checkout.slotPause()
+		end 'retry'
+		self.armRecheck(pause.take())
+		self.retry = RetryWait.some(pause)
+	end 'retryLater'
+
+	function armRecheck(mutates self, pauseMs DurationMs)
+		self.recheckArmed = true
+		self.arrivals.push(async arrivalAfter(pauseMs, arrival: RelayArrival.recheck))
+	end 'armRecheck'
+
 	function attach(mutates self, stamp FileStamp, initial bool) returns AttachOutcome
 		if not stamp.exists() then return AttachOutcome.detached
-		var tool = try toolchild.ToolChild.spawn(self.slot, arguments: self.childArguments) otherwise (failure) 'unspawned'
+		var tool = try self.spawnSlot() otherwise (failure) 'unspawned'
 			if checkout.spawnFoundTheSlotBusy(failure) 'beingWritten'
 				self.awaitTheWrite()
 				return AttachOutcome.beingWritten
 			end 'beingWritten'
+			self.retryLater()
+			if not stamp.changedSince(self.spawnFailed) then return AttachOutcome.refusedAgain
 			self.spawnFailed = stamp.clone()
 			return AttachOutcome.failed("could not start the compiler at {self.slot.path}: {failure.displayReason()}")
 		end 'unspawned'
@@ -757,12 +785,20 @@ type Relay
 		self.retireCurrent()
 		self.current = Option.some(generation)
 		self.attached = stamp.clone()
+		self.retry = RetryWait.none
 		self.arrivals.push(async readChildFrame(stdout, generation: generation))
 		self.arrivals.push(async readChildLine(stderr, generation: generation))
 		self.replay(generation)
 		if not initial then self.report("now served by the compiler at {self.slot.path}")
 		return AttachOutcome.attached
 	end 'attach'
+
+	// spawnSlot starts the slot's compiler. A test refuses the start while the slot's spawn gate holds (project.WorkGate.spawn),
+	// as a scanner that holds a compiler just written refuses it, with no change to the file, and counts every start.
+	function spawnSlot() returns toolchild.ToolChild throws MxSubprocessError
+		if self.gates.refusesSpawnOf(self.slot.filename()) then throw MxSubprocessError.spawnFailed(SpawnHeldReason)
+		return try toolchild.ToolChild.spawn(self.slot, arguments: self.childArguments)
+	end 'spawnSlot'
 
 	function replay(mutates self, generation Generation)
 		if self.initializeAnswered 'swallowed'
@@ -1053,7 +1089,7 @@ function relaySession(input jsonrpc.ClientInput.handle, route SessionRoute, slot
 end 'relaySession'
 
 function relayAccepted(input jsonrpc.ClientInput.handle, route SessionRoute, slot FilePath, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, inProcessAnswer String, childArguments StringArray) returns SessionEnd
-	var relay = Relay.make(input, route: route, slot: slot, childArguments: childArguments, initializeBody: initializeBody, initializeId: requestIdOf(message), inProcessAnswer: inProcessAnswer, watch: watchSupportOf(doc))
+	var relay = Relay.make(input, route: route, slot: slot, childArguments: childArguments, initializeBody: initializeBody, initializeId: requestIdOf(message), inProcessAnswer: inProcessAnswer, watch: watchSupportOf(doc), gates: project.WorkGates.ofEnvironment())
 	relay.begin()
 	return relay.run()
 end 'relayAccepted'

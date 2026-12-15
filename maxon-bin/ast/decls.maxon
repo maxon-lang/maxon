@@ -334,10 +334,12 @@ export type FileSpan
 	export var path as String
 	export var start as diag.U32
 	export var endOff as diag.U32
+	// place is the file's place among the module's files in their forward order, whatever order the parse read them in.
+	export var place as Count
 
 	// make is the file at start up to endOff of the module's text.
-	export static function make(consumes path String, start diag.U32, endOff diag.U32) returns FileSpan
-		return FileSpan{path: path, start: start, endOff: endOff}
+	export static function make(consumes path String, start diag.U32, endOff diag.U32, place Count) returns FileSpan
+		return FileSpan{path: path, start: start, endOff: endOff, place: place}
 	end 'make'
 end 'FileSpan'
 
@@ -375,7 +377,7 @@ export type JoinedFiles
 		for at in 0 upto placed.count() 'spans'
 			let finish = try (try ends.get(at) otherwise panic("ends: index out of range")) as diag.U32 otherwise panic("the module's text is larger than 4 GB; split the module")
 			let file = placed.get(at)
-			files.push(FileSpan.make((try filePaths.get(file) otherwise panic("filePaths: index out of range")).clone(), start: start, endOff: finish))
+			files.push(FileSpan.make((try filePaths.get(file) otherwise panic("filePaths: index out of range")).clone(), start: start, endOff: finish, place: file))
 			start = finish
 		end 'spans'
 		return JoinedFiles{text: text, files: files}
@@ -680,14 +682,39 @@ export type ParsedModule
 		decls.push(d)
 	end 'appendRawDecl'
 
+	// indexDecl files the declaration at ord under its name. Where another declaration has the name, the index holds the one
+	// that precedes the other, and indexDecl is the other.
 	export function indexDecl(mutates self, ord DeclOrdinal) returns Option with DeclOrdinal
-		if (try decls.get(ord as Count) otherwise panic("decls: index out of range")).isExtension() then return Option.none
-		let n = (try decls.get(ord as Count) otherwise panic("decls: index out of range")).name()
+		if declAt(ord as Count).isExtension() then return Option.none
+		let n = declAt(ord as Count).name()
 		var dupSlot as Count
-		if names.find(n, slot: dupSlot) then return Option.some(names.valueAt(dupSlot))
+		if not names.find(n, slot: dupSlot) 'first'
+			names.insert(n, value: ord)
+			return Option.none
+		end 'first'
+		let held = names.valueAt(dupSlot)
+		if not precedes(ord, b: held) then return Option.some(ord)
 		names.insert(n, value: ord)
-		return Option.none
+		return Option.some(held)
 	end 'indexDecl'
+
+	// precedes is whether the declaration at a comes before the one at b in the module's source: in a file of the module's
+	// before that of b in their forward order, or before b in one file. Which the parse read first never decides it, so that
+	// every first-wins decision between declarations is the same under either SourceOrder.
+	export function precedes(a DeclOrdinal, b DeclOrdinal) returns bool
+		let aAt = declAt(a as Count).offset(tree)
+		let bAt = declAt(b as Count).offset(tree)
+		let aPlace = fileOf(aAt).place
+		let bPlace = fileOf(bAt).place
+		if aPlace != bPlace then return aPlace < bPlace
+		if aAt == bAt then panic("the declarations {a} and {b} of the module are at one place")
+		return aAt < bAt
+	end 'precedes'
+
+	// fileOf is the file of the module that holds its text at offset.
+	export function fileOf(offset diag.U32) returns borrowed FileSpan
+		return try files.get(findFileIndex(files, offset: offset)) otherwise panic("ParsedModule.files: an index past the end")
+	end 'fileOf'
 
 	export function declare(mutates self, consumes d Decl) returns bool
 		let n = d.name()

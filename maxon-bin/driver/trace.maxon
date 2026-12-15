@@ -1,51 +1,26 @@
-// The timeline of a compile that runs as behaviours, which --trace=<file> writes in Chrome's trace format (chrome://tracing,
-// Perfetto): a span for what the compile did before its tasks (the runtime's compile and the discovery), one for each task
-// that ran, named by its stage and module, with the tasks it waited on, and the idle time between them. A behaviour cannot
-// tell which worker runs it, so the spans are laid out on lanes: each on the lowest lane free when it starts, so there are as
-// many lanes as tasks ran at once, never more than the workers, and a gap on a lane is a worker idle. The clock is read
-// twice per task and the spans kept only when the flag is on.
+// The trace that --trace=<file> writes of a compile (timeline.TraceLayout): the run log records from the compile's start, each
+// task records its span there as it ends (TaskTiming.stopClock), and the process's scratch registry holds the trace from the
+// moment the log turns on (Trace.start), its tasks laid before they start, and an order's exit writes it from there unless the
+// build's own end claimed it first (writeTrace). The clock is read twice per task and the span recorded only when the flag is on, and recording one allocates
+// nothing, so --metrics does not move with the flag.
 
-// nanosPerMicro is the trace format's unit, the microsecond, in the clock's nanoseconds.
-let nanosPerMicro = 1000 as Count
-
-// microDigits is how many digits of nanoseconds follow a time's point in microseconds.
-let microDigits = 3 as Count
-
-// traceProcess is the one process the trace's spans belong to.
-let traceProcess = 1 as Count
-
-// TraceSpan is a task that ran, from start to finish on the clock.
-type TraceSpan
-	var task as Count
-	var stage as Stage
-	var module as Count
-	var start as Count
-	var finish as Count
-
-	static function make(task Count, stage Stage, module Count, start Count, finish Count) returns TraceSpan
-		return TraceSpan{task: task, stage: stage, module: module, start: start, finish: finish}
-	end 'make'
-end 'TraceSpan'
-
-typealias TraceSpans = Array with TraceSpan
-
-// Trace is the timeline of a compile: the file it is written to, or nothing for a compile that is not traced, the clock when
-// the compile began (origin) and when its tasks could begin (prepared), and the tasks that ran.
+// Trace is the timeline of a compile: the file it is written to, or nothing for a compile that is not traced, and the clock
+// when the compile began (origin) and when its tasks could begin (prepared).
 export type Trace
 	var path as String
 	var origin as Count
 	var prepared as Count
-	var spans as TraceSpans
 
 	static function off() returns Trace
-		return Trace{path: "", origin: 0, prepared: 0, spans: TraceSpans.create(0)}
+		return Trace{path: "", origin: 0, prepared: 0}
 	end 'off'
 
-	// start is the trace of a compile that begins now, written to path, or off where path is empty.
-	static function start(path String) returns Trace
-		if path == "" then return Trace.off()
-		let now = Clock.nowNanos() as Count
-		return Trace{path: path.clone(), origin: now, prepared: now, spans: TraceSpans.create(0)}
+	// start is the trace of a compile that begins now, written to options' trace, or off where it has none: the scratch registry
+	// turns the run log on and holds the trace from then (scratch.Registry.startTrace), so that an order from then on writes it.
+	static function start(options Options) returns Trace
+		if options.trace == "" then return Trace.off()
+		let origin = try await options.scratches.startTrace(options.trace.clone(), holdsOrder: holdsAt(options, hold: TraceHold.order)) otherwise panic("driver: the scratch registry ended before the compile")
+		return Trace{path: options.trace.clone(), origin: origin, prepared: origin}
 	end 'start'
 
 	function enabled() returns bool
@@ -57,67 +32,104 @@ export type Trace
 		if enabled() then prepared = Clock.nowNanos() as Count
 	end 'prepare'
 
-	// add keeps task, of stage of module, which ran from start for nanos.
-	function add(mutates self, task Count, stage Stage, module Count, start Count, nanos Count)
-		let finish = try start + nanos otherwise panic("driver: a task ends past the clock")
-		spans.push(TraceSpan.make(task, stage: stage, module: module, start: start, finish: finish))
-	end 'add'
-
-	// write writes the trace of the compile of graph, whose modules names holds by module, to its file.
-	function write(names TimingNames, graph TaskGraph)
-		let order = byStart(spans)
-		var laneEnds = TimeTotals.create(0)
-		laneEnds.push(prepared)
-		var lanes = TimeTotals.create(0)
-		for _ in 0 upto spans.count() 'spans'
-			lanes.push(0)
-		end 'spans'
-		for i in 0 upto order.count() 'lay'
-			let s = order.get(i)
-			var lane = 0 as Count
-			while lane < laneEnds.count() and laneEnds.get(lane) > (try spans.get(s) otherwise panic("spans: index out of range")).start 'busy'
-				lane = lane + 1
-			end 'busy'
-			if lane == laneEnds.count() 'new'
-				laneEnds.push((try spans.get(s) otherwise panic("spans: index out of range")).finish)
-			end 'new' else 'free'
-				try laneEnds.set(lane, value: (try spans.get(s) otherwise panic("spans: index out of range")).finish) otherwise panic("laneEnds: index out of range")
-			end 'free'
-			try lanes.set(s, value: lane) otherwise panic("lanes: index out of range")
-		end 'lay'
-		var text = ByteArray.create(0)
-		text.append("\{\"displayTimeUnit\":\"ms\",\"traceEvents\":[\n".toByteArray())
-		for lane in 0 upto laneEnds.count() 'names'
-			text.append("\{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":{traceProcess},\"tid\":{lane},\"args\":\{\"name\":\"lane {lane}\"\}\},\n".toByteArray())
-		end 'names'
-		text.append(event("before the tasks", category: "driver", lane: 0, start: origin, finish: prepared, args: "").toByteArray())
-		var idleFrom = TimeTotals.create(0)
-		for _ in 0 upto laneEnds.count() 'idle'
-			idleFrom.push(prepared)
-		end 'idle'
-		for i in 0 upto order.count() 'events'
-			let s = order.get(i)
-			let lane = try lanes.get(s) otherwise panic("lanes: index out of range")
-			if (try spans.get(s) otherwise panic("spans: index out of range")).start > (try idleFrom.get(lane) otherwise panic("idleFrom: index out of range")) 'gap'
-				text.append(",\n".toByteArray())
-				text.append(event("idle", category: "idle", lane: lane, start: try idleFrom.get(lane) otherwise panic("idleFrom: index out of range"), finish: (try spans.get(s) otherwise panic("spans: index out of range")).start, args: "").toByteArray())
-			end 'gap'
-			try idleFrom.set(lane, value: (try spans.get(s) otherwise panic("spans: index out of range")).finish) otherwise panic("idleFrom: index out of range")
-			text.append(",\n".toByteArray())
-			let name = "{(try spans.get(s) otherwise panic("spans: index out of range")).stage} {try names.get((try spans.get(s) otherwise panic("spans: index out of range")).module) otherwise panic("names: index out of range")}"
-			text.append(event(name, category: "{(try spans.get(s) otherwise panic("spans: index out of range")).stage}", lane: lane, start: (try spans.get(s) otherwise panic("spans: index out of range")).start, finish: (try spans.get(s) otherwise panic("spans: index out of range")).finish, args: taskArgs(graph, task: (try spans.get(s) otherwise panic("spans: index out of range")).task)).toByteArray())
-		end 'events'
-		text.append("\n]\}\n".toByteArray())
-		ast.writeOutputText(path, content: String.from(text))
-	end 'write'
-
-	// event is a span of the trace from start to finish on lane.
-	function event(name String, category String, lane Count, start Count, finish Count, args String) returns String
-		let at = microsText(try start - origin otherwise panic("driver: a span starts before the compile"))
-		let lasts = microsText(try finish - start otherwise panic("driver: a span ends before it starts"))
-		return "\{\"name\":\"{name}\",\"cat\":\"{category}\",\"ph\":\"X\",\"pid\":{traceProcess},\"tid\":{lane},\"ts\":{at},\"dur\":{lasts}{args}\}"
-	end 'event'
+	// layout is the trace of the tasks of graph, as it is before the order adds to it (traceOrdered), of the modules of p, whose
+	// homes works hold while the tasks run.
+	function layout(p ast.Project, works Array with ModuleWork, graph TaskGraph) returns timeline.TraceLayout
+		var names = timeline.ModuleNames.create(0)
+		for m in 0 upto p.moduleCount() 'modules'
+			names.push(p.moduleAt(m).path.clone())
+		end 'modules'
+		for work in works 'works'
+			try names.set(ast.modIndex(work.home.module), value: work.home.path()) otherwise panic("names: index out of range")
+		end 'works'
+		return timeline.TraceLayout.make(path, origin: origin, prepared: prepared, modules: names, tasks: tracedTasks(graph, from: 0))
+	end 'layout'
 end 'Trace'
+
+// tracedTasks are the tasks of graph from the one numbered from on, each with its stage and module, its number and the tasks it
+// waited on.
+function tracedTasks(graph TaskGraph, from Count) returns timeline.TracedTasks
+	var tasks = timeline.TracedTasks.create(0)
+	for task in from upto graph.tasks.count() 'tasks'
+		tasks.push(timeline.TracedTask.make("{graph.taskAt(task).stage}", module: graph.taskAt(task).module, args: taskArgs(graph, task: task)))
+	end 'tasks'
+	return tasks
+end 'tracedTasks'
+
+// traceOrdered registers with the scratch registry the tasks that the order added to the graph of a traced compile, past the from
+// it had.
+function traceOrdered(options Options, graph TaskGraph, from Count)
+	if traceHeld(options, hold: TraceHold.order) then scratch.OrderHold.of(options.trace).awaitOrdered()
+	try options.scratches.extendTrace(tracedTasks(graph, from: from)) otherwise panic("driver: the scratch registry ended before the compile")
+end 'traceOrdered'
+
+// addedTaskEnded is the end of a task that the order added to the graph of a compile that traceHoldVariable holds at its order.
+function addedTaskEnded(options Options)
+	if holdsAt(options, hold: TraceHold.order) then scratch.OrderHold.of(options.trace).taskEnded()
+end 'addedTaskEnded'
+
+// writeTrace is the build's own end of its trace, held by the scratch registry: it claims it, which an order that came first
+// never lets it do, and writes it; an order that comes during the write exits once it is written.
+function writeTrace(options Options)
+	let layout = try await options.scratches.takeTrace() otherwise panic("driver: the scratch registry ended before the compile")
+	if traceHeld(options, hold: TraceHold.write) 'held'
+		_ = try await options.scratches.ordered() otherwise panic("driver: the scratch registry ended before the compile")
+	end 'held'
+	layout.write()
+	try options.scratches.traceWritten() otherwise panic("driver: the scratch registry ended before the compile")
+end 'writeTrace'
+
+// traceHoldVariable arms the trace's holds, a testing aid (CLI_REFERENCE.md, "Environment"), which hold a traced compile at a
+// point where an order may come: `prepare` holds the compile once its trace has begun, before its tasks are laid, and `task`
+// holds its last task once it has ended, each until the process exits; `write` holds its own write of its trace, once claimed,
+// until an order has closed the scratch registry; `order` holds the order task, once it has added its tasks, until an order's
+// exit has begun, and that exit until a task the order added has ended (scratch.OrderHold).
+let traceHoldVariable = "MAXON_TRACE_HOLD"
+
+// TraceHold is a point of a traced compile that traceHoldVariable may hold it at.
+enum TraceHold
+	prepare
+	task
+	write
+	order
+end 'TraceHold'
+
+// traceHoldAsked is the point that traceHoldVariable names, read once for a traced compile (Options.traceHold).
+function traceHoldAsked() returns Option with TraceHold
+	let value = try Process.environmentVariable(traceHoldVariable) otherwise ""
+	if value == "" then return Option.none
+	for hold in TraceHold.allCases 'holds'
+		if value == "{hold}" then return Option.some(hold)
+	end 'holds'
+	var values = ""
+	for name in TraceHold.allCaseNames 'values'
+		values = "'{name}'" if values == "" else "{values}, '{name}'"
+	end 'values'
+	panic("driver: {traceHoldVariable} is '{value}', and its values are {values}")
+end 'traceHoldAsked'
+
+// holdsAt is whether traceHoldVariable holds the compile of options at hold.
+function holdsAt(options Options, hold TraceHold) returns bool
+	return match options.traceHold 'held'
+		some(at) gives at == hold
+		none gives false
+	end 'held'
+end 'holdsAt'
+
+// traceHeld is whether traceHoldVariable holds the compile at hold, which it then says on standard error, where the tests wait
+// for it, before the caller holds.
+function traceHeld(options Options, hold TraceHold) returns bool
+	if not holdsAt(options, hold: hold) then return false
+	printError("{commandline.programName}: trace: held at {hold}\n")
+	return true
+end 'traceHeld'
+
+// holdForTest holds the compile at hold until the process exits, where traceHoldVariable says so.
+function holdForTest(options Options, hold TraceHold)
+	if not traceHeld(options, hold: hold) then return
+	sleep(ForeverMs)
+	panic("driver: the process did not exit while {traceHoldVariable} held the compile at {hold}")
+end 'holdForTest'
 
 // taskArgs are the arguments of task's span: its number in the graph and the tasks it waited on.
 function taskArgs(graph TaskGraph, task Count) returns String
@@ -128,27 +140,3 @@ function taskArgs(graph TaskGraph, task Count) returns String
 	end 'inputs'
 	return ",\"args\":\{\"task\":{task},\"inputs\":[{inputs}]\}"
 end 'taskArgs'
-
-// byStart is the spans' indices in the order they started, earliest first.
-function byStart(spans TraceSpans) returns TimeTotals
-	var order = TimeTotals.create(0)
-	for i in 0 upto spans.count() 'insert'
-		order.push(i)
-		var j = i
-		while j > 0 and (try spans.get(try order.get(j - 1) otherwise panic("order: index out of range")) otherwise panic("spans: index out of range")).start > spans.get(i).start 'shift'
-			try order.set(j, value: try order.get(j - 1) otherwise panic("order: index out of range")) otherwise panic("order: index out of range")
-			j = j - 1
-		end 'shift'
-		try order.set(j, value: i) otherwise panic("order: index out of range")
-	end 'insert'
-	return order
-end 'byStart'
-
-// microsText is a time in microseconds, to the nanosecond.
-function microsText(nanos Count) returns String
-	var fraction = "{nanos mod nanosPerMicro}"
-	while fraction.byteLength() < microDigits 'pad'
-		fraction = "0{fraction}"
-	end 'pad'
-	return "{nanos / nanosPerMicro}.{fraction}"
-end 'microsText'

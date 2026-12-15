@@ -1,0 +1,63 @@
+let CacheEntriesCaseDirName = "cli-build-under-three-hash-seeds-and-at-one-worker-writes-the-same-cache-entries"
+
+let KeptCachesDirName = "caches"
+
+// cachedRun is the build of the staged program into the case's empty cache under seed, at count workers.
+function cachedRun(staged harness.TreeCase, seed String, count String) returns harness.BuildRun
+	var overrides = pinnedHash(seed)
+	overrides.upsert(harness.MaxProcsVariable, value: count.clone())
+	return harness.BuildRun.of("{harness.HashSeedVariable}={seed} {harness.MaxProcsVariable}={count}", workingDir: staged.root, program: "{staged.tree.path}", overrides: overrides)
+end 'cachedRun'
+
+// relativeNames are the paths of the files below dir, relative to it.
+function relativeNames(dir FilePath) returns StringArray
+	var names = StringArray.create(0)
+	for file in harness.filesUnder(dir) 'files'
+		names.push("{(try file.relativeTo(dir) otherwise panic("a file found below a directory is relative to it")).path}")
+	end 'files'
+	return names
+end 'relativeNames'
+
+// expectSameCaches builds the program under the first seed and count of workers and under the second, each time into an empty
+// cache at the same path, which it then moves aside, and holds the two caches to the same files of the same bytes, the stamp of
+// the library's names index apart.
+function expectSameCaches(caseDirName String, firstSeed String, firstCount String, secondSeed String, secondCount String) throws TestFailure
+	let staged = harness.TreeCase.staged(caseDirName, files: modulesProgramFiles())
+	let first = cachedRun(staged, seed: firstSeed, count: firstCount)
+	let second = cachedRun(staged, seed: secondSeed, count: secondCount)
+	let cacheRoot = harness.stagingDir("{staged.root.join(harness.CaseCacheDirName).path}")
+	let keptCaches = harness.stagingDir("{staged.root.join(KeptCachesDirName).path}")
+	var builds = harness.SameOutputBuilds.cachedAt(staged.root, cacheRoot: cacheRoot)
+	try expectTheCompilerReadsTheHashSeed(builds, program: "{staged.tree.path}")
+	var caches = FilePathArray.create(0)
+	for run in [first.clone(), second.clone()] 'runs'
+		try builds.keep(run)
+		let kept = keptCaches.join("{caches.count()}")
+		try File.rename(cacheRoot, to: kept) otherwise panic("the gate could not run — could not move {cacheRoot.path} aside to {kept.path}.")
+		_ = harness.stagingDir("{cacheRoot.path}")
+		caches.push(kept)
+	end 'runs'
+	let firstCache = try caches.get(0) otherwise panic("two caches were kept")
+	let secondCache = try caches.get(1) otherwise panic("two caches were kept")
+	let names = relativeNames(firstCache)
+	try Expect.equal(harness.joined(relativeNames(secondCache), separator: harness.Space), expected: harness.joined(names, separator: harness.Space), message: "the '{second.label}' build wrote other files to its cache than the '{first.label}' build")
+	try Expect.isTrue(names.count() > 0, message: "the '{first.label}' build wrote nothing to its cache, so there is nothing to compare")
+	var indexes = 0 as Count
+	for name in names 'files'
+		if name.endsWith(harness.NamesIndexSuffix) then indexes = try indexes + 1 otherwise panic("more files than memory")
+		let a = firstCache.join(name)
+		let b = secondCache.join(name)
+		try harness.expectSameBytes(try harness.cacheFileBytes(a), second: try harness.cacheFileBytes(b), firstName: a.path, secondName: b.path, why: "the '{second.label}' build and the '{first.label}' build wrote different cache entries")
+	end 'files'
+	try Expect.equal(indexes, expected: 1, message: "the '{first.label}' build wrote {indexes} names indexes of the library to its cache, where a build into an empty cache writes one")
+	try builds.expectSame()
+	staged.discard()
+end 'expectSameCaches'
+
+test 'a program built into an empty cache under two hash seeds of the compiler writes the same cache entries'
+	try expectSameCaches("{CacheEntriesCaseDirName}-seeds", firstSeed: harness.PinnedHashSeed, firstCount: MachineWorkers, secondSeed: SeedB, secondCount: MachineWorkers)
+end 'a program built into an empty cache under two hash seeds of the compiler writes the same cache entries'
+
+test 'a program built into an empty cache under a third hash seed at one worker writes the cache entries it writes at every processor'
+	try expectSameCaches("{CacheEntriesCaseDirName}-one-worker", firstSeed: harness.PinnedHashSeed, firstCount: MachineWorkers, secondSeed: SeedC, secondCount: harness.OneWorker)
+end 'a program built into an empty cache under a third hash seed at one worker writes the cache entries it writes at every processor'

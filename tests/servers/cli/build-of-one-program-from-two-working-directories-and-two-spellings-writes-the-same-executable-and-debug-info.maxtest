@@ -1,0 +1,46 @@
+let PlacesCaseDirName = "cli-build-of-one-program-from-two-places"
+
+let DeeperDirNames = ["a", "b", "c"]
+
+let SingleFileSource = "function main() returns ExitCode\n\tprint(\"one file\\n\")\n\treturn 0\nend 'main'\n"
+
+// relativeSpelling is how a command run in the case's directory names target below it: relatively, with the host's separator.
+function relativeSpelling(staged harness.TreeCase, target FilePath) returns String throws TestFailure
+	let relative = try target.relativeTo(staged.root) otherwise panic("the gate could not run — {target.path} is not below {staged.root.path}")
+	try Expect.isFalse(relative.isAbsolute(), message: "the relative spelling of {target.path} is absolute")
+	return "{relative.path}"
+end 'relativeSpelling'
+
+// expectSameFromTwo builds the program once as the first run names it and once as the second does, uncached, and holds the two
+// builds to the same executable and debug information.
+function expectSameFromTwo(staged harness.TreeCase, first harness.BuildRun, second harness.BuildRun) throws TestFailure
+	var builds = harness.SameOutputBuilds.uncached(staged.root)
+	try builds.keep(first)
+	try builds.keep(second)
+	try builds.expectSame()
+	staged.discard()
+end 'expectSameFromTwo'
+
+test 'a program named by one absolute path from two working directories three apart writes the same executable and debug information'
+	let staged = harness.TreeCase.staged("{PlacesCaseDirName}-depths", files: modulesProgramFiles())
+	var deeper = staged.root.clone()
+	for name in DeeperDirNames 'deeper'
+		deeper = deeper.join(name)
+	end 'deeper'
+	let deep = harness.stagingDir("{deeper.path}")
+	let program = "{staged.tree.path}"
+	try expectSameFromTwo(staged, first: harness.BuildRun.of("from {staged.root.path}", workingDir: staged.root, program: program), second: harness.BuildRun.of("from {deep.path}", workingDir: deep, program: program))
+end 'a program named by one absolute path from two working directories three apart writes the same executable and debug information'
+
+test 'a program of a directory named relatively and absolutely writes the same executable and debug information'
+	let staged = harness.TreeCase.staged("{PlacesCaseDirName}-directory", files: modulesProgramFiles())
+	let relative = try relativeSpelling(staged, target: staged.tree)
+	try expectSameFromTwo(staged, first: harness.BuildRun.of(relative, workingDir: staged.root, program: relative), second: harness.BuildRun.of(staged.tree.path, workingDir: staged.root, program: "{staged.tree.path}"))
+end 'a program of a directory named relatively and absolutely writes the same executable and debug information'
+
+test 'a program of one file named relatively and absolutely writes the same executable and debug information'
+	let staged = harness.TreeCase.staged("{PlacesCaseDirName}-file", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: SingleFileSource)])
+	let file = staged.tree.join(harness.StagedProgramFileName)
+	let relative = try relativeSpelling(staged, target: file)
+	try expectSameFromTwo(staged, first: harness.BuildRun.of(relative, workingDir: staged.root, program: relative), second: harness.BuildRun.of(file.path, workingDir: staged.root, program: "{file.path}"))
+end 'a program of one file named relatively and absolutely writes the same executable and debug information'

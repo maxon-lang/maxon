@@ -139,11 +139,11 @@ service BuildWork
 	// prepare is, where the gate of hold does not hold the build, the build cache's setup, the runtime, discovery, the files of
 	// tests of a compile of tests, whose program starts in the entry that a run of `test` staged beside them (testrun.maxon),
 	// and the compile, prepared.
-	export function prepare(path String, output String, options Options, hold Option with BuildHold) returns BuildStep
+	export function prepare(path String, output String, options Options, hold Option with BuildHold, consumes traced Trace) returns BuildStep
 		if gateHolds(hold, path: path) then return BuildStep.held
+		if traced.enabled() then holdForTest(options, hold: TraceHold.prepare)
 		let makesProgram = output != ""
 		var cached = withCache(options, makesProgram: makesProgram)
-		var traced = Trace.start(cached.trace)
 		var errs = diag.ErrorList.create(0)
 		var p = projectFor(cached)
 		var walk = discoveryWalk(cached.buildRecord)
@@ -194,16 +194,25 @@ function buildPath(path String, output String, options Options, hold Option with
 	return ended
 end 'buildPath'
 
-// buildWith is the build that work prepares, as its coordinator: it tests hold's stop before each message, and starts the
-// compile prepared. A compile that failed on names that modules it did not reach hide is done again with them, once
-// (hiddenModules), and one that mispredicted is done again, taking no summary before it is made.
+// buildWith is the build that work prepares, as its coordinator (buildsOf), and, where it is traced, the build's own end of its
+// trace (writeTrace), however the build ended.
 function buildWith(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
+	let ended = buildsOf(work, path: path, output: output, options: options, hold: hold)
+	if options.trace != "" then writeTrace(options)
+	return ended
+end 'buildWith'
+
+// buildsOf tests hold's stop before each message, and starts the compile prepared, each with its trace begun where it is traced
+// (Trace.start). A compile that failed on names that modules it did not reach hide is done again with them, once
+// (hiddenModules), and one that mispredicted is done again, taking no summary before it is made.
+function buildsOf(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
 	var at = path.clone()
 	var built = options.clone()
 	while true 'builds'
+		let traced = Trace.start(built)
 		if stopAsked(hold) then return BuildEnd.stopped
 		var compile as PreparedCompile
-		match consumes await (try work.prepare(at.clone(), output: output.clone(), options: built.clone(), hold: hold.clone()) otherwise panic("driver: the build's service ended before its build")) 'step'
+		match consumes await (try work.prepare(at.clone(), output: output.clone(), options: built.clone(), hold: hold.clone(), traced: traced) otherwise panic("driver: the build's service ended before its build")) 'step'
 			held then continue 'builds'
 			refused(errs) then return BuildEnd.built(PathBuild.settled(errs, options: built))
 			untested then return BuildEnd.built(untestedBuild(built))
@@ -223,7 +232,7 @@ function buildWith(work BuildWork.handle, path String, output String, options Op
 		return BuildEnd.built(finished.built.clone())
 	end 'builds'
 	panic("driver: a build ended without its end")
-end 'buildWith'
+end 'buildsOf'
 
 // compileProject is compilePath's compile, which leaves the diagnostics in errs for the caller to report.
 function compileProject(path String, output String, options Options, mutates errs diag.ErrorList)
@@ -838,6 +847,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	var earlier = diag.ErrorList.create(0)
 	if redoes then earlier = errs.clone()
 	var run = runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
+	placeLinked(run.compile, pending: run.pending)
 	reportTimings(ready.timed, own: run.timed)
 	var again = Option.none as Option with Options
 	if redoes and run.mispredicted() 'redo'

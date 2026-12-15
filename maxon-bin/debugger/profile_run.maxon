@@ -358,15 +358,10 @@ type ProcessSampler implements ThreadSampler
 	function moduleHolding(mutates self, pc Count) returns Option with String
 		let known = moduleIn(modules, pc: pc)
 		if known.isSome() then return known
-		#if bootstrap(true)
-			// The seed's library lists no modules without a wait, and a compiler the seed builds only builds the compiler again.
-			return Option.none
-		#else
-			var process = self.processCell.take()
-			modules = process.listedModules()
-			self.processCell.fill(process)
-			return moduleIn(modules, pc: pc)
-		#endif
+		var process = self.processCell.take()
+		modules = process.listedModules()
+		self.processCell.fill(process)
+		return moduleIn(modules, pc: pc)
 	end 'moduleHolding'
 
 	function resume(mutates self, thread Count)
@@ -403,17 +398,12 @@ type ProcessSampler implements ThreadSampler
 	// billed is the CPU the system billed the process, which Windows alone reads through a handle: the cycles of every thread the
 	// process ran.
 	function billed(mutates self) returns Option with Count
-		#if os(Windows) and bootstrap(false)
+		#if os(Windows)
 			var process = self.processCell.take()
 			let cycles = process.billedCycles()
 			self.processCell.fill(process)
 			return Option.some(cpuNanosOf(cycles) as Count)
-		#endif
-		#if os(Windows) and bootstrap(true)
-			// The seed's library bills no process, and a compiler the seed builds only builds the compiler again.
-			return Option.none
-		#endif
-		#if not os(Windows)
+		#else
 			panic("profile: only Windows bills a process through a handle of its own")
 		#endif
 	end 'billed'
@@ -429,15 +419,10 @@ function threadReading(mutates process SampledProcess, thread SampledThread) ret
 	let read = try process.cycles(thread) otherwise (e) 'cycles'
 		panic("profile: the CPU time of a thread the sampler listed cannot be read: {e.name}")
 	end 'cycles'
-	#if bootstrap(true)
-		// The seed's library reads every thread's clock as settled, and a compiler the seed builds only builds the compiler again.
-		return ThreadReading.settled(cpuNanosOf(read))
-	#else
-		return match read 'reading'
-			settled(cycles) gives ThreadReading.settled(cpuNanosOf(cycles))
-			running(atLeast) gives ThreadReading.running(cpuNanosOf(atLeast))
-		end 'reading'
-	#endif
+	return match read 'reading'
+		settled(cycles) gives ThreadReading.settled(cpuNanosOf(cycles))
+		running(atLeast) gives ThreadReading.running(cpuNanosOf(atLeast))
+	end 'reading'
 end 'threadReading'
 
 function cpuNanosOf(cycles SampleCycles) returns ThreadCpuNanos
@@ -452,14 +437,9 @@ end 'resumed'
 
 // exitBegunOf is whether the exit of a held thread has begun, which leaves nothing of the stop it was held at to read.
 function exitBegunOf(mutates process SampledProcess, held HeldThread) returns bool
-	#if bootstrap(true)
-		// The seed's library reads no thread's exit, and a compiler the seed builds only builds the compiler again.
-		return false
-	#else
-		return try process.exitBegun(held) otherwise (e) 'exit'
-			panic("profile: the exit of a held thread cannot be read: {e.name}")
-		end 'exit'
-	#endif
+	return try process.exitBegun(held) otherwise (e) 'exit'
+		panic("profile: the exit of a held thread cannot be read: {e.name}")
+	end 'exit'
 end 'exitBegunOf'
 
 // exitHoldLine is the line heldThroughExit writes, which a-thread-held-through-its-process-exit-is-dropped matches exactly.

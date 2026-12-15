@@ -1,0 +1,38 @@
+let InstallsCaseDirName = "cli-build-by-one-compiler-installed-in-two-directories"
+
+let MovedRuntimeDirName = "runtime-moved"
+
+// installedWithLibrary is the compiler under test installed in layout with a copy of the checkout's library and runtime beside
+// it, which it compiles every program with.
+function installedWithLibrary(caseDirName String, layout harness.InstallLayout) returns harness.InstalledCompiler
+	let installed = harness.InstalledCompiler.staged(caseDirName, layout: layout)
+	harness.stageStoredTree(harness.stdlibTierIn(harness.checkoutRoot()), into: harness.stdlibTierIn(installed.root))
+	harness.stageStoredTree(harness.runtimeTierIn(harness.checkoutRoot()), into: harness.stagingDir("{harness.runtimeTierIn(installed.root).path}"))
+	return installed
+end 'installedWithLibrary'
+
+// expectReadsItsOwnRuntime holds the install's compiler to refusing a build once the runtime beside it is moved away: the builds
+// it made read that runtime, and not another one it could find.
+function expectReadsItsOwnRuntime(installed harness.InstalledCompiler, builds harness.SameOutputBuilds, staged harness.TreeCase) throws TestFailure
+	let runtime = harness.runtimeTierIn(installed.root)
+	try File.rename(runtime, to: installed.root.join(MovedRuntimeDirName)) otherwise panic("the gate could not run — could not move {runtime.path} aside.")
+	let refused = builds.spawn(harness.BuildRun.of("without its runtime", workingDir: staged.root, program: "{staged.tree.path}", compiler: installed.executable))
+	try Expect.notEqual(refused.exitCode(), expected: 0, message: "the compiler at {installed.executable.path} built the program with no runtime beside it, so it does not read the runtime of its install. It wrote to stdout: {refused.stdout}")
+end 'expectReadsItsOwnRuntime'
+
+test 'a program built by one compiler installed at two depths, each with its library, writes the same executable and debug information'
+	let first = installedWithLibrary("{InstallsCaseDirName}-script", layout: harness.InstallLayout.scriptInstall)
+	let second = installedWithLibrary("{InstallsCaseDirName}-keg", layout: harness.InstallLayout.homebrewKeg)
+	let staged = harness.TreeCase.staged(InstallsCaseDirName, files: modulesProgramFiles())
+	var builds = harness.SameOutputBuilds.uncached(staged.root)
+	for installed in [first.clone(), second.clone()] 'installs'
+		try builds.keep(harness.BuildRun.of(installed.executable.path, workingDir: staged.root, program: "{staged.tree.path}", compiler: installed.executable))
+	end 'installs'
+	try builds.expectSame()
+	try expectModulesProgramRuns(builds.output, staged: staged.root, what: "the program the second install built")
+	try expectReadsItsOwnRuntime(first, builds: builds, staged: staged)
+	try expectReadsItsOwnRuntime(second, builds: builds, staged: staged)
+	staged.discard()
+	first.discard()
+	second.discard()
+end 'a program built by one compiler installed at two depths, each with its library, writes the same executable and debug information'

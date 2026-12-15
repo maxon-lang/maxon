@@ -1,0 +1,44 @@
+let deliveredProgram = "function main() returns ExitCode\n\tprint(\"delivered\")\n\treturn 0\nend 'main'\n"
+
+// compileRowAllocations is the column of the compile row that counts the allocations: after the row's name, its goal, its wall
+// time and its task time.
+let compileRowAllocations = 4 as Count
+
+// executableAllocations is the allocations that the compile row of the executable in the metrics file counts.
+function executableAllocations(metrics FilePath) returns Count
+	let prefix = "{metricsCompileRow}{metricsColumnSeparator}executable{metricsColumnSeparator}"
+	for row in (try File.readText(metrics) otherwise panic("the metrics cannot be read")).split("\n") 'rows'
+		if not row.startsWith(prefix) then continue 'rows'
+		let columns = row.split(metricsColumnSeparator)
+		return try Count.fromString(trimSpace(try columns.get(compileRowAllocations) otherwise panic("the compile row {row} has no allocations"))) otherwise panic("the compile row {row} counts no allocations")
+	end 'rows'
+	panic("the metrics hold no compile row of the executable")
+end 'executableAllocations'
+
+// The delivery of the output moves the debug info of an earlier output aside, which allocates, so a compile that counted it
+// would count a build over an output otherwise than one to a fresh path.
+test 'the compile row counts the same allocations whether the output was there or not'
+	var made = TestDirectory.make("delivery-window", of: "program")
+	let root = made.madeBelow("program")
+	writeSource(FilePath.joinedSpelling(root, name: "main.maxon"), text: deliveredProgram)
+	let exe = FilePath.joinedSpelling(made.path, name: "program{executableExtension(hostTarget())}")
+	let metrics = made.root.join("metrics.tsv")
+	var options = made.process.options(checkoutHome())
+	options.metrics = metrics.path.clone()
+	options.debugInfo = true
+	// The compile that fills the cache is to another path, so that the first counted compile is to one never written, and every
+	// counted compile takes the cache, as a cold one counts more.
+	takeCache(options, dir: made.madeBelow("cache"), compiler: compilerIdentity())
+	var errs = diag.ErrorList.create(0)
+	compileProject(root, output: FilePath.joinedSpelling(made.path, name: "warm{executableExtension(hostTarget())}"), options: options, errs: errs)
+	if errs.count() > 0 then panic("the program does not compile: {formattedErrors(errs)}")
+	var counts = Array.create(0) as Array with Count
+	for output in ["fresh", "over", "over again"] 'outputs'
+		try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
+		compileProject(root, output: exe, options: options, errs: errs)
+		if errs.count() > 0 then panic("the program compiled to the {output} output does not compile: {formattedErrors(errs)}")
+		counts.push(executableAllocations(metrics))
+	end 'outputs'
+	made.ended()
+	if counts.get(0) != counts.get(1) or counts.get(1) != counts.get(2) then panic("the compile row counts {counts.get(0)} allocations to a fresh output, {counts.get(1)} over an existing one and {counts.get(2)} over it again: the delivery of the output is inside the compile's window")
+end 'the compile row counts the same allocations whether the output was there or not'

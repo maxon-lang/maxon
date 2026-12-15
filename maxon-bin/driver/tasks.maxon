@@ -548,9 +548,10 @@ end 'Outcome'
 
 // TaskTiming is what a task times: its wall time, where the compile reads the clock around each task (walled), when it started
 // and how long it ran, and what --timings reports besides: the phases of a lower and of an emit, the calls an inline replaced,
-// and the range analysis of a verify.
+// and the range analysis of a verify. Where --trace is on (traced), the task records its span in the run log as it ends.
 type TaskTiming
 	var walled as bool
+	var traced as bool
 	var started as Count
 	var nanos as Count
 	var lower as table.PhaseClock
@@ -564,10 +565,11 @@ type TaskTiming
 
 	static function of(options Options) returns TaskTiming
 		let walled = options.timesTasks()
+		let traced = options.trace != ""
 		if options.measuresCompile() 'on'
-			return TaskTiming{walled: walled, started: 0, nanos: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0}
+			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0}
 		end 'on'
-		return TaskTiming{walled: walled, started: 0, nanos: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0}
+		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0}
 	end 'of'
 
 	// startClock reads the clock as the task starts, where its wall time is timed.
@@ -575,9 +577,10 @@ type TaskTiming
 		if walled then started = Clock.nowNanos() as Count
 	end 'startClock'
 
-	// stopClock reads the clock as the task ends, where its wall time is timed.
-	function stopClock(mutates self)
+	// stopClock reads the clock as task ends, where its wall time is timed, and records its span where it is traced.
+	function stopClock(mutates self, task Count)
 		if walled then nanos = try (Clock.nowNanos() as Count) - started otherwise panic("driver: the clock went backwards")
+		if traced then __Builtins.schedRunLogTask(task, started, try started + nanos otherwise panic("driver: a task ends past the clock"))
 	end 'stopClock'
 end 'TaskTiming'
 
@@ -1685,9 +1688,9 @@ function debugStreamNamesOf(p ast.Project) returns ast.StringList
 	return names
 end 'debugStreamNamesOf'
 
-// linkUnits links the modules' units with the ready ones into the executable at the compile's output, places it with the files
-// its delivery names beside it (ast.Delivery, made here once from the options and the output), sets delivered to that delivery,
-// and gives what the link found of it (backend.LinkFacts). It reads the project whole, which holds the modules' homes. A compile that mispredicted
+// linkUnits links the modules' units with the ready ones into the executable at the compile's output, with the files its
+// delivery names beside it (ast.Delivery, made here once from the options and the output), sets delivered to that delivery,
+// and gives what the link found of it, with the files to place (backend.LinkFacts, placeLinked). It reads the project whole, which holds the modules' homes. A compile that mispredicted
 // links nothing: it is done again (finishCompile), and only the compile that did not writes the executable, so one that then
 // fails leaves the last one where it was.
 function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known, sets delivered Option with ast.Delivery) returns backend.LinkFacts
@@ -1705,10 +1708,19 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	options.honoursHashEnvironment = c.options.honoursHashEnvironment
 	options.attachable = c.options.attachable
 	if c.options.debugStream then options.debugStreamNames = ir.debugStreamNameBlob(debugStreamNamesOf(p))
-	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion, log: c.options.log.logger(LogCategory.build))
+	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion)
 	delivered = Option.some(delivery)
 	return facts
 end 'linkUnits'
+
+// placeLinked places the files that linkUnits made, which the compile's caller does once the compile's measurements have ended
+// (timingReportOf): the measurements are a function of the program, and not of whether an output is there to be moved aside.
+function placeLinked(c Compile, mutates pending Option with backend.PendingDelivery)
+	match consumes backend.takePending(pending) 'pending'
+		some(files) then backend.placeDelivery(files, log: c.options.log.logger(LogCategory.build))
+		none then return
+	end 'pending'
+end 'placeLinked'
 
 typealias ErrorLists = Array with diag.ErrorList
 

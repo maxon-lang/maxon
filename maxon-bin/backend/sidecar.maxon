@@ -65,9 +65,15 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 	for f in mxdbg.contractFigures() 'contract'
 		w.addLayoutFigure(f.name, figure: f.figure)
 	end 'contract'
-	let sourceRoot = p.stagedFrom.clone() if p.stagedFrom != "" else p.root.clone()
-	return w.build(lines.buildId, targetTriple: p.target.name(), sourceRoot: sourceRoot, compilerVersion: compilerStamp)
+	return w.build(lines.buildId, targetTriple: p.target.name(), sourceRoot: sidecarRoot(p), compilerVersion: compilerStamp)
 end 'sidecarBytes'
+
+// sidecarRoot is the root the sidecar's header names: the project's root, or the one it is staged from, as an absolute path, so
+// that the bytes do not follow how the command spelled the root or from where it ran, and a reader finds the files from any
+// directory. Diagnostics keep the spelling.
+function sidecarRoot(p ast.Project) returns String
+	return project.absolutePath(p.stagedFrom.clone() if p.stagedFrom != "" else p.root.clone())
+end 'sidecarRoot'
 
 // addFiles adds the files of module m of p to the sidecar's.
 function addFiles(mutates w mxdbg.MxdbgWriter, p ast.Project, m Count, files ast.FileSpanList)
@@ -107,7 +113,8 @@ end 'isPlaced'
 
 // recordedPath is how the sidecar names a file of module m, as maxon's does: one of the runtime, of the standard library or of
 // a scriptlib package by its tier, runtime/<file> or the module's path and the file (stdlib/...), and one of the program
-// relative to its root, which the header names, when it is under it.
+// relative to its root, which the header names, when it is under it: a program of one file, whose root is that file, records its
+// name, which a reader joins to the root's directory, and a file outside the root its absolute path.
 function recordedPath(p ast.Project, m Count, path String) returns String
 	match p.moduleAt(m).tier.layer() 'layer'
 		runtime then return "{ast.runtimeQualifier}{portableSeparator}{ast.lastComponent(path)}"
@@ -116,8 +123,8 @@ function recordedPath(p ast.Project, m Count, path String) returns String
 		program then break
 	end 'layer'
 	return match project.pathBelow(path, dir: p.root) 'root'
-		some(rest) gives path.clone() if rest.isEmpty() else rest.clone()
-		none gives path.clone()
+		some(rest) gives ast.lastComponent(path).clone() if rest.isEmpty() else rest.clone()
+		none gives project.absolutePath(path)
 	end 'root'
 end 'recordedPath'
 

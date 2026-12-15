@@ -1,0 +1,35 @@
+// The green threads of two tasks and the processor that ran them, which preempted the first for the second.
+let preemptedGreen = 7 as Count
+
+let preemptingGreen = 9 as Count
+
+let onlyProcessor = 0 as Count
+
+let otherProcessor = 1 as Count
+
+// A task preempted on the one processor for another is one slice on each side of the other's, on that processor's lane: an
+// overlap of the two spans is no second lane.
+test 'a preempted task is laid as a slice on each side of the task that ran meanwhile, on its processor lane'
+	let spans = [TaskSpan.make(0, green: preemptedGreen, start: 100, finish: 400), TaskSpan.make(1, green: preemptingGreen, start: 210, finish: 290)]
+	let segments = [RunSegment.make(preemptedGreen, processor: onlyProcessor, start: 300, finish: 450), RunSegment.make(preemptingGreen, processor: onlyProcessor, start: 200, finish: 300), RunSegment.make(preemptedGreen, processor: onlyProcessor, start: 50, finish: 200), RunSegment.make(preemptingGreen, processor: otherProcessor, start: 500, finish: 600)]
+	expectSlices(spans, segments: segments, expected: [TraceSlice.make(0, lane: onlyProcessor, start: 100, finish: 200), TraceSlice.make(1, lane: onlyProcessor, start: 210, finish: 290), TraceSlice.make(0, lane: onlyProcessor, start: 300, finish: 400)])
+end 'a preempted task is laid as a slice on each side of the task that ran meanwhile, on its processor lane'
+
+// A task that took no time on the clock is one slice of no length on the lane of the run that holds its instant, not none.
+test 'a task of no length is laid as one slice in the run that holds its instant'
+	expectSlices([TaskSpan.make(0, green: preemptedGreen, start: 300, finish: 300)], segments: [RunSegment.make(preemptedGreen, processor: otherProcessor, start: 100, finish: 300), RunSegment.make(preemptedGreen, processor: onlyProcessor, start: 300, finish: 400)], expected: [TraceSlice.make(0, lane: otherProcessor, start: 300, finish: 300)])
+end 'a task of no length is laid as one slice in the run that holds its instant'
+
+// expectSlices holds slicesOf of spans and segments to the slices expected, in order, none overlapping the one before it.
+function expectSlices(spans TaskSpans, segments RunSegments, expected TraceSlices)
+	let slices = slicesOf(spans, segments: segments)
+	if slices.count() != expected.count() then panic("the tasks were laid as {slices.count()} slices, where they are {expected.count()}")
+	for i in 0 upto slices.count() 'slices'
+		let slice = slices.get(i)
+		let want = expected.get(i)
+		if slice.span != want.span or slice.lane != want.lane or slice.start != want.start or slice.finish != want.finish 'differs'
+			panic("slice {i} is span {slice.span} on lane {slice.lane} from {slice.start} to {slice.finish}, where it is span {want.span} on lane {want.lane} from {want.start} to {want.finish}")
+		end 'differs'
+		if i > 0 and slice.lane == slices.get(i - 1).lane and slice.start < slices.get(i - 1).finish then panic("slice {i} overlaps the one before it on lane {slice.lane}")
+	end 'slices'
+end 'expectSlices'

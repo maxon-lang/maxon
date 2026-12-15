@@ -1,0 +1,192 @@
+public let TraceFlagPrefix = "--trace="
+
+let TraceEventsKey = "traceEvents"
+
+let PhaseKey = "ph"
+
+let NameKey = "name"
+
+let LaneKey = "tid"
+
+let ArgumentsKey = "args"
+
+let TaskKey = "task"
+
+let InputsKey = "inputs"
+
+let LaneNamePhase = "M"
+
+let SpanPhase = "X"
+
+typealias TaskNumbers = Array with Count
+
+// TracedTask is the span of one task of a `--trace=` file: its name, its stage and module, and the tasks it waited on.
+type TracedTask
+	let name as String
+	let task as Count
+	let inputs as TaskNumbers
+
+	static function make(name String, task Count, inputs TaskNumbers) returns TracedTask
+		return Self{name: name.clone(), task: task, inputs: inputs.clone()}
+	end 'make'
+end 'TracedTask'
+
+typealias TracedTaskArray = Array with TracedTask
+
+// Trace is what a compile's `--trace=` file holds (timeline.TraceLayout.write): the lanes it names, the highest lane a span lies on, and
+// the spans of its tasks.
+public type Trace
+	public let lanesNamed as Count
+	public let highestLane as Count
+	let tasks as TracedTaskArray
+
+	public static function read(path FilePath, what String) returns Trace throws TestFailure
+		let text = fileText(path)
+		let doc = try Json.parse(text) otherwise 'unparsed'
+			try Expect.fail("{what} wrote a trace that is not JSON: {text}")
+			return Self{lanesNamed: 0, highestLane: 0, tasks: TracedTaskArray.create(0)}
+		end 'unparsed'
+		let events = try doc.getChild(doc.root, key: TraceEventsKey) otherwise panic("the trace {path.path} is JSON with no `{TraceEventsKey}`")
+		var lanesNamed = 0 as Count
+		var highestLane = 0 as Count
+		var tasks = TracedTaskArray.create(0)
+		for at in 0 upto try doc.arrayLength(events) otherwise panic("the trace's events are no array") 'events'
+			let event = try doc.arrayAt(events, index: at) otherwise panic("an event below the array's length")
+			let phase = try doc.getString(event, key: PhaseKey) otherwise panic("a trace event of {path.path} has no phase")
+			let lane = try (try doc.getInt(event, key: LaneKey) otherwise panic("a trace event of {path.path} has no lane")) as Count otherwise panic("a lane below zero")
+			if phase == LaneNamePhase 'named'
+				lanesNamed = try lanesNamed + 1 otherwise panic("more lanes than memory")
+				continue 'events'
+			end 'named'
+			try Expect.equal(phase, expected: SpanPhase, message: "{what} wrote a trace event of the phase `{phase}`, which the trace has no use for")
+			if lane > highestLane then highestLane = lane
+			if not doc.hasChild(event, key: ArgumentsKey) then continue 'events'
+			let arguments = try doc.getChild(event, key: ArgumentsKey) otherwise panic("a child the event has")
+			let inputsNode = try doc.getChild(arguments, key: InputsKey) otherwise panic("a task span of {path.path} names no inputs")
+			var inputs = TaskNumbers.create(0)
+			for k in 0 upto try doc.arrayLength(inputsNode) otherwise panic("a task's inputs are no array") 'inputs'
+				let input = try doc.arrayAt(inputsNode, index: k) otherwise panic("an input below the array's length")
+				inputs.push(try trunc(doc.get(input).numberValue) as Count otherwise panic("an input below zero"))
+			end 'inputs'
+			let task = try (try doc.getInt(arguments, key: TaskKey) otherwise panic("a task span of {path.path} has no number")) as Count otherwise panic("a task below zero")
+			tasks.push(TracedTask.make(try doc.getString(event, key: NameKey) otherwise panic("a span of {path.path} has no name"), task: task, inputs: inputs))
+		end 'events'
+		return Self{lanesNamed: lanesNamed, highestLane: highestLane, tasks: tasks}
+	end 'read'
+
+	// taskNamed is the number of the one task whose span is named name, `<stage> <module>`.
+	function taskNamed(name String, what String) returns Count throws TestFailure
+		for traced in self.tasks 'tasks'
+			if traced.name == name then return traced.task
+		end 'tasks'
+		try Expect.fail("{what} traced no task named `{name}`")
+		return 0
+	end 'taskNamed'
+
+	// waitsOn is whether the task from waited, through the tasks it waited on, for the task to.
+	function waitsOn(from Count, to Count) returns bool
+		var pending = TaskNumbers.create(0)
+		pending.push(from)
+		var seen = TaskNumbers.create(0)
+		while pending.count() > 0 'walk'
+			let task = pending.pop()
+			if task == to then return true
+			if seen.contains(task) then continue 'walk'
+			seen.push(task)
+			for traced in self.tasks 'tasks'
+				if traced.task == task then pending.append(traced.inputs.clone())
+			end 'tasks'
+		end 'walk'
+		return false
+	end 'waitsOn'
+
+	// expectIndependent holds the tasks named first and second to neither waiting on the other: a scheduler may run them at once.
+	public function expectIndependent(first String, second String, what String) throws TestFailure
+		let a = try self.taskNamed(first, what: what)
+		let b = try self.taskNamed(second, what: what)
+		try Expect.isFalse(self.waitsOn(a, to: b), message: "{what} traced `{first}` waiting on `{second}`, so the program has no work that two workers could do at once")
+		try Expect.isFalse(self.waitsOn(b, to: a), message: "{what} traced `{second}` waiting on `{first}`, so the program has no work that two workers could do at once")
+	end 'expectIndependent'
+
+	// expectEveryTask holds the trace to a span of each task that whole, the trace of a compile of the same program that ended
+	// with no order, has a span of, by its name: the tasks that the order adds are numbered as the workers end the tasks before.
+	public function expectEveryTask(whole Trace, what String) throws TestFailure
+		for traced in whole.tasks 'tasks'
+			var found = false
+			for mine in self.tasks 'mine'
+				if mine.name == traced.name then found = true
+			end 'mine'
+			try Expect.isTrue(found, message: "{what} wrote a trace with no span of `{traced.name}`, which the build that no order ended traced")
+		end 'tasks'
+	end 'expectEveryTask'
+
+	// expectStage holds the trace to a span of a task of stage, named `<stage> <module>`.
+	public function expectStage(stage String, what String) throws TestFailure
+		for traced in self.tasks 'tasks'
+			if traced.name.startsWith("{stage} ") then return
+		end 'tasks'
+		try Expect.fail("{what} wrote a trace with no span of a task of the stage `{stage}`")
+	end 'expectStage'
+
+	// expectNoTask holds the trace to no span of a task: the compile it traces was ended before its tasks began.
+	public function expectNoTask(what String) throws TestFailure
+		try Expect.equal(self.tasks.count(), expected: 0, message: "{what} wrote a trace with {self.tasks.count()} spans of tasks, where its compile was ended before its tasks began")
+	end 'expectNoTask'
+end 'Trace'
+
+// TraceHoldVariable holds a traced compile at a point an order may come at, and says so on standard error (CLI_REFERENCE.md,
+// "Environment"): `prepare` once its trace has begun, before its tasks are laid, `task` at its last task, `write` at its own
+// write of its trace, `order` once its order has added its tasks, before it traces them.
+public let TraceHoldVariable = "MAXON_TRACE_HOLD"
+
+public let TraceHoldPrepare = "prepare"
+
+public let TraceHoldTask = "task"
+
+public let TraceHoldWrite = "write"
+
+public let TraceHoldOrder = "order"
+
+// OrderEndedExitCode is the exit code of a command that the order ended.
+public let OrderEndedExitCode = 130 as Count
+
+// orderedTraceBoundMs bounds a traced build under the order: the build of a small program, and its exit once its input closes.
+let OrderedTraceBoundMs = 120000 as WaitDeadlineMs
+
+// tracedUnderOrder runs the compiler on arguments, a traced build, given the order's flag ahead of them and with the cache off as
+// in a case's uncached builds (SameOutputBuilds.uncached of caseDir), and is its exit code.
+// Where hold names a hold (TraceHoldVariable), it closes the compiler's input once the compiler says it is held there; else it
+// holds the input open until the compiler has exited.
+public function tracedUnderOrder(caseDir FilePath, arguments StringArray, hold String, what String) returns Count throws TestFailure
+	var words = [ExitOnStdinEofFlag]
+	words.append(arguments.clone())
+	var environment = cacheOffOverrides(stagingDir("{caseDir.join(RootsDirName).path}"))
+	if hold != "" then environment.upsert(TraceHoldVariable, value: hold.clone())
+	var compiler = spawnServer(testedCompilerPath(), arguments: words, environment: Environment.inheritUpdating(environment), what: what)
+	var errors = try compiler.takeStderr() otherwise (e) 'untaken'
+		compiler.release()
+		panic("the gate could not run — the stderr of {what} could not be taken ({e.displayReason()}).")
+	end 'untaken'
+	if hold != "" 'held'
+		let heldLine = "trace: held at {hold}"
+		var said = ""
+		while not said.contains(heldLine) 'lines'
+			let read = try errors.readLine() otherwise (e) 'unread'
+				panic("{what}: its standard error could not be read ({e.displayReason()})")
+			end 'unread'
+			match read 'line'
+				line(text) then said = "{said}{text}\n"
+				ended then break 'lines'
+			end 'line'
+		end 'lines'
+		try Expect.isTrue(said.contains(heldLine), message: "{what} ended its standard error before it said `{heldLine}`; it said: {said}")
+		compiler.closeStdin()
+	end 'held'
+	let code = try compiler.wait(MxWaitDeadline.within(OrderedTraceBoundMs)) otherwise (e) 'unended'
+		compiler.release()
+		panic("{what} did not exit within {OrderedTraceBoundMs} ms: {e.displayReason()}")
+	end 'unended'
+	if hold == "" then compiler.closeStdin()
+	compiler.release()
+	return code
+end 'tracedUnderOrder'

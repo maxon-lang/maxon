@@ -1,0 +1,90 @@
+let ModulesMainSource = "typealias Ledger = Map with String, Count\n\nfunction main() returns ExitCode\n\tvar ledger = Ledger.create()\n\tfor name in shapes.Colour.allCaseNames 'names'\n\t\tledger.upsert(name.clone(), value: name.byteLength())\n\tend 'names'\n\tlet total = try shapes.area(3) as Count + words.stepped(41) otherwise 0\n\tprint(\"\{ledger.count()\} \{ledger.contains(\"green\")\} \{total\} \{shapes.labelled(\"ab\")\} \{words.joinedWith(\",\")\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let ShapesModuleSource = "let step = function(label String, extra Count) gives try extra + label.byteLength() otherwise 0\n\npublic enum Colour\n\tred\n\tgreen\n\tblue\nend 'Colour'\n\npublic typealias Side = int(0 to 1000)\n\npublic typealias Area = int(0 to 1000000)\n\npublic function area(side Side) returns Area\n\treturn side * side\nend 'area'\n\npublic function labelled(label String) returns Count\n\treturn step(label, extra: 40)\nend 'labelled'\n"
+
+let WordsModuleSource = "let step = function(n Count) gives try n + 1 otherwise 0\n\npublic function stepped(n Count) returns Count\n\treturn step(n)\nend 'stepped'\n\npublic function joinedWith(separator String) returns String\n\treturn \"alpha\{separator\}beta\{separator\}gamma\"\nend 'joinedWith'\n"
+
+let ModulesProgramOutput = "3 true 51 42 alpha,beta,gamma\n"
+
+// The lowering of one module of modulesProgramFiles and of the other, neither of which names the other.
+public let ShapesLowerTask = "lower shapes"
+
+public let WordsLowerTask = "lower words"
+
+public let MalformedHashSeed = "zz"
+
+public let SeedB = "fedcba9876543210"
+
+public let SeedC = "1111111111111111"
+
+let MalformedSeedRefusal = "MAXON_HASH_SEED=zz is not a hash seed: expected 16 hexadecimal digits\n"
+
+public let TwoWorkers = "2"
+
+// MachineWorkers is the variable's empty value, which the scheduler ignores, so the build runs on every processor it may use.
+public let MachineWorkers = ""
+
+let TraceFileName = "trace.json"
+
+// tracedUnderOrder is a traced build of the staged program, as keepTraced's is, given the order's flag (harness.tracedUnderOrder)
+// and held at hold, and is its exit code and its trace.
+public function tracedUnderOrder(staged harness.TreeCase, hold String, what String) returns OrderedTrace throws TestFailure
+	let code = try harness.tracedUnderOrder(staged.root, arguments: ["build", staged.tree.path.clone(), "--output={staged.root.join("ordered.exe").path}", traceFlag(staged)].clone(), hold: hold, what: what)
+	return OrderedTrace.make(code, trace: try harness.Trace.read(staged.root.join(TraceFileName), what: what))
+end 'tracedUnderOrder'
+
+public type OrderedTrace
+	public let code as Count
+	public let trace as harness.Trace
+
+	static function make(code Count, consumes trace harness.Trace) returns OrderedTrace
+		return OrderedTrace{code: code, trace: trace}
+	end 'make'
+end 'OrderedTrace'
+
+public function traceFlag(staged harness.TreeCase) returns String
+	return "{harness.TraceFlagPrefix}{staged.root.join(TraceFileName).path}"
+end 'traceFlag'
+
+// keepTraced keeps the build of the staged program of three modules at count workers with traceFlag, and is its trace, held to
+// two tasks that a second worker could run beside each other.
+public function keepTraced(mutates builds harness.SameOutputBuilds, staged harness.TreeCase, count String) returns harness.Trace throws TestFailure
+	try builds.keep(workersRun(staged, count: count, extra: [traceFlag(staged)]))
+	let what = "the build at {harness.MaxProcsVariable}={count}"
+	let traced = try harness.Trace.read(staged.root.join(TraceFileName), what: what)
+	try traced.expectIndependent(ShapesLowerTask, second: WordsLowerTask, what: what)
+	return traced
+end 'keepTraced'
+
+// workersRun is the build of the staged program, named by its absolute path from the case's directory, at count workers.
+public function workersRun(staged harness.TreeCase, count String, extra StringArray = StringArray.create(0)) returns harness.BuildRun
+	var overrides = EnvMap.create()
+	overrides.upsert(harness.MaxProcsVariable, value: count.clone())
+	return harness.BuildRun.of("{harness.MaxProcsVariable}={count} {harness.joined(extra, separator: harness.Space)}", workingDir: staged.root, program: "{staged.tree.path}", overrides: overrides, extraArguments: extra)
+end 'workersRun'
+
+// modulesProgramFiles are a program of three modules: a map of strings keyed by an enum's case names, and two modules that
+// name neither the other, each with a file-private closure `let step`, so that a build has work for two workers at once.
+public function modulesProgramFiles() returns harness.TreeFileArray
+	return [harness.TreeFile.make(harness.StagedProgramFileName, content: ModulesMainSource), harness.TreeFile.make("shapes/shapes.maxon", content: ShapesModuleSource), harness.TreeFile.make("words/words.maxon", content: WordsModuleSource)].clone()
+end 'modulesProgramFiles'
+
+// expectModulesProgramRuns runs the executable that a build of modulesProgramFiles wrote, and holds it to its line.
+public function expectModulesProgramRuns(executable FilePath, staged FilePath, what String) throws TestFailure
+	let ran = harness.spawnIn(Executable.path(executable.clone()), arguments: StringArray.create(0), staged: staged, what: what)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{what} exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: ModulesProgramOutput, message: "{what} wrote to stdout: {ran.stdout}")
+end 'expectModulesProgramRuns'
+
+// pinnedHash are the variables that pin the compiler's own hash seed and tier, which a compiler built with `--hash-env` reads.
+public function pinnedHash(seed String, tier String = harness.HashTierSoftware) returns EnvMap
+	return harness.HashPair.make(seed, tier: tier).overrides()
+end 'pinnedHash'
+
+// expectTheCompilerReadsTheHashSeed holds the compiler under test to refusing a malformed seed before it compiles, so that the
+// seeds a case builds under are read by the compiler, and not ignored by it.
+public function expectTheCompilerReadsTheHashSeed(builds harness.SameOutputBuilds, program String) throws TestFailure
+	let refused = builds.spawn(harness.BuildRun.of("malformed seed", workingDir: builds.caseDir, program: program, overrides: pinnedHash(MalformedHashSeed)))
+	try Expect.equal(refused.exitCode(), expected: 1, message: "a build under {harness.HashSeedVariable}={MalformedHashSeed} exited {refused.exitCode()}, so the compiler did not read the seed. It wrote to stderr: {refused.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(refused.stderr), expected: MalformedSeedRefusal, message: "a build under {harness.HashSeedVariable}={MalformedHashSeed} was not refused naming the seed")
+end 'expectTheCompilerReadsTheHashSeed'

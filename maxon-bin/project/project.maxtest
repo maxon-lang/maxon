@@ -146,15 +146,59 @@ test 'the project of a file of tests is listed through the walk it is given, and
 end 'the project of a file of tests is listed through the walk it is given, and a record that holds it lists nothing again'
 
 test 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
-	var files = SourceFileList.create(0)
-	files.push(SourceFile.make(FilePath.joinedSpelling("<project>", name: "gone.maxon"), text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"))
 	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("<project>", home: ast.Home.none())
-	var walk = Walk.new()
-	if not discoverFilesInto(p, rootPath: "<project>", files: SourceFiles.whole(files), walk: walk, errs: errs) then panic("the project held in memory has no root module")
-	parseModules(p, first: 0, memory: SourceFiles.whole(SourceFileList.create(0)), errs: errs)
+	_ = parsedHeld([heldFile("gone.maxon", text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")], memory: SourceFileList.create(0), order: ast.SourceOrder.forward, errs: errs)
 	requireUnreadable(errs, name: "gone.maxon")
 end 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
+
+function heldFile(name String, consumes text String) returns SourceFile
+	return SourceFile.make(FilePath.joinedSpelling(heldRoot, name: name), text: text)
+end 'heldFile'
+
+let heldRoot = "<project>"
+
+// parsedHeld is a project held in memory at heldRoot, parsed in order: listed are the files its walk finds, memory the texts its
+// parse reads.
+function parsedHeld(consumes listed SourceFileList, consumes memory SourceFileList, order ast.SourceOrder, mutates errs diag.ErrorList) returns ast.Project
+	var p = ast.Project.new(heldRoot, home: ast.Home.none())
+	p.sourceOrder = order
+	var walk = Walk.new()
+	if not discoverFilesInto(p, rootPath: heldRoot, files: SourceFiles.whole(listed), walk: walk, errs: errs) then panic("the project held in memory has no root module")
+	parseModules(p, first: 0, memory: SourceFiles.whole(memory), errs: errs)
+	return p
+end 'parsedHeld'
+
+// duplicatesFirst and duplicatesLater declare `twice` and `again` twice and `thrice` three times, a constant first: a.maxon
+// before b.maxon in the module's files.
+let duplicatesFirst = "let thrice = 1\n\nfunction twice()\nend 'twice'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n\nfunction again()\nend 'again'\n\nfunction thrice()\nend 'thrice'\n"
+
+let duplicatesLater = "function again()\nend 'again'\n\nfunction twice()\nend 'twice'\n\nfunction thrice()\nend 'thrice'\n"
+
+// duplicatesReported are the refusals of the duplicates of duplicatesFirst and duplicatesLater that a parse reading in order
+// reports, each as its file's name, line, code and message, in the order a compile shows them.
+function duplicatesReported(order ast.SourceOrder) returns ast.StringList
+	let files = [heldFile("a.maxon", text: duplicatesFirst), heldFile("b.maxon", text: duplicatesLater)]
+	var errs = diag.ErrorList.create(0)
+	var p = parsedHeld(files.clone(), memory: files.clone(), order: order, errs: errs)
+	ast.locateAllErrors(p, errs: errs)
+	diag.sortErrors(errs)
+	var reported = ast.StringList.create(0)
+	for e in errs 'each'
+		reported.push("{ast.lastComponent(e.file)}:{e.line} {e.code} {e.message}")
+	end 'each'
+	return reported
+end 'duplicatesReported'
+
+test 'a duplicate declaration is refused at the later of the two in the source, whatever order the parse reads it in'
+	let forward = duplicatesReported(ast.SourceOrder.forward).joined(separator: "\n")
+	table.assertEqStr(duplicatesReported(ast.SourceOrder.reversed).joined(separator: "\n"), expected: forward, label: "reversed")
+	var later = ast.StringList.create(0)
+	later.push("a.maxon:13 E3006 duplicate definition of 'thrice' — already declared as `let thrice`")
+	later.push("b.maxon:1 E3006 duplicate definition of 'again' — already declared as `function again`")
+	later.push("b.maxon:4 E3006 duplicate definition of 'twice' — already declared as `function twice`")
+	later.push("b.maxon:7 E3006 duplicate definition of 'thrice' — already declared as `let thrice`")
+	table.assertEqStr(forward, expected: later.joined(separator: "\n"), label: "forward")
+end 'a duplicate declaration is refused at the later of the two in the source, whatever order the parse reads it in'
 
 test 'the modules of a project held in memory are found below its root however either is spelled'
 	requireModulesFound(".", app: "app/App.maxon", util: FilePath.fromSlash("util/Util.maxon"))

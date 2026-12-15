@@ -193,16 +193,21 @@ function buildIdField(file ByteArray) returns Count
 	return noBuildIdField
 end 'buildIdField'
 
-// writeImage places the image as the delivery's executable, with the files beside it whose bytes sidecar and symbolMap hold,
-// through the door (ast.deliver). A Mach-O image is signed under the
-// executable's name first, with the get-task-allow entitlement where it is attachable (RuntimeOptions.attachable); Windows and
-// Linux attach to any image. The image's file is taken from it.
-function writeImage(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray, log Logger) throws ast.DeliveryRefusal
+// deliveredBytesOf is the bytes of the files that the image and the bytes beside it (sidecar, symbolMap) make of the delivery's
+// executable. A Mach-O image is signed under the executable's name first, with the get-task-allow entitlement where it is
+// attachable (RuntimeOptions.attachable); Windows and Linux attach to any image. The image's file is taken from it.
+function deliveredBytesOf(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray) returns ast.DeliveredBytes
 	let format = image.format
 	let bytes = match format 'format'
 		pe or
 		elf gives exchange(image.file, value: ByteArray.create(0))
 		machO gives target.signedMachO(exchange(image.file, value: ByteArray.create(0)), identifier: target.machoIdentifierOf(try FilePath.from(delivery.executable) otherwise panic("backend: the executable {delivery.executable} is not a path")), attachable: attachable)
 	end 'format'
-	try ast.deliver(delivery, contents: ast.DeliveredBytes.make(bytes, sidecar: sidecar, symbolMap: symbolMap), log: log)
+	return ast.DeliveredBytes.make(bytes, sidecar: sidecar, symbolMap: symbolMap)
+end 'deliveredBytesOf'
+
+// writeImage places the image as the delivery's executable, with the files beside it whose bytes sidecar and symbolMap hold,
+// through the door (ast.deliver).
+function writeImage(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray, log Logger) throws ast.DeliveryRefusal
+	try ast.deliver(delivery, contents: deliveredBytesOf(image, delivery: delivery, attachable: attachable, sidecar: sidecar, symbolMap: symbolMap), log: log)
 end 'writeImage'

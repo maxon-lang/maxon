@@ -1,0 +1,32 @@
+let HashSeedsCaseDirName = "cli-build-under-three-hash-seeds-and-each-tier"
+
+// AesUnavailableTail ends the refusal of a compiler under MAXON_HASH_TIER=aes on a host without the instructions (runtime hash).
+let AesUnavailableTail = " is not available on this host: its best hash tier is software\n"
+
+// expectSameUnderHashes builds the program of three modules uncached with the compiler's hash pinned to the first pair and to the
+// second, holds the two builds to the same executable and debug information, and runs what they wrote.
+function expectSameUnderHashes(caseDirName String, first harness.HashPair, second harness.HashPair) throws TestFailure
+	let staged = harness.TreeCase.staged(caseDirName, files: modulesProgramFiles())
+	var builds = harness.SameOutputBuilds.uncached(staged.root)
+	try expectTheCompilerReadsTheHashSeed(builds, program: "{staged.tree.path}")
+	for pair in [first.clone(), second.clone()] 'pairs'
+		try builds.keep(harness.BuildRun.of(pair.spelling(), workingDir: staged.root, program: "{staged.tree.path}", overrides: pair.overrides()))
+	end 'pairs'
+	try builds.expectSame()
+	try expectModulesProgramRuns(builds.output, staged: staged.root, what: "the program built under {second.spelling()}")
+	staged.discard()
+end 'expectSameUnderHashes'
+
+test 'a program built under two hash seeds of the compiler writes the same executable and debug information'
+	try expectSameUnderHashes("{HashSeedsCaseDirName}-seeds", first: harness.HashPair.make(harness.PinnedHashSeed, tier: harness.HashTierSoftware), second: harness.HashPair.make(SeedB, tier: harness.HashTierSoftware))
+end 'a program built under two hash seeds of the compiler writes the same executable and debug information'
+
+test 'a program that hashes, built under a third hash seed on each hash tier, writes the same executable and debug information and runs'
+	let aes = harness.HashPair.make(SeedC, tier: harness.HashTierAes)
+	let probed = harness.spawnCompiler([harness.VersionCommandName], staged: harness.noCheckoutDirectory(), environment: Environment.inheritUpdating(aes.overrides()))
+	if probed.exitCode() != 0 'noAes'
+		try Expect.equal(harness.withoutCarriageReturns(probed.stderr), expected: "{harness.HashTierVariable}={harness.HashTierAes}{AesUnavailableTail}", message: "`{harness.VersionCommandName}` under {aes.spelling()} exited {probed.exitCode()}, where only a host without the tier refuses it. It wrote to stderr: {probed.stderr}")
+		return
+	end 'noAes'
+	try expectSameUnderHashes("{HashSeedsCaseDirName}-tiers", first: harness.HashPair.make(SeedC, tier: harness.HashTierSoftware), second: aes)
+end 'a program that hashes, built under a third hash seed on each hash tier, writes the same executable and debug information and runs'

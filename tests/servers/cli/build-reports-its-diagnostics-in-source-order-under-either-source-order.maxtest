@@ -1,0 +1,30 @@
+let SourceOrderCaseDirName = "cli-build-reports-its-diagnostics-in-source-order"
+
+let DuplicatesFirstFileName = "a.maxon"
+
+let DuplicatesSecondFileName = "b.maxon"
+
+let DuplicatesFirstSource = "function twice() returns Count\n\treturn 1\nend 'twice'\n\nfunction main() returns ExitCode\n\tnothere()\n\treturn 0\nend 'main'\n\nfunction again() returns Count\n\treturn 2\nend 'again'\n"
+
+let DuplicatesSecondSource = "function again() returns Count\n\treturn 3\nend 'again'\n\nfunction twice() returns Count\n\treturn 4\nend 'twice'\n"
+
+// The diagnostics of the program in source order: the call to nothing in the first file, then the second declaration of each
+// name, which the second file holds, in its order.
+let SourceOrderDiagnostics = ["a.maxon:6:2: call to undefined function 'nothere'", "b.maxon:1:10: duplicate definition of 'again'", "b.maxon:5:10: duplicate definition of 'twice'"]
+
+test 'a program of two files whose second declares again what the first does reports the second declarations, in source order, under either source order'
+	let staged = harness.TreeCase.staged(SourceOrderCaseDirName, files: [harness.TreeFile.make(DuplicatesFirstFileName, content: DuplicatesFirstSource), harness.TreeFile.make(DuplicatesSecondFileName, content: DuplicatesSecondSource)])
+	let builds = harness.SameOutputBuilds.cachedAt(staged.root, cacheRoot: staged.root.join(harness.CaseCacheDirName))
+	let program = "{staged.tree.path}"
+	let forward = try builds.refusal(harness.BuildRun.of("in order", workingDir: staged.root, program: program))
+	var reversedOrder = EnvMap.create()
+	reversedOrder.upsert(SourceOrderVariable, value: ReversedSourceOrder)
+	let reversed = try builds.refusal(harness.BuildRun.of("{SourceOrderVariable}={ReversedSourceOrder}", workingDir: staged.root, program: program, overrides: reversedOrder))
+	let lines = forward.split(harness.LineFeed)
+	for (at, owed) in SourceOrderDiagnostics.enumerated() 'owed'
+		let line = (try lines.get(at as Count) otherwise "").clone()
+		try Expect.contains(line, needle: owed, message: "the build in order did not report `{owed}` as its diagnostic {at}. It wrote: {forward}")
+	end 'owed'
+	try Expect.equal(reversed, expected: forward, message: "the build under {SourceOrderVariable}={ReversedSourceOrder} reported other diagnostics than the build in order")
+	staged.discard()
+end 'a program of two files whose second declares again what the first does reports the second declarations, in source order, under either source order'

@@ -5,19 +5,28 @@ let workGatesVariable = "MAXON_LSP_GATES"
 // the stop is still tested often.
 let gateStatsPerStep = 100 as Count
 
+// spawnAttemptsSuffix ends the name of the file that counts the starts of a slot's compiler, after the name of its spawn gate; the
+// file holds spawnAttemptMark once for each start, so its size is their count.
+let spawnAttemptsSuffix = ".attempts"
+
+let spawnAttemptMark = "."
+
 // WorkGate is a kind of work that a test of the language server holds, by the suffix that ends its gate file's name after a
-// place's last name: a project's check (its root's), a build (the built path's), and the listings and file reads that a view of
-// the disk record makes at or below a directory (the directory's). A stat is never held.
+// place's last name: a project's check (its root's), a build (the built path's), the listings and file reads that a view of
+// the disk record makes at or below a directory (the directory's), and the relay's start of a checkout's slot compiler (the
+// slot's), which a held gate refuses rather than delays. A stat is never held.
 export union WorkGate
 	check
 	build
 	read
+	spawn
 
 	function suffix() returns String
 		return match self 'gate'
 			check gives ""
 			build gives ".build"
 			read gives ".read"
+			spawn gives ".spawn"
 		end 'gate'
 	end 'suffix'
 end 'WorkGate'
@@ -40,18 +49,41 @@ export type WorkGates
 	// holds is whether the gate of the kind gate named for the place name holds its work: the gates' directory holds its file,
 	// and every stat of a bounded run finds it there. The run blocks, and never sleeps or parks.
 	export function holds(gate WorkGate, name String) returns bool
-		var gates as String
-		match directory 'directory'
-			some(named) then gates = named.clone()
+		var file as FilePath
+		match self.fileNamed("{name}{gate.suffix()}") 'gateFile'
+			some(path) then file = path.clone()
 			none then return false
-		end 'directory'
-		let file = try FilePath.from(FilePath.joinedSpelling(gates, name: "{name}{gate.suffix()}")) otherwise return false
+		end 'gateFile'
 		if not File.exists(file.clone()) then return false
 		for _ in 0 upto gateStatsPerStep 'stats'
 			if not File.exists(file.clone()) then return false
 		end 'stats'
 		return true
 	end 'holds'
+
+	// refusesSpawnOf is whether a relay's start of the compiler in the slot named name is refused: its spawn gate holds it. Every
+	// start is first counted, a byte appended to the slot's attempts file, so a test waits for the retries it means to watch
+	// rather than for a time to pass.
+	export function refusesSpawnOf(name String) returns bool
+		var attempts as FilePath
+		match self.fileNamed("{name}{WorkGate.spawn.suffix()}{spawnAttemptsSuffix}") 'attemptsFile'
+			some(path) then attempts = path.clone()
+			none then return false
+		end 'attemptsFile'
+		let writer = try FileWriter.openAppend(attempts) otherwise panic("WorkGates.refusesSpawnOf: the attempts file of a spawn gate cannot be opened")
+		try writer.writeAllText(spawnAttemptMark) otherwise panic("WorkGates.refusesSpawnOf: the attempts file of a spawn gate cannot be written")
+		return self.holds(WorkGate.spawn, name: name)
+	end 'refusesSpawnOf'
+
+	function fileNamed(name String) returns Option with FilePath
+		var gates as String
+		match directory 'directory'
+			some(named) then gates = named.clone()
+			none then return Option.none
+		end 'directory'
+		let file = try FilePath.from(FilePath.joinedSpelling(gates, name: name)) otherwise return Option.none
+		return Option.some(file)
+	end 'fileNamed'
 
 	// awaitReadOf blocks while a read gate of path, or of a directory above it, holds a read of it.
 	function awaitReadOf(path String)

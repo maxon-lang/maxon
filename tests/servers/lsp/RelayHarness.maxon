@@ -44,6 +44,14 @@ let RelayOversizeMarkerName = "oversize-on-hover"
 
 let RelayWaitBoundMs = 30000
 
+// RelayRetriedStarts is how many starts of a compiler that cannot start a case lets the relay make before it counts what the relay
+// reported of them.
+let RelayRetriedStarts = 3 as Count
+
+let RelayTriesFirstPauseMs = 10
+
+let RelayTriesLongestPauseMs = 200
+
 let RelaySwapPauseMs = 20
 
 let RelayHoverLine = 0
@@ -310,6 +318,18 @@ public function relayHoverRefusal(mutates client LspClient, uri String) returns 
 	end 'refused'
 	return AnsweredText
 end 'relayHoverRefusal'
+
+// relayStartsTried waits until the relay has made at least tried starts of its slot's compiler, and then has the relay answer one
+// request, so that whatever it reported of those starts has reached the client ahead of the answer.
+function relayStartsTried(mutates client LspClient, gate WorkGate, tried Count, uri String) throws LspClientError
+	let started = Clock.nowMs()
+	var pause = DoublingPause.from(RelayTriesFirstPauseMs, longestMs: RelayTriesLongestPauseMs)
+	while gate.spawnAttempts() < tried 'untilTried'
+		if Clock.elapsedMs(started) >= RelayWaitBoundMs then panic("the gate could not run — the relay did not try {tried} starts of the compiler within {RelayWaitBoundMs} ms.")
+		sleep(pause.take() as Milliseconds)
+	end 'untilTried'
+	_ = try relayHoverRefusal(client, uri: uri)
+end 'relayStartsTried'
 
 public function relayWatchSettled(mutates client LspClient, uri String) throws LspClientError
 	_ = try relayHoverRefusal(client, uri: uri)

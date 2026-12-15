@@ -1,30 +1,35 @@
 let SpawnFailureCaseDirName = "relay-spawn-failure"
 
+let SpawnFailureGatesDirName = "relay-spawn-failure-gates"
+
 let SpawnFailureDocumentText = "unspawned"
 
 let SpawnFailureReportNeedle = "could not start the compiler"
 
-let SpawnFailureQuietMs = 2500
-
-test 'relay: a compiler that fails to start is reported once and tried again only after its file changes'
+// The slot is made runnable again by its permissions alone, which leave its size and modification time as they were, so only
+// trying the start again finds it runnable.
+test 'relay: a compiler that fails to start is reported once and tried again until it starts'
 	let caseDir = stagedRelayCase(SpawnFailureCaseDirName)
 	installUnrunnableRelaySlot(caseDir)
-	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
-	if let observed = try failedToStartThenChanged(client, caseDir: caseDir) 'observed'
+	let gate = WorkGate.openOnSpawnOf(relaySlotPath(caseDir), gatesDirName: SpawnFailureGatesDirName)
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let observed = try failedToStartThenRepaired(client, caseDir: caseDir, gate: gate) 'observed'
 		client.release()
+		gate.discard()
 		harness.discardStagedDir(caseDir)
 		try Expect.notEqual(observed.0, expected: RelayFakeServerName, message: "a compiler that cannot start answered initialize.")
 		try Expect.equal(observed.1, expected: "{ContentModifiedCode}", message: "a request made while no compiler could be started was not refused with the LSP ContentModified code.")
 		try Expect.equal(observed.2, expected: 1, message: "the failure to start was not reported to the client, once, ahead of the first request it made after initialize.")
-		try Expect.equal(observed.3, expected: 0, message: "the same failure to start was reported again.")
-		try Expect.equal(observed.4, expected: "{ContentModifiedCode}", message: "a compiler whose file did not change was started again.")
+		try Expect.equal(observed.3, expected: 0, message: "the same failure to start was reported again across the starts the relay tried.")
+		try Expect.equal(observed.4, expected: "generation 1 saw: {SpawnFailureDocumentText}", message: "the compiler made runnable, its file otherwise unchanged and no notification of it sent, was not started.")
 		try Expect.equal(observed.5, expected: "generation 2 saw: {SpawnFailureDocumentText}", message: "the compiler put in the slot after the failure did not take over the open document.")
 	end 'observed' else (e) 'failed'
+		gate.discard()
 		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
-end 'relay: a compiler that fails to start is reported once and tried again only after its file changes'
+end 'relay: a compiler that fails to start is reported once and tried again until it starts'
 
-function failedToStartThenChanged(mutates client LspClient, caseDir FilePath) returns (String, String, ElementIndex, ElementIndex, String, String) throws LspClientError
+function failedToStartThenRepaired(mutates client LspClient, caseDir FilePath, gate WorkGate) returns (String, String, ElementIndex, ElementIndex, String, String) throws LspClientError
 	let uri = fileUriOf(relayCheckout(caseDir).join(harness.OneFileName))
 	let advertised = try client.initializeAtRoot(relayCheckout(caseDir))
 	let served = try advertised.serverIdentity.serverName()
@@ -32,12 +37,12 @@ function failedToStartThenChanged(mutates client LspClient, caseDir FilePath) re
 	try client.openDocument(uri, content: SpawnFailureDocumentText)
 	let refusal = try relayHoverRefusal(client, uri: uri)
 	let reportedWithTheReply = (try client.takeLogMessages(SpawnFailureReportNeedle)).count()
-	let reportedAgain = try client.countLogMessagesWhilePolling(SpawnFailureReportNeedle, polled: uri, forMs: SpawnFailureQuietMs)
+	try relayStartsTried(client, gate: gate, tried: RelayRetriedStarts, uri: uri)
+	let reportedAgain = (try client.takeLogMessages(SpawnFailureReportNeedle)).count()
 	makeRelaySlotRunnable(caseDir)
-	try relaySlotChanged(client, caseDir: caseDir)
-	let refusalAfterRepair = try relayHoverRefusal(client, uri: uri)
+	let repaired = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: SpawnFailureDocumentText))
 	replaceRelaySlot(caseDir, generation: 2)
 	try relaySlotChanged(client, caseDir: caseDir)
 	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: SpawnFailureDocumentText))
-	return (served, refusal, reportedWithTheReply, reportedAgain, refusalAfterRepair, published)
-end 'failedToStartThenChanged'
+	return (served, refusal, reportedWithTheReply, reportedAgain, repaired, published)
+end 'failedToStartThenRepaired'

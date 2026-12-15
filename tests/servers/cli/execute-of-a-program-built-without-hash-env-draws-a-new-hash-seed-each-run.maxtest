@@ -1,0 +1,35 @@
+let DrawCaseDirName = "cli-execute-of-a-program-draws-a-hash-seed"
+
+let DrawingProgram = "function main() returns ExitCode\n\tlet spelled = try Process.environmentVariable(\"MAXON_HASH_SEED\") otherwise \"absent\"\n\tprint(\"seed variable: \{spelled\}\\n\{Hex.encode(HashSeed.random().toBytes())\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let SeedHexDigits = 16 as Count
+
+// drawnSeed is the seed that one `execute` of the drawing program under a pinned seed drew, held to the program having seen the pin.
+function drawnSeed(staged harness.CommandCase, extra StringArray, what String) returns String throws TestFailure
+	// A flag of the compiler stands before `execute`, after which every word is the program's path and its arguments.
+	var arguments = extra.clone()
+	arguments.append([harness.ExecuteCommandName, harness.StagedProgramFileName].clone())
+	let ran = staged.runWithEnvironment(arguments, overrides: pinnedHash(harness.PinnedHashSeed))
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{what} exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	let lines = harness.outputLines(ran.stdout)
+	try Expect.equal(try lines.get(0) otherwise "", expected: "seed variable: {harness.PinnedHashSeed}", message: "{what} did not see the pinned {harness.HashSeedVariable} in its environment. It wrote: {ran.stdout}")
+	let drawn = (try lines.get(1) otherwise "").clone()
+	try Expect.equal(drawn.byteLength(), expected: SeedHexDigits, message: "{what} did not print one seed of eight bytes. It wrote: {ran.stdout}")
+	return drawn
+end 'drawnSeed'
+
+test 'a program executed twice without --hash-env under a pinned hash seed draws two different seeds'
+	let staged = harness.CommandCase.stagedProgram("{DrawCaseDirName}-unpinned", program: DrawingProgram)
+	let first = try drawnSeed(staged, extra: StringArray.create(0), what: "the first run")
+	let second = try drawnSeed(staged, extra: StringArray.create(0), what: "the second run")
+	try Expect.notEqual(second, expected: first, message: "two runs of a program built without {harness.HashEnvFlag} drew the same seed {first}, so the pin in their environment reached them")
+	staged.discard()
+end 'a program executed twice without --hash-env under a pinned hash seed draws two different seeds'
+
+test 'a program executed twice with --hash-env under a pinned hash seed draws the same seed'
+	let staged = harness.CommandCase.stagedProgram("{DrawCaseDirName}-pinned", program: DrawingProgram)
+	let first = try drawnSeed(staged, extra: [harness.HashEnvFlag], what: "the first run with {harness.HashEnvFlag}")
+	let second = try drawnSeed(staged, extra: [harness.HashEnvFlag], what: "the second run with {harness.HashEnvFlag}")
+	try Expect.equal(second, expected: first, message: "two runs of a program built with {harness.HashEnvFlag} under one pinned seed drew different seeds")
+	staged.discard()
+end 'a program executed twice with --hash-env under a pinned hash seed draws the same seed'

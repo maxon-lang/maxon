@@ -1,0 +1,65 @@
+public let MetricsFlagPrefix = "--metrics="
+
+public let UnitsGoal = "units"
+
+public let ExecutableGoal = "executable"
+
+public let MetricsColumnSeparator = "\t"
+
+public let CompileRowKind = "compile"
+
+public let CompileRowColumns = 8 as Count
+
+// A compile row's heap columns, allocations, frees, bytes and live, follow its kind, goal, wall time and task time.
+let FirstHeapColumn = 4 as Count
+
+let NoAllocations = "0"
+
+// CompileRow is one `compile` row of a `--metrics=` file: the compile's goal and its heap columns as the file spells them.
+public type CompileRow
+	public let goal as String
+	public let heap as String
+
+	public static function make(goal String, heap String) returns CompileRow
+		return Self{goal: goal.clone(), heap: heap.clone()}
+	end 'make'
+
+	public function spelling() returns String
+		return "{self.goal}{MetricsColumnSeparator}{self.heap}"
+	end 'spelling'
+end 'CompileRow'
+
+public typealias CompileRowArray = Array with CompileRow
+
+// compileRowsOf are the `compile` rows of the metrics file at path, in its order, each held to its columns and to allocations.
+public function compileRowsOf(path FilePath, what String) returns CompileRowArray throws TestFailure
+	var rows = CompileRowArray.create(0)
+	for line in outputLines(fileText(path)) 'lines'
+		let columns = line.split(MetricsColumnSeparator)
+		if (try columns.get(0) otherwise "") != CompileRowKind then continue 'lines'
+		try Expect.equal(columns.count(), expected: CompileRowColumns, message: "{what} wrote a compile row of {columns.count()} columns: {line}")
+		var heap = StringArray.create(0)
+		for at in FirstHeapColumn upto columns.count() 'heap'
+			heap.push(columns.get(at).clone())
+		end 'heap'
+		let row = CompileRow.make(try columns.get(1) otherwise panic("a row held to its columns has a goal"), heap: joined(heap, separator: MetricsColumnSeparator))
+		try Expect.notEqual(try heap.get(0) otherwise panic("a row held to its columns has allocations"), expected: NoAllocations, message: "{what} wrote a compile row that made no allocations: {line}")
+		rows.push(row)
+	end 'lines'
+	return rows
+end 'compileRowsOf'
+
+public function hasGoal(rows CompileRowArray, goal String) returns bool
+	for row in rows 'rows'
+		if row.goal == goal then return true
+	end 'rows'
+	return false
+end 'hasGoal'
+
+public function rowsSpelling(rows CompileRowArray) returns String
+	var lines = StringArray.create(0)
+	for row in rows 'rows'
+		lines.push(row.spelling())
+	end 'rows'
+	return terminatedLines(lines)
+end 'rowsSpelling'

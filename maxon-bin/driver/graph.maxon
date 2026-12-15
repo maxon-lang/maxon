@@ -490,6 +490,8 @@ type Run
 	var made as backend.UnitList
 	// scheduled is whether the executable the link made runs the scheduler (backend.LinkFacts).
 	var scheduled as bool
+	// pending are the files the link made, which the compile's caller places once the measurements have ended (placeLinked).
+	var pending as Option with backend.PendingDelivery
 	// irText is the text of the IR that the program stage kept, when the options keep it (Options.keepsIrText).
 	var irText as String
 	// reported are the products of a compile whose goal is the units and whose options ask for the reports of every function
@@ -502,7 +504,7 @@ type Run
 	static function make(consumes compile Compile) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
 		let graph = TaskGraph.new(compile.compiled)
-		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0)}
+		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0)}
 	end 'make'
 
 	// mispredicted is whether a module of the run took a summary that its lower then did not make (mispredicted), so that the
@@ -705,7 +707,7 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 			var timing = TaskTiming.of(run.compile.options)
 			timing.startClock()
 			runTask(run, p: p, task: t, outcome: outcome, stamps: stamps, memory: memory, timing: timing, ready: ready, errs: taskErrors)
-			timing.stopClock()
+			timing.stopClock(t)
 			if run.timings.enabled then chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, timing: timing)
 			state = outcome.ended(taskErrors, stage: stage)
 		end 'run'
@@ -833,6 +835,7 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 	var delivered as Option with ast.Delivery
 	var linked = linkUnits(run.compile, p: p, units: units, ready: ready.units, known: known, delivered: delivered)
 	run.scheduled = linked.scheduled
+	run.pending = backend.takePending(linked.pending)
 	run.timings.addLink(linked)
 end 'linkTask'
 

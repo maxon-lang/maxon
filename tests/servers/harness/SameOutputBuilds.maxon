@@ -1,0 +1,197 @@
+public let ReverseModulesFlag = "--reverse-modules"
+
+public let PreemptVariable = "MAXON_PREEMPT"
+
+public let PreemptOff = "off"
+
+public let OneWorker = "1"
+
+let KeptDirName = "kept"
+
+let RootsDirName = "roots"
+
+let MetricsFileName = "metrics.tsv"
+
+public let NamesIndexSuffix = ".names"
+
+let NamesIndexMagic = "maxon library names index"
+
+// table.ByteWriter lays a count out in eight bytes and a digest in two counts.
+let WrittenCountBytes = 8 as Count
+
+let WrittenDigestBytes = 16 as Count
+
+let ClearedByte = 0 as Byte
+
+// firstDifference is the first offset where first and second differ, the shorter one's length where it is the other's start,
+// and none where they are the same bytes.
+function firstDifference(first ByteArray, second ByteArray) returns Option with Count
+	let shorter = first.count() if first.count() < second.count() else second.count()
+	for at in 0 upto shorter 'bytes'
+		if first.get(at) != second.get(at) then return Option.some(at)
+	end 'bytes'
+	if first.count() == second.count() then return Option.none
+	return Option.some(shorter)
+end 'firstDifference'
+
+public function expectSameBytes(first ByteArray, second ByteArray, firstName String, secondName String, why String) throws TestFailure
+	match firstDifference(first, second: second) 'compared'
+		some(at) then try Expect.fail("{secondName} ({second.count()} bytes) first differs from {firstName} ({first.count()} bytes) at byte offset {at}: {why}")
+		none then return
+	end 'compared'
+end 'expectSameBytes'
+
+// written is the bytes of a file a build wrote, held to some: two builds that wrote nothing agree whatever made them.
+function written(path FilePath, what String) returns ByteArray throws TestFailure
+	let bytes = fileBytes(path)
+	try Expect.isTrue(bytes.count() > 0, message: "{what} wrote {path.path} empty")
+	return bytes
+end 'written'
+
+// cacheFileBytes are the bytes of the build cache's file at path as two caches are compared: the stamp of the library's names
+// index, the time the compile that wrote it began (driver writeIndex), cleared, and every other byte as it is.
+public function cacheFileBytes(path FilePath) returns ByteArray throws TestFailure
+	var bytes = fileBytes(path)
+	if not path.filename().endsWith(NamesIndexSuffix) then return bytes
+	let magic = NamesIndexMagic.toByteArray()
+	let magicAt = WrittenCountBytes
+	let stampAt = magicAt + magic.count() + WrittenCountBytes + WrittenDigestBytes
+	try Expect.isTrue(bytes.count() >= stampAt + WrittenCountBytes, message: "the names index {path.path} ends before its stamp")
+	for at in 0 upto magic.count() 'magic'
+		let held = try bytes.get(magicAt + at) otherwise panic("an offset below the stamp")
+		try Expect.equal(held, expected: magic.get(at), message: "the names index {path.path} does not start with `{NamesIndexMagic}`, so its stamp is not where the case clears it")
+	end 'magic'
+	for at in stampAt upto stampAt + WrittenCountBytes 'stamp'
+		try bytes.set(at, value: ClearedByte) otherwise panic("an offset below the length")
+	end 'stamp'
+	return bytes
+end 'cacheFileBytes'
+
+// BuildRun is one build of a comparison: the compiler, the directory it runs in, the program as its command line names it, the
+// variables it sets over the case's own and the options it adds.
+public type BuildRun
+	public let label as String
+	public let workingDir as FilePath
+	public let program as String
+	public let overrides as EnvMap
+	public let extraArguments as StringArray
+	public let compiler as FilePath
+
+	public static function of(label String, workingDir FilePath, program String, overrides EnvMap = EnvMap.create(), extraArguments StringArray = StringArray.create(0), compiler FilePath = testedCompilerPath()) returns BuildRun
+		return Self{label: label.clone(), workingDir: workingDir.clone(), program: program.clone(), overrides: overrides.clone(), extraArguments: extraArguments.clone(), compiler: compiler.clone()}
+	end 'of'
+
+	// isMetered is whether the run's allocations are a function of its program: at one worker with preemption off, as gate scale
+	// builds. Under more workers, or preemption, another green thread's allocations land in whichever compile's window is open.
+	function isMetered() returns bool
+		let workers = (try self.overrides.get(MaxProcsVariable) otherwise "").clone()
+		let preempts = (try self.overrides.get(PreemptVariable) otherwise "").clone()
+		return workers == OneWorker and preempts == PreemptOff
+	end 'isMetered'
+end 'BuildRun'
+
+// KeptBuild is what a build of a comparison wrote, copied aside before the next build writes the same output again.
+public type KeptBuild
+	public let label as String
+	public let executable as FilePath
+	public let sidecar as FilePath
+	public let rows as CompileRowArray
+	public let stderr as String
+	public let metered as bool
+
+	static function make(label String, executable FilePath, sidecar FilePath, rows CompileRowArray, stderr String, metered bool) returns KeptBuild
+		return Self{label: label.clone(), executable: executable.clone(), sidecar: sidecar.clone(), rows: rows.clone(), stderr: stderr.clone(), metered: metered}
+	end 'make'
+end 'KeptBuild'
+
+typealias KeptBuildArray = Array with KeptBuild
+
+// SameOutputBuilds builds programs to one output path with one `--metrics=` path, so that neither path's spelling, which reaches
+// the image and the allocations, differs between the builds it compares.
+public type SameOutputBuilds
+	public let caseDir as FilePath
+	public let output as FilePath
+	let metrics as FilePath
+	let keptDir as FilePath
+	let caseVariables as EnvMap
+	var kept as KeptBuildArray
+
+	// uncached builds with the build cache off, so that every build compiles every module.
+	public static function uncached(caseDir FilePath) returns SameOutputBuilds
+		return Self.with(caseDir, variables: cacheOffOverrides(stagingDir("{caseDir.join(RootsDirName).path}")))
+	end 'uncached'
+
+	public static function cachedAt(caseDir FilePath, cacheRoot FilePath) returns SameOutputBuilds
+		var variables = EnvMap.create()
+		variables.upsert(CacheRootVariable, value: "{cacheRoot.path}")
+		return Self.with(caseDir, variables: variables)
+	end 'cachedAt'
+
+	static function with(caseDir FilePath, variables EnvMap) returns SameOutputBuilds
+		return Self{caseDir: caseDir.clone(), output: executableIn(caseDir, stem: OutputFileStem), metrics: caseDir.join(MetricsFileName), keptDir: stagingDir("{caseDir.join(KeptDirName).path}"), caseVariables: variables.clone(), kept: KeptBuildArray.create(0)}
+	end 'with'
+
+	public function sidecar() returns FilePath
+		return try FilePath.from("{self.output.path}{DebugInfoSuffix}") otherwise panic("an output's path takes a suffix")
+	end 'sidecar'
+
+	// spawn runs the build of run to the case's output, metered, so that a build of an output that is up to date compiles too.
+	public function spawn(run BuildRun) returns MxCollectedOutput
+		var variables = self.caseVariables.clone()
+		for (variable, value) in run.overrides 'overrides'
+			variables.upsert(variable.clone(), value: value.clone())
+		end 'overrides'
+		var arguments = [BuildCommandName, run.program.clone(), "{OutputOptionPrefix}{self.output.path}", "{MetricsFlagPrefix}{self.metrics.path}"].clone()
+		arguments.append(run.extraArguments.clone())
+		return spawnCompiler(arguments, staged: run.workingDir, what: "the '{run.label}' build", binary: run.compiler, environment: Environment.inheritUpdating(variables))
+	end 'spawn'
+
+	// refusal is what the build of run, which a program's errors refuse, wrote on standard error.
+	public function refusal(run BuildRun) returns String throws TestFailure
+		let built = self.spawn(run)
+		let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+		try Expect.equal(built.exitCode(), expected: 1, message: "the '{run.label}' build of a program with errors exited {built.exitCode()}. {said}")
+		try Expect.equal(built.stdout, expected: "", message: "the '{run.label}' build of a program with errors wrote to stdout. {said}")
+		return withoutCarriageReturns(built.stderr)
+	end 'refusal'
+
+	// keep builds run and copies what it wrote aside, after holding it to a compile of the program that wrote the output and its
+	// debug information.
+	public function keep(mutates self, run BuildRun) throws TestFailure
+		let built = self.spawn(run)
+		let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+		try Expect.equal(built.exitCode(), expected: 0, message: "the '{run.label}' build exited {built.exitCode()}. {said}")
+		let rows = try compileRowsOf(self.metrics, what: "the '{run.label}' build")
+		try Expect.isTrue(hasGoal(rows, goal: ExecutableGoal), message: "the '{run.label}' build wrote no `{ExecutableGoal}` row, so it compiled no program. {said}")
+		let at = self.kept.count()
+		let executable = executableIn(self.keptDir, stem: "{at}")
+		let sidecar = try FilePath.from("{executable.path}{DebugInfoSuffix}") otherwise panic("a kept path takes a suffix")
+		let image = try written(self.output, what: "the '{run.label}' build")
+		let debugInfo = try written(self.sidecar(), what: "the '{run.label}' build")
+		try File.writeBinary(executable, content: image) otherwise panic("the gate could not run — could not copy {self.output.path} aside to {executable.path}.")
+		try File.writeBinary(sidecar, content: debugInfo) otherwise panic("the gate could not run — could not copy {self.sidecar().path} aside to {sidecar.path}.")
+		self.kept.push(KeptBuild.make(run.label, executable: executable, sidecar: sidecar, rows: rows, stderr: withoutCarriageReturns(built.stderr), metered: run.isMetered()))
+	end 'keep'
+
+	public function keptAt(at Count) returns borrowed KeptBuild
+		return try self.kept.get(at) otherwise panic("no build was kept at {at}")
+	end 'keptAt'
+
+	// expectSame holds every kept build to the first: its executable, its debug information and its diagnostics, and, where every
+	// build was metered, its compile rows.
+	public function expectSame() throws TestFailure
+		let first = self.keptAt(0)
+		var metered = true
+		for built in self.kept 'metered'
+			metered = metered and built.metered
+		end 'metered'
+		for at in 1 upto self.kept.count() 'kept'
+			let other = self.keptAt(at)
+			let pair = "the '{other.label}' build and the '{first.label}' build"
+			try expectSameBytes(fileBytes(first.executable), second: fileBytes(other.executable), firstName: "the executable of the '{first.label}' build", secondName: "the executable of the '{other.label}' build", why: "{pair} wrote different executables")
+			try expectSameBytes(fileBytes(first.sidecar), second: fileBytes(other.sidecar), firstName: "the debug information of the '{first.label}' build", secondName: "the debug information of the '{other.label}' build", why: "{pair} wrote different debug information")
+			try Expect.equal(other.stderr, expected: first.stderr, message: "{pair} wrote different diagnostics")
+			if metered then try Expect.equal(rowsSpelling(other.rows), expected: rowsSpelling(first.rows), message: "{pair}, each at one worker with preemption off, made different allocations")
+		end 'kept'
+	end 'expectSame'
+end 'SameOutputBuilds'

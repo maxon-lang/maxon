@@ -1644,18 +1644,26 @@ end 'interfaceEntry'
 
 function buildModuleTable(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, mutates errs diag.ErrorList)
 	let count = ms.parsed.decls.count()
-	var owners = ast.StringList.create(0)
-	var refused = ast.OrdinalList.create(0)
+	var later = ast.OrdinalList.create(0)
 	for i in 0 upto count 'each'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many decls")
 		createShellType(ms, p: p, modID: modID, ord: ord, errs: errs)
-		let dName = ms.parsed.declAt(i).name()
-		let dOff = ms.parsed.declAt(i).offset(ms.parsed.tree)
 		match ms.parsed.indexDecl(ord) 'dup'
-			some(prevOrd) then refuseDuplicate(ms.parsed, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, owners: owners, refused: refused, errs: errs)
-			none then noteNestedAlias(ms.parsed, dName: dName, ord: ord)
+			some(dup) then later.push(dup)
+			none then break
 		end 'dup'
 	end 'each'
+	// Only once every declaration is indexed does the index hold the first of each name's declarations in the source: a name
+	// declared three times is refused twice against that one, and a nested typealias noted only for it, whatever the read order.
+	for i in 0 upto count 'nested'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many decls")
+		if not later.contains(ord) then noteNestedAlias(ms.parsed, dName: ms.parsed.declAt(i).name(), ord: ord)
+	end 'nested'
+	var owners = ast.StringList.create(0)
+	var refused = ast.OrdinalList.create(0)
+	for dup in later 'duplicates'
+		refuseDuplicate(ms.parsed, later: dup, modID: modID, owners: owners, refused: refused, errs: errs)
+	end 'duplicates'
 	for owner in owners 'owners'
 		refuseOwner(ms, p: p, modID: modID, owner: owner)
 	end 'owners'
@@ -1690,22 +1698,25 @@ function refuseDeclType(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclR
 	end 'type'
 end 'refuseDeclType'
 
-// refuseDuplicate reports the declaration at ord, whose name the one at prevOrd took first, and marks it refused, so that the
-// check goes on past both, each standing by its name alone: the error is recovered from (diag.CompileError.recovered). The
-// type that owns a member declared twice is noted in owners, and a declaration of the module's top level refused so in refused.
-// A member that a refused declaration gives its type is refused unreported, as that declaration's duplicate is the error: a
-// member follows the declaration that gives it among the module's declarations (syntax's pushDecl), so that one is refused first.
-function refuseDuplicate(mutates m ast.ParsedModule, consumes dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates owners ast.StringList, mutates refused ast.OrdinalList, mutates errs diag.ErrorList)
-	if not ast.isNestedAlias(dName) or not givenByRefused(m, refused: refused, ord: ord) 'reported'
-		pushDuplicateDecl(m, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
+// refuseDuplicate reports the declaration at later, whose name the module's index holds for one that precedes it in the source
+// (ast.ParsedModule.indexDecl), and marks both refused, so that the check goes on past both, each standing by its name alone:
+// the error is recovered from (diag.CompileError.recovered). The type that owns a member declared twice is noted in owners, and
+// a declaration of the module's top level refused so in refused. A member that a refused declaration gives its type is refused
+// unreported, as that declaration's duplicate is the error: a member follows the declaration that gives it among the module's
+// declarations (syntax's pushDecl), so the duplicate of that one is met, and refused, first.
+function refuseDuplicate(mutates m ast.ParsedModule, later ast.DeclOrdinal, modID diag.ModuleID, mutates owners ast.StringList, mutates refused ast.OrdinalList, mutates errs diag.ErrorList)
+	let dName = m.declAt(later as Count).name()
+	let earlier = try m.names.get(dName) otherwise panic("the index holds no declaration of the duplicate '{dName}'")
+	if not ast.isNestedAlias(dName) or not givenByRefused(m, refused: refused, ord: later) 'reported'
+		pushDuplicateDecl(m, dName: dName, earlier: earlier, later: later, modID: modID, errs: errs)
 		(try errs.get(try errs.count() - 1 otherwise panic("the duplicate was reported")) otherwise panic("errs: index out of range")).recovered = true
 	end 'reported'
 	match consumes ast.nestedAliasOwner(dName) 'owner'
 		some(owner) then owners.push(owner)
-		none then refused.push(ord)
+		none then refused.push(later)
 	end 'owner'
-	abandonDecl(m, ord: prevOrd)
-	abandonDecl(m, ord: ord)
+	abandonDecl(m, ord: earlier)
+	abandonDecl(m, ord: later)
 end 'refuseDuplicate'
 
 // givenByRefused is whether one of the refused declarations gives its type the member at ord.
@@ -1738,27 +1749,28 @@ function noteNestedAlias(mutates m ast.ParsedModule, dName String, ord ast.DeclO
 	end 'owner'
 end 'noteNestedAlias'
 
-function pushDuplicateDecl(m ast.ParsedModule, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
-	let testName = m.declAt(ord as Count).testName()
+function pushDuplicateDecl(m ast.ParsedModule, dName String, earlier ast.DeclOrdinal, later ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
+	let dOff = m.declAt(later as Count).offset(m.tree)
+	let testName = m.declAt(later as Count).testName()
 	if testName != "" 'tests'
 		// Two tests that compile to one symbol are two names that differ only where a character is no letter, digit or underscore.
 		let at = try ((dOff as Count) + ast.testKeywordLength) as diag.U32 otherwise dOff
-		diag.pushSiteError(errs, code: diag.errDuplicateTestName, message: diag.duplicateTestName(m.declAt(prevOrd as Count).testName(), second: testName, symbol: dName), module: modID, offset: at)
+		diag.pushSiteError(errs, code: diag.errDuplicateTestName, message: diag.duplicateTestName(m.declAt(earlier as Count).testName(), second: testName, symbol: dName), module: modID, offset: at)
 		return
 	end 'tests'
 	match consumes ast.nestedAliasOwner(dName) 'owner'
-		some(owner) then pushDuplicateMember(m, owner: owner, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
-		none then pushDuplicateName(m, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
+		some(owner) then pushDuplicateMember(m, owner: owner, dName: dName, earlier: earlier, later: later, modID: modID, errs: errs)
+		none then pushDuplicateName(m, dName: dName, dOff: dOff, earlier: earlier, later: later, modID: modID, errs: errs)
 	end 'owner'
 end 'pushDuplicateDecl'
 
-function pushDuplicateName(m ast.ParsedModule, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
+function pushDuplicateName(m ast.ParsedModule, dName String, dOff diag.U32, earlier ast.DeclOrdinal, later ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
 	let aliasKeyword = "typealias"
-	if m.declAt(ord as Count).keyword() == aliasKeyword and m.declAt(prevOrd as Count).keyword() == aliasKeyword 'aliases'
+	if m.declAt(later as Count).keyword() == aliasKeyword and m.declAt(earlier as Count).keyword() == aliasKeyword 'aliases'
 		diag.pushSiteError(errs, code: diag.errDuplicateTypeAlias, message: diag.duplicateAlias(dName), module: modID, offset: dOff)
 		return
 	end 'aliases'
-	diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: diag.duplicateDefinition(dName, keyword: m.declAt(prevOrd as Count).keyword()), module: modID, offset: dOff)
+	diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: diag.duplicateDefinition(dName, keyword: m.declAt(earlier as Count).keyword()), module: modID, offset: dOff)
 end 'pushDuplicateName'
 
 // MemberKind is what a member of a type that the module declares is: one written in the body of the type or an extension of it,
@@ -1807,18 +1819,17 @@ end 'isGivenMember'
 // pushDuplicateMember reports a member of the type owner that the module declares twice. A written member is the one at fault
 // where the other is one the parser gives the type, and an extension's where the other is in the body of the type, as it is
 // the one that adds a name that is taken; otherwise the later of the two is.
-function pushDuplicateMember(m ast.ParsedModule, owner String, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
-	let later = MemberDecl.at(m, owner: owner, ord: ord)
-	let earlier = MemberDecl.at(m, owner: owner, ord: prevOrd)
-	if isGivenMember(later.kind) and isGivenMember(earlier.kind) then panic("'{dName}' is given twice to one declaration of '{owner}'")
-	var fault = later.clone()
-	var other = earlier.clone()
-	var at = dOff
-	if isGivenMember(later.kind) or (later.inBody and not earlier.inBody) 'earlierAtFault'
-		fault = earlier.clone()
-		other = later.clone()
-		at = m.declAt(prevOrd as Count).offset(m.tree)
+function pushDuplicateMember(m ast.ParsedModule, owner String, dName String, earlier ast.DeclOrdinal, later ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
+	let second = MemberDecl.at(m, owner: owner, ord: later)
+	let first = MemberDecl.at(m, owner: owner, ord: earlier)
+	if isGivenMember(second.kind) and isGivenMember(first.kind) then panic("'{dName}' is given twice to one declaration of '{owner}'")
+	var fault = second.clone()
+	var other = first.clone()
+	if isGivenMember(second.kind) or (second.inBody and not first.inBody) 'earlierAtFault'
+		fault = first.clone()
+		other = second.clone()
 	end 'earlierAtFault'
+	let at = m.declAt(fault.ord as Count).offset(m.tree)
 	let declaredBy = declaredWhere(m, owner: owner, other: other, fault: fault)
 	let member = ast.nestedAliasMember(dName)
 	if fault.kind == MemberKind.memberTypealias and other.kind == MemberKind.memberTypealias 'aliases'
@@ -1848,7 +1859,7 @@ end 'writtenMemberNoun'
 function declaredWhere(m ast.ParsedModule, owner String, other MemberDecl, fault MemberDecl) returns String
 	if other.inBody and fault.inBody then return "earlier in the body of `{owner}`"
 	if other.inBody then return "in the body of `{owner}`"
-	return "by an `extension` in {fileNameAt(m, offset: m.declAt(other.ord as Count).offset(m.tree))}"
+	return "by an `extension` in {ast.lastComponent(m.fileOf(m.declAt(other.ord as Count).offset(m.tree)).path)}"
 end 'declaredWhere'
 
 // declaredByBody is whether the member at ord is one that the body of the type owner declares, and not one of its extensions.
@@ -1856,14 +1867,6 @@ function declaredByBody(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) r
 	let typeOrd = try m.names.get(owner) otherwise return false
 	return ast.givesMember(m.declAt(typeOrd as Count), member: m.declAt(ord as Count))
 end 'declaredByBody'
-
-// fileNameAt is the name of the file of the module that holds the offset, without its directory.
-function fileNameAt(m ast.ParsedModule, offset diag.U32) returns String
-	for i in 0 upto m.files.count() 'each'
-		if offset >= m.files.get(i).start and offset < m.files.get(i).endOff then return ast.lastComponent(m.files.get(i).path).clone()
-	end 'each'
-	panic("the offset {offset} is in no file of the module")
-end 'fileNameAt'
 
 function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList) returns Digests
 	let mPath = ms.source.path.clone()

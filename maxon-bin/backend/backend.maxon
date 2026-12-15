@@ -47,11 +47,11 @@ function linkStamped(mutates p ast.Project, consumes modules UnitList, ready fro
 	return link(units, entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(options.honoursHashEnvironment, countsBoundsTests: options.countsBoundsTests, covers: covers), platform: p.target, stamp: stamp, mapsSymbols: mapsSymbols, describesLines: p.keepsSpans, countsCopies: options.countsInstanceCopies)
 end 'linkStamped'
 
-// compileProgram places the executable that linkProgram makes of the modules' units, stamped with version and the name of the
+// compileProgram makes the executable that linkProgram makes of the modules' units, stamped with version and the name of the
 // delivery's executable, with the files beside it that the delivery names: the map of its code's symbols and its debug info
-// (sidecarBytes). It gives what the link found of it: whether it runs the scheduler. An executable of tests starts in the
-// __maxon_test_main of its staged tree (driver/testrun.maxon).
-export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, delivery ast.Delivery, version project.CountList, log Logger) returns LinkFacts
+// (sidecarBytes). It places nothing: it gives what the link found of it, whether it runs the scheduler, and the files to place
+// (place). An executable of tests starts in the __maxon_test_main of its staged tree (driver/testrun.maxon).
+export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, delivery ast.Delivery, version project.CountList) returns LinkFacts
 	var coverage = Option.none as Option with CoverageImage
 	if p.coverage then coverage = Option.some(CoverageImage.of(p, out: delivery.executable))
 	var heapProfile = Option.none as Option with String
@@ -62,23 +62,45 @@ export function compileProgram(mutates p ast.Project, consumes modules UnitList,
 	if delivery.sidecar.isSome() then sidecar = Option.some(sidecarBytes(p, lines: linked.lines))
 	var symbolMap = Option.none as Option with ByteArray
 	if delivery.symbolMap.isSome() then symbolMap = Option.some(linked.symbolMap.toByteArray())
-	try writeImage(linked.image, delivery: delivery, attachable: options.attachable, sidecar: sidecar, symbolMap: symbolMap, log: log) otherwise (e) 'refused'
-		ast.refuseDelivery(e)
-	end 'refused'
-	return LinkFacts.make(linked.scheduled, copies: exchange(linked.copies, value: InstanceCopies.make(false)))
+	let contents = deliveredBytesOf(linked.image, delivery: delivery, attachable: options.attachable, sidecar: sidecar, symbolMap: symbolMap)
+	return LinkFacts.make(linked.scheduled, copies: exchange(linked.copies, value: InstanceCopies.make(false)), pending: Option.some(PendingDelivery.make(delivery.clone(), contents: contents)))
 end 'compileProgram'
 
-// LinkFacts is what the link of a program found of it (Linked): whether it runs the scheduler, and the instance copies it
-// dropped where the options count them, which the compile's timings report.
+// PendingDelivery is the files of a linked program, made and not yet placed: the compile's measurements end before the door
+// writes them (placeDelivery), so that what a compile allocates is the program's, and not whether an output was there to move aside.
+export type PendingDelivery
+	var delivery as ast.Delivery
+	var contents as ast.DeliveredBytes
+
+	static function make(consumes delivery ast.Delivery, consumes contents ast.DeliveredBytes) returns PendingDelivery
+		return PendingDelivery{delivery: delivery, contents: contents}
+	end 'make'
+end 'PendingDelivery'
+
+// takePending is the files that pending holds, which it then does not.
+export function takePending(mutates pending Option with PendingDelivery) returns Option with PendingDelivery
+	return exchange(pending, value: Option.none as Option with PendingDelivery)
+end 'takePending'
+
+// placeDelivery places the files of pending through the door (ast.deliver) and ends the compiler where it refuses them.
+export function placeDelivery(consumes pending PendingDelivery, log Logger)
+	try ast.deliver(pending.delivery, contents: pending.contents, log: log) otherwise (e) 'refused'
+		ast.refuseDelivery(e)
+	end 'refused'
+end 'placeDelivery'
+
+// LinkFacts is what the link of a program found of it (Linked): whether it runs the scheduler, the instance copies it
+// dropped where the options count them, which the compile's timings report, and the files it made, which its caller places.
 export type LinkFacts
 	export var scheduled as bool
 	export var copies as InstanceCopies
+	export var pending as Option with PendingDelivery
 
-	export static function make(scheduled bool, consumes copies InstanceCopies) returns LinkFacts
-		return LinkFacts{scheduled: scheduled, copies: copies}
+	export static function make(scheduled bool, consumes copies InstanceCopies, consumes pending Option with PendingDelivery) returns LinkFacts
+		return LinkFacts{scheduled: scheduled, copies: copies, pending: pending}
 	end 'make'
 
 	export static function none() returns LinkFacts
-		return LinkFacts{scheduled: false, copies: InstanceCopies.make(false)}
+		return LinkFacts{scheduled: false, copies: InstanceCopies.make(false), pending: Option.none}
 	end 'none'
 end 'LinkFacts'
