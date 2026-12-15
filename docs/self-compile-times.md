@@ -928,6 +928,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | 064aab77 | --async-trace traces the scheduler in Go's runtime/trace names, and no timed wait returns before its deadline | 266736 | 4997 | 4848 | 4813 | 11972452 | 1098.4 | 1141.4 | eric-pc x64-windows |  | 2997 | 76582 |
 | 2026-12-14 | 9cc504fe | A test of the runtime is a module of its own in the runtime's tier, so no name the runtime declares collides with one it declares | 266769 | 4503 | 4549 | 4136 | 11973028 | 1107.1 | 1153.4 | desky x64-windows |  | 2277 | 76582 |
 | 2026-12-14 | 950a649c | A test, corpus or fuzz run copies the compiler once into its scratch directory, and its children run only that copy | 266839 | 4753 | 4803 | 4793 | 11976996 | 1096.3 | 1141.5 | eric-pc x64-windows |  | 2934 | 76583 |
+| 2026-12-14 | 428a6bfd | maxon profile run samples a program out of process, on the debugger's own walk, launch and sidecar | 267210 | 4329 | 4200 | 4220 | 12085092 | 1120.5 | 1170.5 | desky x64-windows |  | 2468 | 77395 |
 
 ## Growth with the size of a program
 
@@ -1013,6 +1014,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-14 | 064aab77 | eric-pc x64-windows | 6 | 61769943 | 10164.6 | 10265 | 1075.9 | 1.999 | 2.12 | 1.86 | — | 155078592 | 2.000 |
 | 2026-12-14 | 9cc504fe | desky x64-windows | 6 | 61771823 | 10166.4 | 7906 | 1082.6 | 1.999 | 1.16 | 1.54 | — | 155080557 | 2.000 |
 | 2026-12-14 | 950a649c | eric-pc x64-windows | 6 | 61769924 | 10164.7 | 10250 | 1081.6 | 1.999 | 2.20 | 1.87 | — | 155078608 | 2.000 |
+| 2026-12-14 | 428a6bfd | desky x64-windows | 6 | 61668833 | 10159.3 | 7812 | 1081.2 | 1.999 | 1.99 | 1.82 | — | 155016139 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
