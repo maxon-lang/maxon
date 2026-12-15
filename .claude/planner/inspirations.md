@@ -57,7 +57,6 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Interfaces and witness tables | Swift's protocol witness tables and specialization; Go's itabs |
 | Pattern matching, `union` | Rust and Swift exhaustiveness checking (Maranget, "Warnings for pattern matching") |
 | Build cache, query spine | rust-analyzer and Salsa; Go's build cache; Bazel's action cache |
-| Formatter | gofmt; rustfmt |
 | Language server | gopls; rust-analyzer |
 | Debug info, debugger | Go's DWARF generation and Delve; LLDB |
 | Ranged integers | Ada's range types; Pascal subranges |
@@ -74,6 +73,7 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Lint rules, effect facts (`maxon lint`, E3064, E3065) | Go's `golang.org/x/tools/go/analysis` (a per-package fact computed once and read by the packages that import it, here a module's effect facts joined over the call graph); `go vet`'s `unusedresult` (a hand list of functions whose result must be used, which Maxon derives from the program instead); staticcheck's `U1000` (unused code, which E3092 and E3219 take) |
 | Publishing a build's output | Go cmd/go `moveOrCopyFile`/`copyFile` (Windows `dst~`); the old compiler's `publishStagedImage` |
 | Heap profile (`--heap-profile`, `maxon heap`) | Go `runtime/mprof.go` (`MemProfileRate`, `nextSample`, `mProf_Malloc`/`mProf_Free`, `profstackdepth`); `runtime/pprof/protomem.go` (`scaleHeapSample`) |
+| Layout and formatter (`maxon fmt`, #714) | gofmt (`gofmt -l`, its idempotence tests); the old compiler's `Formatter.maxon`; Python's implicit line joining inside brackets |
 
 ## Where the sources are
 
