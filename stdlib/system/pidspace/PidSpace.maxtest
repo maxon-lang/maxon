@@ -1,0 +1,467 @@
+let sweptPrefix = "scratch-"
+
+// endedPid is an id that no process has: past every Linux and macOS pid_max, and no multiple of four, as every Windows id is.
+let endedPid = 2147483647 as Pid
+
+// foreignNamespace is a Process.namespace that no host answers.
+let foreignNamespace = "no host's pid space"
+
+function expectJudged(space PidSpace, name String, ended bool, what String)
+	if space.ownerEnded(name, prefix: sweptPrefix) != ended then panic("{name}, {what}, is judged {"ended" if not ended else "running"}")
+end 'expectJudged'
+
+// scratchOf is an empty directory of the test named test, in the scratch directory that `maxon test` gives the process.
+function scratchOf(test String) returns filepath.FilePath
+	let dir = (try testing.TestScratch.outsideCheckout() otherwise panic("the test of {test} runs outside `maxon test`")).join("pidspace-{test}")
+	_ = Directory.removeTree(dir.clone())
+	try Directory.createAll(dir.clone()) otherwise panic("the scratch directory of {test} cannot be made")
+	return dir
+end 'scratchOf'
+
+function written(path filepath.FilePath, text String, mode FilePermission)
+	try File.writeBinary(path, content: text.toByteArray(), mode: mode) otherwise panic("{path.path} cannot be written")
+end 'written'
+
+function replaced(path filepath.FilePath, text String, mode FilePermission)
+	try replaceWhole(path, bytes: text.toByteArray(), mode: mode, sweep: BesideSweep.byWriter) otherwise (e) 'refused'
+		panic("the replace of {path.path} is refused: {e}")
+	end 'refused'
+end 'replaced'
+
+function expectFileText(path filepath.FilePath, expected String)
+	let text = try File.readText(path.clone()) otherwise panic("{path.path} cannot be read")
+	if text != expected then panic("{path.path} holds \"{text}\", not \"{expected}\"")
+end 'expectFileText'
+
+// expectOnlyEntry holds dir to its one entry, name: the file replaceWhole writes beside its target is gone.
+function expectOnlyEntry(dir filepath.FilePath, name String)
+	let entries = try Directory.list(dir.clone()) otherwise panic("{dir.path} cannot be listed")
+	if entries.count() != 1 then panic("{dir.path} holds {entries.count()} entries, not {name} alone")
+	let found = entries.get(0).filename()
+	if found != name then panic("{dir.path} holds {found}, not {name}")
+end 'expectOnlyEntry'
+
+function expectStays(path filepath.FilePath, what String)
+	if not File.exists(path.clone()) then panic("{path.path}, {what}, was removed")
+end 'expectStays'
+
+function expectGone(path filepath.FilePath, what String)
+	if File.exists(path.clone()) then panic("{path.path}, {what}, is still there")
+end 'expectGone'
+
+test 'an entry of this pid space is swept once its process has ended, and kept while it runs'
+	let space = PidSpace.own()
+	expectJudged(space, name: space.entryName(sweptPrefix), ended: false, what: "the entry of this process, which runs")
+	expectJudged(space, name: space.entryNameOf(sweptPrefix, pid: endedPid), ended: true, what: "the entry of an id no process has")
+end 'an entry of this pid space is swept once its process has ended, and kept while it runs'
+
+test 'an entry of another pid space is kept whatever its id'
+	let space = PidSpace.own()
+	let other = PidSpace.of(hostSystemWord(), namespace: foreignNamespace)
+	expectJudged(space, name: other.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "the entry of another space with an id no process of this one has")
+	expectJudged(space, name: other.entryNameOf(sweptPrefix, pid: Process.id()), ended: false, what: "the entry of another space with this process's id")
+	expectJudged(space, name: "{sweptPrefix}{pidTag(endedPid)}", ended: false, what: "an entry that names no space")
+	expectJudged(other, name: space.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "this space's entry, judged from another space")
+end 'an entry of another pid space is kept whatever its id'
+
+test 'a process whose host names no pid space judges no entry, not even one of its own tag'
+	let unnamed = PidSpace.of(hostSystemWord(), namespace: "")
+	expectJudged(unnamed, name: unnamed.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "an entry of an unnamed space with an id no process has")
+	let space = PidSpace.own()
+	expectJudged(unnamed, name: space.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "an entry of a named space, judged from an unnamed one")
+end 'a process whose host names no pid space judges no entry, not even one of its own tag'
+
+test 'a pid space keeps one tag, the same length for every space'
+	let first = PidSpace.own()
+	let second = PidSpace.own()
+	if first.tag != second.tag then panic("two reads of this process's pid space tag it {first.tag} and {second.tag}")
+	if first.tag.byteLength() != spaceTagDigits then panic("the tag {first.tag} is not {spaceTagDigits} digits long")
+	let unnamed = PidSpace.of(hostSystemWord(), namespace: "")
+	if unnamed.tag.byteLength() != spaceTagDigits then panic("the tag {unnamed.tag} of an unnamed space is not {spaceTagDigits} digits long")
+end 'a pid space keeps one tag, the same length for every space'
+
+test 'two systems that name one namespace are two pid spaces'
+	let windows = PidSpace.of("Windows", namespace: foreignNamespace)
+	let linux = PidSpace.of("Linux", namespace: foreignNamespace)
+	let macos = PidSpace.of("macOS", namespace: foreignNamespace)
+	if windows.tag == linux.tag or windows.tag == macos.tag or linux.tag == macos.tag then panic("two systems share a tag for the namespace {foreignNamespace}: {windows.tag}, {linux.tag}, {macos.tag}")
+	expectJudged(windows, name: linux.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "an entry of Linux's space, judged from Windows'")
+	if PidSpace.own().tag != PidSpace.of(hostSystemWord(), namespace: Process.namespace()).tag then panic("this process's space is not its system's and namespace's")
+end 'two systems that name one namespace are two pid spaces'
+
+// portableSegmentNameBytes is the longest name of a shared-memory segment that every system takes (macOS's).
+let portableSegmentNameBytes = 31 as Count
+
+let largestSegmentSerial = 99999 as SegmentSerial
+
+test 'the name of a segment of the largest serial fills the 31 bytes of a portable segment name, and carries the pid space'
+	let longest = segmentName(largestSegmentSerial)
+	if longest.byteLength() != portableSegmentNameBytes then panic("{longest} is {longest.byteLength()} bytes, want {portableSegmentNameBytes}")
+	let space = PidSpace.own()
+	let head = space.entryName(segmentPrefix)
+	if segmentName(0) != "{head}{ownerSeparator}0" then panic("the segment of serial 0 is {segmentName(0)}, want {head}{ownerSeparator}0")
+	if space.ownerEnded(longest, prefix: segmentPrefix) then panic("{longest}, the segment of this process, which runs, is judged ended")
+end 'the name of a segment of the largest serial fills the 31 bytes of a portable segment name, and carries the pid space'
+
+test 'a name of this space is judged only where its owner is spelled as the space spells an id'
+	let space = PidSpace.own()
+	let ended = space.entryNameOf(sweptPrefix, pid: endedPid)
+	let running = space.entryNameOf(sweptPrefix, pid: Process.id())
+	let head = "{sweptPrefix}{space.tag}{ownerSeparator}"
+	expectJudged(space, name: "{head}5", ended: false, what: "an owner of one digit, which no maker spells")
+	expectJudged(space, name: "{head}0{pidTag(5)}", ended: false, what: "an owner of eleven digits")
+	expectJudged(space, name: "{head}{pidTag(5)}x", ended: false, what: "an owner followed by neither the end nor a tail")
+	expectJudged(space, name: "{ended}-", ended: true, what: "an entry of an id no process has with an empty tail")
+	expectJudged(space, name: "{head}+{pidTag(5).sliceBytes(1, endPos: 10)}", ended: false, what: "an owner with a sign")
+	expectJudged(space, name: "{head}{pidTag(0)}", ended: false, what: "the owner 0, which names no process")
+	expectJudged(space, name: "{head}4294967295", ended: false, what: "an owner past the largest 32-bit id")
+	expectJudged(space, name: "{ended}-x.exe", ended: true, what: "a tailed entry of an id no process has")
+	expectJudged(space, name: "{ended}-1-2", ended: true, what: "an entry of an id no process has whose tail holds digits")
+	expectJudged(space, name: "{running}-x.exe", ended: false, what: "a tailed entry of this process, which runs")
+end 'a name of this space is judged only where its owner is spelled as the space spells an id'
+
+// The allocations of a compile, which gate scale holds two builds of one program to, differ between two processes whose ids
+// have different digits where a name's length follows the id.
+test 'a name made from the process id has one length whatever the id'
+	let widest = "{u32.max}"
+	let tag = pidTag(Process.id())
+	if tag.byteLength() != widest.byteLength() then panic("the process's tag {tag} is not as long as {widest}")
+	let id = try int.fromString(tag) otherwise panic("the process's tag {tag} is not read back as a number")
+	if "{id}" != "{Process.id()}" then panic("the process's tag {tag} is read back as {id}, not {Process.id()}")
+	let target = try filepath.FilePath.from("output") otherwise panic("output is not a path")
+	let own = besideOf(target, sweep: BesideSweep.byDirectoryOwner).path(BesideRole.written).path.clone()
+	let shape = besideNamed(target, space: PidSpace.own(), pid: u32.max as Pid, stamp: "{0:020}").path(BesideRole.written).path.clone()
+	if own.byteLength() != shape.byteLength() then panic("the file beside a target {own} is not as long as {shape}")
+end 'a name made from the process id has one length whatever the id'
+
+test 'the entry door sweeps the entries of ended processes of its prefix and names this process its own, with its tail'
+	let dir = scratchOf("door")
+	let space = PidSpace.own()
+	let ended = dir.join("{space.entryNameOf(sweptPrefix, pid: endedPid)}-left")
+	let otherPrefix = dir.join(space.entryNameOf("kept-", pid: endedPid))
+	try Directory.createAll(ended.clone()) otherwise panic("{ended.path} cannot be made")
+	try Directory.createAll(otherPrefix.clone()) otherwise panic("{otherPrefix.path} cannot be made")
+	var problems = StringArray.create(0)
+	let own = ownEntryAfterSweep(dir, prefix: sweptPrefix, problems: problems, tail: core.Option.some("x.exe"))
+	if not problems.isEmpty() then panic("the sweep of {dir.path} met problems: {problems.joined(separator: "; ")}")
+	expectGone(ended, what: "the entry of an ended process")
+	expectStays(otherPrefix, what: "an entry of another prefix")
+	if own.path != dir.join("{space.entryName(sweptPrefix)}-x.exe").path then panic("this process's entry is {own.path}")
+	let untailed = ownEntryAfterSweep(dir, prefix: sweptPrefix, problems: problems)
+	if untailed.path != dir.join(space.entryName(sweptPrefix)).path then panic("this process's entry with no tail is {untailed.path}")
+	_ = Directory.removeTree(dir)
+end 'the entry door sweeps the entries of ended processes of its prefix and names this process its own, with its tail'
+
+// childWaitMs bounds every wait of a test for a child to end.
+let childWaitMs = 10000 as Count
+
+// sleeperChild starts a child that runs for a minute on every system.
+function sleeperChild() returns subprocess.StreamingSubprocess
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		let sleeper = subprocess.Executable.name("ping")
+		arguments.push("-n")
+		arguments.push("60")
+		arguments.push("127.0.0.1")
+	#else
+		let sleeper = Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is not a path"))
+		arguments.push("60")
+	#endif
+	return try subprocess.StreamingSubprocess.spawn(sleeper, arguments: arguments) otherwise panic("the sleeper does not start")
+end 'sleeperChild'
+
+// requireEnded holds the process of owner to having ended, within childWaitMs.
+function requireEnded(owner process.ProcessHandle, what String)
+	match try owner.waitExit(WaitDeadline.within(childWaitMs)) otherwise panic("{what} cannot be waited for") 'waited'
+		ended(_) then break
+		stillRunning then panic("{what} is still running after {childWaitMs} ms")
+	end 'waited'
+end 'requireEnded'
+
+test 'the entry of a child that ended is swept before anything has waited for the child, and the entry of a running child is kept'
+	var child = sleeperChild()
+	let pid = try child.processId() otherwise panic("the sleeper has no process id")
+	let space = PidSpace.own()
+	let name = space.entryNameOf(sweptPrefix, pid: pid)
+	expectJudged(space, name: name, ended: false, what: "the entry of a child that runs")
+	let owner = try Process.open(pid) otherwise panic("the sleeper {pid} cannot be opened")
+	try child.kill() otherwise panic("the sleeper {pid} cannot be killed")
+	requireEnded(owner, what: "the killed sleeper {pid}")
+	expectJudged(space, name: name, ended: true, what: "the entry of a child that ended and has not been waited for")
+	owner.close()
+	child.release()
+end 'the entry of a child that ended is swept before anything has waited for the child, and the entry of a running child is kept'
+
+// plantedBeside writes the file of role that the process of space whose id is pid makes beside target, as a process killed in
+// its write leaves it.
+function plantedBeside(target filepath.FilePath, space PidSpace, pid Pid, role BesideRole) returns filepath.FilePath
+	let left = besideNamed(target, space: space, pid: pid, stamp: "{1:020}").path(role)
+	written(left.clone(), text: "left beside {target.filename()}", mode: FilePermission.normal)
+	return left
+end 'plantedBeside'
+
+test 'a whole write outside a cache removes the files that ended processes of its space left beside its target, and a write in a cache leaves them to the trim'
+	let dir = scratchOf("beside")
+	let target = dir.join("output")
+	written(target.clone(), text: "old", mode: FilePermission.normal)
+	var child = sleeperChild()
+	let childPid = try child.processId() otherwise panic("the sleeper has no process id")
+	let space = PidSpace.own()
+	let ended = plantedBeside(target, space: space, pid: endedPid, role: BesideRole.written)
+	let endedAside = plantedBeside(target, space: space, pid: endedPid, role: BesideRole.aside)
+	let own = plantedBeside(target, space: space, pid: Process.id(), role: BesideRole.written)
+	let childs = plantedBeside(target, space: space, pid: childPid, role: BesideRole.written)
+	let otherSpace = plantedBeside(target, space: PidSpace.of(hostSystemWord(), namespace: foreignNamespace), pid: endedPid, role: BesideRole.written)
+	let otherTarget = plantedBeside(dir.join("other"), space: space, pid: endedPid, role: BesideRole.written)
+	try replaceWhole(target.clone(), bytes: "cached".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise (e) 'cached'
+		panic("the write of {target.path} is refused: {e}")
+	end 'cached'
+	expectStays(ended, what: "left by an ended process beside a target whose directory's owner sweeps it")
+	replaced(target.clone(), text: "new", mode: FilePermission.normal)
+	expectFileText(target, expected: "new")
+	expectGone(ended, what: "the new file of an ended process's write of the target")
+	expectGone(endedAside, what: "the target that an ended process moved aside")
+	expectStays(own, what: "of this process, which runs")
+	expectStays(childs, what: "of a child that runs")
+	expectStays(otherSpace, what: "of another pid space")
+	expectStays(otherTarget, what: "left by an ended process beside another target")
+	try child.kill() otherwise panic("the sleeper {childPid} cannot be killed")
+	child.release()
+	_ = Directory.removeTree(dir)
+end 'a whole write outside a cache removes the files that ended processes of its space left beside its target, and a write in a cache leaves them to the trim'
+
+test 'the files beside a target that the trim of a cache removes are those whose process of this space has ended'
+	var child = sleeperChild()
+	let childPid = try child.processId() otherwise panic("the sleeper has no process id")
+	let space = PidSpace.own()
+	let other = PidSpace.of(hostSystemWord(), namespace: foreignNamespace)
+	let entry = try filepath.FilePath.from("modules{besideMark}a.entry") otherwise panic("the entry is not a path")
+	let ended = besideNamed(entry, space: space, pid: endedPid, stamp: "{1:020}").path(BesideRole.written).path.clone()
+	let endedAside = besideNamed(entry, space: space, pid: endedPid, stamp: "{2:020}").path(BesideRole.aside).path.clone()
+	let own = besideOf(entry, sweep: BesideSweep.byDirectoryOwner).path(BesideRole.written).path.clone()
+	let childs = besideNamed(entry, space: space, pid: childPid, stamp: "{1:020}").path(BesideRole.written).path.clone()
+	let otherSpace = besideNamed(entry, space: other, pid: endedPid, stamp: "{1:020}").path(BesideRole.written).path.clone()
+	let unmade = "{entry.path}{besideMark}{space.tag}{ownerSeparator}5{ownerSeparator}new"
+	var paths = StringArray.create(0)
+	for path in [entry.path.clone(), ended.clone(), own.clone(), childs.clone(), otherSpace.clone(), endedAside.clone(), unmade.clone()] 'paths'
+		paths.push(path.clone())
+	end 'paths'
+	let swept = endedBesideFiles(paths).joined(separator: "\n")
+	try child.kill() otherwise panic("the sleeper {childPid} cannot be killed")
+	child.release()
+	if swept != "{ended}\n{endedAside}" then panic("the files beside a target that the trim removes are\n{swept}\nnot\n{ended}\n{endedAside}")
+	for path in [ended.clone(), own.clone(), childs.clone(), otherSpace.clone(), endedAside.clone()] 'beside'
+		if not namesBesideFile(path) then panic("{path}, a file beside a target, is not known as one")
+	end 'beside'
+	for path in [entry.path.clone(), unmade.clone()] 'notBeside'
+		if namesBesideFile(path) then panic("{path}, which no process made beside a target, is known as one")
+	end 'notBeside'
+end 'the files beside a target that the trim of a cache removes are those whose process of this space has ended'
+
+function expectOwnerExecutes(mode file.FileMode, bits file.PermissionBits)
+	if not mode.isExecutableByOwner() then panic("a file replaced with an executable is not executable: its permission bits are {bits}")
+end 'expectOwnerExecutes'
+
+function expectMissingDirectory(refusal FileWriteError)
+	if refusal != FileWriteError.notFound then panic("a write into a missing directory is refused as {refusal}, not as a missing directory")
+end 'expectMissingDirectory'
+
+test 'a file replaced whole holds the new bytes, made with the mode given, and nothing is left beside it'
+	let dir = scratchOf("mode")
+	let path = dir.join("output")
+	written(path.clone(), text: "old", mode: FilePermission.normal)
+	replaced(path, text: "new", mode: FilePermission.executable)
+	expectFileText(path, expected: "new")
+	let mode = try File.mode(path.clone()) otherwise panic("the mode of {path.path} cannot be read")
+	match mode.permissions 'permissions'
+		bits(value) then expectOwnerExecutes(mode, bits: value)
+		notReported then break
+	end 'permissions'
+	expectOnlyEntry(dir, name: "output")
+	_ = Directory.removeTree(dir)
+end 'a file replaced whole holds the new bytes, made with the mode given, and nothing is left beside it'
+
+test 'a file copied whole holds the bytes of its source at its target, and a source that cannot be read leaves the target as it was'
+	let dir = scratchOf("copy")
+	let source = dir.join("source")
+	let target = dir.join("target")
+	written(source.clone(), text: "copied", mode: FilePermission.normal)
+	written(target.clone(), text: "old", mode: FilePermission.normal)
+	try copyWhole(source.clone(), to: target.clone(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) otherwise (e) 'refused'
+		panic("the copy of {source.path} over {target.path} is refused: {e}")
+	end 'refused'
+	expectFileText(target, expected: "copied")
+	expectFileText(source, expected: "copied")
+	if try copyWhole(dir.join("missing"), to: target.clone(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) 'copied'
+		panic("a missing file was copied over {target.path}")
+	end 'copied' else (e) 'unread'
+		match e 'why'
+			unread then break
+			unreplaced(refusal) then panic("a missing file was read and its copy refused: {refusal}")
+		end 'why'
+	end 'unread'
+	expectFileText(target, expected: "copied")
+	_ = Directory.removeTree(dir)
+end 'a file copied whole holds the bytes of its source at its target, and a source that cannot be read leaves the target as it was'
+
+// Windows refuses a rename over a file that a handle holds open, so there a reader of the old file is a refusal of the replace.
+#if os(Linux) or os(macOS)
+	test 'a reader that holds a file replaced whole reads the old file to its end, a new reader the new one'
+		let dir = scratchOf("identity")
+		let path = dir.join("output")
+		written(path.clone(), text: "old", mode: FilePermission.normal)
+		var held = try File.openRead(path.clone()) otherwise panic("{path.path} cannot be opened")
+		replaced(path, text: "new", mode: FilePermission.normal)
+		let old = try held.readToEnd() otherwise panic("the held file cannot be read")
+		try held.source.close() otherwise panic("the held file cannot be closed")
+		if old != "old".toByteArray() then panic("the reader of the old file reads what replaced it: the file was rewritten in place")
+		expectFileText(path, expected: "new")
+		_ = Directory.removeTree(dir)
+	end 'a reader that holds a file replaced whole reads the old file to its end, a new reader the new one'
+#endif
+
+test 'a refused rename or write leaves what was at the path and no file beside it'
+	let dir = scratchOf("refused")
+	let target = dir.join("output")
+	try Directory.createAll(target.clone()) otherwise panic("{target.path} cannot be made")
+	let inner = target.join("kept")
+	written(inner.clone(), text: "old", mode: FilePermission.normal)
+	if try replaceWhole(target.clone(), bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) 'replaced'
+		panic("a file replaced the directory {target.path}")
+	end 'replaced' else (e) 'refused'
+		match e 'error'
+			directoryThere then break
+			unrenamed(refusal) then panic("the rename over the directory at {target.path} is refused as {refusal}, not as a directory there")
+			unwritten(refusal) then panic("the write beside {target.path} is refused, not the rename over it: {refusal}")
+			stranded(_, aside) then panic("the directory at {target.path} was moved aside to {aside.path}")
+			unmovedAside(refusal) then panic("a replace moved the directory at {target.path} aside: {refusal}")
+		end 'error'
+	end 'refused'
+	if not Directory.isDirectory(target.clone()) then panic("a refused rename took the directory at {target.path}")
+	expectFileText(inner, expected: "old")
+	expectOnlyEntry(dir.clone(), name: "output")
+	let unmade = dir.join("missing").join("output")
+	if try replaceWhole(unmade, bytes: "new".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) 'made'
+		panic("a file was made in a missing directory")
+	end 'made' else (e) 'unmade'
+		match e 'error'
+			unwritten(refusal) then expectMissingDirectory(refusal)
+			unrenamed(refusal) then panic("a file was written into a missing directory and its rename refused: {refusal}")
+			directoryThere then panic("a file was written into a missing directory and its rename found a directory there")
+			stranded(refusal, _) then panic("a file was written into a missing directory and its rename refused: {refusal}")
+			unmovedAside(refusal) then panic("a replace moved a file aside in a missing directory: {refusal}")
+		end 'error'
+	end 'unmade'
+	expectOnlyEntry(dir.clone(), name: "output")
+	_ = Directory.removeTree(dir)
+end 'a refused rename or write leaves what was at the path and no file beside it'
+
+// A rename in that the system refuses after the earlier file was moved aside, here of a new file that is not there, moves the
+// earlier file back: a delivery's every file but the last takes this step.
+test 'a refused rename after the earlier file was kept aside puts the earlier file back'
+	let dir = scratchOf("keptaside")
+	let target = dir.join("debug")
+	written(target.clone(), text: "earlier", mode: FilePermission.normal)
+	let aside = dir.join("aside")
+	if let displaced = try renameInto(dir.join("missing"), to: target.clone(), aside: aside.clone(), keepsEarlier: true) 'renamed'
+		panic("a missing file was renamed in: {displaced}")
+	end 'renamed' else (e) 'refused'
+		match e 'why'
+			unrenamed then break
+			unwritten or
+			directoryThere or
+			unmovedAside or
+			stranded then panic("the rename in was refused as {e}")
+		end 'why'
+	end 'refused'
+	expectFileText(target, expected: "earlier")
+	if File.exists(aside) then panic("the earlier file was left aside")
+	_ = Directory.removeTree(dir)
+end 'a refused rename after the earlier file was kept aside puts the earlier file back'
+
+#if os(Windows)
+	// heldFileName is the file of the debuggee that no other process may delete or rename while it is open.
+	let heldFileName = "held.txt"
+
+	// heldMs is how long the debuggee keeps its file open before it exits.
+	let heldMs = 200 as Count
+
+	// debugEventWaitMs bounds the wait for the next debug event of the debuggee.
+	let debugEventWaitMs = 10000 as debuggee.DebuggeeWaitMs
+
+	let breakpointFault = 0x80000003 as debuggee.DebuggeeFaultCode
+
+	function heldScratch(test String) returns filepath.FilePath
+		let dir = scratchOf(test)
+		try File.writeBinary(dir.join(heldFileName), content: heldFileName.toByteArray(), mode: FilePermission.normal) otherwise panic("the file of {test} cannot be written")
+		return dir
+	end 'heldScratch'
+
+	// holdingArguments run a PowerShell that makes dir its working directory and opens its file for reading without sharing
+	// its deletion, until it exits.
+	function holdingArguments(dir filepath.FilePath) returns StringArray
+		var arguments = StringArray.create(0)
+		arguments.push("-NoProfile")
+		arguments.push("-NonInteractive")
+		arguments.push("-Command")
+		arguments.push("[Environment]::CurrentDirectory = '{dir.path}'; $held = [IO.File]::Open('{dir.join(heldFileName).path}', 'Open', 'Read', 'Read'); Start-Sleep -Milliseconds {heldMs}")
+		return arguments
+	end 'holdingArguments'
+
+	// removalRefused is whether the removal of dir leaves entries of it, which a working directory and a file held without the
+	// sharing of its deletion both make.
+	function removalRefused(dir filepath.FilePath) returns bool
+		return Directory.removeTree(dir.clone()).count() > 0
+	end 'removalRefused'
+
+	// dispositionOf is how the debuggee's fault is continued: the loader's breakpoint is handled, every other fault is the program's.
+	function dispositionOf(code debuggee.DebuggeeFaultCode) returns DebugDisposition
+		if code == breakpointFault then return DebugDisposition.handled
+		return DebugDisposition.unhandled
+	end 'dispositionOf'
+
+	// expectHeld holds the debuggee that has just exited, and that the debugger has not continued, to being a process that has
+	// not ended in any of the three ways a sweep and a removal ask, and says that its exit has been seen.
+	function expectHeld(owner process.ProcessHandle, dir filepath.FilePath, space PidSpace, name String, exitCode debuggee.DebuggeeExitCode) returns bool
+		if exitCode != 0 then panic("the holder exited {exitCode}: it did not open its file")
+		if (try owner.hasEnded() otherwise panic("the debuggee cannot be read")) then panic("the debuggee held at its exit has ended")
+		if not removalRefused(dir) then panic("the directory of the debuggee held at its exit is removable")
+		expectJudged(space, name: name, ended: false, what: "the entry of a debuggee held at its exit")
+		return true
+	end 'expectHeld'
+
+	test 'a debuggee held at its exit has not ended: its handle, its directory and its entry all say so, and all three change once it is let go'
+		if not Scheduler.pinToMachine() then panic("no machine to pin to")
+		let dir = heldScratch("held")
+		let pid = try Debuggee.launch(subprocess.Executable.name("powershell"), arguments: holdingArguments(dir), outputToError: true) otherwise panic("the holder does not start")
+		let owner = try Process.open(pid as Pid) otherwise panic("the debuggee {pid} cannot be opened")
+		let space = PidSpace.own()
+		let name = space.entryNameOf(sweptPrefix, pid: pid as Pid)
+		var port = debuggee.DebugPort.create()
+		var exited = false
+		while not exited 'events'
+			var disposition = DebugDisposition.handled
+			match port.waitEvent(debugEventWaitMs) 'event'
+				timedOut then panic("no debug event came from the debuggee {pid}")
+				processExited(_, code) then exited = expectHeld(owner, dir: dir, space: space, name: name, exitCode: code)
+				exception(_, code, _) then disposition = dispositionOf(code)
+				processCreated or
+				threadCreated or
+				threadExited or
+				libraryLoaded or
+				other then break
+			end 'event'
+			if not port.continueEvent(disposition) then panic("an event of the debuggee {pid} cannot be continued")
+		end 'events'
+		port.close()
+		Scheduler.unpinFromMachine()
+		requireEnded(owner, what: "the debuggee {pid} let go")
+		if not (try owner.hasEnded() otherwise panic("the debuggee {pid} cannot be read")) then panic("the debuggee {pid} let go has not ended")
+		if removalRefused(dir) then panic("the directory of the debuggee {pid} let go is not removable")
+		expectJudged(space, name: name, ended: true, what: "the entry of a debuggee let go")
+		owner.close()
+	end 'a debuggee held at its exit has not ended: its handle, its directory and its entry all say so, and all three change once it is let go'
+#endif
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

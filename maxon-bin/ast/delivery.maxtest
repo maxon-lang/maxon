@@ -64,8 +64,14 @@ function besideAt(path Option with String) returns String
 	end 'path'
 end 'besideAt'
 
+// entryOf is this process's entry of the staging directory of delivery (ownEntry).
+function entryOf(delivery Delivery) returns FilePath
+	return ownEntry(delivery.staging(), log: quietLog())
+end 'entryOf'
+
 function expectNoEntry(delivery Delivery)
-	if File.exists(delivery.entry()) then panic("the entry {delivery.entry().path} of this process is left")
+	let entry = entryOf(delivery)
+	if File.exists(entry.clone()) then panic("the entry {entry.path} of this process is left")
 end 'expectNoEntry'
 
 function expectStep(at String, step String)
@@ -160,34 +166,12 @@ test 'a file where the staging directory goes refuses the delivery with E6002 an
 	_ = Directory.removeTree(dir)
 end 'a file where the staging directory goes refuses the delivery with E6002 and leaves the outputs as they were'
 
-// A rename in that the system refuses after the earlier file was moved aside, here of a new file that is not there, moves the
-// earlier file back: the door's every file but the last takes this step.
-test 'a refused rename after the earlier file was kept aside puts the earlier file back'
-	let dir = deliveryScratch("keptaside")
-	let target = dir.join("debug")
-	plant(target.path, text: "earlier")
-	let aside = dir.join("aside")
-	if let displaced = try renameInto(dir.join("missing"), to: target.clone(), aside: aside.clone(), keepsEarlier: true) 'renamed'
-		panic("a missing file was renamed in: {displaced}")
-	end 'renamed' else (e) 'refused'
-		match e 'why'
-			unrenamed then break
-			unwritten or
-			directoryThere or
-			unmovedAside or
-			stranded then panic("the rename in was refused as {replaceRefusal(e)}")
-		end 'why'
-	end 'refused'
-	expectText(target.path, expected: "earlier")
-	if File.exists(aside) then panic("the earlier file was left aside")
-	_ = Directory.removeTree(dir)
-end 'a refused rename after the earlier file was kept aside puts the earlier file back'
-
 test 'a file a refusal names for recovery is moved out of its process entry, where no sweep removes it'
 	let dir = deliveryScratch("stranded")
 	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
-	try Directory.createAll(delivery.entry()) otherwise panic("the entry cannot be made")
-	let left = delivery.entry().join("program.aside")
+	let entry = entryOf(delivery)
+	try Directory.createAll(entry.clone()) otherwise panic("the entry cannot be made")
+	let left = entry.join("program.aside")
 	plant(left.path, text: "earlier")
 	let kept = strandedOutOf(left, staging: delivery.staging())
 	if (try kept.parent() otherwise panic("no parent")).path != delivery.staging().path or not kept.filename().startsWith(strandedPrefix) then panic("the stranded file is at {kept.path}")
@@ -201,14 +185,18 @@ function plantEntry(entry FilePath)
 	plant(entry.join("aside").path, text: "earlier")
 end 'plantEntry'
 
+// endedPid is an id that no process has: past every Linux and macOS pid_max, and no multiple of four, as every Windows id is.
+let endedPid = 2147483647 as Pid
+
 test 'a delivery sweeps the staging entries of processes that have ended and keeps the entry of one that runs'
 	let dir = deliveryScratch("sweep")
 	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
-	let ended = delivery.staging().join(PidSpace.own().entryNameOf(stagingEntryPrefix, pid: endedPid))
-	let live = delivery.entry()
+	let live = entryOf(delivery)
+	let ended = delivery.staging().join(live.filename().replace("-{Process.id():010}", with: "-{endedPid:010}"))
+	if ended.path == live.path then panic("the entry of an ended process is spelled as this process's own, {live.path}")
 	plantEntry(ended)
 	plantEntry(live)
-	sweepEnded(delivery.staging(), log: quietLog())
+	_ = entryOf(delivery)
 	if File.exists(ended) then panic("the sweep left the entry of an ended process")
 	if not File.exists(live.join("aside")) then panic("the sweep removed the entry of a process that runs")
 	_ = Directory.removeTree(live)

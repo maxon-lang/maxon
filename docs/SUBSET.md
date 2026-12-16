@@ -3691,7 +3691,7 @@ the spec tests that read them (`MmTrace`) stay skipped (see "Where it differs fr
 per-allocation trace).
 `maxon monitor [--filter=log|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
 the debugger's reader of the stream, which `maxon debug --trace` drains too): it
-publishes the segment (`md<space>-<pid>-<serial>`, `ast.segmentName`: the tag of the process's pid space, its id in ten digits and a serial of at most five, 31 bytes at most) and seeds its header, the magic last, before it starts the program with
+publishes the segment (`md<space>-<pid>-<serial>`, the library's `segmentName`: the tag of the process's pid space, its id in ten digits and a serial of at most five, 31 bytes at most) and seeds its header, the magic last, before it starts the program with
 `MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own; while the program runs it drains the ring's committed
 entries in order and gives the read cursor back, and prints each log event as maxon's decoder words it, `[+SSSS.mmm] <event>`
 on standard output (`log_phase_begin <name> gt=0x<green> P<processor> unit=<unit>`, `log_event <name> cat=.. lvl=.. ...

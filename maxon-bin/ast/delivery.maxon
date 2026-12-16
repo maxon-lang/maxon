@@ -12,8 +12,8 @@ let stagingPrefix = ".staging-"
 
 let stagingDigestDigits = 12 as Count
 
-// stagingEntryPrefix starts the name of a process's entry of a staging directory (Delivery.entry), which the process's pid space
-// and id complete (PidSpace), by which a later build removes the entries of processes that have ended (sweepEnded).
+// stagingEntryPrefix starts the name of a process's entry of a staging directory, which the process's pid space and id complete
+// (ownEntry), by which a later build removes the entries of processes that have ended.
 let stagingEntryPrefix = "process-"
 
 // Delivery is the set of files a build places at its output: the executable, its debug info where the build keeps it, the map of
@@ -46,12 +46,6 @@ export type Delivery
 	export function staging() returns FilePath
 		return stagingOf(deliveredPath(executable))
 	end 'staging'
-
-	// entry is this process's own entry of the staging directory, the one name the door writes in and the sweep spares while the
-	// process runs (sweepEnded).
-	export function entry() returns FilePath
-		return staging().join(PidSpace.own().entryName(stagingEntryPrefix))
-	end 'entry'
 end 'Delivery'
 
 // outputLockOf is the lock that every build of output holds from before its decision until its set is placed, in its staging
@@ -123,9 +117,15 @@ type Placing
 	var mode as FilePermission
 
 	static function make(target FilePath, consumes bytes ByteArray, mode FilePermission, entry FilePath) returns Placing
-		return Placing{target: target.clone(), staged: suffixedPath(entry.join(target.filename()), mark: ""), bytes: bytes, mode: mode}
+		return Placing{target: target.clone(), staged: stagedBeside(entry, target: target).path(BesideRole.written), bytes: bytes, mode: mode}
 	end 'make'
 end 'Placing'
+
+// stagedBeside is the names of this process's files of target in entry, its entry of the staging directory, which the sweep of
+// the staging directory removes with the entry (ownEntry).
+function stagedBeside(entry FilePath, target FilePath) returns Beside
+	return besideOf(entry.join(target.filename()), sweep: BesideSweep.byDirectoryOwner)
+end 'stagedBeside'
 
 typealias Placings = Array with Placing
 
@@ -198,18 +198,17 @@ union Placed
 end 'Placed'
 
 // deliver places the files of delivery, whose bytes contents holds, through entry, this process's own entry of the delivery's
-// staging directory (Delivery.entry): it writes every file there, then renames each into place in the order of Delivery.files
+// staging directory (ownEntry): it writes every file there, then renames each into place in the order of Delivery.files
 // (renameInto). Every file but the last keeps its earlier file aside, so that a refusal later in the set can put it back; the
 // last, the executable, is renamed over its target, so that a program started at that moment runs the earlier executable or the
 // new one. A refusal puts back what was placed and throws. Either way the files this call wrote and moved aside are removed,
 // but those a refusal names, which are moved out of the entry so that no sweep removes them (strandedPrefix); one the system will
 // not remove, as Windows will not an executable a program runs, stays in the entry for the sweep of a build after this process
 // has ended. The counts a run of the earlier executable left are deleted once the set is placed. Every delivery first sweeps the
-// staging directory (sweepEnded).
+// staging directory (ownEntry).
 export function deliver(delivery Delivery, consumes contents DeliveredBytes, log Logger) throws OutputRefusal
 	let staging = delivery.staging()
-	sweepEnded(staging, log: log)
-	let entry = delivery.entry()
+	let entry = ownEntry(staging, log: log)
 	let placings = placingsOf(delivery, contents: contents, entry: entry)
 	var asides = FilePathArray.create(0)
 	var unstaged = try stageAll(placings, output: delivery.executable, entry: entry, staging: staging)
@@ -232,15 +231,17 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes, log
 	end 'stale'
 end 'deliver'
 
-// sweepEnded removes the entries of staging that processes which have ended left (stagingEntryPrefix), at once: an entry whose
-// file a running program still holds stays, and log names it at debug, as a build must not wait on a program that runs.
-function sweepEnded(staging FilePath, log Logger)
+// ownEntry is this process's own entry of staging, the one name the door writes in and the sweep spares while the process runs,
+// once the entries that processes which have ended left there (stagingEntryPrefix) are removed at once (ownEntryAfterSweep): an
+// entry whose file a running program still holds stays, and log names it at debug, as a build must not wait on a program that runs.
+function ownEntry(staging FilePath, log Logger) returns FilePath
 	var problems = StringArray.create(0)
-	sweptEnded(staging, prefix: stagingEntryPrefix, removal: removedAtOnce, problems: problems)
+	let entry = ownEntryAfterSweep(staging, prefix: stagingEntryPrefix, problems: problems)
 	for problem in problems 'problems'
 		log.debug(problem)
 	end 'problems'
-end 'sweepEnded'
+	return entry
+end 'ownEntry'
 
 // undone is the refusal of delivery by failure, once it has put back what was placed (putBack) and removed what it made but the
 // files the refusal names.
@@ -310,7 +311,7 @@ function stageOnce(placings Placings, output String, entry FilePath, staging Fil
 		end 'why'
 	end 'unmade'
 	for placing in placings 'files'
-		try writeNew(placing.staged, bytes: placing.bytes, mode: placing.mode) otherwise (e) 'unwritten'
+		try writeNewFile(placing.staged, bytes: placing.bytes, mode: placing.mode) otherwise (e) 'unwritten'
 			for written in placings 'written'
 				try File.delete(written.staged) otherwise ignore
 			end 'written'
@@ -379,7 +380,7 @@ end 'placingRefusal'
 
 // asideIn is a path of entry, this write's own, that the file at target is moved aside to.
 function asideIn(entry FilePath, target FilePath) returns FilePath
-	return suffixedPath(entry.join(target.filename()), mark: asideMark)
+	return stagedBeside(entry, target: target).path(BesideRole.aside)
 end 'asideIn'
 
 // putBack puts back what was at the target of each placed file, last placed first, and is the files it could not.

@@ -17,11 +17,34 @@ test 'a file of the cache unused for five days is trimmed, and nothing fresher i
 	files.push(fileAt("modules/old.summary", written: now - 6 * day))
 	files.push(fileAt("modules/old.names", written: now - 7 * day))
 	files.push(fileAt("modules/recent.names", written: now - day))
-	files.push(fileAt("modules/clock.1.tmp", written: now - 9 * day))
+	let clock = besideName("modules/clock", pid: endedPid)
+	files.push(fileAt(clock, written: now - 9 * day))
 	files.push(fileAt("modules/notes.md", written: now - 9 * day))
 	files.push(fileAt("modules/future.entry", written: now + day))
-	expectTrimmed(files, now: now, names: ["modules/old.entry", "modules/old.summary", "modules/old.names", "modules/clock.1.tmp", "modules/notes.md"])
+	expectTrimmed(files, now: now, names: ["modules/old.entry", "modules/old.summary", "modules/old.names", clock, "modules/notes.md"])
 end 'a file of the cache unused for five days is trimmed, and nothing fresher is'
+
+// besideName is the name of the file that the process whose id is pid makes beside the file of the cache at path
+// (besideOf), spelled from this process's own.
+function besideName(path String, pid Pid) returns String
+	let own = besideOf(FilePath.init(path), sweep: BesideSweep.byDirectoryOwner).path(BesideRole.written).path.clone()
+	return own.replace("-{Process.id():010}-", with: "-{pid:010}-")
+end 'besideName'
+
+test 'a file an ended process left beside a file of the cache is trimmed however fresh, and one of a running process is kept'
+	let now = 100 * day
+	var files = CacheFiles.create(0)
+	let endedEntry = besideName("modules/a.entry", pid: endedPid)
+	let endedRecord = besideName("projects/v1/a{recordExtension}", pid: endedPid)
+	let endedClock = besideName("clock", pid: endedPid)
+	files.push(fileAt("modules/a.entry", written: now - hour))
+	files.push(fileAt(endedEntry, written: now - hour))
+	files.push(fileAt(besideName("modules/a.entry", pid: Process.id()), written: now - hour))
+	files.push(fileAt(endedRecord, written: now - hour))
+	files.push(fileAt(besideName("builds/a{buildRecordExtension}", pid: Process.id()), written: now - hour))
+	files.push(fileAt(endedClock, written: now - hour))
+	expectTrimmed(files, now: now, names: [endedEntry, endedRecord, endedClock])
+end 'a file an ended process left beside a file of the cache is trimmed however fresh, and one of a running process is kept'
 
 // expectTrimmed holds a trim at now to deleting the files of trimRoot called names, which are among files, in this order.
 function expectTrimmed(files CacheFiles, now Count, names StringArray)
@@ -29,8 +52,8 @@ function expectTrimmed(files CacheFiles, now Count, names StringArray)
 	for name in names 'names'
 		expected.push(FilePath.joinedSpelling(trimRoot, name: name))
 	end 'names'
-	let stale = staleFiles(files, root: trimRoot, now: now, limit: trimLimitSeconds)
-	table.assertEqStr(stale.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the files a trim deletes")
+	let trimmed = trimmedFiles(files, root: trimRoot, now: now, limit: trimLimitSeconds)
+	table.assertEqStr(trimmed.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the files a trim deletes")
 end 'expectTrimmed'
 
 test 'a stale file in a directory no row of the cache names is trimmed, and a fresh one is not'
@@ -49,11 +72,12 @@ test 'a stale file of a kind a row keeps stays, and a stale build record or temp
 	var files = CacheFiles.create(0)
 	files.push(fileAt("modules/trim.txt", written: now - 9 * day))
 	files.push(fileAt("projects/v1/old{recordExtension}", written: now - 9 * day))
-	files.push(fileAt("projects/v1/old{ast.temporaryExtension}", written: now - 9 * day))
+	let left = besideName("projects/v1/old{recordExtension}", pid: endedPid)
+	files.push(fileAt(left, written: now - 9 * day))
 	files.push(fileAt("builds/old{buildRecordExtension}", written: now - 9 * day))
 	files.push(fileAt("trim.txt", written: now - 9 * day))
 	files.push(fileAt("builds/old{recordExtension}", written: now - 9 * day))
-	expectTrimmed(files, now: now, names: ["projects/v1/old{ast.temporaryExtension}", "builds/old{buildRecordExtension}", "trim.txt", "builds/old{recordExtension}"])
+	expectTrimmed(files, now: now, names: [left, "builds/old{buildRecordExtension}", "trim.txt", "builds/old{recordExtension}"])
 end 'a stale file of a kind a row keeps stays, and a stale build record or temporary file of the records goes'
 
 test 'a trim is due once a day'

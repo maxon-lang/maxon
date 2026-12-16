@@ -98,7 +98,7 @@ const SOURCES = [
       },
       {
         page: 'stdlib/io.md',
-        sections: ['File', 'FilePath', 'Directory', 'Console', 'Stream', 'CommandLine', 'Log', 'Process', 'Subprocess', 'SharedMemory', 'Debuggee', 'Sampler'],
+        sections: ['File', 'FilePath', 'Directory', 'Console', 'Stream', 'CommandLine', 'Log', 'Process', 'Subprocess', 'SharedMemory', 'Pid Space', 'Debuggee', 'Sampler'],
       },
       { page: 'stdlib/process-management.md', sections: ['Process Management'] },
       { page: 'stdlib/interrupts.md', sections: ['Interrupts'] },

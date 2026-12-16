@@ -188,6 +188,9 @@ end 'thisMachine'
 
 // measure builds maxon-bin/ of the options' tree, a path from the repository's root, with the seed, C1 and C2, and gives the record of
 // the builds: everything but the watch. The caller holds the machine's lock of the heavy commands, which the builds take every core of.
+// workPrefix names the directory of a timing run in bin/, which bindir owns.
+export let workPrefix = "selftime-"
+
 export function measure(root String, o Options, table hosts.Targets, log quiet.Log) returns Record throws sys.Failure
 	let tree = try sys.absolute(root, path: o.tree)
 	var info = StringArray.create(0)
@@ -200,7 +203,16 @@ export function measure(root String, o Options, table hosts.Targets, log quiet.L
 	let host = hostCell(try thisMachine(), target: hosts.target())
 	// The compilers that maxon-bin/ builds find runtime/ and stdlib/ by walking up from their own executable: they are built inside the
 	// tree.
-	let work = FilePath.joinedSpelling(FilePath.joinedSpelling(tree, name: "bin"), name: "selftime-{sys.processTag()}")
+	let bin = FilePath.joinedSpelling(tree, name: "bin")
+	#if bootstrap(true)
+		let work = FilePath.joinedSpelling(bin, name: "{workPrefix}{sys.processTag()}")
+	#else
+		var swept = StringArray.create(0)
+		let work = ownEntryAfterSweep(try sys.pathOf(bin), prefix: workPrefix, problems: swept).path.clone()
+		for problem in swept 'swept'
+			quiet.say(log, line: "selftime: {problem}")
+		end 'swept'
+	#endif
 	try sys.makeDirectories(work)
 	var stamped = Record.empty()
 	stamped.date = said.get(1).clone()

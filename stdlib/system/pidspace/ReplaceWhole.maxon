@@ -1,0 +1,113 @@
+/// Why a file was not replaced: the write of the new file (`unwritten`), its rename into place (`unrenamed`), or the move aside of
+/// the file there (`unmovedAside`) was refused; `directoryThere` is a rename into place refused because a directory is at the path,
+/// which the system reports as a denied access; `stranded` is a rename into place refused after the file there was moved aside to
+/// `aside`, which could not be moved back.
+public union ReplaceError implements Error
+	unwritten(refusal FileWriteError)
+	unrenamed(refusal FileRenameError)
+	directoryThere
+	unmovedAside(refusal FileRenameError)
+	stranded(refusal FileRenameError, aside filepath.FilePath)
+end 'ReplaceError'
+
+/// Replaces the file at `path` with `bytes`, made with `mode`, by writing them to a file of its own beside `path` (`besideOf`)
+/// and renaming that over it, never by writing `path` in place: a signed Mach-O rewritten in place is killed at its next exec, and
+/// on Linux a running executable cannot be rewritten in place. Where the system refuses the rename over the file, as Windows does
+/// over an executable that runs, the file is moved aside first. A reader meets the old file or the new one whole. A refused write
+/// or rename deletes the file it made and leaves the one at `path` as it was. `sweep` says who removes the files beside `path`
+/// that processes which have ended left there.
+public function replaceWhole(path filepath.FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep) throws ReplaceError
+	let beside = besideOf(path, sweep: sweep)
+	let fresh = beside.path(BesideRole.written)
+	try writeNewFile(fresh, bytes: bytes, mode: mode)
+	let displaced = try renameInto(fresh.clone(), to: path, aside: beside.path(BesideRole.aside), keepsEarlier: false) otherwise (e) 'unrenamed'
+		try File.delete(fresh) otherwise ignore
+		throw e
+	end 'unrenamed'
+	match displaced 'displaced'
+		nothingThere or
+		renamedOver then return
+		movedAside(aside) then try File.delete(aside) otherwise ignore
+	end 'displaced'
+end 'replaceWhole'
+
+/// Why a file was not copied: the file to copy could not be read (`unread`), or the copy did not replace its target
+/// (`unreplaced`).
+public union CopyError implements Error
+	unread(refusal FileAccessError)
+	unreplaced(refusal ReplaceError)
+end 'CopyError'
+
+/// Copies the file at `from` over `to` whole, made with `mode`, as `replaceWhole` writes it: a program that runs `to` meanwhile,
+/// or reads it, meets the old file or the new one.
+public function copyWhole(from filepath.FilePath, to filepath.FilePath, mode FilePermission, sweep BesideSweep) throws CopyError
+	let bytes = try File.readBinary(from) otherwise (e) 'unread'
+		throw CopyError.unread(e)
+	end 'unread'
+	try replaceWhole(to, bytes: bytes, mode: mode, sweep: sweep) otherwise (e) 'unreplaced'
+		throw CopyError.unreplaced(e)
+	end 'unreplaced'
+end 'copyWhole'
+
+/// Writes `bytes`, made with `mode`, to a file of its own at `path`, which no reader knows yet; a refused write deletes what it
+/// made.
+public function writeNewFile(path filepath.FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
+	try File.writeBinary(path.clone(), content: bytes, mode: mode) otherwise (e) 'unwritten'
+		try File.delete(path) otherwise ignore
+		throw ReplaceError.unwritten(e)
+	end 'unwritten'
+end 'writeNewFile'
+
+/// What `renameInto` did with what was at its target: found nothing there to keep (`nothingThere`), renamed the new file over it
+/// (`renamedOver`), or moved it aside to a path (`movedAside`).
+public union Displaced
+	nothingThere
+	renamedOver
+	movedAside(path filepath.FilePath)
+end 'Displaced'
+
+/// Renames the new file at `from` to the path `to`. Where `keepsEarlier`, a file at `to` is first renamed to `aside`, so that the
+/// caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that, as Windows does over
+/// an executable that runs, is the file at `to` renamed to `aside` and the new file renamed in, on every host. A refused rename in
+/// after a move aside moves the file at `aside` back (`stranded` where that is refused too). A directory at `to` is never moved:
+/// its refusal is the rename's.
+public function renameInto(from filepath.FilePath, to filepath.FilePath, aside filepath.FilePath, keepsEarlier bool) returns Displaced throws ReplaceError
+	if keepsEarlier 'keeps'
+		if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere)
+		try File.rename(to.clone(), to: aside.clone()) otherwise (e) 'unmoved'
+			throw ReplaceError.unmovedAside(e)
+		end 'unmoved'
+		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()))
+	end 'keeps'
+	try File.rename(from.clone(), to: to.clone()) otherwise (e) 'refused'
+		if not holdsFile(to) then throw renameRefused(e, to: to)
+		try File.rename(to.clone(), to: aside.clone()) otherwise throw ReplaceError.unrenamed(e)
+		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()))
+	end 'refused'
+	return Displaced.renamedOver
+end 'renameInto'
+
+// renamedAfter renames the new file at from to the path to, once what was there is displaced, and is displaced; a refusal moves
+// a file displaced aside back, or strands it there.
+function renamedAfter(from filepath.FilePath, to filepath.FilePath, consumes displaced Displaced) returns Displaced throws ReplaceError
+	try File.rename(from.clone(), to: to.clone()) otherwise (e) 'unplaced'
+		match displaced 'displaced'
+			movedAside(aside) then try File.rename(aside.clone(), to: to.clone()) otherwise throw ReplaceError.stranded(e, aside: aside.clone())
+			nothingThere or
+			renamedOver then break
+		end 'displaced'
+		throw renameRefused(e, to: to)
+	end 'unplaced'
+	return displaced
+end 'renamedAfter'
+
+// renameRefused is the error of a rename into to that the system refused with e: directoryThere where a directory is at to.
+function renameRefused(e FileRenameError, to filepath.FilePath) returns ReplaceError
+	if Directory.isDirectory(to.clone()) then return ReplaceError.directoryThere
+	return ReplaceError.unrenamed(e)
+end 'renameRefused'
+
+// holdsFile is whether a file that is not a directory is at path.
+function holdsFile(path filepath.FilePath) returns bool
+	return File.exists(path.clone()) and not Directory.isDirectory(path.clone())
+end 'holdsFile'

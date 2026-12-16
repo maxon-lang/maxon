@@ -260,29 +260,37 @@ export function writeText(path String, text String) throws Failure
 	try File.writeText(filePath, content: text) otherwise throw fail("cannot write {path}")
 end 'writeText'
 
-// copyFile writes the content of from to to, executable, as a file of its own beside to that it renames over to, for the reason
-// the compiler's ast.replaceWhole does. A refused write or rename deletes that file and leaves to as it was.
-export function copyFile(from String, to String) throws Failure
-	let data = try readBytes(from)
-	let filePath = try pathOf(to)
-	let beside = try pathOf("{to}.{processTag()}-{Clock.nowNanos()}{copyExtension}")
-	try File.writeBinary(beside.clone(), content: data, mode: FilePermission.executable) otherwise 'unwritten'
-		try File.delete(beside) otherwise ignore
-		throw fail("cannot write {to}")
-	end 'unwritten'
-	try File.rename(beside.clone(), to: filePath) otherwise 'unrenamed'
-		try File.delete(beside) otherwise ignore
-		throw fail("cannot rename a copy over {to}")
-	end 'unrenamed'
-end 'copyFile'
+// copyFile copies from over to whole, executable (copyWhole): a compiler that runs from to meanwhile, which Windows will not let a
+// rename replace, is moved aside first. The seed's library has no copyWhole, so a build by the seed writes the copy beside to and
+// renames it over to itself, which a running to refuses.
+#if bootstrap(true)
+	export function copyFile(from String, to String) throws Failure
+		let data = try readBytes(from)
+		let filePath = try pathOf(to)
+		let beside = try pathOf("{to}.{processTag()}-{Clock.nowNanos()}{copyExtension}")
+		try File.writeBinary(beside.clone(), content: data, mode: FilePermission.executable) otherwise 'unwritten'
+			try File.delete(beside) otherwise ignore
+			throw fail("cannot write {to}")
+		end 'unwritten'
+		try File.rename(beside.clone(), to: filePath) otherwise 'unrenamed'
+			try File.delete(beside) otherwise ignore
+			throw fail("cannot rename a copy over {to}")
+		end 'unrenamed'
+	end 'copyFile'
 
-let copyExtension = ".tmp"
+	let copyExtension = ".tmp"
 
-// processTag is the process's id as every name the gate makes from it spells it, zero-filled as the compiler's ast.processTag is,
-// so that the name has one length whatever the id.
-export function processTag() returns String
-	return "{Process.id():010}"
-end 'processTag'
+	// processTag is the process's id zero-filled, so that the name has one length whatever the id.
+	export function processTag() returns String
+		return "{Process.id():010}"
+	end 'processTag'
+#else
+	export function copyFile(from String, to String) throws Failure
+		let source = try pathOf(from)
+		let target = try pathOf(to)
+		try copyWhole(source, to: target, mode: FilePermission.executable, sweep: BesideSweep.byWriter) otherwise throw fail("cannot copy {from} to {to}")
+	end 'copyFile'
+#endif
 
 // copyTree copies every file below from to the same place below to, as Go's os.CopyFS does.
 export function copyTree(from String, to String) throws Failure

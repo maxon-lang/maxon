@@ -39,7 +39,7 @@ end 'main'
 | [Core](#overview) | [Core Functions](#core-functions) |
 | [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, Markdown |
 | [Collections](#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
-| [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Debuggee, Sampler |
+| [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
 | [Data](#json) | Json, Base64, Hex, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
 | [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions |
@@ -4218,6 +4218,122 @@ end 'main'
 ```
 
 Output: `docs-demo-segment 42 8`.
+
+## Pid Space
+
+A process id names a process only in the pid space that gave it, and processes of several spaces can share a directory (Windows
+and WSL in one checkout, containers on one mount). These functions make every name a process leaves where another process may
+meet it, `<prefix><space>-<pid>` with an optional `-<tail>`: `<space>` is twelve hexadecimal digits of the SHA-256 of the
+host's system and `Process.namespace()`, and `<pid>` the id in ten digits, zero-filled. A process removes such a name only where
+its space is the process's own and no process runs under its id; a process whose `Process.namespace()` is empty removes none.
+They also replace a file whole: a reader, or a program that runs the file, meets the old file or the new one, never half of
+either.
+
+| Function | Returns | Throws | Description |
+|----------|---------|--------|-------------|
+| `ownEntryAfterSweep(parent FilePath, prefix String, mutates problems StringArray, tail Option with String = Option.none, removal EndedRemoval = ...)` | `FilePath` | — | The path of this process's entry of `prefix` in `parent`, `-<tail>` added where `tail` holds one. It first removes, with `removal` (by default `Directory.removeTree`), every entry of `prefix` there, with or without a tail, whose process of this pid space has ended, and adds a sentence to `problems` for each it could not remove and where `parent` cannot be listed. It makes nothing and never waits on a process. |
+| `segmentName(serial SegmentSerial)` | `String` | — | The name of this process's shared-memory segment of `serial`, `md<space>-<pid>-<serial>`, at most 31 bytes, for `SharedSegment.publish`. |
+| `besideOf(target FilePath, sweep BesideSweep)` | `Beside` | — | This process's files beside `target`, `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. With `BesideSweep.byWriter` it first lists the target's directory once and removes the files beside `target` that ended processes of this space left. |
+| `endedBesideFiles(paths StringArray)` | `StringArray` | — | The paths among `paths`, in their order, of files beside a target whose process, of this pid space, has ended: what the owner of a directory whose writers say `BesideSweep.byDirectoryOwner` removes. |
+| `namesBesideFile(path String)` | `bool` | — | Whether `path` names a file beside a target, made by `besideOf` in a process of any pid space. |
+| `replaceWhole(path FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep)` | — | `ReplaceError` | Write `bytes` to a file beside `path` and rename it over `path`, never writing `path` in place. Where the system refuses the rename, as Windows does over an executable that runs, the file at `path` is moved aside first and deleted after. A refused write or rename deletes the new file and leaves `path` as it was. |
+| `copyWhole(from FilePath, to FilePath, mode FilePermission, sweep BesideSweep)` | — | `CopyError` | Read `from` and replace `to` with its bytes as `replaceWhole` does. |
+| `writeNewFile(path FilePath, bytes ByteArray, mode FilePermission)` | — | `ReplaceError` | Write `bytes` to a new file at `path` that no reader knows yet; a refused write deletes what it made. |
+| `renameInto(from FilePath, to FilePath, aside FilePath, keepsEarlier bool)` | `Displaced` | `ReplaceError` | Rename the new file at `from` to `to`. With `keepsEarlier` a file at `to` is first renamed to `aside`, so the caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that is the file at `to` moved to `aside` first. A refused rename after a move aside moves the file back. A directory at `to` is never moved. |
+
+| Type | Definition |
+|------|------------|
+| `EndedRemoval` | `function(FilePath) returns FilePathArray` — removes an entry an ended process left and gives what stayed |
+| `SegmentSerial` | `int(0 to 99999)` — keeps every `segmentName` within 31 bytes |
+
+Replacing a file whole, so that a crash never leaves it half written:
+
+```maxon
+function main() returns ExitCode
+	let target = FilePath.init("docs-demo-notes.txt")
+	try replaceWhole(target, bytes: "first\n".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) otherwise return 1
+	try replaceWhole(target, bytes: "second\n".toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) otherwise return 1
+	let text = try File.readText(target.clone()) otherwise return 2
+	try File.delete(target) otherwise return 3
+	print(text)
+	return 0
+end 'main'
+```
+
+Output: `second`.
+
+### Beside
+
+The names of this process's files beside one target, which `besideOf` alone makes.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `path(role BesideRole)` | `FilePath` | This process's file of `role` beside the target. |
+
+### BesideRole
+
+```maxon
+enum BesideRole
+	written
+	aside
+end 'BesideRole'
+```
+
+`written`: the new bytes of a whole write, which a rename puts at the target. `aside`: the file that was at the target, moved
+aside for that rename.
+
+### BesideSweep
+
+```maxon
+enum BesideSweep
+	byDirectoryOwner
+	byWriter
+end 'BesideSweep'
+```
+
+Who removes the files beside a target that ended processes left. `byDirectoryOwner`: the owner of the target's directory, with
+`endedBesideFiles`, so a write there lists nothing. `byWriter`: the write itself, where no owner sweeps, as in a user's
+directory.
+
+### ReplaceError
+
+```maxon
+union ReplaceError implements Error
+	unwritten(refusal FileWriteError)
+	unrenamed(refusal FileRenameError)
+	directoryThere
+	unmovedAside(refusal FileRenameError)
+	stranded(refusal FileRenameError, aside FilePath)
+end 'ReplaceError'
+```
+
+`unwritten`: the write of the new file was refused. `unrenamed`: its rename into place was refused. `directoryThere`: a
+directory is at the path, which the system reports as a denied access. `unmovedAside`: the move aside of the file there was
+refused. `stranded`: the rename into place was refused after the file there was moved to `aside`, and it could not be moved back.
+
+### CopyError
+
+```maxon
+union CopyError implements Error
+	unread(refusal FileAccessError)
+	unreplaced(refusal ReplaceError)
+end 'CopyError'
+```
+
+`unread`: the file to copy could not be read. `unreplaced`: the copy did not replace its target.
+
+### Displaced
+
+```maxon
+union Displaced
+	nothingThere
+	renamedOver
+	movedAside(path FilePath)
+end 'Displaced'
+```
+
+What `renameInto` did with what was at its target: found no file there to keep, renamed the new file over it, or moved it to
+`path`.
 
 ## Debuggee
 
