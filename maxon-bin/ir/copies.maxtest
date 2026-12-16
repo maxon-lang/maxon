@@ -1,0 +1,228 @@
+function plainRecord(mutates p ast.Project, consumes name String, fields ast.TypeIDList) returns ast.TypeID
+	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: name)
+	for i in 0 upto fields.count() 'fields'
+		entry.addField("f{i}", ty: fields.get(i), isVar: true, exported: true)
+	end 'fields'
+	return allocRootType(p, entry: entry)
+end 'plainRecord'
+
+function caseOf(consumes name String, payload ast.TypeIDList) returns ast.CaseInfo
+	var fields = ast.CaseFieldList.create(0)
+	for i in 0 upto payload.count() 'payload'
+		fields.push(ast.CaseFieldInfo.make("p{i}", ty: payload.get(i)))
+	end 'payload'
+	return ast.CaseInfo.make(name, payload: fields, hasRaw: false, rawValue: ast.I128.zero())
+end 'caseOf'
+
+function unionOf(mutates p ast.Project, consumes name String, consumes cases ast.CaseInfoList, noncopyable bool) returns ast.TypeID
+	var entry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: name)
+	entry.cases = cases
+	entry.isNoncopyable = noncopyable
+	return allocRootType(p, entry: entry)
+end 'unionOf'
+
+function typeParam(mutates p ast.Project, consumes name String) returns ast.TypeID
+	return allocRootType(p, entry: ast.TypeEntry.make(ast.TypeKind.typeParam, name: name))
+end 'typeParam'
+
+function instance(mutates p ast.Project, origin ast.TypeID, args ast.TypeIDList) returns ast.TypeID
+	var ms = ast.lendProject(p)
+	let t = ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
+	ast.giveBack(p, ms: ms)
+	return t
+end 'instance'
+
+// Kinds are the declared types that the cases share: a noncopyable record, and generic records and unions over the type
+// parameters they declare.
+type Kinds
+	export var lone as ast.TypeID
+	export var param as ast.TypeID
+	export var cell as ast.TypeID
+	export var option as ast.TypeID
+	export var map as ast.TypeID
+
+	static function make(mutates p ast.Project) returns Kinds
+		var loneEntry = countRecordEntry(p, name: "Lone")
+		loneEntry.isNoncopyable = true
+		let lone = allocRootType(p, entry: loneEntry)
+		let param = typeParam(p, name: "T")
+		var cellEntry = ast.TypeEntry.make(ast.TypeKind.record, name: "Cell")
+		cellEntry.typeParams.push(param)
+		cellEntry.addField("value", ty: param, isVar: true, exported: true)
+		let cell = allocRootType(p, entry: cellEntry)
+		var optionCases = ast.CaseInfoList.create(0)
+		optionCases.push(caseOf("some", payload: ast.TypeIDList from [param]))
+		optionCases.push(caseOf("none", payload: ast.TypeIDList.create(0)))
+		var optionEntry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: "Option")
+		optionEntry.typeParams.push(param)
+		optionEntry.cases = optionCases
+		let option = allocRootType(p, entry: optionEntry)
+		let key = typeParam(p, name: "K")
+		let value = typeParam(p, name: "V")
+		let keys = arrayType(p, element: key)
+		let values = arrayType(p, element: value)
+		var mapEntry = ast.TypeEntry.make(ast.TypeKind.record, name: "Map")
+		mapEntry.typeParams.push(key)
+		mapEntry.typeParams.push(value)
+		mapEntry.addField("keys", ty: keys, isVar: true, exported: true)
+		mapEntry.addField("values", ty: values, isVar: true, exported: true)
+		let map = allocRootType(p, entry: mapEntry)
+		return Kinds{lone: lone, param: param, cell: cell, option: option, map: map}
+	end 'make'
+end 'Kinds'
+
+type CopyCase
+	export var label as String
+	export var ty as ast.TypeID
+	export var copies as bool
+
+	static function make(consumes label String, ty ast.TypeID, copies bool) returns CopyCase
+		return CopyCase{label: label, ty: ty, copies: copies}
+	end 'make'
+end 'CopyCase'
+
+typealias CopyCases = Array with CopyCase
+
+function expectCases(mutates p ast.Project, cases CopyCases)
+	var ms = ast.lendProject(p)
+	for c in cases 'cases'
+		let got = ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: c.ty)
+		if got != c.copies then panic("{c.label}: isCopyable is {got}, not {c.copies}")
+	end 'cases'
+	ast.giveBack(p, ms: ms)
+end 'expectCases'
+
+test 'scalars, String and arrays of them are Copyable'
+	var p = irProject()
+	var cases = CopyCases.create(0)
+	cases.push(CopyCase.make("Count", ty: p.builtins.countTy, copies: true))
+	cases.push(CopyCase.make("bool", ty: p.builtins.boolTy, copies: true))
+	cases.push(CopyCase.make("String", ty: p.builtins.stringTy, copies: true))
+	cases.push(CopyCase.make("Array with String", ty: arrayType(p, element: p.builtins.stringTy), copies: true))
+	cases.push(CopyCase.make("Array with Byte", ty: arrayType(p, element: p.builtins.byteTy), copies: true))
+	expectCases(p, cases: cases)
+end 'scalars, String and arrays of them are Copyable'
+
+test 'a record is Copyable unless it is declared noncopyable, has a destructor or holds what is not'
+	var p = irProject()
+	let kinds = Kinds.make(p)
+	let destructor = irFunction(p, name: "close", params: 0 as Count)
+	var handleEntry = countRecordEntry(p, name: "Handle")
+	handleEntry.dropFunc = destructor
+	var cases = CopyCases.create(0)
+	cases.push(CopyCase.make("a record of scalars", ty: plainRecord(p, name: "Plain", fields: ast.TypeIDList from [p.builtins.countTy]), copies: true))
+	cases.push(CopyCase.make("a record with a String", ty: plainRecord(p, name: "Pair", fields: ast.TypeIDList from [p.builtins.countTy, p.builtins.stringTy]), copies: true))
+	cases.push(CopyCase.make("a noncopyable record", ty: kinds.lone, copies: false))
+	cases.push(CopyCase.make("a record that holds a noncopyable one", ty: plainRecord(p, name: "Holder", fields: ast.TypeIDList from [p.builtins.stringTy, kinds.lone]), copies: false))
+	cases.push(CopyCase.make("an array of noncopyable records", ty: arrayType(p, element: kinds.lone), copies: false))
+	cases.push(CopyCase.make("a record with a destructor", ty: allocRootType(p, entry: handleEntry), copies: false))
+	expectCases(p, cases: cases)
+end 'a record is Copyable unless it is declared noncopyable, has a destructor or holds what is not'
+
+test 'a record that holds itself through an array is Copyable when the rest of it is'
+	var p = irProject()
+	var nodeEntry = ast.TypeEntry.make(ast.TypeKind.record, name: "Node")
+	nodeEntry.addField("name", ty: p.builtins.stringTy, isVar: true, exported: true)
+	let node = allocRootType(p, entry: nodeEntry)
+	let children = arrayType(p, element: node)
+	let module = p.rootModule
+	let segment = ast.outsideSegment(p.types, ft: p.funcs, module: module)
+	var held = ast.lendTypeSlot(p.types, module: module, segment: segment, inputs: ast.Inputs.new())
+	held.openEntry(node).addField("children", ty: children, isVar: true, exported: true)
+	ast.keepTypeSlot(p.types, held: held)
+	var cases = CopyCases.create(0)
+	cases.push(CopyCase.make("a tree of names", ty: node, copies: true))
+	expectCases(p, cases: cases)
+end 'a record that holds itself through an array is Copyable when the rest of it is'
+
+test 'a union is Copyable when every payload of every case is'
+	var p = irProject()
+	let kinds = Kinds.make(p)
+	var shapeCases = ast.CaseInfoList.create(0)
+	shapeCases.push(caseOf("circle", payload: ast.TypeIDList from [p.builtins.countTy]))
+	shapeCases.push(caseOf("named", payload: ast.TypeIDList from [p.builtins.stringTy]))
+	var heldCases = ast.CaseInfoList.create(0)
+	heldCases.push(caseOf("empty", payload: ast.TypeIDList.create(0)))
+	heldCases.push(caseOf("held", payload: ast.TypeIDList from [p.builtins.stringTy, kinds.lone]))
+	var flagCases = ast.CaseInfoList.create(0)
+	flagCases.push(caseOf("on", payload: ast.TypeIDList.create(0)))
+	var cases = CopyCases.create(0)
+	cases.push(CopyCase.make("a union of a scalar and a String", ty: unionOf(p, name: "Shape", cases: shapeCases, noncopyable: false), copies: true))
+	cases.push(CopyCase.make("a union with a noncopyable payload", ty: unionOf(p, name: "Held", cases: heldCases, noncopyable: false), copies: false))
+	cases.push(CopyCase.make("a noncopyable union", ty: unionOf(p, name: "Flag", cases: flagCases, noncopyable: true), copies: false))
+	expectCases(p, cases: cases)
+end 'a union is Copyable when every payload of every case is'
+
+test 'an interface value is Copyable when its interface extends Copyable'
+	var p = irProject()
+	let open = allocRootType(p, entry: ast.TypeEntry.make(ast.TypeKind.interfaceTy, name: "Drawable"))
+	var copiedEntry = ast.TypeEntry.make(ast.TypeKind.interfaceTy, name: "Value")
+	copiedEntry.conforms.push(p.builtins.copyableTy)
+	let copied = allocRootType(p, entry: copiedEntry)
+	var cases = CopyCases.create(0)
+	cases.push(CopyCase.make("an interface that does not extend Copyable", ty: open, copies: false))
+	cases.push(CopyCase.make("an interface that extends Copyable", ty: copied, copies: true))
+	cases.push(CopyCase.make("a record that holds an interface value that is not Copyable", ty: plainRecord(p, name: "Canvas", fields: ast.TypeIDList from [open]), copies: false))
+	cases.push(CopyCase.make("an array of Copyable interface values", ty: arrayType(p, element: copied), copies: true))
+	expectCases(p, cases: cases)
+end 'an interface value is Copyable when its interface extends Copyable'
+
+test 'a closure is Copyable unless it mutates its captures'
+	var p = irProject()
+	var mutatingEntry = ast.TypeEntry.make(ast.TypeKind.funcTy, name: "")
+	mutatingEntry.mutatesCaptures = true
+	var cases = CopyCases.create(0)
+	cases.push(CopyCase.make("a closure", ty: allocRootType(p, entry: ast.TypeEntry.make(ast.TypeKind.funcTy, name: "")), copies: true))
+	cases.push(CopyCase.make("a closure that mutates its captures", ty: allocRootType(p, entry: mutatingEntry), copies: false))
+	expectCases(p, cases: cases)
+end 'a closure is Copyable unless it mutates its captures'
+
+test 'an instance of a generic type is Copyable as its arguments make it'
+	var p = irProject()
+	let kinds = Kinds.make(p)
+	var cases = CopyCases.create(0)
+	cases.push(CopyCase.make("Cell with String", ty: instance(p, origin: kinds.cell, args: ast.TypeIDList from [p.builtins.stringTy]), copies: true))
+	cases.push(CopyCase.make("Cell with Lone", ty: instance(p, origin: kinds.cell, args: ast.TypeIDList from [kinds.lone]), copies: false))
+	cases.push(CopyCase.make("Option with String", ty: instance(p, origin: kinds.option, args: ast.TypeIDList from [p.builtins.stringTy]), copies: true))
+	cases.push(CopyCase.make("Option with Lone", ty: instance(p, origin: kinds.option, args: ast.TypeIDList from [kinds.lone]), copies: false))
+	cases.push(CopyCase.make("Map with (String, Count)", ty: instance(p, origin: kinds.map, args: ast.TypeIDList from [p.builtins.stringTy, p.builtins.countTy]), copies: true))
+	cases.push(CopyCase.make("Map with (String, Lone)", ty: instance(p, origin: kinds.map, args: ast.TypeIDList from [p.builtins.stringTy, kinds.lone]), copies: false))
+	expectCases(p, cases: cases)
+end 'an instance of a generic type is Copyable as its arguments make it'
+
+function ownCapText(cap ast.OwnCap) returns String
+	return match cap 'cap'
+		has gives "has"
+		lacks(_) gives "lacks"
+		parts gives "parts"
+		param gives "param"
+	end 'cap'
+end 'ownCapText'
+
+function expectOwnCap(mutates p ast.Project, label String, need ast.CapNeed, t ast.TypeID, want String)
+	var ms = ast.lendProject(p)
+	let got = ownCapText(ast.ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, ownersLinear: false, t: t))
+	ast.giveBack(p, ms: ms)
+	if got != want then panic("{label}: the type's own answer is {got}, not {want}")
+end 'expectOwnCap'
+
+test 'a type parameter is left to its bounds, and noncopyable refuses a copy but not a drop'
+	var p = irProject()
+	let kinds = Kinds.make(p)
+	expectOwnCap(p, label: "a type parameter", need: ast.CapNeed.copyable, t: kinds.param, want: "param")
+	expectOwnCap(p, label: "the copy of a noncopyable record", need: ast.CapNeed.copyable, t: kinds.lone, want: "lacks")
+	expectOwnCap(p, label: "the drop of a noncopyable record", need: ast.CapNeed.droppable, t: kinds.lone, want: "parts")
+	expectOwnCap(p, label: "the copy of a String", need: ast.CapNeed.copyable, t: p.builtins.stringTy, want: "has")
+end 'a type parameter is left to its bounds, and noncopyable refuses a copy but not a drop'
+
+test 'a copy of a type that is not Copyable is a compiler fault that names the type and the function'
+	var p = irProject()
+	let kinds = Kinds.make(p)
+	let keep = irFunction(p, name: "keep", params: 0 as Count)
+	var ms = ast.lendProject(p)
+	var l = loweringOf(p, ms: ms, fn: keep)
+	let message = copyFault(l, p: p, ms: ms, ty: kinds.lone).unwrap()
+	if not table.contains(message, fragment: "'Lone'") or not table.contains(message, fragment: "keep") then panic("the fault names neither the type nor the function: {message}")
+	if copyFault(l, p: p, ms: ms, ty: p.builtins.stringTy).isSome() then panic("a copy of a String is a fault")
+	ast.giveBack(p, ms: ms)
+end 'a copy of a type that is not Copyable is a compiler fault that names the type and the function'

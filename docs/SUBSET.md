@@ -1489,7 +1489,10 @@ moved out are skipped and the rest are dropped, so each must be `Droppable` (`E3
 may be passed whole only to another destructor of its type, which ends it there (`rollback` delegating to
 `abort(reason: r)`); moving it whole anywhere else is `E3920`. The query is `check.lacksCap` (`maxon-bin/check/context.maxon`),
 one answer per type and capability, remembered per checker (`capKnown`), naming the part that removes the capability so the message
-can say where it comes from and how to get it back. Every copy decision goes through it:
+can say where it comes from and how to get it back. What a type's kind and declaration say of a capability, before its parts are
+asked, is one table, `ast.ownCap` (`maxon-bin/ast/capabilities.maxon`), which the lowering reads too: every copy it makes is held to
+`ast.isCopyable` where it is made (`ir`'s `copyValue`), and one of a type that is not `Copyable` is an internal compiler error that
+names the type and the function. Every copy decision goes through it:
 
 - `x.clone()` of a type that is not `Copyable` is `E3918`, and so is a top-level `let` of such a type (a constant is read
   any number of times).

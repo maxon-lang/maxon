@@ -191,34 +191,18 @@ export type TryBinding
 	end 'make'
 end 'TryBinding'
 
-export enum LackReason
-	lackNone
-	lackDeclared
-	lackDestructor
-	lackUnbounded
-	lackMutatesCaptures
-	lackInterface
-	// lackPromise is a promise, which owns a coroutine that one owner awaits: it is neither copied nor dropped.
-	lackPromise
-	// lackReply is a deferred reply, which one service answers once: it is dropped, which fails its sender's await, but never
-	// copied.
-	lackReply
-	// lackOwner is the owner of a service, which ends it: it is never copied, and gives handles instead.
-	lackOwner
-end 'LackReason'
-
 export type LackStep
 	export var owner as ast.TypeID
 	export var partTy as ast.TypeID
 	export var place as String
-	export var reason as LackReason
+	export var reason as ast.LackReason
 
-	export static function root(owner ast.TypeID, reason LackReason) returns LackStep
+	export static function root(owner ast.TypeID, reason ast.LackReason) returns LackStep
 		return LackStep{owner: owner, partTy: ast.noType, place: "", reason: reason}
 	end 'root'
 
 	export static function part(owner ast.TypeID, partTy ast.TypeID, consumes place String) returns LackStep
-		return LackStep{owner: owner, partTy: partTy, place: place, reason: LackReason.lackNone}
+		return LackStep{owner: owner, partTy: partTy, place: place, reason: ast.LackReason.lackNone}
 	end 'part'
 end 'LackStep'
 
@@ -796,7 +780,7 @@ function frozenFix(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if isFrozenType(p, ms: ms, t: target) and assignable(p, ms: ms, src: src, dst: ast.contentType(ms.types, reads: p.types, t: target)) 'freeze'
 		return freezeFix(ms.tree(), e: node)
 	end 'freeze'
-	if isFrozenType(p, ms: ms, t: src) and assignable(p, ms: ms, src: ast.contentType(ms.types, reads: p.types, t: src), dst: target) and not lacksCap(c, p: p, ms: ms, need: CapNeed.copyable, t: target).missing 'thaw'
+	if isFrozenType(p, ms: ms, t: src) and assignable(p, ms: ms, src: ast.contentType(ms.types, reads: p.types, t: src), dst: target) and not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: target).missing 'thaw'
 		return thawFix(ms, p: p, e: node, t: src)
 	end 'thaw'
 	return diag.Fix.none()
@@ -1267,11 +1251,6 @@ export function typeIsNominal(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID
 	end 'k'
 end 'typeIsNominal'
 
-export function hasDestructorOn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	let orig = ast.originOf(ms.types, reads: p.types, t: t)
-	return ast.typeEntry(ms.types, reads: p.types, t: orig).dropFunc != ast.noFunc
-end 'hasDestructorOn'
-
 export function hasBoundCap(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, paramTy ast.TypeID, wantCopy bool) returns bool
 	let ifaces = boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: paramTy)
 	for i in 0 upto ifaces.count() 'each'
@@ -1285,8 +1264,6 @@ export function hasBoundCap(p ast.Project, ms ast.ModuleState, boundedFn ast.Fun
 end 'hasBoundCap'
 
 export function typeElemType(p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID) returns ast.TypeID
-	let orig = ast.originOf(ms.types, reads: p.types, t: ownerTy)
-	let k = ast.typeKind(ms.types, reads: p.types, t: orig)
 	let args = ast.typeArgsOf(ms.types, reads: p.types, t: ownerTy)
 	if args.count() >= 1 then return args.get(0)
 	return ast.noType
@@ -1300,58 +1277,18 @@ function lackCode(copies bool) returns String
 	return diag.errNotCopyable if copies else diag.errNotDroppable
 end 'lackCode'
 
-// CapNeed is what lacksCap asks of the values of a type.
-export enum CapNeed
-	copyable
-	droppable
-	// oneOwner is Copyable failing for a reason a value's own graph gives, whatever the type parameters it mentions are: a
-	// declared `noncopyable`, a destructor, a promise, a reply or an owner. An interface value and a closure that changes its
-	// captures share what they hold, which the share walk judges, and a type parameter is taken as a value.
-	oneOwner
-
-	export static function of(copies bool) returns CapNeed
-		return CapNeed.copyable if copies else CapNeed.droppable
-	end 'of'
-end 'CapNeed'
-
-export function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need CapNeed, t ast.TypeID) returns LackInfo
+export function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
 	if t == ast.noType then return LackInfo.ok()
-	let wantCopy = need != CapNeed.droppable
-	let shares = need == CapNeed.oneOwner
-	let k = ast.typeKind(ms.types, reads: p.types, t: t)
-	if k == ast.TypeKind.intRange or k == ast.TypeKind.constInt or k == ast.TypeKind.floatRange or k == ast.TypeKind.constFloat or k == ast.TypeKind.primBool or k == ast.TypeKind.primString or k == ast.TypeKind.primCharacter or k == ast.TypeKind.primVoid or k == ast.TypeKind.primNever or k == ast.TypeKind.enumTy 'scalar'
-		return LackInfo.ok()
-	end 'scalar'
-	if k == ast.TypeKind.funcTy 'function'
-		if wantCopy and not shares and ast.isMutatingFunction(ms.types, reads: p.types, t: t) 'mutating'
-			return LackInfo.fail(LackStep.root(t, reason: LackReason.lackMutatesCaptures))
-		end 'mutating'
-		return LackInfo.ok()
-	end 'function'
-	if k == ast.TypeKind.typeParam 'tp'
-		if shares or ast.familyOfSelf(ms.types, reads: p.types, t: t) != ast.noType then return LackInfo.ok()
-		if hasBoundCap(p, ms: ms, boundedFn: c.boundedFn, paramTy: t, wantCopy: wantCopy) then return LackInfo.ok()
-		return LackInfo.fail(LackStep.root(t, reason: LackReason.lackUnbounded))
-	end 'tp'
-	if k == ast.TypeKind.builtinPromise then return LackInfo.fail(LackStep.root(t, reason: LackReason.lackPromise))
-	if k == ast.TypeKind.builtinReply 'reply'
-		if wantCopy then return LackInfo.fail(LackStep.root(t, reason: LackReason.lackReply))
-		return LackInfo.ok()
-	end 'reply'
-	if k == ast.TypeKind.builtinOwner 'owner'
-		if wantCopy or c.ownersLinear then return LackInfo.fail(LackStep.root(t, reason: LackReason.lackOwner))
-		return LackInfo.ok()
-	end 'owner'
-	if k == ast.TypeKind.interfaceTy 'interface'
-		if wantCopy and not shares and not ast.reachesInterface(ms.types, reads: p.types, have: t, want: p.builtins.copyableTy) 'notCopyable'
-			return LackInfo.fail(LackStep.root(t, reason: LackReason.lackInterface))
-		end 'notCopyable'
-		return LackInfo.ok()
-	end 'interface'
+	match ast.ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, ownersLinear: c.ownersLinear, t: t) 'own'
+		has then return LackInfo.ok()
+		lacks(reason) then return LackInfo.fail(LackStep.root(t, reason: reason))
+		param then return paramLacks(c, p: p, ms: ms, need: need, t: t)
+		parts then break
+	end 'own'
 	var capTag = "D"
-	if shares 'ownerTag'
+	if need == ast.CapNeed.oneOwner 'ownerTag'
 		capTag = "M"
-	end 'ownerTag' else if wantCopy 'cpTag'
+	end 'ownerTag' else if need == ast.CapNeed.copyable 'cpTag'
 		capTag = "C"
 	end 'cpTag' else if c.ownersLinear 'ownersTag'
 		capTag = "O"
@@ -1365,69 +1302,29 @@ export function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if c.capVisiting.has(key) then return LackInfo.ok()
 	c.capVisiting.insert(key.clone(), value: true)
 	var res = LackInfo.ok()
-	if k == ast.TypeKind.record 'rec'
-		let orig = ast.originOf(ms.types, reads: p.types, t: t)
-		if hasDestructorOn(p, ms: ms, t: orig) 'dtor'
-			res = LackInfo.fail(LackStep.root(t, reason: LackReason.lackDestructor))
-		end 'dtor' else if wantCopy and ast.typeEntry(ms.types, reads: p.types, t: orig).isNoncopyable 'nc'
-			res = LackInfo.fail(LackStep.root(t, reason: LackReason.lackDeclared))
-		end 'nc' else 'fields'
-			let fCount = ast.typeEntry(ms.types, reads: p.types, t: orig).fields.count()
-			for fi in 0 upto fCount 'eachF'
-				let fTy = ast.fieldType(ms.types, reads: p.types, owner: t, index: fi)
-				let sub = partLacks(c, p: p, ms: ms, need: need, t: fTy)
-				if sub.missing 'fMiss'
-					let fName = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name.clone()
-					res = LackInfo.wrap(LackStep.part(t, partTy: fTy, place: "in its field '{fName}'"), inner: sub)
-					break 'eachF'
-				end 'fMiss'
-			end 'eachF'
-		end 'fields'
-	end 'rec' else if k == ast.TypeKind.unionTy 'uni'
-		let orig = ast.originOf(ms.types, reads: p.types, t: t)
-		if hasDestructorOn(p, ms: ms, t: orig) 'dtor'
-			res = LackInfo.fail(LackStep.root(t, reason: LackReason.lackDestructor))
-		end 'dtor' else if wantCopy and ast.typeEntry(ms.types, reads: p.types, t: orig).isNoncopyable 'nc'
-			res = LackInfo.fail(LackStep.root(t, reason: LackReason.lackDeclared))
-		end 'nc' else 'cases'
-			let cCount = ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count()
-			for ci in 0 upto cCount 'eachC'
-				let cName = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).name.clone()
-				let pCount = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payload.count()
-				for pi in 0 upto pCount 'eachP'
-					let pTy = ast.payloadType(ms.types, reads: p.types, owner: t, caseIndex: ci, index: pi)
-					let sub = partLacks(c, p: p, ms: ms, need: need, t: pTy)
-					if sub.missing 'pMiss'
-						let pName = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payloadAt(pi).name.clone()
-						res = LackInfo.wrap(LackStep.part(t, partTy: pTy, place: "in the payload '{pName}' of its case '{cName}'"), inner: sub)
-						break 'eachC'
-					end 'pMiss'
-				end 'eachP'
-			end 'eachC'
-		end 'cases'
-	end 'uni' else if k == ast.TypeKind.builtinArray 'col'
-		let elTy = typeElemType(p, ms: ms, ownerTy: t)
-		let sub = partLacks(c, p: p, ms: ms, need: need, t: elTy)
-		if sub.missing then res = LackInfo.wrap(LackStep.part(t, partTy: elTy, place: "as its elements"), inner: sub)
-	end 'col' else if k == ast.TypeKind.builtinGroups 'groups'
-		let halves = ast.typeArgsOf(ms.types, reads: p.types, t: t)
-		for hi in 0 upto halves.count() 'eachHalf'
-			let sub = partLacks(c, p: p, ms: ms, need: need, t: halves.get(hi))
-			if sub.missing 'halfMiss'
-				res = LackInfo.wrap(LackStep.part(t, partTy: halves.get(hi), place: "as a half of its pairs"), inner: sub)
-				break 'eachHalf'
-			end 'halfMiss'
-		end 'eachHalf'
-	end 'groups'
+	for i in 0 upto ast.capPartCount(ms.types, reads: p.types, t: t) 'parts'
+		let partTy = ast.capPartType(ms.types, reads: p.types, t: t, index: i)
+		let sub = partLacks(c, p: p, ms: ms, need: need, t: partTy)
+		if sub.missing 'miss'
+			res = LackInfo.wrap(LackStep.part(t, partTy: partTy, place: ast.capPartPlace(ms.types, reads: p.types, t: t, index: i)), inner: sub)
+			break 'parts'
+		end 'miss'
+	end 'parts'
 	_ = c.capVisiting.remove(key)
 	if res.missing or c.capVisiting.isEmpty() then c.capKnown.insert(key, value: res.clone())
 	return res
 end 'lacksCap'
 
+function paramLacks(c Checker, p ast.Project, ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
+	if need == ast.CapNeed.oneOwner or ast.familyOfSelf(ms.types, reads: p.types, t: t) != ast.noType then return LackInfo.ok()
+	if hasBoundCap(p, ms: ms, boundedFn: c.boundedFn, paramTy: t, wantCopy: need != ast.CapNeed.droppable) then return LackInfo.ok()
+	return LackInfo.fail(LackStep.root(t, reason: ast.LackReason.lackUnbounded))
+end 'paramLacks'
+
 // partLacks is lacksCap of a part of a value: a promise that a record, a union, a tuple or a collection holds is Droppable,
 // since the drop of its holder cancels it, as maxon's does; a promise of its own, in a local, is must-use (E3213).
-function partLacks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need CapNeed, t ast.TypeID) returns LackInfo
-	if need == CapNeed.droppable and ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return LackInfo.ok()
+function partLacks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
+	if need == ast.CapNeed.droppable and ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return LackInfo.ok()
 	return lacksCap(c, p: p, ms: ms, need: need, t: t)
 end 'partLacks'
 
@@ -1438,22 +1335,22 @@ export function lackWhyText(tt ast.TypeSlot, reads ast.TypeTable, info LackInfo,
 		if i > 0 then buf.append("; ".toByteArray())
 		let oName = ast.typeName(tt, reads: reads, t: info.steps.get(i).owner)
 		let r = info.steps.get(i).reason
-		if r == LackReason.lackNone 'part'
+		if r == ast.LackReason.lackNone 'part'
 			let pName = ast.typeName(tt, reads: reads, t: info.steps.get(i).partTy)
 			buf.append("'{oName}' holds '{pName}' {info.steps.get(i).place}".toByteArray())
-		end 'part' else if r == LackReason.lackDeclared 'dec'
+		end 'part' else if r == ast.LackReason.lackDeclared 'dec'
 			buf.append("'{oName}' is declared 'is noncopyable'".toByteArray())
-		end 'dec' else if r == LackReason.lackDestructor 'dtor'
+		end 'dec' else if r == ast.LackReason.lackDestructor 'dtor'
 			buf.append("'{oName}' has a destructor".toByteArray())
-		end 'dtor' else if r == LackReason.lackMutatesCaptures 'captures'
+		end 'dtor' else if r == ast.LackReason.lackMutatesCaptures 'captures'
 			buf.append("'{oName}' mutates captures, so its closure holds state that only one owner may change".toByteArray())
-		end 'captures' else if r == LackReason.lackInterface 'interface'
+		end 'captures' else if r == ast.LackReason.lackInterface 'interface'
 			buf.append("a '{oName}' value holds a value of any type that implements '{oName}', which need not be Copyable".toByteArray())
-		end 'interface' else if r == LackReason.lackPromise 'promise'
+		end 'interface' else if r == ast.LackReason.lackPromise 'promise'
 			buf.append("'{oName}' owns a coroutine, which exactly one owner awaits".toByteArray())
-		end 'promise' else if r == LackReason.lackReply 'reply'
+		end 'promise' else if r == ast.LackReason.lackReply 'reply'
 			buf.append("'{oName}' is a reply that one service answers once".toByteArray())
-		end 'reply' else if r == LackReason.lackOwner 'owner'
+		end 'reply' else if r == ast.LackReason.lackOwner 'owner'
 			buf.append("'{oName}' is the owner of a service, the one value that ends it".toByteArray())
 		end 'owner' else 'unb'
 			buf.append("the type parameter '{oName}' is not known to be {capName}".toByteArray())
@@ -1466,18 +1363,18 @@ export function lackFixText(tt ast.TypeSlot, reads ast.TypeTable, info LackInfo,
 	let lastIdx = try info.steps.count() - 1 otherwise 0 as Count
 	let oName = ast.typeName(tt, reads: reads, t: info.stepAt(lastIdx).owner)
 	let r = info.stepAt(lastIdx).reason
-	if r == LackReason.lackDeclared then return "remove 'is noncopyable' from '{oName}' if its values can be copied"
-	if r == LackReason.lackDestructor 'dtor'
+	if r == ast.LackReason.lackDeclared then return "remove 'is noncopyable' from '{oName}' if its values can be copied"
+	if r == ast.LackReason.lackDestructor 'dtor'
 		return "a '{oName}' is ended only by calling one of its destructors; remove them if its values may be copied and dropped"
 	end 'dtor'
-	if r == LackReason.lackUnbounded then return "add the bound 'where {oName} implements {capName}'"
-	if r == LackReason.lackMutatesCaptures then return "pass it 'mutates' to share its use"
-	if r == LackReason.lackInterface 'interface'
+	if r == ast.LackReason.lackUnbounded then return "add the bound 'where {oName} implements {capName}'"
+	if r == ast.LackReason.lackMutatesCaptures then return "pass it 'mutates' to share its use"
+	if r == ast.LackReason.lackInterface 'interface'
 		return "declare 'interface {oName} extends Copyable', so that only a Copyable type implements it"
 	end 'interface'
-	if r == LackReason.lackPromise then return "'await' the promise, and copy or drop a value that holds its result"
-	if r == LackReason.lackReply then return "answer the reply once, where it is held, with 'answer(value)'"
-	if r == LackReason.lackOwner 'owner'
+	if r == ast.LackReason.lackPromise then return "'await' the promise, and copy or drop a value that holds its result"
+	if r == ast.LackReason.lackReply then return "answer the reply once, where it is held, with 'answer(value)'"
+	if r == ast.LackReason.lackOwner 'owner'
 		return "take a handle of the service with '.{ast.serviceHandleMember}' of the owner, which a handle sends to as the owner does"
 	end 'owner'
 	return ""
@@ -1490,7 +1387,7 @@ export function lackBoundFix(p ast.Project, ms ast.ModuleState, fn ast.FuncID, i
 	let n = info.steps.count()
 	if n == 0 then return diag.Fix.none()
 	let last = info.steps.get(n - 1).clone()
-	if last.reason != LackReason.lackUnbounded then return diag.Fix.none()
+	if last.reason != ast.LackReason.lackUnbounded then return diag.Fix.none()
 	return paramBoundFix(p, ms: ms, fn: fn, param: last.owner, bound: capName)
 end 'lackBoundFix'
 
@@ -1538,7 +1435,7 @@ function funcTitle(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Stri
 end 'funcTitle'
 
 export function copyAdviceText(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, ifCopyable String, otherwiseText String) returns String
-	let l = lacksCap(c, p: p, ms: ms, need: CapNeed.copyable, t: t)
+	let l = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: t)
 	if not l.missing 'cp'
 		if otherwiseText == "" then return ifCopyable.clone()
 		return "{ifCopyable}, or {otherwiseText}"
@@ -1547,7 +1444,7 @@ export function copyAdviceText(mutates c Checker, p ast.Project, mutates ms ast.
 	if ow == "" then ow = "move the whole value instead of copying it"
 	let why = lackWhyText(ms.types, reads: p.types, info: l, capName: "Copyable")
 	let last = l.stepAt(table.predecessor(l.steps.count())).reason
-	if last == LackReason.lackUnbounded 'bound'
+	if last == ast.LackReason.lackUnbounded 'bound'
 		return "'{ast.typeName(ms.types, reads: p.types, t: t)}' cannot be copied ({why}); {lackFixText(ms.types, reads: p.types, info: l, capName: "Copyable")}, then {ifCopyable}, or {ow}"
 	end 'bound'
 	return "'{ast.typeName(ms.types, reads: p.types, t: t)}' cannot be copied ({why}), so {ow}"

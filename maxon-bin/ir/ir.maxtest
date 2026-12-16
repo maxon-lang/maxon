@@ -32,11 +32,13 @@ function irNode(mutates p ast.Project, kind ast.NodeKind, ty ast.TypeID) returns
 	return node
 end 'irNode'
 
-// beginLowering starts the lowering of fn, which has no binds, in a scope of its own.
-function beginLowering(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+// loweringOf is a lowerer that has started the lowering of fn, which has no binds, in a scope of its own.
+function loweringOf(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) returns Lowerer
+	var l = Lowerer.new(InstanceSet.new())
 	begin(l, p: p, ms: ms, fn: fn, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), name: "")
 	pushScope(l, block: true)
-end 'beginLowering'
+	return l
+end 'loweringOf'
 
 // finishReturning returns value, closes the openScopes scopes that are open, and ends the function with the return of 0 that
 // the dead block after a return leaves.
@@ -59,9 +61,8 @@ end 'finishReturning'
 test 'sum'
 	var p = irProject()
 	let sum = irFunction(p, name: "sum", params: 2 as Count)
-	var l = Lowerer.new(InstanceSet.new())
 	var ms = ast.lendProject(p)
-	beginLowering(l, p: p, ms: ms, fn: sum)
+	var l = loweringOf(p, ms: ms, fn: sum)
 	let result = l.b.f.newSlot(IrKind.kindScalar)
 	let other = l.b.newBlock()
 	let join = l.b.newBlock()
@@ -173,9 +174,8 @@ test 'main'
 	let receiverNode = irNode(p, kind: ast.NodeKind.nameExpr, ty: arrayTy)
 	let createSite = CallSite.make(createNode, info: ast.CallInfo.make(ast.CallKind.callStatic, fn: ast.noFunc, receiverTy: ast.noType), receiver: 0 as ast.NodeID, ordered: ast.NodeIDList.create(0))
 	let pushSite = CallSite.make(createNode, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: arrayTy), receiver: receiverNode, ordered: ast.NodeIDList.create(0))
-	var l = Lowerer.new(InstanceSet.new())
 	var ms = ast.lendProject(p)
-	beginLowering(l, p: p, ms: ms, fn: main)
+	var l = loweringOf(p, ms: ms, fn: main)
 	// xs = Array.create(3)
 	pushScope(l, block: false)
 	let count = konst(l, value: 3 as Word)
@@ -311,9 +311,8 @@ test 'raw'
 	importOperands.push(five)
 	let addressSite = rawSite(p, first: wNode, ordered: addressOperands)
 	let importSite = rawSite(p, first: nameNode, ordered: importOperands)
-	var l = Lowerer.new(InstanceSet.new())
 	var ms = ast.lendProject(p)
-	beginLowering(l, p: p, ms: ms, fn: probe)
+	var l = loweringOf(p, ms: ms, fn: probe)
 	let address = konst(l, value: 4096 as Word)
 	let offset = konst(l, value: 8 as Word)
 	let byte = intrinsicCall(l, p: p, ms: ms, op: ast.Intrinsic.intrRawLoad8, c: addressSite, recv: noReg, args: argsOf2(address, b: offset))

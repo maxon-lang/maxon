@@ -1,0 +1,27 @@
+// boxCopyMain boxes a scalar with a table of the interface iface and copies the interface value, as a copy of one that
+// holds it would.
+function boxCopyMain(mutates p ast.Project, iface ast.TypeID) returns ir.IrFunction
+	var b = Fn.main(p)
+	let seven = b.konst(7)
+	let box = b.reg(ir.IrKind.kindManaged)
+	let table = ir.WitnessTable.make("table {iface}", concrete: p.builtins.countTy, iface: iface, methods: ast.FuncIDList.create(0))
+	let made = b.b.box(box, t: table, src: seven)
+	b.emit(made)
+	let copy = b.reg(ir.IrKind.kindManaged)
+	let copied = b.b.copy(copy, src: box, ty: iface)
+	b.emit(copied)
+	b.drop(copy)
+	b.drop(box)
+	return b.idle()
+end 'boxCopyMain'
+
+test 'the copy of an interface value whose interface does not extend Copyable traps as the table of the executable does'
+	var p = ir.irProject()
+	let droppable = p.builtins.droppableTy
+	let trapping = boxCopyMain(p, iface: droppable)
+	let out = runMain(p, main: trapping)
+	if out.exitCode != illegalInstructionExitCode or out.stderr != "trap\n" then panic("the copy exits {out.exitCode} with {out.stderr}")
+	let copyable = p.builtins.copyableTy
+	let copying = boxCopyMain(p, iface: copyable)
+	expectClean("the copy of a Copyable interface value", out: runMain(p, main: copying), exit: 0)
+end 'the copy of an interface value whose interface does not extend Copyable traps as the table of the executable does'

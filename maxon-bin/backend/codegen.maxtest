@@ -14,10 +14,9 @@ let shapeBytes = 24 as Count
 
 // addPairType declares the record Pair with a number and a string.
 function addPairType(mutates p ast.Project) returns ast.TypeID
-	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: "Pair")
-	entry.addField("n", ty: p.builtins.countTy, isVar: true, exported: true)
+	var entry = ir.countRecordEntry(p, name: "Pair")
 	entry.addField("s", ty: p.builtins.stringTy, isVar: true, exported: true)
-	return allocRootType(p, entry: entry)
+	return ir.allocRootType(p, entry: entry)
 end 'addPairType'
 
 // overflowMain calls itself until the stack runs out.
@@ -238,9 +237,7 @@ end 'RoutineTypes'
 function addRoutineTypes(mutates p ast.Project, pair ast.TypeID) returns RoutineTypes
 	let countTy = p.builtins.countTy
 	let stringTy = p.builtins.stringTy
-	var plainEntry = ast.TypeEntry.make(ast.TypeKind.record, name: "Plain")
-	plainEntry.addField("n", ty: countTy, isVar: true, exported: true)
-	let plain = allocRootType(p, entry: plainEntry)
+	let plain = ir.allocRootType(p, entry: ir.countRecordEntry(p, name: "Plain"))
 	var shapeEntry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: "Shape")
 	var circle = ast.CaseFieldList.create(0)
 	circle.push(ast.CaseFieldInfo.make("r", ty: countTy))
@@ -248,9 +245,9 @@ function addRoutineTypes(mutates p ast.Project, pair ast.TypeID) returns Routine
 	var named = ast.CaseFieldList.create(0)
 	named.push(ast.CaseFieldInfo.make("n", ty: stringTy))
 	shapeEntry.cases.push(ast.CaseInfo.make("named", payload: named, hasRaw: false, rawValue: ast.I128.zero()))
-	let shape = allocRootType(p, entry: shapeEntry)
-	let pairs = arrayType(p, element: pair)
-	let bytes = arrayType(p, element: p.builtins.byteTy)
+	let shape = ir.allocRootType(p, entry: shapeEntry)
+	let pairs = ir.arrayType(p, element: pair)
+	let bytes = ir.arrayType(p, element: p.builtins.byteTy)
 	return RoutineTypes.make(plain, shape: shape, pairs: pairs, bytes: bytes, text: stringTy)
 end 'addRoutineTypes'
 
@@ -776,14 +773,6 @@ test 'equal vector constants share one piece on a vector boundary'
 	end 'pieces'
 end 'equal vector constants share one piece on a vector boundary'
 
-// arrayType is the array of element, instantiated in p.
-function arrayType(mutates p ast.Project, element ast.TypeID) returns ast.TypeID
-	var shared = ast.lendProject(p)
-	let ty = ast.arrayTypeOf(shared.types, reads: p.types, b: p.builtins, element: element)
-	ast.giveBack(p, ms: shared)
-	return ty
-end 'arrayType'
-
 // routineOf is a unit of the routine of the kind for ty alone.
 function routineOf(mutates p ast.Project, kind RoutineKind, ty ast.TypeID) returns CodeUnit
 	var ms = ast.lendProject(p)
@@ -813,8 +802,8 @@ end 'requireStorage'
 // and a buffer of its own, and a String's copy takes its room unzeroed: each writes every byte of what it is given.
 test 'a copy routine takes its storage unzeroed from the runtime'
 	var p = ir.irProject()
-	let words = arrayType(p, element: p.builtins.countTy)
-	let texts = arrayType(p, element: p.builtins.stringTy)
+	let words = ir.arrayType(p, element: p.builtins.countTy)
+	let texts = ir.arrayType(p, element: p.builtins.stringTy)
 	requireStorage(p, ty: words, name: "Array with Count", wanted: ir.Rt.rtArrayRoom)
 	requireStorage(p, ty: texts, name: "Array with String", wanted: ir.Rt.rtArrayRoom)
 	requireStorage(p, ty: p.builtins.stringTy, name: "String", wanted: ir.Rt.rtAllocUnzeroed)
@@ -1463,9 +1452,7 @@ function requireTypedAlloc(machine ast.Target, name String, sanitizes bool)
 	var p = ir.irProject()
 	p.target = machine.clone()
 	p.switches.sanitizes = sanitizes
-	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: name.clone())
-	entry.addField("n", ty: p.builtins.countTy, isVar: true, exported: true)
-	let record = allocRootType(p, entry: entry)
+	let record = ir.allocRootType(p, entry: ir.countRecordEntry(p, name: name.clone()))
 	let decl = addFunction(p, name: "main", errTy: ast.noType)
 	var ms = ast.lendProject(p)
 	let symbol = typeNameSymbol(p, ms: ms, t: record)

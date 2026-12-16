@@ -1121,7 +1121,7 @@ export function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.Modu
 	padEntry(u, a: a, start: start)
 	start = u.asm.pos()
 	// A handle is copied whatever its interface, as every handle is: a word that holds nothing.
-	if not ast.isInterfaceHandle(ms.types, reads: p.types, t: t.iface) and not ast.reachesInterface(ms.types, reads: p.types, have: t.iface, want: p.builtins.copyableTy) 'uncopied'
+	if not ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: t.iface) 'uncopied'
 		rTrap(u, a: a)
 	end 'uncopied' else if managed 'copy'
 		let copy = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyRoutine, ty: t.concrete)
@@ -1925,36 +1925,17 @@ function branchOnCase(mutates u CodeUnit, a ast.TargetArch, caseIndex Count, con
 	rBranch(u, a: a, cond: cond, label: label)
 end 'branchOnCase'
 
-// copiesPayloads is whether every payload of the case caseIndex of the union ty is copied by a routine of its type: a
-// promise, a deferred reply and a service's record have none, and the checker lets no program copy a value of a case that
-// holds one, though the union's other cases are copied.
 function copiesPayloads(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, caseIndex Count) returns bool
 	for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex) 'payloads'
 		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j)
-		if not ast.holdsManaged(ms.types, reads: p.types, t: payloadTy) then continue 'payloads'
-		match routineShapeOf(p, ms: ms, kind: RoutineKind.copyRoutine, ty: payloadTy) 'shape'
-			serviceRecord or
-			promise or
-			reply then return false
-			stringValue or
-			cstring or
-			nativeRecord or
-			record or
-			boxedUnion or
-			nullUnion or
-			array or
-			groups or
-			closure or
-			interfaceValue or
-			frozen or
-			cursor then continue 'payloads'
-		end 'shape'
+		if not ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: payloadTy) then return false
 	end 'payloads'
 	return true
 end 'copiesPayloads'
 
 // copyUnion makes a box for the case the value holds, sized for its payload as lowering sizes it, and gives a static case's
-// box itself (ir.staticCase). A case that holds what has no copy routine is never copied, and traps.
+// box itself (ir.staticCase). A case that holds what is not Copyable traps: no copy the lowering makes reaches it (ir's
+// copyValue).
 function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = u.asm.newLabel()
 	routinePrologue(u, a: a, locals: 1)

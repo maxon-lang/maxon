@@ -1507,6 +1507,10 @@ end 'heldIn'
 // value itself. site is the source that needs the copy.
 function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, v Reg, t ast.TypeID) returns Reg
 	let ty = applyType(l, p: p, ms: ms, t: t)
+	match copyFault(l, p: p, ms: ms, ty: ty) 'fault'
+		some(message) then panic("{message}")
+		none then break
+	end 'fault'
 	match heldAs(p, ms: ms, t: ty) 'holding'
 		heldAddress(words) then return placedCopy(l, words: words, v: v)
 		heldWord or
@@ -1520,6 +1524,22 @@ function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	emitCopy(l, dst: d, src: v, ty: ty)
 	return d
 end 'copyValue'
+
+// copyFault is the compiler fault of a copy of a value of the type ty, as applied, that is not Copyable: the checker refuses
+// every such copy, and one that reached the lowering would give what one owner may hold a second owner.
+function copyFault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns Option with String
+	var slot as Count
+	var copies as bool
+	if l.copyables.find(ty as Count, slot: slot) 'known'
+		copies = l.copyables.valueAt(slot)
+	end 'known' else 'asked'
+		copies = ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: ty)
+		l.copyables.insert(ty as Count, value: copies)
+	end 'asked'
+	if copies then return Option.none
+	let fn = irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f)
+	return Option.some("ir: {fn} copies a value of '{ast.typeName(ms.types, reads: p.types, t: ty)}', which is not Copyable")
+end 'copyFault'
 
 // unionWord is a value of the union t that is held in no box (ast.UnionForm): the case's index, or the payload of the case
 // that carries one, or the niche for the case that does not.

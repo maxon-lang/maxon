@@ -1,0 +1,194 @@
+// The capabilities of the values of a type, Copyable and Droppable, as the type's kind and declaration decide them: the one
+// table that the checker's test (check.lacksCap) and the lowering's copy (ir's copyValue) both read.
+
+// CapNeed is what a test asks of the values of a type.
+export enum CapNeed
+	copyable
+	droppable
+	// oneOwner is Copyable failing for a reason a value's own graph gives, whatever the type parameters it mentions are: a
+	// declared `noncopyable`, a destructor, a promise, a reply or an owner. An interface value and a closure that changes its
+	// captures share what they hold, which the share walk judges, and a type parameter is taken as a value.
+	oneOwner
+
+	export static function of(copies bool) returns CapNeed
+		return CapNeed.copyable if copies else CapNeed.droppable
+	end 'of'
+end 'CapNeed'
+
+export enum LackReason
+	lackNone
+	lackDeclared
+	lackDestructor
+	lackUnbounded
+	lackMutatesCaptures
+	lackInterface
+	// lackPromise is a promise, which owns a coroutine that one owner awaits: it is neither copied nor dropped.
+	lackPromise
+	// lackReply is a deferred reply, which one service answers once: it is dropped, which fails its sender's await, but never
+	// copied.
+	lackReply
+	// lackOwner is the owner of a service, which ends it: it is never copied, and gives handles instead.
+	lackOwner
+end 'LackReason'
+
+// OwnCap is what a type's kind and declaration say of a capability, before its parts are asked.
+export union OwnCap
+	has
+	lacks(reason LackReason)
+	// parts is a capability that the values have when every part of them has it (capPartCount).
+	parts
+	// param is a type parameter, which its bounds decide.
+	param
+end 'OwnCap'
+
+// hasDestructor is whether the type t declares a destructor, whose values only a call of one of them ends.
+export function hasDestructor(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).dropFunc != noFunc
+end 'hasDestructor'
+
+// ownCap is what the type t's own kind and declaration say of need. copyable is the built-in interface Copyable, and
+// ownersLinear is whether an owner of a service cannot be dropped either (the checker's owner analysis).
+export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNeed, ownersLinear bool, t TypeID) returns OwnCap
+	let wantCopy = need != CapNeed.droppable
+	let shares = need == CapNeed.oneOwner
+	return match typeKind(tt, reads: reads, t: t) 'kind'
+		intRange or
+		constInt or
+		floatRange or
+		constFloat or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		enumTy or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinService or
+		invalid gives OwnCap.has
+		funcTy gives lackIf(wantCopy and not shares and isMutatingFunction(tt, reads: reads, t: t), reason: LackReason.lackMutatesCaptures)
+		typeParam gives OwnCap.param
+		builtinPromise gives OwnCap.lacks(LackReason.lackPromise)
+		builtinReply gives lackIf(wantCopy, reason: LackReason.lackReply)
+		builtinOwner gives lackIf(wantCopy or ownersLinear, reason: LackReason.lackOwner)
+		interfaceTy gives lackIf(wantCopy and not shares and not reachesInterface(tt, reads: reads, have: t, want: copyable), reason: LackReason.lackInterface)
+		record or
+		unionTy gives declaredCap(tt, reads: reads, wantCopy: wantCopy, t: t)
+		builtinArray or
+		builtinGroups gives OwnCap.parts
+	end 'kind'
+end 'ownCap'
+
+function lackIf(lacking bool, reason LackReason) returns OwnCap
+	return OwnCap.lacks(reason) if lacking else OwnCap.has
+end 'lackIf'
+
+// declaredCap is a record's or a union's own answer: its declaration's destructor or `noncopyable`, and otherwise its parts'.
+function declaredCap(tt TypeSlot, reads TypeTable, wantCopy bool, t TypeID) returns OwnCap
+	if hasDestructor(tt, reads: reads, t: t) then return OwnCap.lacks(LackReason.lackDestructor)
+	if wantCopy and typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).isNoncopyable then return OwnCap.lacks(LackReason.lackDeclared)
+	return OwnCap.parts
+end 'declaredCap'
+
+// capPartCount is how many parts the values of t hold that a capability of OwnCap.parts asks of, in order: a record's
+// fields, the payloads of a union's cases, case by case, an array's element and the two halves of the pairs of groups.
+export function capPartCount(tt TypeSlot, reads TypeTable, t TypeID) returns Count
+	let k = typeKind(tt, reads: reads, t: t)
+	let orig = originOf(tt, reads: reads, t: t)
+	if k == TypeKind.record then return typeEntry(tt, reads: reads, t: orig).fields.count()
+	if k == TypeKind.unionTy 'union'
+		var n = 0 as Count
+		for ci in 0 upto typeEntry(tt, reads: reads, t: orig).cases.count() 'cases'
+			n = try n + typeEntry(tt, reads: reads, t: orig).caseAt(ci).payload.count() otherwise panic("ast: a union of more payloads than a Count")
+		end 'cases'
+		return n
+	end 'union'
+	if k == TypeKind.builtinArray then return 1 if typeArgCount(tt, reads: reads, t: t) >= 1 else 0
+	if k == TypeKind.builtinGroups then return typeArgCount(tt, reads: reads, t: t)
+	panic("ast: the type {typeName(tt, reads: reads, t: t)} has no parts that a capability asks of")
+end 'capPartCount'
+
+// capPartType is the type of the part index of t (capPartCount), an instance's with its arguments applied.
+export function capPartType(mutates tt TypeSlot, reads TypeTable, t TypeID, index Count) returns TypeID
+	let k = typeKind(tt, reads: reads, t: t)
+	if k == TypeKind.record then return fieldType(tt, reads: reads, owner: t, index: index)
+	if k == TypeKind.unionTy 'union'
+		let at = payloadAt(tt, reads: reads, t: t, index: index)
+		return payloadType(tt, reads: reads, owner: t, caseIndex: at.caseIndex, index: at.payload)
+	end 'union'
+	if k == TypeKind.builtinArray or k == TypeKind.builtinGroups then return typeArgAt(tt, reads: reads, t: t, index: index)
+	panic("ast: the type {typeName(tt, reads: reads, t: t)} has no parts that a capability asks of")
+end 'capPartType'
+
+// capPartPlace is where in a value of t its part index is, as a message says it after the part's type.
+export function capPartPlace(tt TypeSlot, reads TypeTable, t TypeID, index Count) returns String
+	let k = typeKind(tt, reads: reads, t: t)
+	let orig = originOf(tt, reads: reads, t: t)
+	if k == TypeKind.record then return "in its field '{typeEntry(tt, reads: reads, t: orig).fieldAt(index).name}'"
+	if k == TypeKind.unionTy 'union'
+		let at = payloadAt(tt, reads: reads, t: t, index: index)
+		let caseName = typeEntry(tt, reads: reads, t: orig).caseAt(at.caseIndex).name.clone()
+		return "in the payload '{payloadName(tt, reads: reads, owner: t, caseIndex: at.caseIndex, index: at.payload)}' of its case '{caseName}'"
+	end 'union'
+	if k == TypeKind.builtinArray then return "as its elements"
+	if k == TypeKind.builtinGroups then return "as a half of its pairs"
+	panic("ast: the type {typeName(tt, reads: reads, t: t)} has no parts that a capability asks of")
+end 'capPartPlace'
+
+// typeArgCount is how many type arguments typeArgsOf gives.
+function typeArgCount(tt TypeSlot, reads TypeTable, t TypeID) returns Count
+	let args = typeEntry(tt, reads: reads, t: t).typeArgs.count()
+	if args > 0 then return args
+	return typeEntry(tt, reads: reads, t: t).typeParams.count()
+end 'typeArgCount'
+
+type PayloadPlace
+	export var caseIndex as Count
+	export var payload as Count
+
+	static function make(caseIndex Count, payload Count) returns PayloadPlace
+		return PayloadPlace{caseIndex: caseIndex, payload: payload}
+	end 'make'
+end 'PayloadPlace'
+
+// payloadAt is the case and the payload of the union t that its payloads counted case by case reach at index.
+function payloadAt(tt TypeSlot, reads TypeTable, t TypeID, index Count) returns PayloadPlace
+	let orig = originOf(tt, reads: reads, t: t)
+	var left = index
+	for ci in 0 upto typeEntry(tt, reads: reads, t: orig).cases.count() 'cases'
+		let n = typeEntry(tt, reads: reads, t: orig).caseAt(ci).payload.count()
+		if left < n then return PayloadPlace.make(ci, payload: left)
+		left = left - n
+	end 'cases'
+	panic("ast: payload {index} past the payloads of {typeName(tt, reads: reads, t: t)}")
+end 'payloadAt'
+
+// isCopyable is the Copyable test of t, a type with no type parameter in it, which the lowering copies: its own answer and
+// every part's. A part that leads back to a type being asked is taken as Copyable, as the checker takes it.
+export function isCopyable(mutates tt TypeSlot, reads TypeTable, copyable TypeID, t TypeID) returns bool
+	var visiting = TypeIDList.create(0)
+	return copiesWithin(tt, reads: reads, copyable: copyable, t: t, visiting: visiting)
+end 'isCopyable'
+
+function copiesWithin(mutates tt TypeSlot, reads TypeTable, copyable TypeID, t TypeID, mutates visiting TypeIDList) returns bool
+	match ownCap(tt, reads: reads, copyable: copyable, need: CapNeed.copyable, ownersLinear: false, t: t) 'own'
+		has then return true
+		lacks(_) then return false
+		param then panic("ast: the Copyable test of a concrete type met the type parameter {typeName(tt, reads: reads, t: t)}")
+		parts then break
+	end 'own'
+	if visiting.contains(t) then return true
+	visiting.push(t)
+	for i in 0 upto capPartCount(tt, reads: reads, t: t) 'parts'
+		let part = capPartType(tt, reads: reads, t: t, index: i)
+		if not copiesWithin(tt, reads: reads, copyable: copyable, t: part, visiting: visiting) then return false
+	end 'parts'
+	_ = try visiting.pop() otherwise panic("ast: the walk of a Copyable test left no type it asks")
+	return true
+end 'copiesWithin'

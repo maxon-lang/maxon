@@ -536,16 +536,19 @@ let boxTableWord = (ir.ifaceTableOffset / wordBytes) as Count
 
 let boxValueWord = (ir.ifaceValueOffset / wordBytes) as Count
 
-// tableIndex is the index among the program's tables of the table that a box names by its symbol.
-function tableIndex(vm Vm, t ir.WitnessTable) returns ir.Word
+// setBoxTable makes the box o of an interface value name the table t, by its index among the program's tables, and trap a
+// copy where the table does.
+function setBoxTable(mutates vm Vm, o Count, t ir.WitnessTable)
 	let index = try vm.prog.tables.get(t.symbol) otherwise panic("interp: the table {t.symbol} was not indexed")
-	return try index as ir.Word otherwise panic("interp: a table past a word")
-end 'tableIndex'
+	try vm.h.cellN.set(vm.h.field(o, i: boxTableWord), value: try index as ir.Word otherwise panic("interp: a table past a word")) otherwise panic("Heap.cellN: an index past the end")
+	let copies = try vm.prog.tableCopies.get(index) otherwise panic("Program.tableCopies: an index past the end")
+	try vm.h.oTrapsCopy.set(o, value: not copies) otherwise panic("Heap.oTrapsCopy: an index past the end")
+end 'setBoxTable'
 
 // execBox makes an interface value on the heap, which owns the value: it must be in flight, or a scalar.
 function execBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = newBox(vm, words: ir.ifaceBoxBytes / wordBytes)
-	try vm.h.cellN.set(vm.h.field(o, i: boxTableWord), value: tableIndex(vm, t: ir.boxTable(f, x: x))) otherwise panic("Heap.cellN: an index past the end")
+	setBoxTable(vm, o: o, t: ir.boxTable(f, x: x))
 	try store(vm, f: f, c: vm.h.field(o, i: boxValueWord), src: ir.boxValue(x), what: "the box of an interface value")
 	vm.setRef(x.dst, o: o)
 end 'execBox'
@@ -563,7 +566,7 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		try vm.fr.boxAt(vm.top).set(at, value: made) otherwise panic("boxAt: index out of range")
 	end 'first'
 	let o = try vm.fr.boxAt(vm.top).get(at) otherwise panic("boxAt: index out of range")
-	try vm.h.cellN.set(vm.h.field(o, i: boxTableWord), value: tableIndex(vm, t: ir.frameBoxTable(f, x: x))) otherwise panic("Heap.cellN: an index past the end")
+	setBoxTable(vm, o: o, t: ir.frameBoxTable(f, x: x))
 	copyFromReg(vm, c: vm.h.field(o, i: boxValueWord), src: src)
 	vm.setRef(x.dst, o: o)
 end 'execFrameBox'
