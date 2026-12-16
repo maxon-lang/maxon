@@ -1,0 +1,213 @@
+// heapSource allocates the box of a record, freezes it, shares it, copies a closure and builds an owned String: a plain
+// build of it runs with the runtime's inline counts, a sanitized build with the doors of the heap layer.
+let heapSource = "type Cell\n\tvar number as Count\n\n\tstatic function make(number Count) returns Cell\n\t\treturn Cell\{number: number\}\n\tend 'make'\nend 'Cell'\n\ntypealias Score = int(i64.min to i64.max)\n\ntypealias Reader = function() returns Score\n\ntypealias Readers = Array with Reader\n\nfunction main() returns ExitCode\n\tlet base = 7\n\tlet read = function() gives base\n\tvar readers = Readers.create(0)\n\treaders.push(read)\n\treaders.push(read)\n\tlet held = freeze(Cell.make(readers.count()))\n\tlet another = share(held)\n\tvar shown = \"\{readers.count()\}\"\n\tprint(\"\{shown\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let heapName = "heap-doors"
+
+// heapRecord is the record of heapSource whose box the program allocates.
+let heapRecord = "Cell"
+
+// heapDoors are the entries of the runtime that the code of a build given --sanitize calls where a plain build allocates a box,
+// lets go of an owner of one or frees the bytes of a String.
+let heapDoors = [ir.Rt.rtAllocTyped, ir.Rt.rtSanitizeShare, ir.Rt.rtSanitizeRelease, ir.Rt.rtSanitizeFreeString]
+
+// heapBuild compiles heapSource in made as the program heapName on a runtime prepared with --sanitize where sanitizes says, with
+// the text of its IR and the map of its code symbols beside it, and gives its CompiledProgram and the executable's path.
+function heapBuild(made TestDirectory, sanitizes bool) returns (CompiledProgram, String)
+	let shared = runtimeSanitizing(made, sanitizes: sanitizes)
+	var options = testOptions(shared.blankOptions())
+	options.keepsIrText = true
+	options.emitMap = true
+	let exe = stagedExecutable(made.path, name: "{heapName}-{sanitizes}", target: hostTarget())
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileSourceWith(shared, path: "{heapName}{sourceExtension}", text: heapSource, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("sanitize heap: the program does not compile: {joinErrors(errs)}")
+	return (compiled, exe)
+end 'heapBuild'
+
+// linksDoor is whether the map of the executable exe, which --emit-map writes beside it, names the runtime's function that
+// the entry door is.
+function linksDoor(exe String, door ir.Rt) returns bool
+	for line in readText("{exe}{mapExtension}").lines() 'symbols'
+		if line.endsWith(" {ir.rtSymbol(door)}") then return true
+	end 'symbols'
+	return false
+end 'linksDoor'
+
+test '--emit-ir of a program that allocates a record shows the record on its alloc'
+	var made = TestDirectory.make("sanitize-heap", of: "emit-ir")
+	let (compiled, _) = heapBuild(made, sanitizes: false)
+	made.ended()
+	var typed = 0 as Count
+	for f in irFunctionTexts(compiled.generated.irText) 'functions'
+		for line in f.lines 'lines'
+			if line.contains(" = alloc ") and line.contains(" {heapRecord}") then typed = table.successor(typed)
+		end 'lines'
+	end 'functions'
+	if typed == 0 then panic("sanitize heap: no alloc of the record {heapRecord} in the IR:\n{compiled.generated.irText}")
+end '--emit-ir of a program that allocates a record shows the record on its alloc'
+
+test 'a build without --sanitize links none of the heap layer doors, and a build with it links each'
+	var made = TestDirectory.make("sanitize-heap", of: "doors")
+	let (_, plain) = heapBuild(made, sanitizes: false)
+	let (_, sanitized) = heapBuild(made, sanitizes: true)
+	var plainLinks = ir.RtList.create(0)
+	var missing = ir.RtList.create(0)
+	for door in heapDoors 'doors'
+		if linksDoor(plain, door: door) then plainLinks.push(door)
+		if not linksDoor(sanitized, door: door) then missing.push(door)
+	end 'doors'
+	made.ended()
+	if plainLinks.count() > 0 then panic("sanitize heap: a build without --sanitize links {ir.rtSymbol(plainLinks.get(0))}")
+	if missing.count() > 0 then panic("sanitize heap: a build with --sanitize links no {ir.rtSymbol(missing.get(0))}")
+end 'a build without --sanitize links none of the heap layer doors, and a build with it links each'
+
+// A bare runtime is a copy of the runtime with no sanitizer: each line of another file that calls a hook of ir.sanitizeSwaps
+// is blank, so that every other line keeps its number and its panics' sites, a call of a hook that gives a value is its plain
+// form's value, and each function of the sanitizer's file is a stub, which has no loop and names no text.
+let bareRuntimeName = "runtime-bare"
+
+let sanitizerFileName = "sanitize.maxon"
+
+let stubbedBody = "\tpanic(\"the bare runtime has no sanitizer\")"
+
+let functionStart = "function "
+
+let functionEnd = "end '"
+
+let hookReturn = "\treturn "
+
+// Hook is a runtime function that a build given --sanitize replaces, and the value its plain form gives where it gives one.
+type Hook
+	var name as String
+	var value as Option with String
+
+	static function make(consumes name String, consumes value Option with String) returns Hook
+		return Hook{name: name, value: value}
+	end 'make'
+end 'Hook'
+
+typealias Hooks = Array with Hook
+
+// sanitizerHooks are the hooks of ir.sanitizeSwaps, read from the runtime's files at runtime: the value of a hook that gives one
+// is the expression of the one return of its plain form.
+function sanitizerHooks(runtime String) returns Hooks
+	let prefix = runtimeSymbolPrefix.trim()
+	var hooks = Hooks.create(0)
+	for swap in ir.sanitizeSwaps() 'swaps'
+		let symbol = ir.rtSymbol(swap.replaced)
+		if not symbol.startsWith(prefix) then panic("sanitize heap: the hook {symbol} is no function of the runtime's source")
+		let name = symbol.sliceBytes(prefix.byteLength(), endPos: symbol.byteLength()).clone()
+		hooks.push(Hook.make(name.clone(), value: plainValueOf(runtime, hook: name)))
+	end 'swaps'
+	return hooks
+end 'sanitizerHooks'
+
+// plainValueOf is the expression that the plain form of hook returns, where its signature gives a value.
+function plainValueOf(runtime String, hook String) returns Option with String
+	let signature = "{functionStart}{hook}("
+	for file in runtimeFiles(runtime) 'files'
+		var found = false
+		for line in readText(file).lines() 'lines'
+			if line.startsWith(signature) 'signature'
+				if not line.contains(" returns ") then return Option.none
+				found = true
+			end 'signature' else if found and line.startsWith(hookReturn) 'value'
+				return Option.some(line.sliceBytes(hookReturn.byteLength(), endPos: line.byteLength()).clone())
+			end 'value' else if found 'body'
+				panic("sanitize heap: the plain form of {hook} is more than the return of a value: {line}")
+			end 'body'
+		end 'lines'
+	end 'files'
+	panic("sanitize heap: no file of {runtime} declares the hook {hook}")
+end 'plainValueOf'
+
+// runtimeFiles are the paths of the Maxon files of the runtime's directory.
+function runtimeFiles(runtime String) returns StringArray
+	var files = StringArray.create(0)
+	let listed = try Directory.list(try FilePath.from(runtime) otherwise panic("sanitize heap: {runtime} is not a path")) otherwise panic("sanitize heap: cannot read {runtime}")
+	for entry in listed 'entries'
+		let name = ast.lastComponent(entry.path).clone()
+		if name.endsWith(sourceExtension) then files.push(FilePath.joinedSpelling(runtime, name: name))
+	end 'entries'
+	return files
+end 'runtimeFiles'
+
+// bareLine is a line of a runtime file other than the sanitizer's in the bare runtime.
+function bareLine(line String, hooks Hooks) returns String
+	let statement = line.trim()
+	if statement.startsWith(functionStart) then return line.clone()
+	var bare = line.clone()
+	for hook in hooks 'hooks'
+		if statement.startsWith("{hook.name}(") or (statement.startsWith("if {hook.name}(") and statement.endsWith("then return")) then return ""
+		if hook.value.isSome() then bare = bare.replace("{hook.name}()", with: hook.value.clone().unwrap())
+	end 'hooks'
+	return bare
+end 'bareLine'
+
+// stubbedSanitizer is the sanitizer's file with each function's body a stub: nothing, or a panic where it gives a value.
+function stubbedSanitizer(text String) returns String
+	var out = ""
+	var inBody = false
+	for line in text.lines() 'lines'
+		if inBody and not line.startsWith(functionEnd) then continue 'lines'
+		if line.startsWith(functionStart) 'start'
+			out = "{out}{line}\n"
+			if line.contains(" returns ") then out = "{out}{stubbedBody}\n"
+			inBody = true
+			continue 'lines'
+		end 'start'
+		inBody = false
+		out = "{out}{line}\n"
+	end 'lines'
+	return out
+end 'stubbedSanitizer'
+
+// bareRuntime copies the runtime of home into made as the bare runtime, and gives its directory.
+function bareRuntime(made TestDirectory, home ast.Home) returns String
+	let runtime = match consumes home.runtime.clone() 'found'
+		some(found) gives found
+		none gives panic("sanitize heap: the compiler finds no runtime")
+	end 'found'
+	let bare = FilePath.joinedSpelling(made.path, name: bareRuntimeName)
+	copyTree(runtime, into: bare)
+	let hooks = sanitizerHooks(bare)
+	for file in runtimeFiles(bare) 'files'
+		let text = readText(file)
+		var written = ""
+		if ast.lastComponent(file) == sanitizerFileName 'sanitizer'
+			written = stubbedSanitizer(text)
+		end 'sanitizer' else 'other'
+			for line in text.lines() 'lines'
+				written = "{written}{bareLine(line, hooks: hooks)}\n"
+			end 'lines'
+		end 'other'
+		try File.writeText(try FilePath.from(file) otherwise panic("sanitize heap: {file} is not a path"), content: written) otherwise panic("sanitize heap: cannot write {file}")
+	end 'files'
+	return bare
+end 'bareRuntime'
+
+// plainBuildOn is the bytes of heapSource compiled without --sanitize on the runtime of home, named side in a failure. Each
+// build is written to the one path, which an executable may name.
+function plainBuildOn(made TestDirectory, home ast.Home, side String) returns ByteArray
+	let shared = prepareCachedRuntime(hostTarget(), cacheDir: "", sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: made.process.options(home.clone()))
+	let exe = stagedExecutable(made.path, name: heapName, target: hostTarget())
+	var errs = diag.ErrorList.create(0)
+	_ = compileSourceWith(shared, path: "{heapName}{sourceExtension}", text: heapSource, output: exe, options: testOptions(shared.blankOptions()), errs: errs)
+	if errs.count() > 0 then panic("sanitize heap: the program does not compile on the {side} runtime: {joinErrors(errs)}")
+	return try File.readBinary(try FilePath.from(exe) otherwise panic("sanitize heap: {exe} is not a path")) otherwise panic("sanitize heap: cannot read {exe}")
+end 'plainBuildOn'
+
+test 'a build without --sanitize is byte for byte the build on a runtime with no sanitizer'
+	var made = TestDirectory.make("sanitize-heap", of: "bare")
+	let home = project.findHome()
+	var bareHome = home.clone()
+	bareHome.runtime = Option.some(bareRuntime(made, home: home))
+	let plain = plainBuildOn(made, home: home, side: "the tree's")
+	let bare = plainBuildOn(made, home: bareHome, side: "bare")
+	made.ended()
+	if plain.count() != bare.count() then panic("sanitize heap: a build without --sanitize is {plain.count()} bytes, and on a runtime with no sanitizer {bare.count()}")
+	for at in 0 upto plain.count() 'bytes'
+		if plain.get(at) != bare.get(at) then panic("sanitize heap: a build without --sanitize differs at byte {at} from the build on a runtime with no sanitizer")
+	end 'bytes'
+end 'a build without --sanitize is byte for byte the build on a runtime with no sanitizer'

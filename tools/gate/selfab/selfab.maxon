@@ -107,7 +107,7 @@ export function parseOptions(args StringArray) returns Parsed
 end 'parseOptions'
 
 // run is the command: it builds the two compilers, measures them, and says what it found.
-export function run(args StringArray) returns ExitCode
+export function run(args StringArray, table hosts.Targets) returns ExitCode
 	var o = Options.defaults()
 	var refusedLine = false
 	match parseOptions(args) 'parsed'
@@ -118,7 +118,7 @@ export function run(args StringArray) returns ExitCode
 		printError("{usageText()}\n")
 		return exitUsage
 	end 'usage'
-	try compare(o) otherwise (error) 'failed'
+	try compare(o, table: table) otherwise (error) 'failed'
 		printError("selfab: {error.text()}\n")
 		return exitFailure
 	end 'failed'
@@ -161,10 +161,10 @@ end 'Side'
 
 // compare builds the two compilers, measures them and says what it found, and removes what it made, whether or not it
 // succeeded.
-function compare(o Options) throws sys.Failure
+function compare(o Options, table hosts.Targets) throws sys.Failure
 	let root = try sys.absolute(o.root)
 	var b = Side.make("B (working tree)", tree: root)
-	try comparedWith(o, root: root, b: b) otherwise (error) 'failed'
+	try comparedWith(o, root: root, table: table, b: b) otherwise (error) 'failed'
 		removeBuilt(b)
 		throw error
 	end 'failed'
@@ -173,16 +173,16 @@ end 'compare'
 
 // comparedWith builds B and measures it against A: the compiler given, or one built in a worktree of the base, which it removes,
 // whether or not the measurement succeeded.
-function comparedWith(o Options, root String, mutates b Side) throws sys.Failure
-	try buildC1(b)
+function comparedWith(o Options, root String, table hosts.Targets, mutates b Side) throws sys.Failure
+	try buildC1(b, table: table)
 	if o.baseCompiler != "" 'given'
 		var a = Side.make("A ({o.baseCompiler})", tree: root)
-		try measured(o, root: root, a: a, b: b, compiler: o.baseCompiler)
+		try measured(o, root: root, table: table, a: a, b: b, compiler: o.baseCompiler)
 		return
 	end 'given'
 	let worktree = try sys.Worktree.add(root, revision: o.base, prefix: "selfab-")
 	var a = Side.make("A ({o.base})", tree: worktree.tree)
-	try measured(o, root: root, a: a, b: b, compiler: "") otherwise (error) 'failed'
+	try measured(o, root: root, table: table, a: a, b: b, compiler: "") otherwise (error) 'failed'
 		worktree.remove()
 		throw error
 	end 'failed'
@@ -190,9 +190,9 @@ function comparedWith(o Options, root String, mutates b Side) throws sys.Failure
 end 'comparedWith'
 
 // measured measures the two sides, A's compiler the one given, or built from its tree where none is.
-function measured(o Options, root String, mutates a Side, b Side, compiler String) throws sys.Failure
+function measured(o Options, root String, table hosts.Targets, mutates a Side, b Side, compiler String) throws sys.Failure
 	if compiler == "" 'build'
-		try buildC1(a)
+		try buildC1(a, table: table)
 	end 'build' else 'given'
 		a.compiler = try sys.absolute(compiler)
 		a.spelling = try hosts.outputSpelling(a.compiler)
@@ -215,8 +215,8 @@ end 'measured'
 
 // buildC1 builds maxon-bin/ of the side's checkout with the seed in that checkout's .bootstrap/, against its release's library
 // (compilers.seedFor), into its bin/.
-function buildC1(mutates s Side) throws sys.Failure
-	let seedPath = try compilers.seedFor(s.tree)
+function buildC1(mutates s Side, table hosts.Targets) throws sys.Failure
+	let seedPath = try compilers.seedFor(s.tree, table: table)
 	let bin = FilePath.joinedSpelling(s.tree, name: binName)
 	try sys.makeDirectories(bin)
 	let compiler = FilePath.joinedSpelling(bin, name: "{compilerName}{hosts.executableSuffix()}")

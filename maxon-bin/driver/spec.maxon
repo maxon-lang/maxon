@@ -534,8 +534,6 @@ let networkDirective = "network"
 
 let networkLiveValue = "live"
 
-let preemptVariable = "MAXON_PREEMPT"
-
 // stdinAfterPrefix starts the one form of stdinDirective that a test can assert on, `after "<line>"`: maxon's `hold`, a pipe
 // that is never written, ends only at the deadline.
 let stdinAfterPrefix = "after \""
@@ -584,7 +582,7 @@ end 'hostSkip'
 // refuses: one of the two would overrule the other without a word.
 function setsOwnVariable(assignment String) returns bool
 	let name = assignedName(assignment)
-	return name == ir.maxProcsVariable or name == preemptVariable or name == trackDescendantsVariable
+	return name == ir.maxProcsVariable or name == ir.preemptVariable or name == ir.trackDescendantsVariable
 end 'setsOwnVariable'
 
 // environmentOf is the assignments (NAME=VALUE) that the test's directives make for its program alone: maxon's runner sets
@@ -598,7 +596,7 @@ function environmentOf(test SpecTest) returns StringArray
 		if key == procsDirective 'procs'
 			environment.push("{ir.maxProcsVariable}={valueOf(directive)}")
 		end 'procs' else if key == preemptDirective 'preempt'
-			environment.push("{preemptVariable}={valueOf(directive)}")
+			environment.push("{ir.preemptVariable}={valueOf(directive)}")
 		end 'preempt' else if key == envDirective 'env'
 			environment.push(valueOf(directive))
 		end 'env'
@@ -2259,7 +2257,9 @@ function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, exe 
 	if carriesDirective(test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let environment = environmentOf(test)
-	var result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, options: options, environment: environment, directory: options.sanitizedDirectory))
+	var hold = SanitizedHold.none()
+	hold.leaks = expectsLeakExit(test, text: text, target: options.target)
+	var result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
 	_ = project.deleteFile(exe)
 	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
 	return result
@@ -2321,6 +2321,14 @@ function specInput(test SpecTest) returns StandardInput
 	if anchor.isSome() then return StandardInput.fedAfter(anchor.unwrap(), fedLine: stdinFedLine)
 	return StandardInput.text("")
 end 'specInput'
+
+// expectsLeakExit is whether the test's exitcode block is the leak exit, which its sanitized run then ends as a report of a leak.
+function expectsLeakExit(test SpecTest, text String, target ast.Target) returns bool
+	let exitText = fenceText(test, text: text, base: exitFence, target: target)
+	if not exitText.isSome() then return false
+	let parsed = parseCount(trimSpace(exitText.unwrap()))
+	return parsed.isSome() and parsed.unwrap() == backend.leakExitCode
+end 'expectsLeakExit'
 
 function checkSpecOutput(test SpecTest, text String, out ProgramOutput, target ast.Target) returns TestResult
 	let code = programExitCode(out)

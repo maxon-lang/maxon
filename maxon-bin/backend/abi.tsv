@@ -60,6 +60,23 @@
 #   a piece of the text of a report's detail that the interpreter and the sanitizer write alike, between the parts a report
 #   gives by value (the access, an index, a count): tools/gen/abi writes it as `let name = text` to the runtime's file and as
 #   `export let name = text` to maxon-bin/ir's, so that no report spells it twice.
+# variable	name	text	to	doc
+#   an environment variable that the runtime reads: its name as a let (it ends in Variable), its text, and the files that get it
+#   (runtime, ir: the compiler's code names it too where it starts a program with it or reads it back). tools/gen/abi writes
+#   `let name = "TEXT"` to the runtime's file, with the start of the runtime's refusal of a value (the stem of name and
+#   RefusalPrefix, the text and =), and `export let name = "TEXT"` to maxon-bin/ir's, so that no side of the process boundary
+#   spells the name. website/scripts/sync-docs.mjs holds the texts of the rows that go to the runtime to the first column of
+#   docs/CLI_REFERENCE.md's table of the variables a compiled program reads.
+# variableWord	variables	name	text	to	doc
+#   a word that a value of those variables is (the variables' names, apart by spaces), which both sides spell: written as a let
+#   of each file it goes to, as a variable is, and a word of one byte also as its Byte to the runtime's file (nameByte), which a
+#   read of a value's first byte compares.
+# kind	name	text	count	doc
+#   a kind of box that a program makes, which the interpreter, the native code and the sanitizer name alike: its number is its
+#   place among these rows, its text the name a report writes (- for a place that no kind holds), and count the const row
+#   that goes to the runtime and holds where a box of the kind keeps its count of owners (- for a kind of no count).
+#   tools/gen/abi writes each number as `name` and BoxKind (recordBoxKind) and boxKindName, the text of a number, to the runtime's
+#   file and maxon-bin/ir's, and to the runtime's file boxKindCounted and boxKindCountOffset.
 
 # The boxes: what a box of each kind holds and at which offset.
 
@@ -78,7 +95,7 @@ const	stringViewBit	4	plain	runtime ir backend	-	the bit of a String's word that
 const	stringAsciiBit	2	plain	runtime ir backend	-	the bit of a String's word that says every byte is below 0x80 and none is a carriage return, so each grapheme cluster and each code point is one byte; clear means nothing is known.
 const	stringLengthShift	3	plain	runtime ir backend	-	how far a String's length is shifted up in its word, past its flags: the length is the word shifted right by it.
 const	fatalExitCode	2	plain	runtime backend	-	what a panic, a fatal error, a runtime abort and a fault end the process with, Go's exit(2) at the end of fatalpanic, fatalthrow and sighandler's throw.
-const	leakExitCode	99	plain	runtime backend	-	what an executable built to count its allocations exits with when main returned and a box, a behaviour or a green thread is still live; it differs from every code a program or a trap gives, and `maxon test` reads it as a leak.
+const	leakExitCode	99	plain	runtime backend	-	what an executable built to count its allocations exits with when main returned and a box, a behaviour or a green thread is still live; a trap never gives it, but a program may return it, and `maxon test` reads it as a leak.
 const	sanitizerExitCode	66	plain	runtime backend	-	what a program built with --sanitize exits with when a check of the sanitizer fails, Go's exit code of a race report; it differs from every code a program, a trap or a leak gives, and the runners read it, with the report's first line, as a report.
 
 # A String of 1 to stringInlineBytes bytes holds them in its two words (runtime/inline.maxon), and so does a Character,
@@ -103,7 +120,7 @@ const	arrayHeaderBytes	3	words	runtime ir backend	-	the size of the box of an ar
 const	arrayInlineBytes	232	plain	runtime backend	-	the most bytes of elements that a box made for a known count, or a copy, holds after its own words in the one allocation, its buffer the address right after them: a box and its elements up to 256 bytes, the last of the heap's word-sized classes, so the two are never rounded up to the next class.
 
 # A closure is a counted box: a function value is one word, the address of it, and copying the value shares the box.
-const	closureCountOffset	0	words	backend	-	where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
+const	closureCountOffset	0	words	backend runtime	-	where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
 const	closureCodeOffset	1	words	backend	-	where the box of a closure holds the address of its code, which a call through the value calls with the box first.
 const	closureDropOffset	2	words	backend	-	where the box of a closure holds the address of the routine that drops what it owns, or 0 when it owns nothing.
 const	closureCapturesOffset	3	words	ir backend	-	where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
@@ -833,8 +850,16 @@ const	heapLargeKeptOffset	288	words	runtime	-	where a heap's record holds how ma
 const	heapLargeVictimOffset	289	words	runtime	-	where a heap's record holds the offset of the slot of its kept large blocks that it gives back next when it needs room, round the slots.
 const	heapPagesOffset	290	words	runtime	-	where a heap's record holds the process's page heap, its first arena, which every heap's record names.
 const	heapScratchOffset	291	words	runtime	-	where a heap's record holds the scratch byte array its thread keeps (runtime/scratch.maxon), or 0 while it keeps none: a word of the OS thread, which a green thread's take moves out.
-const	heapLargeSlotsOffset	292	words	runtime	-	where a heap's record holds its kept large blocks, a block's address or 0 a word each, to the end of the record.
-const	heapRecordBytes	324	words	runtime	-	the size of a heap's record.
+const	heapLargeSlotsOffset	292	words	runtime	-	where a heap's record holds its kept large blocks, a block's address or 0 a word each, to heapRecordBytes.
+const	heapRecordBytes	324	words	runtime	-	the size of a heap's record in a build not given --sanitize, and the end of its kept large blocks: the sanitizer's words follow it, so that no other build's record or code changes with them.
+const	heapQuarantineHeadOffset	324	words	runtime	-	where a heap's record holds, in a build given --sanitize, the oldest box record of its quarantine (runtime/sanitize.maxon), the freed boxes it holds back from reuse, linked through the records.
+const	heapQuarantineTailOffset	325	words	runtime	-	where a heap's record holds, in a build given --sanitize, the newest box record of its quarantine.
+const	heapQuarantineBytesOffset	326	words	runtime	-	where a heap's record holds, in a build given --sanitize, how many bytes of slots its quarantine holds.
+const	heapRecordsNextOffset	327	words	runtime	-	where a heap's record holds, in a build given --sanitize, the next box record its block of records gives.
+const	heapRecordsEndOffset	328	words	runtime	-	where a heap's record holds, in a build given --sanitize, the end of its block of box records.
+const	heapRecordBlocksOffset	329	words	runtime	-	where a heap's record holds, in a build given --sanitize, its blocks of box records, the newest first, linked through their first words, which the leak report walks.
+const	heapSanitizerRootOffset	330	words	runtime	-	where the page heap's central record (pagesCentralOffset) holds, in a build given --sanitize, the sanitizer's root (runtime/sanitize.maxon): its page map, stack depot and options.
+const	heapSanitizedRecordBytes	331	words	runtime	-	the size of a heap's record in a build given --sanitize, heapRecordBytes and the sanitizer's words after it, which the lowering of that build alone makes room for (heapRecordRoom).
 const	heapAlignBytes	1024	plain	runtime	-	the alignment of a heap's record, above every key and the bit between them and the record's address that marks a box the heap profile sampled.
 
 # The .mxheap file that a build given --heap-profile writes at its exit door, every field a little-endian word, which
@@ -1926,3 +1951,55 @@ access	pop	a pop	a move of the last element out of an array.
 
 detail	reportIndexText	 at index 	the text between the access a report names and its index.
 detail	reportCountText	, count 	the text between the index of a report and the count of the collection it names.
+
+# The kinds of box, in the order of their numbers: the interpreter's kinds keep the numbers it gave them, then the kinds only the
+# native code makes. A place no kind holds is written - for its text.
+
+kind	record	record	-	a record's box: the fields of a type, the case index and payload of a union, or a box that the runtime gives the program to own and no other kind names.
+kind	string	string	-	a String's bytes.
+kind	array	array	-	an array's box: its count, its room and the address of its buffer.
+kind	emptyCase	empty case	-	the empty case of a union held as its payload, which native code holds as 0 or as the String niche: one object that no one owns and nothing frees.
+kind	unusedFour	-	-	a place that no kind holds.
+kind	unusedFive	-	-	a place that no kind holds.
+kind	frozenValue	frozen value	frozenCountOffset	a frozen value's box, which many owners share.
+kind	service	service	serviceCountOffset	a service's record, which every hold on the service shares.
+kind	byteArray	byte array	-	a byte array's box.
+kind	functionValue	function value	closureCountOffset	a function value's box, which the values that copy it share: its count, the function it calls and its drop routine, then what it captured.
+kind	promise	promise	-	the promise of an async call or of a reply.
+kind	deferredReply	deferred reply	-	a deferred reply, a Reply, which its answer finishes.
+kind	arrayBuffer	array buffer	-	the buffer that an array holds its elements in.
+kind	interfaceValue	interface value	-	an interface value's box: the concrete type's code for the interface and the value.
+kind	runtimeRecord	runtime record	-	a box that the runtime made for itself and that the counters of HeapStats leave out: a behaviour's record, the runtime's scaffolding.
+
+# What the sanitizer's heap layer is bounded by, and what a report of leaks shows.
+
+const	sanitizerMostFrames	16	plain	runtime	-	the most return addresses that the stack of an allocation or of a free keeps.
+const	sanitizerQuarantineBytes	16777216	plain	runtime	-	the bytes of freed boxes that each heap's quarantine holds by default, before the oldest is given back.
+const	maxLeaksReported	8	plain	runtime ir	-	the most groups of leaked boxes that a report lists, which keeps a report of a program that leaks everything short.
+
+# The environment variables the runtime reads, each also named by the compiler's code where its row says so, and the words of
+# their values that both sides spell.
+
+variable	maxProcsVariable	MAXON_MAX_PROCS	runtime ir	the environment variable that sets the number of processors the scheduler runs on.
+variable	preemptVariable	MAXON_PREEMPT	runtime ir	the environment variable whose value off has the monitor take no processor from the thread holding it.
+variable	countPreemptsVariable	MAXON_COUNT_PREEMPTS	runtime	the environment variable that has the scheduler count what the monitor's asks to stop a green thread did.
+variable	countSlowedVariable	MAXON_COUNT_SLOWED_SENDS	runtime	the environment variable that has the scheduler count the sends that found their receiver behind and were slowed.
+variable	hashSeedVariable	MAXON_HASH_SEED	runtime ir	the environment variable that pins the process's hash seed, 16 hexadecimal digits.
+variable	hashTierVariable	MAXON_HASH_TIER	runtime ir	the environment variable that names the tier of the seeded hash the process runs on.
+variable	trackDescendantsVariable	MAXON_TRACK_DESCENDANTS	runtime ir	the environment variable that arms a process's tracking of its descendants when its value starts with the armed mark; the rest is the token its frames carry.
+variable	debugStreamVariable	MAXON_DEBUGSTREAM	runtime ir	the environment variable that names the shared segment a --debugstream program writes its events to.
+variable	affinityVariable	MAXON_AFFINITY	runtime	the environment variable that runs the whole process on the one logical processor it names.
+variable	werVariable	MAXON_WER	runtime	the environment variable whose value on gives a Windows process back to Windows Error Reporting.
+variable	heapProfileRateVariable	MAXON_HEAP_PROFILE_RATE	runtime ir	the environment variable that sets the mean bytes allocated between two sampled boxes of a heap-profiled executable.
+variable	reaperHoldVariable	MAXON_TEST_HOLD_REAPER	runtime	the environment variable that has a Linux run's reaper wait for its child to end before it serves the run.
+variable	sanitizeVariable	MAXON_SANITIZE	runtime ir	the environment variable that sets the sanitizer's options of a program built with --sanitize, name=value pairs apart by commas.
+
+variableWord	hashTierVariable	hashTierAesName	aes	runtime ir	the name of the hash tier that runs the AES rounds.
+variableWord	hashTierVariable	hashTierSoftwareName	software	runtime ir	the name of the hash tier of the software fold, which the interpreter runs on.
+variableWord	preemptVariable werVariable	switchOff	off	runtime ir	the value that turns a switch off.
+variableWord	preemptVariable werVariable countPreemptsVariable countSlowedVariable	switchOn	on	runtime	the value that turns a switch on.
+variableWord	trackDescendantsVariable	armedDescendantsMark	A	runtime ir	the start of the value that arms a process's tracking of its descendants.
+variableWord	sanitizeVariable	sanitizeFreesWord	frees	runtime ir	the name of the option that writes a line to standard error at each free of the counted door.
+variableWord	sanitizeVariable	sanitizeQuarantineWord	quarantine	runtime ir	the name of the option that sets the bytes of freed boxes each heap's quarantine holds.
+variableWord	sanitizeVariable	sanitizeOptionOn	1	runtime ir	the value that turns an on-or-off option of the sanitizer on.
+variableWord	sanitizeVariable	sanitizeOptionOff	0	runtime ir	the value that turns an on-or-off option of the sanitizer off.

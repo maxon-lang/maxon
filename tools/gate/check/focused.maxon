@@ -277,8 +277,8 @@ export type Focused
 	// make is the run for the paths, changed since the revision, the cases they select and the generator change. The other targets'
 	// lanes are CI's: of their executables the focused gate runs only a selected case that the host skips, on a target the host runs
 	// (CaseStep.otherTargets).
-	export static function make(consumes changed StringArray, since String, selection Selection, generatorPaths StringArray) returns Focused throws sys.Failure
-		let host = suites.Host.of(hosts.target(), table: try hosts.Targets.read(), hostOnly: true, part: Option.none)
+	export static function make(consumes changed StringArray, since String, selection Selection, generatorPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
+		let host = suites.Host.of(hosts.target(), table: table, hostOnly: true, part: Option.none)
 		var suite = suites.Suite.make(host.clone(), compiler: try sys.absolute(compilers.compilerPath()))
 		var documents = StringArray.create(0)
 		for path in changed 'documents'
@@ -413,9 +413,9 @@ type FocusedOptions
 end 'FocusedOptions'
 
 // runFocused is `gate check --focused`: the note of main's CI, then the steps that the paths that changed call for, each timed.
-export function runFocused(args StringArray) returns ExitCode
+export function runFocused(args StringArray, table hosts.Targets) returns ExitCode
 	mainCINote()
-	let verdict = try focusedFailure(args) otherwise (error) 'failed'
+	let verdict = try focusedFailure(args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
@@ -427,23 +427,23 @@ end 'runFocused'
 
 // changedRun is the focused gate of the paths changed since the revision (the merge base with origin/main for "", which since is set
 // to).
-export function changedRun(mutates since String) returns Focused throws sys.Failure
+export function changedRun(mutates since String, table hosts.Targets) returns Focused throws sys.Failure
 	let changed = try changedPaths(since)
 	let generators = generatorChange().matching(changed)
-	return try pathsRun(changed, since: since, generatorPaths: generators)
+	return try pathsRun(changed, since: since, generatorPaths: generators, table: table)
 end 'changedRun'
 
 // rebasedRun is the focused gate of a rebased tip over the paths that its rebase calls for (rebasedPaths), since the revision (the
 // merge base with origin/main for "", which since is set to).
-export function rebasedRun(r Rebased, mutates since String) returns Focused throws sys.Failure
+export function rebasedRun(r Rebased, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
 	try resolveSince(since)
-	return try pathsRun(r.paths.clone(), since: since, generatorPaths: r.generatorPaths)
+	return try pathsRun(r.paths.clone(), since: since, generatorPaths: r.generatorPaths, table: table)
 end 'rebasedRun'
 
 // pathsRun is the focused gate of the paths, the cases they select and the generator change.
-function pathsRun(consumes paths StringArray, since String, generatorPaths StringArray) returns Focused throws sys.Failure
+function pathsRun(consumes paths StringArray, since String, generatorPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
 	let selection = try Selection.make(paths, since: since)
-	return try Focused.make(paths, since: since, selection: selection, generatorPaths: generatorPaths)
+	return try Focused.make(paths, since: since, selection: selection, generatorPaths: generatorPaths, table: table)
 end 'pathsRun'
 
 // planned chooses the steps of the run, and says what it runs and why, what it does not and what it leaves out.
@@ -466,11 +466,11 @@ export function planned(run Focused, since String) returns Candidates
 end 'planned'
 
 // focusedFailure runs the focused gate, and gives its verdict, or fails before it runs a step.
-function focusedFailure(args StringArray) returns sys.StepVerdict throws sys.Failure
+function focusedFailure(args StringArray, table hosts.Targets) returns sys.StepVerdict throws sys.Failure
 	let started = sys.now()
 	let o = try FocusedOptions.parse(args)
 	var since = o.since.clone()
-	var run = try changedRun(since)
+	var run = try changedRun(since, table: table)
 	let before = try cleanKey("", since: since)
 	let steps = planned(run, since: since)
 	var times = suites.Times.create()

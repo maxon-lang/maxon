@@ -42,6 +42,10 @@ end 'gen_tool'
 `output` omits the extension; the compiler adds `.exe` on Windows.
 `debugInfo` controls the `<output>.mxdbg` debug sidecar, which is written unless `--no-debug-info` is given on the command line.
 
+| Constant | Type | Description |
+|----------|------|-------------|
+| `BuildDescriptionVariable` | `String` | `MAXON_BUILD_DESCRIPTION`, the environment variable that names the file the description is written to. |
+
 ## BuildConfig
 
 | Field | Type | Description |

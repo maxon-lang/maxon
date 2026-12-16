@@ -1,0 +1,262 @@
+// The sanitizer's heap layer (runtime/sanitize.maxon): probes of the runtime built plain and with --sanitize, the reports of its
+// doors, its options and the free log's quote writer.
+
+let doubleFreeSource = "function main() returns ExitCode\n\tlet box = alloc(40)\n\tfree(box)\n\tfree(box)\n\treturn 0\nend 'main'\n"
+
+// writeAfterFreeSource frees a box, writes into it and frees another, which a quarantine of one box's room pushes the first out for.
+let writeAfterFreeSource = "function main() returns ExitCode\n\tlet box = alloc(40)\n\tlet other = alloc(40)\n\tfree(box)\n\t__Raw.storeWord(box, offset: 8, value: 1)\n\tfree(other)\n\treturn 0\nend 'main'\n"
+
+let oneBoxQuarantine = "quarantine=64"
+
+// heldElementsSource makes an array as a copy does, for one String, whose elements its box holds, frees it as its drop does,
+// writes into its elements and frees another box, which a quarantine of one box's room pushes the array out for.
+let heldElementsSource = "function main() returns ExitCode\n\tlet copy = arrayRoom(1, elementBytes: 16)\n\tlet elements = collectionData(copy)\n\tlet other = alloc(40)\n\tfreeScratch(copy)\n\t__Raw.storeWord(elements, offset: 8, value: 1)\n\tfree(other)\n\treturn 0\nend 'main'\n"
+
+let heldElementsLog = "sanitizer free: array\nsanitizer free: record\nsanitizer: use after free at rt.free: a write to a freed array"
+
+let countBelowSource = "function main() returns ExitCode\n\tlet frozen = frozenFreeze(0)\n\t_ = sanitizeRelease(frozen)\n\t_ = sanitizeRelease(frozen)\n\treturn 0\nend 'main'\n"
+
+// constantCountSource shares and releases a counted box outside every page of the heap, a frame's, and prints its count after.
+let constantCountSource = "function main() returns ExitCode\n\tlet constant = __Raw.frameBuffer(16)\n\t__Raw.storeWord(constant, offset: 0, value: 1)\n\tsanitizeShare(constant)\n\t_ = sanitizeRelease(constant)\n\t_ = sanitizeRelease(constant)\n\twriteText(__Raw.stdoutAddress(), text: itoa(__Raw.loadWord(constant, offset: 0), unsigned: true))\n\treturn 0\nend 'main'\n"
+
+let unrecordedShareSource = "function main() returns ExitCode\n\tlet box = alloc(64)\n\tsanitizeShare(__Raw.wrappingAdd(box, right: 16))\n\treturn 0\nend 'main'\n"
+
+// heapStatsSource frees 1000 boxes of eight sizes and prints HeapStats' four figures, read before the print allocates.
+let heapStatsSource = "function main() returns ExitCode\n\tfor i in 0 upto 1000 'boxes'\n\t\tfree(alloc(__Raw.wrappingAdd(16, right: (i and 7) shl 3)))\n\tend 'boxes'\n\tlet allocs = heapProcessAllocs()\n\tlet frees = heapProcessFrees()\n\tlet live = heapProcessLive()\n\tlet bytes = heapProcessBytes()\n\tlet out = __Raw.stdoutAddress()\n\twriteText(out, text: itoa(allocs, unsigned: true))\n\twriteText(out, text: \" \")\n\twriteText(out, text: itoa(frees, unsigned: true))\n\twriteText(out, text: \" \")\n\twriteText(out, text: itoa(live, unsigned: true))\n\twriteText(out, text: \" \")\n\twriteText(out, text: itoa(bytes, unsigned: true))\n\treturn 0\nend 'main'\n"
+
+let ranText = "ran"
+
+let refusedQuarantine = "quarantine=x"
+
+let refusedSource = "function main() returns ExitCode\n\twriteText(__Raw.stdoutAddress(), text: \"ran\")\n\treturn 0\nend 'main'\n"
+
+let refusalTail = " is not a list of sanitizer options: expected frees=0 or frees=1 and quarantine=<bytes, in decimal from 0 to 1099511627776>, apart by commas\n"
+
+// quoteCases are the texts the quote writer is held to Strconv.quote over, each as the hex digits of its bytes: empty, plain,
+// quotes and a backslash, the short escapes and other controls, bytes that are no UTF-8 (a lone lead, a stray continuation, a
+// cut sequence, a surrogate, an overlong form), printable code points of two, three and four bytes, code points that are not
+// printable (a no-break space, a zero-width space, a line separator, a byte order mark, a tag, an unassigned one), and a text
+// longer than the writer's room.
+let quoteCases = ["", "706c61696e", "225c27", "0a090d07080b0c001f7f", "ff80c3eda080c0af", "c3a9e282acf09f9880f0908080", "c2a0e2808be280a8efbbbff3a08081f48fbfbf", "61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161090a0d225cf09f9880ff616161616161616161616161616161616161616161616161616161616161"]
+
+// quoteSource prints the quote of each case of the hex digits it is given apart by dots, a line each.
+let quoteSource = "let cases = \"CASES\"\n\nfunction main() returns ExitCode\n\tlet hex = __Raw.stringBytes(cases)\n\tlet length = __Raw.stringLength(cases)\n\tlet room = alloc(256)\n\tlet out = __Raw.stdoutAddress()\n\tvar filled = 0 as Count\n\tvar at = 0 as Count\n\twhile at <= length 'digits'\n\t\tif at == length or byteAt(hex, offset: at) == 0x2E 'case'\n\t\t\twriteQuoted(out, text: stringOfBytes(room, length: filled))\n\t\t\twriteText(out, text: \"\\n\")\n\t\t\tfilled = 0\n\t\t\tat = __Raw.wrappingAdd(at, right: 1)\n\t\tend 'case' else 'byte'\n\t\t\tlet value = ((hexValue(byteAt(hex, offset: at)) and 15) shl 4) or hexValue(byteAt(hex, offset: __Raw.wrappingAdd(at, right: 1)))\n\t\t\t__Raw.storeByte(room, offset: filled, value: (value and 0xFF) as Byte)\n\t\t\tfilled = __Raw.wrappingAdd(filled, right: 1)\n\t\t\tat = __Raw.wrappingAdd(at, right: 2)\n\t\tend 'byte'\n\tend 'digits'\n\tfree(room)\n\treturn 0\nend 'main'\n\nfunction hexValue(digit Count) returns Count\n\tif digit <= 0x39 then return __Raw.wrappingSub(digit, right: 0x30)\n\treturn __Raw.wrappingSub(digit, right: 0x57)\nend 'hexValue'\n"
+
+let casesMark = "CASES"
+
+// probeRun is the run of source built as a test of the runtime named name, with --sanitize where sanitizes says, with MAXON_SANITIZE
+// set to options where it is not empty.
+function probeRun(name String, source String, sanitizes bool, options String) returns ProgramOutput
+	var made = TestDirectory.make("sanitizeheap", of: "{name}-{sanitizes}")
+	var switches = ast.RuntimeSwitches.none()
+	switches.sanitizes = sanitizes
+	_ = switchedProbe(made, name: name, source: source, switches: switches, what: "sanitize heap")
+	var environment = StringArray.create(0)
+	if not options.isEmpty() then environment.push("{ir.sanitizeVariable}{assignedValueSeparator}{options}")
+	let out = ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: environment, arguments: StringArray.create(0), what: "sanitize heap: {name}")
+	made.ended()
+	return out
+end 'probeRun'
+
+// expectReport holds the sanitized run of name to the sanitizer's exit and a report that starts with start; sections names the
+// sections the report must hold.
+function expectReport(out ProgramOutput, name String, start String, sections StringArray)
+	if programExitCode(out) != backend.sanitizerExitCode then panic("sanitize heap: {name} ends with exit {programExitCode(out)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
+	if not out.stderr.startsWith(start) then panic("sanitize heap: {name} reports `{out.stderr}`, not one that starts `{start}`")
+	for section in sections 'sections'
+		if not out.stderr.contains(section) then panic("sanitize heap: the report of {name} has no `{section}`: {out.stderr}")
+	end 'sections'
+end 'expectReport'
+
+// expectClean holds the run of name to exit 0, no report and its standard output printed.
+function expectClean(out ProgramOutput, name String, printed String)
+	if programExitCode(out) != 0 or not out.stderr.isEmpty() then panic("sanitize heap: {name} ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	table.assertEqStr(out.stdout, expected: printed, label: "what {name} prints")
+end 'expectClean'
+
+function bothSections() returns StringArray
+	var sections = StringArray.create(0)
+	sections.push("freed at (diag_base=0x")
+	sections.push("allocated at (diag_base=0x")
+	return sections
+end 'bothSections'
+
+test 'a box freed twice through free is a double free at rt.free with where it was freed and allocated'
+	let out = probeRun("double-free", source: doubleFreeSource, sanitizes: true, options: "")
+	expectReport(out, name: "a double free", start: "sanitizer: double free at rt.free: ", sections: bothSections())
+end 'a box freed twice through free is a double free at rt.free with where it was freed and allocated'
+
+test 'a store into a freed box is a use after free when the quarantine gives the box back'
+	let out = probeRun("write-after-free", source: writeAfterFreeSource, sanitizes: true, options: oneBoxQuarantine)
+	expectReport(out, name: "a write after a free", start: "sanitizer: use after free at rt.free: a write to a freed ", sections: bothSections())
+end 'a store into a freed box is a use after free when the quarantine gives the box back'
+
+test 'an array whose box holds its elements is one box: its free logs the array alone, and a store into its elements after it is a use after free'
+	let out = probeRun("held-elements", source: heldElementsSource, sanitizes: true, options: "{freeLogOption},{oneBoxQuarantine}")
+	expectReport(out, name: "a store into held elements", start: heldElementsLog, sections: bothSections())
+end 'an array whose box holds its elements is one box: its free logs the array alone, and a store into its elements after it is a use after free'
+
+test 'the release door on a live counted box whose count is 0 is a reference count report'
+	let out = probeRun("count-below", source: countBelowSource, sanitizes: true, options: "")
+	expectReport(out, name: "a release past 0", start: "sanitizer: reference count at rt.release: the count of frozen value fell below 0", sections: StringArray.create(0))
+end 'the release door on a live counted box whose count is 0 is a reference count report'
+
+test 'the count doors pass a box outside the heap through, and report one in the heap that no allocation gave'
+	expectClean(probeRun("constant-count", source: constantCountSource, sanitizes: true, options: ""), name: "a constant's share and releases", printed: "0")
+	let out = probeRun("unrecorded-share", source: unrecordedShareSource, sanitizes: true, options: "")
+	expectReport(out, name: "a share of no box", start: "sanitizer: ownership at rt.share: holds 0x", sections: StringArray.create(0))
+end 'the count doors pass a box outside the heap through, and report one in the heap that no allocation gave'
+
+test 'the runtime quote writer writes what Strconv.quote does'
+	var expected = ""
+	for case in quoteCases 'cases'
+		expected = "{expected}{Strconv.quote(bytesOfHex(case))}\n"
+	end 'cases'
+	let out = probeRun("quote", source: quoteSource.replace(casesMark, with: quoteHex()), sanitizes: false, options: "")
+	expectClean(out, name: "the quote writer", printed: expected)
+end 'the runtime quote writer writes what Strconv.quote does'
+
+// quoteHex is the cases apart by dots.
+function quoteHex() returns String
+	var hex = ""
+	var first = true
+	for case in quoteCases 'cases'
+		if not first then hex = "{hex}."
+		hex = "{hex}{case}"
+		first = false
+	end 'cases'
+	return hex
+end 'quoteHex'
+
+// bytesOfHex is the text of the bytes that hex digits spell, which need not be UTF-8.
+function bytesOfHex(hex String) returns String
+	var bytes = ByteArray.create(hex.byteLength() / 2, zeroed: false)
+	var at = 0 as Count
+	while at < hex.byteLength() 'digits'
+		let value = try (hexDigit(hex.byteAt(at)) * 16) + hexDigit(hex.byteAt(at + 1)) otherwise panic("sanitize heap: two hex digits past a byte")
+		bytes.push(try value as Byte otherwise panic("sanitize heap: two hex digits past a byte"))
+		at = at + 2
+	end 'digits'
+	return String.from(bytes)
+end 'bytesOfHex'
+
+function hexDigit(digit Byte) returns Count
+	if digit <= 0x39 then return try (digit as Count) - 0x30 otherwise panic("sanitize heap: {digit} is no hex digit")
+	return try (digit as Count) - 0x57 otherwise panic("sanitize heap: {digit} is no hex digit")
+end 'hexDigit'
+
+test 'HeapStats figures of a run that frees 1000 boxes are the same plain and sanitized'
+	let plain = probeRun("heap-stats", source: heapStatsSource, sanitizes: false, options: "")
+	let sanitized = probeRun("heap-stats", source: heapStatsSource, sanitizes: true, options: "")
+	if programExitCode(plain) != 0 or programExitCode(sanitized) != 0 then panic("sanitize heap: the HeapStats probe ends with exit {programExitCode(plain)} and {programExitCode(sanitized)}: {plain.stderr}{sanitized.stderr}")
+	table.assertEqStr(sanitized.stdout, expected: plain.stdout.clone(), label: "HeapStats of the sanitized run")
+end 'HeapStats figures of a run that frees 1000 boxes are the same plain and sanitized'
+
+// carriedSource allocates, frees, freezes, shares and leaks, so a plain build of it reaches every door of the heap layer.
+let carriedSource = "function main() returns ExitCode\n\tfree(alloc(40))\n\tlet frozen = frozenFreeze(0)\n\t_ = share(frozen)\n\t_ = alloc(24)\n\treturn 0\nend 'main'\n"
+
+// sanitizerSymbols are the heap layer's functions as the IR's calls name them: the hooks, their settled forms and the entries
+// that the code of a build given --sanitize calls.
+let sanitizerSymbols = ["sanitizeAtPages", "sanitizeMakeRoot", "sanitizeAllocated", "sanitizeRecordAlloc", "sanitizeKind", "sanitizeKindTag", "sanitizeFree", "sanitizeFreeTaken", "sanitizeResized", "sanitizeResize", "sanitizeRunFreed", "sanitizeClearRun", "sanitizeHold", "sanitizeHoldLive", "sanitizeAtStart", "sanitizeReadOptions", "sanitizeLeaks", "sanitizeLeakReport", "sanitizeLiveAtEnd", "sanitizeLiveReport", "sanitizeShare", "sanitizeRelease", "sanitizeFreeString", "allocTyped"]
+
+test 'a plain build carries no call of the heap layer, and one given --sanitize calls the free door at each free'
+	var plainMade = TestDirectory.make("sanitizeheap", of: "carried-plain")
+	let plain = switchedProbe(plainMade, name: "carried", source: carriedSource, switches: ast.RuntimeSwitches.none(), what: "sanitize heap")
+	plainMade.ended()
+	for f in irFunctionTexts(plain.generated.irText) 'functions'
+		for symbol in sanitizerSymbols 'symbols'
+			if countCalls(f.lines, symbol: symbol) > 0 then panic("sanitize heap: {f.name} of a plain build calls {symbol}")
+		end 'symbols'
+	end 'functions'
+	var sanitizedMade = TestDirectory.make("sanitizeheap", of: "carried-sanitized")
+	var switches = ast.RuntimeSwitches.none()
+	switches.sanitizes = true
+	let sanitized = switchedProbe(sanitizedMade, name: "carried", source: carriedSource, switches: switches, what: "sanitize heap")
+	sanitizedMade.ended()
+	for door in freeDoors 'doors'
+		let taken = doorCalls(sanitized.generated.irText, door: door, symbol: "sanitizeFreeTaken") + doorCalls(sanitized.generated.irText, door: door, symbol: "freeThroughDoor")
+		if taken != 1 then panic("sanitize heap: {door} of a build given --sanitize calls the free door {taken} times, not once")
+	end 'doors'
+end 'a plain build carries no call of the heap layer, and one given --sanitize calls the free door at each free'
+
+test 'a value of MAXON_SANITIZE the program cannot take ends it before main with exit 1 and the refusal'
+	let out = probeRun("refused", source: refusedSource, sanitizes: true, options: refusedQuarantine)
+	if programExitCode(out) != 1 or out.stdout.contains(ranText) then panic("sanitize heap: a refused MAXON_SANITIZE ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	table.assertEqStr(out.stderr, expected: "{ir.sanitizeVariable}={refusedQuarantine}{refusalTail}", label: "the refusal of MAXON_SANITIZE")
+	expectClean(probeRun("accepted", source: refusedSource, sanitizes: true, options: "frees=0,quarantine=4096,"), name: "accepted options", printed: ranText)
+end 'a value of MAXON_SANITIZE the program cannot take ends it before main with exit 1 and the refusal'
+
+// leakSource leaves two boxes of 40 bytes of one stack, a loop no build unrolls, and one of 24 bytes live, and frees one into the quarantine, which the
+// leak report gives back before it counts.
+let leakSource = "function main() returns ExitCode\n\tlet start = heapProcessAllocs()\n\twhile heapProcessAllocs() < __Raw.wrappingAdd(start, right: 2) 'pair'\n\t\t_ = alloc(40)\n\tend 'pair'\n\t_ = alloc(24)\n\tfree(alloc(32))\n\treturn 0\nend 'main'\n"
+
+let largerLeakGroup = "2 record of 80 bytes, allocated at (diag_base=0x"
+
+test 'boxes live at the end of a sanitized program are a leak report by group, the largest first'
+	let out = probeRun("leak", source: leakSource, sanitizes: true, options: "")
+	var groups = StringArray.create(0)
+	groups.push("\n1 record of 24 bytes, allocated at (diag_base=0x")
+	expectReport(out, name: "a leak", start: "sanitizer: leak at the end of the program: 3 boxes are still live, which no owner freed\n{largerLeakGroup}", sections: groups)
+end 'boxes live at the end of a sanitized program are a leak report by group, the largest first'
+
+let uncountedShareSource = "function main() returns ExitCode\n\tlet box = alloc(40)\n\tsanitizeShare(box)\n\tfree(box)\n\treturn 0\nend 'main'\n"
+
+test 'a count door given a box whose record names a kind with no count is a fatal error naming the kind'
+	let out = probeRun("uncounted-share", source: uncountedShareSource, sanitizes: true, options: "")
+	if programExitCode(out) != backend.fatalExitCode or not out.stderr.contains("a count door is given a box of a kind that holds no count of owners: record\n") then panic("sanitize heap: a share of an uncounted kind ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+end 'a count door given a box whose record names a kind with no count is a fatal error naming the kind'
+
+// runtimeBoxesSource is code of the runtime's tier that makes a closure and shares it through its copy routine, and copies a
+// record through its copy routine, so the boxes the backend allocates for both are made outside an instrumented module.
+let runtimeBoxesSource = "type Cell\n\tvar number as Count\n\tvar text as String\n\n\tstatic function make(number Count, consumes text String) returns Cell\n\t\treturn Cell\{number: number, text: text\}\n\tend 'make'\nend 'Cell'\n\ntypealias Reader = function() returns Count\n\ntypealias Readers = Array with Reader\n\ntypealias Cells = Array with Cell\n\nfunction main() returns ExitCode\n\tlet base = 7 as Count\n\tlet read = function() gives base\n\tvar readers = Readers.create(0)\n\treaders.push(read)\n\treaders.push(read)\n\tlet cell = Cell.make(readers.count(), text: itoa(base, unsigned: true))\n\tvar cells = Cells.create(0)\n\tcells.push(cell.clone())\n\twriteText(__Raw.stdoutAddress(), text: itoa(cells.count(), unsigned: true))\n\treturn 0\nend 'main'\n"
+
+let freeLogOption = "frees=1"
+
+test 'every box the backend allocates in a sanitized build is recorded with its kind and type, in the runtime tier and in a copy routine'
+	let out = probeRun("runtime-boxes", source: runtimeBoxesSource, sanitizes: true, options: freeLogOption)
+	if programExitCode(out) != 0 then panic("sanitize heap: the runtime tier's boxes end with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	table.assertEqStr(out.stdout, expected: "1", label: "what the runtime tier's boxes print")
+	var cells = 0 as Count
+	for line in out.stderr.lines() 'logged'
+		if line == "sanitizer free: runtime record" or line == "sanitizer free: record" then panic("sanitize heap: a box the backend allocated is recorded by its door's kind, not its own:\n{out.stderr}")
+		if line == "sanitizer free: Cell" then cells = table.successor(cells)
+	end 'logged'
+	if cells != 2 then panic("sanitize heap: the free log names {cells} boxes of Cell, not the record and its copy:\n{out.stderr}")
+end 'every box the backend allocates in a sanitized build is recorded with its kind and type, in the runtime tier and in a copy routine'
+
+// spreadStacksSource prints how many of the depot's buckets the hashes of 1024 stacks of 16 return addresses fall in, which differ
+// in one frame alone, by a call's few bytes, as two stacks of one caller do.
+let spreadStacksSource = "function main() returns ExitCode\n\tlet frames = __Raw.frameBuffer(128)\n\tlet buckets = alloc(65536)\n\tvar distinct = 0 as Count\n\tfor i in 0 upto 1024 'stacks'\n\t\tfor f in 0 upto 16 'frames'\n\t\t\tvar frame = __Raw.wrappingAdd(0x7FF645330000, right: f * 4096)\n\t\t\tif f == 5 then frame = __Raw.wrappingAdd(frame, right: i * 16)\n\t\t\t__Raw.storeWord(frames, offset: f * 8, value: frame)\n\t\tend 'frames'\n\t\tlet bucket = stackHash(frames, depth: 16) and depotBucketMask\n\t\tif __Raw.loadByte(buckets, offset: bucket) == 0 'fresh'\n\t\t\t__Raw.storeByte(buckets, offset: bucket, value: 1)\n\t\t\tdistinct = __Raw.wrappingAdd(distinct, right: 1)\n\t\tend 'fresh'\n\tend 'stacks'\n\tfree(buckets)\n\twriteText(__Raw.stdoutAddress(), text: itoa(distinct, unsigned: true))\n\treturn 0\nend 'main'\n"
+
+// leastSpreadBuckets is the fewest buckets 1024 stacks may share: a hash that spreads them as chance does leaves about 8 pairs
+// of 65536 buckets shared, and every bucket a stack shares is a longer walk of the depot at each allocation and free.
+let leastSpreadBuckets = 990 as Count
+
+test 'the depot spreads stacks that differ in one frame over its buckets'
+	let out = probeRun("spread-stacks", source: spreadStacksSource, sanitizes: false, options: "")
+	if programExitCode(out) != 0 then panic("sanitize heap: the spread of stacks ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	let parsed = parseCount(out.stdout)
+	if not parsed.isSome() then panic("sanitize heap: the spread of stacks prints {out.stdout}")
+	let buckets = parsed.unwrap()
+	if buckets < leastSpreadBuckets then panic("sanitize heap: 1024 stacks that differ in one frame fall in {buckets} of the depot's buckets, fewer than {leastSpreadBuckets}")
+end 'the depot spreads stacks that differ in one frame over its buckets'
+
+// argsSource prints its own name, the first of CommandLine.args, whose String the runtime made; its other argument, of one byte,
+// is held in its String's words, so the room the runtime wrote it into is freed while the array is made.
+let argsSource = "function main() returns ExitCode\n\tlet args = CommandLine.args()\n\tif 0 < args.count() then print(args.get(0))\n\treturn 0\nend 'main'\n"
+
+let argsShortArgument = "x"
+
+test 'the boxes the runtime makes for CommandLine.args are logged by their kinds: the room of a short argument, the String of a long one, the array'
+	var made = TestDirectory.make("sanitizeheap", of: "args")
+	let shared = runtimeSanitizing(made, sanitizes: true)
+	_ = plantedBuild(shared, made: made, name: "args", source: argsSource, plant: Option.none, debugInfo: false)
+	var environment = StringArray.create(0)
+	environment.push("{ir.sanitizeVariable}{assignedValueSeparator}{freeLogOption}")
+	var arguments = StringArray.create(0)
+	arguments.push(argsShortArgument)
+	let out = ranProgram(stagedExecutable(made.path, name: "args", target: hostTarget()), environment: environment, arguments: arguments, what: "sanitize heap: args")
+	made.ended()
+	if programExitCode(out) != 0 then panic("sanitize heap: the args program ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	table.assertEqStr(out.stderr, expected: "sanitizer free: string\nsanitizer free: String {Strconv.quote(out.stdout)}\nsanitizer free: array buffer\nsanitizer free: array\n", label: "the free log of the args program")
+end 'the boxes the runtime makes for CommandLine.args are logged by their kinds: the room of a short argument, the String of a long one, the array'

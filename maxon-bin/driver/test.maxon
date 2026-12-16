@@ -169,7 +169,7 @@ type Expectation
 	var runsAlone as bool
 	// manual is whether the program says it is run by hand (runsManualDirective).
 	var manual as bool
-	// frees is the order in which the interpreter must free the values of the program, when the program says it.
+	// frees is the order in which the free log of the program's sanitized build must list its frees (sanitizerFreePrefix), when the program says it.
 	var frees as ast.StringList
 	var checkOnly as bool
 	// runtimeTier is whether the program is a test of the runtime (project.isRuntimeTest), which may call what no program can,
@@ -1066,7 +1066,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		corpus.compiler = Option.some(compiler.path.clone())
 	end 'commands'
 	var sanitized = SharedRuntime.none(options.base.scratches)
-	if options.sanitizes then sanitized = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: true)
+	if options.sanitizes or holdsFreeLog(jobs) then sanitized = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: true)
 	let runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
 	return runJobs(runtimes, jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.corpus(tally))
 end 'runTests'
@@ -1243,7 +1243,7 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	var runs = 1 as Count
 	if scheduling then runs = options.repeats
 	let interprets = not (expect.nativeOnly or options.behavioursOnly)
-	let sanitizes = options.sanitizes and not (expect.runtimeTier or options.behavioursOnly)
+	let sanitizes = (options.sanitizes or expect.frees.count() > 0) and not (expect.runtimeTier or options.behavioursOnly)
 	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expect.clone(), compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
 end 'checkTest'
 
@@ -1290,7 +1290,7 @@ end 'workerCountText'
 // the memory model. A program that schedules behaviours runs under several schedules, and each must give the same output.
 function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
 	for schedule in 0 upto expect.schedules 'schedules'
-		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: expect.frees.count() > 0, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
+		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
 		var atSeed = ""
 		if out.behaviours > 0 then atSeed = " under the schedule of seed {schedule}"
 		let code = interp.exitStatus(out.exitCode)
@@ -1307,9 +1307,6 @@ function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashP
 		if out.stdout != expect.stdout 'stdout'
 			return TestResult.failed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}")
 		end 'stdout'
-		if expect.frees.count() > 0 and not sameLines(out.frees, expected: expect.frees) 'frees'
-			return TestResult.failed("the interpreter freed in another order{atSeed}\n--- expected\n{expect.frees.joined(separator: newlineText)}\n--- actual\n{out.frees.joined(separator: newlineText)}")
-		end 'frees'
 		if out.behaviours == 0 then break 'schedules'
 	end 'schedules'
 	return TestResult.of(TestOutcome.testPassed)
@@ -1438,23 +1435,80 @@ function sanitizerReportOf(out ProgramOutput) returns Option with String
 	return Option.none
 end 'sanitizerReportOf'
 
-// sanitizedRun is the result of the run of a sanitized build, which fails only for a report of the sanitizer or a run that
-// did not end or start: what else it gives is the plain build's run's to judge.
-function sanitizedRun(consumes run ExecutableRun) returns TestResult
+// sanitizerSiteStart follows the kind in the first line of a report (runtime/sanitize.maxon).
+let sanitizerSiteStart = " at "
+
+// sanitizerFreePrefix starts each line of the free log (MAXON_SANITIZE=frees=1), which is no report: it never starts
+// sanitizerReportStart.
+let sanitizerFreePrefix = "sanitizer free: "
+
+// freeLogAssignment is the assignment of the environment that has a sanitized build write its free log.
+function freeLogAssignment() returns String
+	return "{ir.sanitizeVariable}={ir.sanitizeFreesWord}={ir.sanitizeOptionOn}"
+end 'freeLogAssignment'
+
+// holdsFreeLog is whether a job of jobs is a program that expects its free log (Expectation.frees).
+function holdsFreeLog(jobs Jobs) returns bool
+	for job in jobs 'jobs'
+		let holds = match job 'job'
+			corpus(value) gives value.expect.frees.count() > 0
+			spec(_) gives false
+		end 'job'
+		if holds then return true
+	end 'jobs'
+	return false
+end 'holdsFreeLog'
+
+// SanitizedHold is what the run of a sanitized build is held to besides a report-free end: leaks is whether the plain run
+// expects the leak exit (backend.leakExitCode), which the sanitized run then ends with as a report of kind leak and no other,
+// or with that code itself where main returned it, and frees is the free log it must write, when it is not empty.
+type SanitizedHold
+	var leaks as bool
+	var frees as ast.StringList
+
+	static function none() returns SanitizedHold
+		return SanitizedHold{leaks: false, frees: ast.StringList.create(0)}
+	end 'none'
+
+	static function of(expect Expectation) returns SanitizedHold
+		return SanitizedHold{leaks: expect.exit == backend.leakExitCode, frees: expect.frees.clone()}
+	end 'of'
+end 'SanitizedHold'
+
+// sanitizedRun is the result of the run of a sanitized build, which fails only for a report of the sanitizer, or a free log
+// that is not the one held, or a run that did not end or start: what else it gives is the plain build's run's to judge.
+function sanitizedRun(consumes run ExecutableRun, hold SanitizedHold) returns TestResult
 	match consumes run 'run'
-		ran(out) then return sanitizedOutput(out)
-		leftRunning(out, _) then return sanitizedOutput(out)
+		ran(out) then return sanitizedOutput(out, hold: hold)
+		leftRunning(out, _) then return sanitizedOutput(out, hold: hold)
 		cannotStart(reason) then return TestResult.failedIn(FailedRun.sanitized, detail: "cannot run the build with {commandline.sanitizeFlag}: {reason}")
 		timedOut(report) then return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag}: {report}")
 	end 'run'
 end 'sanitizedRun'
 
-function sanitizedOutput(out ProgramOutput) returns TestResult
-	return match consumes sanitizerReportOf(out) 'report'
-		some(report) gives TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} reports {report}")
-		none gives TestResult.of(TestOutcome.testPassed)
-	end 'report'
+function sanitizedOutput(out ProgramOutput, hold SanitizedHold) returns TestResult
+	let reported = sanitizerReportOf(out)
+	if reported.isSome() 'reported'
+		let report = reported.unwrap()
+		if hold.leaks and report.startsWith("{sanitizerReportStart}{ir.violationName(ir.leakViolation)}{sanitizerSiteStart}") then return freeLogResult(out, hold: hold)
+		return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} reports {report}")
+	end 'reported'
+	// A sanitized build reports every leak before the end check could exit with the leak's code, so a run that ends with that
+	// code and no report is a program that returned it.
+	if hold.leaks and programExitCode(out) != backend.leakExitCode then return TestResult.failedIn(FailedRun.sanitized, detail: "the plain build ends with the leak exit, and the build with {commandline.sanitizeFlag} reports no leak and ends with exit {programExitCode(out)}")
+	return freeLogResult(out, hold: hold)
 end 'sanitizedOutput'
+
+// freeLogResult holds the free log that out wrote to hold.frees, in order.
+function freeLogResult(out ProgramOutput, hold SanitizedHold) returns TestResult
+	if hold.frees.count() == 0 then return TestResult.of(TestOutcome.testPassed)
+	var logged = ast.StringList.create(0)
+	for line in out.stderr.split(newlineText) 'lines'
+		if line.startsWith(sanitizerFreePrefix) then logged.push(line.sliceBytes(sanitizerFreePrefix.byteLength(), endPos: line.byteLength()).clone())
+	end 'lines'
+	if sameLines(logged, expected: hold.frees) then return TestResult.of(TestOutcome.testPassed)
+	return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} freed in another order\n--- expected\n{hold.frees.joined(separator: newlineText)}\n--- actual\n{logged.joined(separator: newlineText)}")
+end 'freeLogResult'
 
 // sanitizedUnbuilt is the failure of a program whose plain build compiled and whose sanitized build did not, with errs.
 function sanitizedUnbuilt(errs diag.ErrorList) returns TestResult
@@ -1467,9 +1521,11 @@ function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, e
 	var errs = diag.ErrorList.create(0)
 	_ = compileProjectWith(sanitized, path: file, output: exe, options: testOptions(sanitized.blankOptions()), errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
-	let run = runExecutable(exe, runner: options.runner, directory: options.sanitizedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
+	var environment = StringArray.create(0)
+	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
+	let run = runExecutable(exe, runner: options.runner, directory: options.sanitizedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
 	_ = project.deleteFile(exe)
-	return sanitizedRun(run)
+	return sanitizedRun(run, hold: SanitizedHold.of(expect))
 end 'sanitizedProgramRun'
 
 function checkProgramRun(out ProgramOutput, running ast.StringList, exe String, expect Expectation) returns TestResult

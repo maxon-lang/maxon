@@ -165,23 +165,23 @@ function repositoryProofs() returns TaskProofs
 end 'repositoryProofs'
 
 // DriverTree is a tree whose driver files the step runs: its root, the directories that a copy of it holds besides the root's own
-// files, whether the copy is given the root's seed, and the proof of every task that its files of tasks offer.
+// files, the table of targets that the root's seed is staged by when the copy is given it, and the proof of every task that its files of tasks offer.
 type DriverTree
 	var root as String
 	var directories as StringArray
-	var seeded as bool
+	var seed as Option with hosts.Targets
 	var proofs as TaskProofs
 
-	static function make(root String, consumes directories StringArray, seeded bool, consumes proofs TaskProofs) returns DriverTree
-		return DriverTree{root: root.clone(), directories: directories, seeded: seeded, proofs: proofs}
+	static function make(root String, consumes directories StringArray, seed Option with hosts.Targets, consumes proofs TaskProofs) returns DriverTree
+		return DriverTree{root: root.clone(), directories: directories, seed: seed.clone(), proofs: proofs}
 	end 'make'
 
 	// repository is the checkout as a fresh clone of it has what a driver file runs: its own files, the source trees, the extension
 	// and the seed, which the launcher would otherwise download.
-	static function repository() returns DriverTree
+	static function repository(table hosts.Targets) returns DriverTree
 		var directories = compilers.sourceTrees()
 		directories.push(extensionDirectory.clone())
-		return DriverTree.make(".", directories: directories, seeded: true, proofs: repositoryProofs())
+		return DriverTree.make(".", directories: directories, seed: Option.some(table.clone()), proofs: repositoryProofs())
 	end 'repository'
 
 	// copied is the one copy that a run works in, which replaces the one an earlier run made: what git lists of the tree, as a commit of
@@ -207,7 +207,10 @@ type DriverTree
 		end 'listed'
 		try sys.makeDirectories(copy)
 		try sys.copyFiles(root, to: copy, paths: held)
-		if seeded then _ = try compilers.seedFor(copy)
+		match seed.clone() 'seed'
+			some(table) then _ = try compilers.seedFor(copy, table: table)
+			none then break
+		end 'seed'
 	end 'fill'
 
 	// copies is whether a copy of the tree holds the file, its path from the root with slashes: the root's own files and what is below
@@ -414,6 +417,6 @@ function checkDriverTasks(suite Suite) throws sys.Failure
 		skip(driverTasksStep, why: "{suite.host.target} has no seed, and the launcher that the task `build` starts refuses a host without one")
 		return
 	end 'crossBuilt'
-	var runs = DriverRuns.make(DriverTree.repository(), compiler: suite.compiler, node: nodeProgram)
+	var runs = DriverRuns.make(DriverTree.repository(suite.host.table), compiler: suite.compiler, node: nodeProgram)
 	try runs.run()
 end 'checkDriverTasks'

@@ -64,10 +64,11 @@ export type Options
 	end 'parse'
 end 'Options'
 
-// Checks are what the landing runs the steps of the gate with: the gate itself, or a script for the tests of the landing's own
-// logic, which passes every check but the one it names (focused, the round's tier text of a recheck, regenerate) and runs no compiler.
+// Checks are what the landing runs the steps of the gate with: the gate itself, with the table of targets it read at its start, or a
+// script for the tests of the landing's own logic, which passes every check but the one it names (focused, the round's tier text of
+// a recheck, regenerate) and runs no compiler.
 export union Checks
-	gate
+	gate(table hosts.Targets)
 	scripted(failing String)
 
 	function isScripted() returns bool
@@ -76,6 +77,14 @@ export union Checks
 			scripted gives true
 		end 'checks'
 	end 'isScripted'
+
+	// gateTable is the table of targets that the gate read at its start: a script has none, and no step it stands for asks.
+	function gateTable() returns hosts.Targets
+		return match self 'checks'
+			gate(table) gives table.clone()
+			scripted gives panic("land: a scripted landing holds no table of targets")
+		end 'checks'
+	end 'gateTable'
 end 'Checks'
 
 // Pushing is what rounds push: the landing's tip, or the commit of the row of the self compile times that follows it on main.
@@ -485,15 +494,15 @@ export type Landing
 		let chosen = checks.clone()
 		match chosen 'checks'
 			scripted(failing) then try self.scripted(over.named(), failing: failing)
-			gate then try self.focusedGate(over)
+			gate(table) then try self.focusedGate(over, table: table)
 		end 'checks'
 	end 'focused'
 
-	function focusedGate(mutates self, over GateOver) throws sys.Failure
+	function focusedGate(mutates self, over GateOver, table hosts.Targets) throws sys.Failure
 		let held = try self.underMachine()
 		check.mainCINote()
 		var since = ""
-		var run = try over.run(since) otherwise (error) 'unchanged'
+		var run = try over.run(since, table: table) otherwise (error) 'unchanged'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unchanged'
@@ -533,13 +542,13 @@ export type Landing
 		let chosen = checks.clone()
 		match chosen 'checks'
 			scripted(failing) then try self.scripted("regenerate", failing: failing)
-			gate then try self.regenerateGate()
+			gate(table) then try self.regenerateGate(table)
 		end 'checks'
 	end 'regenerate'
 
-	function regenerateGate(mutates self) throws sys.Failure
+	function regenerateGate(mutates self, table hosts.Targets) throws sys.Failure
 		let held = try self.underMachine()
-		try programs.generate() otherwise (error) 'failed'
+		try programs.generate(table) otherwise (error) 'failed'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'failed'
@@ -576,7 +585,7 @@ export type Landing
 		let held = try self.underMachine() otherwise (error) 'unlocked'
 			return Row.unrecorded(sys.firstLine(error.text()))
 		end 'unlocked'
-		let gate = try programs.pushedGate() otherwise (error) 'unbuilt'
+		let gate = try programs.pushedGate(checks.gateTable()) otherwise (error) 'unbuilt'
 			sys.releaseMachineLock(held)
 			return Row.unrecorded("the pushed commit's gate is not built: {sys.firstLine(error.text())}")
 		end 'unbuilt'
@@ -612,7 +621,7 @@ export type Landing
 		let held = try self.underMachine() otherwise (error) 'unlocked'
 			return Row.unrecorded(sys.firstLine(error.text()))
 		end 'unlocked'
-		var record = try selftime.measure(selftime.Options.defaults(), log: quiet.Log.printed) otherwise (error) 'unmeasured'
+		var record = try selftime.measure(selftime.Options.defaults(), table: checks.gateTable(), log: quiet.Log.printed) otherwise (error) 'unmeasured'
 			sys.releaseMachineLock(held)
 			return Row.unrecorded(sys.firstLine(error.text()))
 		end 'unmeasured'
@@ -663,10 +672,10 @@ union GateOver
 	end 'named'
 
 	// run is the focused gate over the paths, since the merge base with origin/main, which since is set to.
-	function run(mutates since String) returns check.Focused throws sys.Failure
+	function run(mutates since String, table hosts.Targets) returns check.Focused throws sys.Failure
 		return match self 'over'
-			branch gives try check.changedRun(since)
-			rebase(paths) gives try check.rebasedRun(paths, since: since)
+			branch gives try check.changedRun(since, table: table)
+			rebase(paths) gives try check.rebasedRun(paths, since: since, table: table)
 		end 'over'
 	end 'run'
 end 'GateOver'
@@ -703,16 +712,16 @@ export function landedLine(subject String, tipName String, gate String, tier Tie
 end 'landedLine'
 
 // run is `gate land`.
-export function run(args StringArray) returns ExitCode
-	try runLanding(args) otherwise (error) 'failed'
+export function run(args StringArray, table hosts.Targets) returns ExitCode
+	try runLanding(args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
 	return 0
 end 'run'
 
-function runLanding(args StringArray) throws sys.Failure
+function runLanding(args StringArray, table hosts.Targets) throws sys.Failure
 	let o = try Options.parse(args)
-	var landing = Landing.make(Repo.at(""), opts: o, checks: Checks.gate)
+	var landing = Landing.make(Repo.at(""), opts: o, checks: Checks.gate(table.clone()))
 	try landing.run()
 end 'runLanding'

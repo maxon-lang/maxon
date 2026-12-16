@@ -23,15 +23,13 @@ let sizePanic = "array size overflows"
 // String's words, gives as 0.
 let emptySlotSource = "typealias Names = Array with String\n\nfunction main() returns ExitCode\n\tvar names = Names.create(0)\n\tfor _ in 0 upto 4 'fill'\n\t\tnames.push(\"ab\")\n\tend 'fill'\n\tfor name in names 'each'\n\t\tif name.byteLength() > 100 then print(\"long\\n\")\n\tend 'each'\n\tprint(\"\{names.count()\}\\n\")\n\treturn 0\nend 'main'\n"
 
-let sanitizerSiteStart = " at "
-
 // interpretedViolationStart opens the interpreter's report of a violation in main (interp.violationText).
 let interpretedViolationStart = "memory-model violation: "
 
 let plantedFunction = "main"
 
 // plantedSource is the program that plant goes into.
-function plantedSource(plant Plant) returns String
+function plantedSource(plant AccessPlant) returns String
 	return match plant 'plant'
 		elementRead gives elementReadSource
 		byteRead gives byteReadSource
@@ -44,7 +42,7 @@ function plantedSource(plant Plant) returns String
 end 'plantedSource'
 
 // plantedViolation is the kind of violation that plant is.
-function plantedViolation(plant Plant) returns Count
+function plantedViolation(plant AccessPlant) returns Count
 	return match plant 'plant'
 		elementRead or
 		byteRead or
@@ -57,7 +55,7 @@ function plantedViolation(plant Plant) returns Count
 end 'plantedViolation'
 
 // plantedAccess is the access that a sanitized build reports of plant: a word read is a read of the bytes it reads.
-function plantedAccess(plant Plant) returns ir.AccessKind
+function plantedAccess(plant AccessPlant) returns ir.AccessKind
 	return match plant 'plant'
 		elementRead gives ir.AccessKind.elementRead
 		byteRead or
@@ -90,7 +88,7 @@ end 'plantedBuild'
 
 // builtRun is the run of the program name that made holds.
 function builtRun(made TestDirectory, name String) returns ProgramOutput
-	return ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: StringArray.create(0), what: "sanitize: {name}")
+	return ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: StringArray.create(0), arguments: StringArray.create(0), what: "sanitize: {name}")
 end 'builtRun'
 
 // cleanRun is what the program name in made prints, which must end with exit 0 and write no report of --sanitize.
@@ -100,17 +98,35 @@ function cleanRun(made TestDirectory, name String) returns String
 	return out.stdout.clone()
 end 'cleanRun'
 
-// sanitizerReport is the report that the program name in made ends with, which must exit with sanitizerExitCode.
-function sanitizerReport(made TestDirectory, name String) returns String
+// reportText is what the program name in made writes to standard error, which must end with exit sanitizerExitCode.
+function reportText(made TestDirectory, name String) returns String
 	let out = builtRun(made, name: name)
 	if programExitCode(out) != backend.sanitizerExitCode then panic("sanitize: {name} ends with exit {programExitCode(out)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
-	return (try out.stderr.split(newlineText).get(0) otherwise panic("sanitize: {name} writes no line")).clone()
+	return out.stderr.clone()
+end 'reportText'
+
+// sanitizerReport is the first line of the report that the program name in made ends with.
+function sanitizerReport(made TestDirectory, name String) returns String
+	return (try reportText(made, name: name).split(newlineText).get(0) otherwise panic("sanitize: {name} writes no line")).clone()
 end 'sanitizerReport'
+
+// plantedPrograms compiles source as the programs label-plain and label-checked, with no plant, on plain and on sanitized, and
+// as label-planted (plain) and label-caught (sanitized) with plant, and holds the sanitized build of the unplanted program to
+// printing what the plain one prints. It gives the planted program that the interpreter runs and what the unplanted one prints.
+function plantedPrograms(made TestDirectory, plain SharedRuntime, sanitized SharedRuntime, label String, source String, plant Plant) returns (CompiledProgram, String)
+	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: Option.none, debugInfo: false)
+	let planted = plantedBuild(plain, made: made, name: "{label}-planted", source: source, plant: Option.some(plant.clone()), debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: Option.none, debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "{label}-caught", source: source, plant: Option.some(plant.clone()), debugInfo: false)
+	let printed = cleanRun(made, name: "{label}-plain")
+	table.assertEqStr(cleanRun(made, name: "{label}-checked"), expected: printed, label: "what a sanitized build of {label} prints unplanted")
+	return (planted, printed)
+end 'plantedPrograms'
 
 // plainPlanted holds the plain build of plant, the program name in made, to what it does: it runs past the plant and prints
 // printed, what it prints unplanted, but where the entry the plant proves tests its index or its size itself, a plain build s
 // only test.
-function plainPlanted(made TestDirectory, name String, plant Plant, printed String)
+function plainPlanted(made TestDirectory, name String, plant AccessPlant, printed String)
 	match plant 'plant'
 		elementRead or
 		byteRead or
@@ -129,10 +145,14 @@ function entryStopped(made TestDirectory, name String, panicking String)
 	if programExitCode(out) != backend.fatalExitCode or not out.stderr.contains(panicking) or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {programExitCode(out)}, not the entry's panic `{panicking}`: {out.stdout}{out.stderr}")
 end 'entryStopped'
 
+function interpretedRun(compiled CompiledProgram) returns interp.Outcome
+	return interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: inheritedDirectory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: HashPins.forRun().forInterpreter())
+end 'interpretedRun'
+
 // interpretedViolation is the first violation the interpreter finds in the IR of compiled as lowered, which must be an access
 // left unchecked.
 function interpretedViolation(compiled CompiledProgram, name String) returns String
-	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: inheritedDirectory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: HashPins.forRun().forInterpreter())
+	let out = interpretedRun(compiled)
 	if not out.uncheckedAccess or out.violations.count() == 0 then panic("sanitize: the interpreter finds no access left unchecked in {name}: {out.violations.joined(separator: newlineText)}{out.stderr}")
 	return out.violations.get(0).clone()
 end 'interpretedViolation'
@@ -141,16 +161,10 @@ test 'a plant is run past, or stopped by the test of its entry, in a plain build
 	var made = TestDirectory.make("sanitize", of: "plants")
 	let plain = runtimeSanitizing(made, sanitizes: false)
 	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	for plant in Plant.allCases 'plants'
-		let source = plantedSource(plant)
+	for plant in AccessPlant.allCases 'plants'
 		let kind = ir.violationName(plantedViolation(plant))
-		_ = plantedBuild(plain, made: made, name: "{plant.name}-plain", source: source, plant: Option.none, debugInfo: false)
-		let planted = plantedBuild(plain, made: made, name: "{plant.name}-planted", source: source, plant: Option.some(plant), debugInfo: false)
-		_ = plantedBuild(sanitized, made: made, name: "{plant.name}-checked", source: source, plant: Option.none, debugInfo: false)
-		_ = plantedBuild(sanitized, made: made, name: "{plant.name}-caught", source: source, plant: Option.some(plant), debugInfo: false)
-		let printed = cleanRun(made, name: "{plant.name}-plain")
+		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: plantedSource(plant), plant: Plant.accessPlant(plant))
 		plainPlanted(made, name: "{plant.name}-planted", plant: plant, printed: printed)
-		table.assertEqStr(cleanRun(made, name: "{plant.name}-checked"), expected: printed, label: "what a sanitized build of {plant.name} prints unplanted")
 		let report = sanitizerReport(made, name: "{plant.name}-caught")
 		let expected = "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}: {ir.accessName(plantedAccess(plant))}"
 		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
@@ -160,6 +174,150 @@ test 'a plant is run past, or stopped by the test of its entry, in a plain build
 	end 'plants'
 	made.ended()
 end 'a plant is run past, or stopped by the test of its entry, in a plain build and reported as one kind by a sanitized build and by the interpreter, and its program is clean under --sanitize without it'
+
+// itemSource keeps a record with a String in a slot, which boxes it, and changes its field last, after it has used it.
+let itemSource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic function make(consumes text String, n Count) returns Item\n\t\treturn Item\{text: text, n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tvar item = Item.make(\"text held in a box of its own \{1\}\", n: 5)\n\tprint(\"n is held in a record of its own, with \{item.n\}\\n\")\n\titem.n = 7\n\treturn 0\nend 'main'\n"
+
+// frozenSource freezes a record and copies the frozen value, whose count the drops of both give back, and reads the record
+// before the copy, so that no plant has the program read a freed box.
+let frozenSource = "type Item\n\tvar n as Count\n\n\tstatic function make(n Count) returns Item\n\t\treturn Item\{n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tlet kept = freeze(Item.make(5))\n\tlet first = kept.n\n\tlet more = kept.clone()\n\tprint(\"\{first\}\\n\")\n\treturn 0\nend 'main'\n"
+
+function heapPlantSource(plant HeapPlant) returns String
+	return match plant 'plant'
+		doubleDrop or
+		storeAfterDrop or
+		droppedDrop gives itemSource
+		copyAfterDrop or
+		releaseTwice or
+		retypedDrop gives frozenSource
+	end 'plant'
+end 'heapPlantSource'
+
+// heapViolation is the kind of violation that a sanitized build reports of plant.
+function heapViolation(plant HeapPlant) returns Count
+	return match plant 'plant'
+		doubleDrop or
+		releaseTwice gives ir.doubleFreeViolation
+		copyAfterDrop or
+		storeAfterDrop gives ir.useAfterFreeViolation
+		retypedDrop gives ir.countWrongViolation
+		droppedDrop gives ir.leakViolation
+	end 'plant'
+end 'heapViolation'
+
+// HeapSaid is what a sanitized build's report of a heap plant says: the site that it names in its first line, and the detail of
+// that line, or for a leak the group of its box, which follows.
+type HeapSaid
+	var site as String
+	var detail as String
+
+	static function of(site String, detail String) returns HeapSaid
+		return HeapSaid{site: site.clone(), detail: detail.clone()}
+	end 'of'
+end 'HeapSaid'
+
+function heapSaid(plant HeapPlant) returns HeapSaid
+	return match plant 'plant'
+		doubleDrop gives HeapSaid.of("rt.free", detail: " was already freed")
+		releaseTwice gives HeapSaid.of("rt.release", detail: "a release of a freed ")
+		copyAfterDrop gives HeapSaid.of("rt.share", detail: "a share of a freed ")
+		storeAfterDrop gives HeapSaid.of("the end of the program", detail: "a write to a freed Item after it was freed")
+		retypedDrop gives HeapSaid.of("rt.free", detail: " is freed while 1 owner(s) hold it")
+		droppedDrop gives HeapSaid.of("the end of the program", detail: "1 Item of 24 bytes, allocated at (diag_base=0x")
+	end 'plant'
+end 'heapSaid'
+
+// heapFreedBefore is whether the box of plant was freed before the report of it, so that the report says where.
+function heapFreedBefore(plant HeapPlant) returns bool
+	return match plant 'plant'
+		doubleDrop or
+		copyAfterDrop or
+		storeAfterDrop or
+		releaseTwice gives true
+		retypedDrop or
+		droppedDrop gives false
+	end 'plant'
+end 'heapFreedBefore'
+
+// heapSections are the sections that the report of plant has: where its box was freed, where it has been, and where it was
+// allocated.
+function heapSections(plant HeapPlant) returns StringArray
+	var sections = StringArray.create(0)
+	if heapFreedBefore(plant) then sections.push("freed at (diag_base=0x")
+	sections.push("allocated at (diag_base=0x")
+	return sections
+end 'heapSections'
+
+// interpretedFinds is whether the interpreter finds a violation of plant: it drops a value by the kind of the object it
+// finds, not by the type that the IR drops it as, so a frozen value dropped as the record of its content is released as a
+// frozen value, with nothing wrong. Native code frees the box the type names, which the sanitized build reports; the
+// interpreter reports it with owner words.
+function interpretedFinds(plant HeapPlant) returns bool
+	return match plant 'plant'
+		doubleDrop or
+		copyAfterDrop or
+		storeAfterDrop or
+		releaseTwice or
+		droppedDrop gives true
+		retypedDrop gives false
+	end 'plant'
+end 'interpretedFinds'
+
+// interpretedHeap holds the interpreter's run of planted, the program of plant, to the violation it finds of plant: the kind
+// of the sanitized build's report, first, in the entry, or no violation where it finds none.
+function interpretedHeap(planted CompiledProgram, plant HeapPlant)
+	let out = interpretedRun(planted)
+	let reported = out.violations.joined(separator: newlineText)
+	if not interpretedFinds(plant) 'none'
+		if out.violations.count() > 0 then panic("sanitize: the interpreter reports `{reported}` of {plant.name}, which it takes to be nothing")
+		return
+	end 'none'
+	let found = "{interpretedViolationStart}{ir.violationName(heapViolation(plant))} in function {plantedFunction}"
+	if out.violations.count() == 0 or not out.violations.get(0).startsWith(found) then panic("sanitize: the interpreter reports `{reported}` of {plant.name}, not a violation that starts `{found}`")
+end 'interpretedHeap'
+
+// plainHeapPlanted holds the plain build of plant, the program name in made, to what it does: it prints printed, what it prints
+// unplanted, and ends with exit 0, or where the program's count of allocations at its end is not 0, which its own check finds
+// (backend.leakExitCode): a box never freed (droppedDrop, and retypedDrop, which frees the frozen box and not its content)
+// leaves it above 0, and a box freed twice (doubleDrop, and copyAfterDrop, whose copy makes a freed box's count 1, so that
+// the drop of the copy frees it again) below it, as a plain build counts each free.
+function plainHeapPlanted(made TestDirectory, name String, plant HeapPlant, printed String)
+	match plant 'plant'
+		storeAfterDrop or
+		releaseTwice then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
+		doubleDrop or
+		copyAfterDrop or
+		retypedDrop or
+		droppedDrop then leakStopped(made, name: name)
+	end 'plant'
+end 'plainHeapPlanted'
+
+// leakStopped holds the program name in made to ending with the leak exit and no report of --sanitize.
+function leakStopped(made TestDirectory, name String)
+	let out = builtRun(made, name: name)
+	if programExitCode(out) != backend.leakExitCode or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {programExitCode(out)}, not the leak exit {backend.leakExitCode}: {out.stdout}{out.stderr}")
+end 'leakStopped'
+
+test 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build, and by the interpreter except where it drops by the box'
+	var made = TestDirectory.make("sanitize", of: "heapplants")
+	let plain = runtimeSanitizing(made, sanitizes: false)
+	let sanitized = runtimeSanitizing(made, sanitizes: true)
+	for plant in HeapPlant.allCases 'plants'
+		let kind = ir.violationName(heapViolation(plant))
+		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: heapPlantSource(plant), plant: Plant.heapPlant(plant))
+		let report = reportText(made, name: "{plant.name}-caught")
+		let said = heapSaid(plant)
+		let expected = "{sanitizerReportStart}{kind}{sanitizerSiteStart}{said.site}: "
+		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
+		if not report.contains(said.detail) then panic("sanitize: the report of {plant.name} has no `{said.detail}`: {report}")
+		for section in heapSections(plant) 'sections'
+			if not report.contains(section) then panic("sanitize: the report of {plant.name} has no `{section}`: {report}")
+		end 'sections'
+		interpretedHeap(planted, plant: plant)
+		plainHeapPlanted(made, name: "{plant.name}-planted", plant: plant, printed: printed)
+	end 'plants'
+	made.ended()
+end 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build, and by the interpreter except where it drops by the box'
 
 function exitedWith(code ExitInt, stderr String) returns ProgramOutput
 	return ProgramOutput.make(TerminationStatus.exited(code), stdout: "", stderr: stderr.clone())
@@ -202,18 +360,18 @@ end 'rerunArguments'
 
 test 'a report of a sanitized build fails as that build, and the rerun command of its line builds with --sanitize and ends in the report'
 	let report = "{sanitizerReportStart}read of an empty slot{sanitizerSiteStart}main: slot 3"
-	let failed = sanitizedRun(ExecutableRun.ran(exitedWith(backend.sanitizerExitCode as ExitInt, stderr: "{report}\n")))
+	let failed = sanitizedRun(ExecutableRun.ran(exitedWith(backend.sanitizerExitCode as ExitInt, stderr: "{report}\n")), hold: SanitizedHold.none())
 	if failed.outcome != TestOutcome.testFailed or failed.failedRun != FailedRun.sanitized then panic("sanitize: a report fails as another run than the sanitized build's: {failed.detail}")
 	var made = TestDirectory.make("sanitize", of: "rerun")
 	let file = FilePath.joinedSpelling(made.path, name: "reported.maxon")
 	try File.writeText(FilePath.init(file), content: reportingSource) otherwise panic("sanitize: {file} cannot be written")
-	let note = hashPinNote(file, pins: HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: hashTierAes), run: failed.failedRun)
+	let note = hashPinNote(file, pins: HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName), run: failed.failedRun)
 	if not findText(note, needle: " maxon --hash-env --sanitize execute {file})").isSome() then panic("sanitize: the rerun of a sanitized build's failure is{note}")
 	let compiler = try TestCompiler.path() otherwise panic("sanitize: the test runs under no maxon test")
 	let rerun = runExecutable(compiler.path, runner: TargetRunner.native, directory: inheritedDirectory, environment: rerunAssignments(note), arguments: rerunArguments(note), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
 	made.ended()
 	let again = match consumes rerun 'rerun'
-		ran(out) gives sanitizedOutput(out)
+		ran(out) gives sanitizedOutput(out, hold: SanitizedHold.none())
 		leftRunning(_, running) gives panic("sanitize: the rerun left {running.joined(separator: ", ")} running")
 		cannotStart(reason) gives panic("sanitize: the rerun did not start: {reason}")
 		timedOut(timeout) gives panic("sanitize: the rerun timed out: {timeout}")
@@ -227,10 +385,10 @@ let locatedSite = "6:29"
 test 'a report of --sanitize names the file, line and column of its access where the build has debug info, and its function alone where it has none'
 	var made = TestDirectory.make("sanitize", of: "located")
 	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	let plant = Plant.elementRead
+	let plant = AccessPlant.elementRead
 	let kind = ir.violationName(plantedViolation(plant))
-	_ = plantedBuild(sanitized, made: made, name: "located", source: elementReadSource, plant: Option.some(plant), debugInfo: true)
-	_ = plantedBuild(sanitized, made: made, name: "unlocated", source: elementReadSource, plant: Option.some(plant), debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "located", source: elementReadSource, plant: Option.some(Plant.accessPlant(plant)), debugInfo: true)
+	_ = plantedBuild(sanitized, made: made, name: "unlocated", source: elementReadSource, plant: Option.some(Plant.accessPlant(plant)), debugInfo: false)
 	let located = sanitizerReport(made, name: "located")
 	let unlocated = sanitizerReport(made, name: "unlocated")
 	made.ended()

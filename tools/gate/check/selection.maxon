@@ -159,11 +159,12 @@ export type Selection
 	var irClaimsAdded as bool
 
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
-	// give the rows that changed, read only when the list is a changed path.
-	export static function of(changed StringArray, host String, passedBefore String, passedAfter String) returns Selection throws sys.Failure
+	// give the rows that changed, read only when the list is a changed path. irClaiming are the sources of the corpus that claim
+	// their IR (irClaimingSources), which a source of the compiler, its runtime or its library selects.
+	export static function of(changed StringArray, host String, passedBefore String, passedAfter String, irClaiming StringArray) returns Selection throws sys.Failure
 		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), irClaimsAdded: false}
 		for path in changed 'paths'
-			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter)
+			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter, irClaiming: irClaiming)
 		end 'paths'
 		return s
 	end 'of'
@@ -179,10 +180,10 @@ export type Selection
 			end 'before'
 			after = try sys.readText(passedListPath) otherwise ""
 		end 'rows'
-		return try Selection.of(changed, host: hosts.target(), passedBefore: before, passedAfter: after)
+		return try Selection.of(changed, host: hosts.target(), passedBefore: before, passedAfter: after, irClaiming: try irClaimingFor(changed))
 	end 'make'
 
-	function add(mutates self, path String, passedBefore String, passedAfter String) throws sys.Failure
+	function add(mutates self, path String, passedBefore String, passedAfter String, irClaiming StringArray) throws sys.Failure
 		match classify(path) 'kind'
 			debugInfo then try self.addDebugInfo(path)
 			project then try self.addProgram(projectOf(path))
@@ -192,7 +193,7 @@ export type Selection
 			specFile then once(specFiles, path: try path.cutPrefix(specsPrefix) otherwise panic("gate: a spec file starts with its directory"))
 			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
 			specRunner then try self.addSpecRunnerTests()
-			irSource then try self.addIrClaims()
+			irSource then try self.addIrClaims(irClaiming)
 			libraryTest or
 			gateSource or
 			noCase then return
@@ -222,15 +223,13 @@ export type Selection
 		end 'names'
 	end 'addSpecRunnerTests'
 
-	// addIrClaims adds every source file of the corpus that claims its IR as a change of it would add it, in the order of their paths,
-	// once however many sources call for them.
-	function addIrClaims(mutates self) throws sys.Failure
+	// addIrClaims adds every source that claims its IR as a change of it would add it, once however many sources call for them.
+	function addIrClaims(mutates self, irClaiming StringArray) throws sys.Failure
 		if irClaimsAdded then return
 		irClaimsAdded = true
-		for listed in try sys.filesBelow(suites.corpusDirectory) 'files'
-			let path = FilePath.toSlash(listed)
-			if path.endsWith(programExtension) and suites.claimsIr(try sys.readText(path)) then try self.add(path, passedBefore: "", passedAfter: "")
-		end 'files'
+		for path in irClaiming 'claiming'
+			try self.add(path, passedBefore: "", passedAfter: "", irClaiming: irClaiming)
+		end 'claiming'
 	end 'addIrClaims'
 
 	// lines are the cases, each its kind and its path.
@@ -244,6 +243,26 @@ export type Selection
 		return out
 	end 'lines'
 end 'Selection'
+
+// irClaimingSources are the source files of the corpus that claim their IR (`// expect-ir:`), in the order of their paths. Finding them
+// reads every file of the corpus, so a gate run reads them once and hands them to its selection.
+export function irClaimingSources() returns StringArray throws sys.Failure
+	var claiming = StringArray.create(0)
+	for listed in try sys.filesBelow(suites.corpusDirectory) 'files'
+		let path = FilePath.toSlash(listed)
+		if path.endsWith(programExtension) and suites.claimsIr(try sys.readText(path)) then claiming.push(path.clone())
+	end 'files'
+	return claiming
+end 'irClaimingSources'
+
+// irClaimingFor are the sources that claim their IR when a changed path selects them, and none when no path does, which then reads no
+// file of the corpus.
+function irClaimingFor(changed StringArray) returns StringArray throws sys.Failure
+	for path in changed 'paths'
+		if classify(path) == PathKind.irSource then return try irClaimingSources()
+	end 'paths'
+	return StringArray.create(0)
+end 'irClaimingFor'
 
 function addLines(mutates out StringArray, kind String, paths StringArray)
 	for path in paths 'paths'

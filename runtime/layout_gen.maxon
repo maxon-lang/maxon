@@ -21,7 +21,7 @@ let stringLengthShift = 3 as Count
 // fatalExitCode is what a panic, a fatal error, a runtime abort and a fault end the process with, Go's exit(2) at the end of fatalpanic, fatalthrow and sighandler's throw.
 let fatalExitCode = 2 as Count
 
-// leakExitCode is what an executable built to count its allocations exits with when main returned and a box, a behaviour or a green thread is still live; it differs from every code a program or a trap gives, and `maxon test` reads it as a leak.
+// leakExitCode is what an executable built to count its allocations exits with when main returned and a box, a behaviour or a green thread is still live; a trap never gives it, but a program may return it, and `maxon test` reads it as a leak.
 let leakExitCode = 99 as Count
 
 // sanitizerExitCode is what a program built with --sanitize exits with when a check of the sanitizer fails, Go's exit code of a race report; it differs from every code a program, a trap or a leak gives, and the runners read it, with the report's first line, as a report.
@@ -53,6 +53,9 @@ let arrayHeaderBytes = 24 as Count
 
 // arrayInlineBytes is the most bytes of elements that a box made for a known count, or a copy, holds after its own words in the one allocation, its buffer the address right after them: a box and its elements up to 256 bytes, the last of the heap's word-sized classes, so the two are never rounded up to the next class.
 let arrayInlineBytes = 232 as Count
+
+// closureCountOffset is where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
+let closureCountOffset = 0 as Count
 
 // frozenCountOffset is where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
 let frozenCountOffset = 0 as Count
@@ -1551,11 +1554,35 @@ let heapPagesOffset = 2320 as Count
 // heapScratchOffset is where a heap's record holds the scratch byte array its thread keeps (runtime/scratch.maxon), or 0 while it keeps none: a word of the OS thread, which a green thread's take moves out.
 let heapScratchOffset = 2328 as Count
 
-// heapLargeSlotsOffset is where a heap's record holds its kept large blocks, a block's address or 0 a word each, to the end of the record.
+// heapLargeSlotsOffset is where a heap's record holds its kept large blocks, a block's address or 0 a word each, to heapRecordBytes.
 let heapLargeSlotsOffset = 2336 as Count
 
-// heapRecordBytes is the size of a heap's record.
+// heapRecordBytes is the size of a heap's record in a build not given --sanitize, and the end of its kept large blocks: the sanitizer's words follow it, so that no other build's record or code changes with them.
 let heapRecordBytes = 2592 as Count
+
+// heapQuarantineHeadOffset is where a heap's record holds, in a build given --sanitize, the oldest box record of its quarantine (runtime/sanitize.maxon), the freed boxes it holds back from reuse, linked through the records.
+let heapQuarantineHeadOffset = 2592 as Count
+
+// heapQuarantineTailOffset is where a heap's record holds, in a build given --sanitize, the newest box record of its quarantine.
+let heapQuarantineTailOffset = 2600 as Count
+
+// heapQuarantineBytesOffset is where a heap's record holds, in a build given --sanitize, how many bytes of slots its quarantine holds.
+let heapQuarantineBytesOffset = 2608 as Count
+
+// heapRecordsNextOffset is where a heap's record holds, in a build given --sanitize, the next box record its block of records gives.
+let heapRecordsNextOffset = 2616 as Count
+
+// heapRecordsEndOffset is where a heap's record holds, in a build given --sanitize, the end of its block of box records.
+let heapRecordsEndOffset = 2624 as Count
+
+// heapRecordBlocksOffset is where a heap's record holds, in a build given --sanitize, its blocks of box records, the newest first, linked through their first words, which the leak report walks.
+let heapRecordBlocksOffset = 2632 as Count
+
+// heapSanitizerRootOffset is where the page heap's central record (pagesCentralOffset) holds, in a build given --sanitize, the sanitizer's root (runtime/sanitize.maxon): its page map, stack depot and options.
+let heapSanitizerRootOffset = 2640 as Count
+
+// heapSanitizedRecordBytes is the size of a heap's record in a build given --sanitize, heapRecordBytes and the sanitizer's words after it, which the lowering of that build alone makes room for (heapRecordRoom).
+let heapSanitizedRecordBytes = 2648 as Count
 
 // heapAlignBytes is the alignment of a heap's record, above every key and the bit between them and the record's address that marks a box the heap profile sampled.
 let heapAlignBytes = 1024 as Count
@@ -2901,6 +2928,15 @@ let macosKernFailure = 5 as Count
 // macosKernInvalidName is KERN_INVALID_NAME: the port space holds no such name.
 let macosKernInvalidName = 15 as Count
 
+// sanitizerMostFrames is the most return addresses that the stack of an allocation or of a free keeps.
+let sanitizerMostFrames = 16 as Count
+
+// sanitizerQuarantineBytes is the bytes of freed boxes that each heap's quarantine holds by default, before the oldest is given back.
+let sanitizerQuarantineBytes = 16777216 as Count
+
+// maxLeaksReported is the most groups of leaked boxes that a report lists, which keeps a report of a program that leaks everything short.
+let maxLeaksReported = 8 as Count
+
 // entryReadStateOffset is where an event entry holds the state of a wait to read, or of a user event: the green thread that waits, eventQueued once an event came that no wait has taken, or what claimed the wake of the waiter (a deadline, a close, a cancel), exchanged atomically.
 let entryReadStateOffset = 0 as Count
 
@@ -3837,3 +3873,206 @@ let reportIndexText = " at index "
 
 // reportCountText is the text between the index of a report and the count of the collection it names.
 let reportCountText = ", count "
+
+// maxProcsVariable is the environment variable that sets the number of processors the scheduler runs on.
+let maxProcsVariable = "MAXON_MAX_PROCS"
+
+// maxProcsRefusalPrefix starts the refusal of a value of MAXON_MAX_PROCS that the program cannot take: the variable's name and =.
+let maxProcsRefusalPrefix = "MAXON_MAX_PROCS="
+
+// preemptVariable is the environment variable whose value off has the monitor take no processor from the thread holding it.
+let preemptVariable = "MAXON_PREEMPT"
+
+// preemptRefusalPrefix starts the refusal of a value of MAXON_PREEMPT that the program cannot take: the variable's name and =.
+let preemptRefusalPrefix = "MAXON_PREEMPT="
+
+// countPreemptsVariable is the environment variable that has the scheduler count what the monitor's asks to stop a green thread did.
+let countPreemptsVariable = "MAXON_COUNT_PREEMPTS"
+
+// countPreemptsRefusalPrefix starts the refusal of a value of MAXON_COUNT_PREEMPTS that the program cannot take: the variable's name and =.
+let countPreemptsRefusalPrefix = "MAXON_COUNT_PREEMPTS="
+
+// countSlowedVariable is the environment variable that has the scheduler count the sends that found their receiver behind and were slowed.
+let countSlowedVariable = "MAXON_COUNT_SLOWED_SENDS"
+
+// countSlowedRefusalPrefix starts the refusal of a value of MAXON_COUNT_SLOWED_SENDS that the program cannot take: the variable's name and =.
+let countSlowedRefusalPrefix = "MAXON_COUNT_SLOWED_SENDS="
+
+// hashSeedVariable is the environment variable that pins the process's hash seed, 16 hexadecimal digits.
+let hashSeedVariable = "MAXON_HASH_SEED"
+
+// hashSeedRefusalPrefix starts the refusal of a value of MAXON_HASH_SEED that the program cannot take: the variable's name and =.
+let hashSeedRefusalPrefix = "MAXON_HASH_SEED="
+
+// hashTierVariable is the environment variable that names the tier of the seeded hash the process runs on.
+let hashTierVariable = "MAXON_HASH_TIER"
+
+// hashTierRefusalPrefix starts the refusal of a value of MAXON_HASH_TIER that the program cannot take: the variable's name and =.
+let hashTierRefusalPrefix = "MAXON_HASH_TIER="
+
+// trackDescendantsVariable is the environment variable that arms a process's tracking of its descendants when its value starts with the armed mark; the rest is the token its frames carry.
+let trackDescendantsVariable = "MAXON_TRACK_DESCENDANTS"
+
+// trackDescendantsRefusalPrefix starts the refusal of a value of MAXON_TRACK_DESCENDANTS that the program cannot take: the variable's name and =.
+let trackDescendantsRefusalPrefix = "MAXON_TRACK_DESCENDANTS="
+
+// debugStreamVariable is the environment variable that names the shared segment a --debugstream program writes its events to.
+let debugStreamVariable = "MAXON_DEBUGSTREAM"
+
+// debugStreamRefusalPrefix starts the refusal of a value of MAXON_DEBUGSTREAM that the program cannot take: the variable's name and =.
+let debugStreamRefusalPrefix = "MAXON_DEBUGSTREAM="
+
+// affinityVariable is the environment variable that runs the whole process on the one logical processor it names.
+let affinityVariable = "MAXON_AFFINITY"
+
+// affinityRefusalPrefix starts the refusal of a value of MAXON_AFFINITY that the program cannot take: the variable's name and =.
+let affinityRefusalPrefix = "MAXON_AFFINITY="
+
+// werVariable is the environment variable whose value on gives a Windows process back to Windows Error Reporting.
+let werVariable = "MAXON_WER"
+
+// werRefusalPrefix starts the refusal of a value of MAXON_WER that the program cannot take: the variable's name and =.
+let werRefusalPrefix = "MAXON_WER="
+
+// heapProfileRateVariable is the environment variable that sets the mean bytes allocated between two sampled boxes of a heap-profiled executable.
+let heapProfileRateVariable = "MAXON_HEAP_PROFILE_RATE"
+
+// heapProfileRateRefusalPrefix starts the refusal of a value of MAXON_HEAP_PROFILE_RATE that the program cannot take: the variable's name and =.
+let heapProfileRateRefusalPrefix = "MAXON_HEAP_PROFILE_RATE="
+
+// reaperHoldVariable is the environment variable that has a Linux run's reaper wait for its child to end before it serves the run.
+let reaperHoldVariable = "MAXON_TEST_HOLD_REAPER"
+
+// reaperHoldRefusalPrefix starts the refusal of a value of MAXON_TEST_HOLD_REAPER that the program cannot take: the variable's name and =.
+let reaperHoldRefusalPrefix = "MAXON_TEST_HOLD_REAPER="
+
+// sanitizeVariable is the environment variable that sets the sanitizer's options of a program built with --sanitize, name=value pairs apart by commas.
+let sanitizeVariable = "MAXON_SANITIZE"
+
+// sanitizeRefusalPrefix starts the refusal of a value of MAXON_SANITIZE that the program cannot take: the variable's name and =.
+let sanitizeRefusalPrefix = "MAXON_SANITIZE="
+
+// hashTierAesName is the name of the hash tier that runs the AES rounds.
+let hashTierAesName = "aes"
+
+// hashTierSoftwareName is the name of the hash tier of the software fold, which the interpreter runs on.
+let hashTierSoftwareName = "software"
+
+// switchOff is the value that turns a switch off.
+let switchOff = "off"
+
+// switchOn is the value that turns a switch on.
+let switchOn = "on"
+
+// armedDescendantsMark is the start of the value that arms a process's tracking of its descendants.
+let armedDescendantsMark = "A"
+
+// armedDescendantsMarkByte is the byte of armedDescendantsMark, which the runtime compares with a value's first byte.
+let armedDescendantsMarkByte = 65 as Byte
+
+// sanitizeFreesWord is the name of the option that writes a line to standard error at each free of the counted door.
+let sanitizeFreesWord = "frees"
+
+// sanitizeQuarantineWord is the name of the option that sets the bytes of freed boxes each heap's quarantine holds.
+let sanitizeQuarantineWord = "quarantine"
+
+// sanitizeOptionOn is the value that turns an on-or-off option of the sanitizer on.
+let sanitizeOptionOn = "1"
+
+// sanitizeOptionOnByte is the byte of sanitizeOptionOn, which the runtime compares with a value's first byte.
+let sanitizeOptionOnByte = 49 as Byte
+
+// sanitizeOptionOff is the value that turns an on-or-off option of the sanitizer off.
+let sanitizeOptionOff = "0"
+
+// sanitizeOptionOffByte is the byte of sanitizeOptionOff, which the runtime compares with a value's first byte.
+let sanitizeOptionOffByte = 48 as Byte
+
+// recordBoxKind is a record's box: the fields of a type, the case index and payload of a union, or a box that the runtime gives the program to own and no other kind names.
+let recordBoxKind = 0 as Count
+
+// stringBoxKind is a String's bytes.
+let stringBoxKind = 1 as Count
+
+// arrayBoxKind is an array's box: its count, its room and the address of its buffer.
+let arrayBoxKind = 2 as Count
+
+// emptyCaseBoxKind is the empty case of a union held as its payload, which native code holds as 0 or as the String niche: one object that no one owns and nothing frees.
+let emptyCaseBoxKind = 3 as Count
+
+// frozenValueBoxKind is a frozen value's box, which many owners share.
+let frozenValueBoxKind = 6 as Count
+
+// serviceBoxKind is a service's record, which every hold on the service shares.
+let serviceBoxKind = 7 as Count
+
+// byteArrayBoxKind is a byte array's box.
+let byteArrayBoxKind = 8 as Count
+
+// functionValueBoxKind is a function value's box, which the values that copy it share: its count, the function it calls and its drop routine, then what it captured.
+let functionValueBoxKind = 9 as Count
+
+// promiseBoxKind is the promise of an async call or of a reply.
+let promiseBoxKind = 10 as Count
+
+// deferredReplyBoxKind is a deferred reply, a Reply, which its answer finishes.
+let deferredReplyBoxKind = 11 as Count
+
+// arrayBufferBoxKind is the buffer that an array holds its elements in.
+let arrayBufferBoxKind = 12 as Count
+
+// interfaceValueBoxKind is an interface value's box: the concrete type's code for the interface and the value.
+let interfaceValueBoxKind = 13 as Count
+
+// runtimeRecordBoxKind is a box that the runtime made for itself and that the counters of HeapStats leave out: a behaviour's record, the runtime's scaffolding.
+let runtimeRecordBoxKind = 14 as Count
+
+// boxKindName is the name of a kind of box, as a report gives it.
+function boxKindName(kind Count) returns String
+	return match kind 'kind'
+		0 gives "record"
+		1 gives "string"
+		2 gives "array"
+		3 gives "empty case"
+		6 gives "frozen value"
+		7 gives "service"
+		8 gives "byte array"
+		9 gives "function value"
+		10 gives "promise"
+		11 gives "deferred reply"
+		12 gives "array buffer"
+		13 gives "interface value"
+		14 gives "runtime record"
+		default gives panic("runtime: {kind} is no kind of box")
+	end 'kind'
+end 'boxKindName'
+
+// boxKindCounted is whether a box of the kind holds a count of its owners.
+function boxKindCounted(kind Count) returns bool
+	return match kind 'kind'
+		6 gives true
+		7 gives true
+		9 gives true
+		0 gives false
+		1 gives false
+		2 gives false
+		3 gives false
+		8 gives false
+		10 gives false
+		11 gives false
+		12 gives false
+		13 gives false
+		14 gives false
+		default gives panic("runtime: {kind} is no kind of box")
+	end 'kind'
+end 'boxKindCounted'
+
+// boxKindCountOffset is where a box of the kind holds its count of owners.
+function boxKindCountOffset(kind Count) returns Count
+	return match kind 'kind'
+		6 gives frozenCountOffset
+		7 gives serviceCountOffset
+		9 gives closureCountOffset
+		default gives panic("runtime: a box of kind {kind} holds no count")
+	end 'kind'
+end 'boxKindCountOffset'

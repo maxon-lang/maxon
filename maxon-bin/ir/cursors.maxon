@@ -51,19 +51,20 @@ function setCursorField(mutates l Lowerer, cursor Reg, field Count, value Reg)
 	emit(l, i: newStoreField(cursor, offset: fieldOffset(field, tagged: false), src: value, borrow: false))
 end 'setCursorField'
 
-// untaggedBox is a box of words words that owns no more than its words: it has no tag and drops nothing.
-function untaggedBox(mutates l Lowerer, words Count) returns Reg
+// untaggedBox is a box of words words that holds a value of the type ty and owns no more than its words: it has no tag and
+// drops nothing.
+function untaggedBox(mutates l Lowerer, words Count, ty ast.TypeID) returns Reg
 	let box = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newAlloc(box, bytes: boxBytes(words, tagged: false), drop: 0))
+	emitAlloc(l, dst: box, bytes: boxBytes(words, tagged: false), ty: ty, drop: 0)
 	return box
 end 'untaggedBox'
 
-// newCursor is a cursor box of fields words that borrows source in its field sourceField, which fails with
+// newCursor is a cursor box of the type ty, of fields words, that borrows source in its field sourceField, which fails with
 // bufferIndexOutOfBounds where the length of what it walks is 0.
-function newCursor(mutates l Lowerer, p ast.Project, ms ast.ModuleState, length Reg, source Reg, fields Count, sourceField Count) returns Reg
+function newCursor(mutates l Lowerer, p ast.Project, ms ast.ModuleState, length Reg, source Reg, fields Count, sourceField Count, ty ast.TypeID) returns Reg
 	let present = compareWith(l, op: CmpOp.cmpNe, a: length, value: 0 as Word, unsigned: false)
 	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorBufferIndexOutOfBounds)
-	let cursor = untaggedBox(l, words: fields)
+	let cursor = untaggedBox(l, words: fields, ty: ty)
 	emit(l, i: newStoreField(cursor, offset: fieldOffset(sourceField, tagged: false), src: source, borrow: true))
 	return cursor
 end 'newCursor'
@@ -78,7 +79,8 @@ end 'cursorLength'
 function lowerCursorCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = arrayOfCall(l, p: p, ms: ms, c: c)
 	let n = arrayLength(l, p: p, ms: ms, box: box, arr: recv)
-	let cursor = newCursor(l, p: p, ms: ms, length: n, source: recv, fields: cursorFields, sourceField: cursorSourceField)
+	let cursorTy = appliedTypeOf(l, p: p, ms: ms, node: c.node)
+	let cursor = newCursor(l, p: p, ms: ms, length: n, source: recv, fields: cursorFields, sourceField: cursorSourceField, ty: cursorTy)
 	let start = konst(l, value: 0 as Word)
 	setCursorField(l, cursor: cursor, field: cursorPositionField, value: start)
 	return cursor
@@ -150,7 +152,8 @@ end 'lowerCursorPeek'
 function lowerStringCursorCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let text = argAt(args, index: 0)
 	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(text))
-	let cursor = newCursor(l, p: p, ms: ms, length: size, source: text, fields: stringCursorFields, sourceField: stringCursorTextField)
+	let cursorTy = appliedTypeOf(l, p: p, ms: ms, node: c.node)
+	let cursor = newCursor(l, p: p, ms: ms, length: size, source: text, fields: stringCursorFields, sourceField: stringCursorTextField, ty: cursorTy)
 	let start = konst(l, value: 0 as Word)
 	setCursorField(l, cursor: cursor, field: stringCursorStartField, value: start)
 	let stop = clusterEnd(l, text: text, from: start)

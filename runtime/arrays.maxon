@@ -12,7 +12,9 @@
 
 // arrayNew is a new empty array: no buffer yet.
 function arrayNew() returns Count
-	return alloc(arrayHeaderBytes)
+	let box = alloc(arrayHeaderBytes)
+	sanitizeKind(box, kind: arrayBoxKind)
+	return box
 end 'arrayNew'
 
 // arrayNewWith is a new empty array with room for count elements of elementBytes bytes each (arrayRoom).
@@ -27,12 +29,13 @@ end 'arrayNewWith'
 // and the room where the room is at most arrayInlineBytes, and else a box and a buffer of the heap's; a box alone for none.
 function arrayRoom(length Count, elementBytes Count) returns Count
 	let bytes = collectionBytes(length, elementBytes: elementBytes)
-	if bytes == 0 then return alloc(arrayHeaderBytes)
+	if bytes == 0 then return arrayNew()
 	var box = noBox
 	var buffer = noBox
 	if bytes > arrayInlineBytes 'apart'
 		box = alloc(arrayHeaderBytes)
 		buffer = allocUnzeroed(bytes)
+		sanitizeKind(buffer, kind: arrayBufferBoxKind)
 	end 'apart' else 'held'
 		box = allocUnzeroed(__Raw.wrappingAdd(arrayHeaderBytes, right: bytes))
 		buffer = __Raw.wrappingAdd(box, right: arrayHeaderBytes)
@@ -40,6 +43,7 @@ function arrayRoom(length Count, elementBytes Count) returns Count
 	__Raw.storeWord(box, offset: arrayLengthOffset, value: length)
 	__Raw.storeWord(box, offset: arrayCapacityOffset, value: length)
 	__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
+	sanitizeKind(box, kind: arrayBoxKind)
 	return box
 end 'arrayRoom'
 
@@ -296,6 +300,7 @@ function collectionMove(box Count, capacity Count, elementBytes Count)
 	if heldInBox(box, buffer: old) 'outgrown'
 		// The elements leave the box's own room for a buffer of the heap's; the room is the box's, so it is not freed.
 		let buffer = allocUnzeroed(collectionBytes(capacity, elementBytes: elementBytes))
+		sanitizeKind(buffer, kind: arrayBufferBoxKind)
 		copyBytes(old, target: buffer, count: collectionBytes(collectionLength(box), elementBytes: elementBytes))
 		__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
 		__Raw.storeWord(box, offset: arrayCapacityOffset, value: capacity)
@@ -304,6 +309,7 @@ function collectionMove(box Count, capacity Count, elementBytes Count)
 	let held = collectionBytes(__Raw.loadWord(box, offset: arrayCapacityOffset), elementBytes: elementBytes)
 	let length = collectionBytes(collectionLength(box), elementBytes: elementBytes)
 	let buffer = grownBox(old, held: held, kept: length, bytes: collectionBytes(capacity, elementBytes: elementBytes))
+	sanitizeKind(buffer, kind: arrayBufferBoxKind)
 	if buffer != old 'moved'
 		__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
 		free(old)

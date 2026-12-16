@@ -46,9 +46,9 @@ let baseCompilerFix = ": pass a compiler of your own (gate selfab: --base-compil
 // tools/gen/, and so the tree's runtime/ and stdlib/ are compiled by the tree's compiler alone and may use what it has the day they land.
 // Every run of the seed asks for it here: a landing's rebase moves the pin under a running gate, after the launcher fetched the seed of
 // the pin before it.
-export function librarySeed() returns String throws sys.Failure
+export function librarySeed(table hosts.Targets) returns String throws sys.Failure
 	var fetcher = ScriptFetcher.make()
-	return try stagedSeed(".", target: hosts.target(), table: try hosts.Targets.read(), fetcher: fetcher)
+	return try stagedSeed(".", target: hosts.target(), table: table, fetcher: fetcher)
 end 'librarySeed'
 
 // stagedSeed is the tree's copy of its seed beside the library of the seed's release, fetched first unless the tree holds the release
@@ -64,10 +64,9 @@ let seedRenewal = ".\\tools\\seed.ps1 (./tools/seed.sh on Linux and macOS)"
 
 // seedFor is the seed that builds C1 of the tree, as an absolute path: the repository's for the repository (the gate's working
 // directory), else the one in the tree's own .bootstrap/; either is the copy staged beside its release's library.
-export function seedFor(tree String) returns String throws sys.Failure
-	if (try physicalPath(tree)) == (try physicalPath(".")) then return try librarySeed()
+export function seedFor(tree String, table hosts.Targets) returns String throws sys.Failure
+	if (try physicalPath(tree)) == (try physicalPath(".")) then return try librarySeed(table)
 	var fetcher = ScriptFetcher.make()
-	let table = try hosts.Targets.read()
 	return try treeSeed(tree, target: hosts.target(), table: table, rootSeed: try table.seedPath(hosts.target()), fetcher: fetcher)
 end 'seedFor'
 
@@ -224,9 +223,9 @@ export function sourceTrees() returns StringArray
 end 'sourceTrees'
 
 // compilerSources are what the compiler is built from: its trees and the seed.
-function compilerSources() returns StringArray throws sys.Failure
+function compilerSources(table hosts.Targets) returns StringArray throws sys.Failure
 	var sources = compilerTrees()
-	sources.push(try seedFor("."))
+	sources.push(try seedFor(".", table: table))
 	return sources
 end 'compilerSources'
 
@@ -239,52 +238,52 @@ export type Builder
 		return Builder{defines: versionDefines()}
 	end 'make'
 
-	function compilerStamp() returns String throws sys.Failure
-		let sources = try stamp.pathsDigest(try compilerSources(), omit: stamp.Omitted.none())
+	function compilerStamp(table hosts.Targets) returns String throws sys.Failure
+		let sources = try stamp.pathsDigest(try compilerSources(table), omit: stamp.Omitted.none())
 		return "{chainStampLine}\nsources {sources}\ndefines {defines.joined(separator: " ")}"
 	end 'compilerStamp'
 
 	// isCurrent is whether the compiler is there and was built through C1 from the sources as they are.
-	function isCurrent() returns bool throws sys.Failure
+	function isCurrent(table hosts.Targets) returns bool throws sys.Failure
 		if not File.exists(try sys.pathOf(compilerPath())) then return false
-		return stamp.stampHolds(compilerStampPath(), stamp: try self.compilerStamp())
+		return stamp.stampHolds(compilerStampPath(), stamp: try self.compilerStamp(table))
 	end 'isCurrent'
 
 	// buildCompiler has the seed build C1 against its release's library and C1 build the compiler against the tree's, and stamps
 	// it. It is the one producer of maxon-bin/.maxon/maxon: a compiler the seed alone built would carry the release's runtime while
 	// every program it builds links the tree's, and the two disagree wherever the runtime changed since the release.
-	export function buildCompiler() throws sys.Failure
+	export function buildCompiler(table hosts.Targets) throws sys.Failure
 		try sys.makeDirectories(binDirectory)
 		try sys.makeDirectories(compilerDirectory)
-		let before = try self.compilerStamp()
+		let before = try self.compilerStamp(table)
 		sys.remove(compilerStampPath())
 		let compiler = compilerPath()
 		let c1 = named("c1")
-		try self.buildBySeed(try seedFor("."), path: c1)
+		try self.buildBySeed(try seedFor(".", table: table), path: c1)
 		try sys.execute("", env: sys.noEnvironment(), name: c1, args: try self.selfBuildArgs(c1, path: compiler, extra: StringArray.create(0)))
 		sys.remove(c1)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
-		let after = try self.compilerStamp()
+		let after = try self.compilerStamp(table)
 		if after != before then return
 		try sys.writeText(compilerStampPath(), text: after)
 	end 'buildCompiler'
 
 	// build makes the day-to-day compiler, unless it is already built from the sources as they are.
-	export function build() throws sys.Failure
-		let built = try self.isCurrent()
+	export function build(table hosts.Targets) throws sys.Failure
+		let built = try self.isCurrent(table)
 		if built 'current'
 			print("build: {compilerPath()} is already built through C1 from the sources as they are\n")
 			return
 		end 'current'
 		let start = sys.now()
-		try self.buildCompiler()
+		try self.buildCompiler(table)
 		print("build: {compilerPath()} built through C1 from the sources as they are in {sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))}\n")
 	end 'build'
 
 	// current is the compiler made of the sources as they are, built first when it is missing or of other sources, as an
 	// absolute path.
-	export function current() returns String throws sys.Failure
-		try self.build()
+	export function current(table hosts.Targets) returns String throws sys.Failure
+		try self.build(table)
 		return try sys.absolute(compilerPath())
 	end 'current'
 

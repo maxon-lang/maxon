@@ -82,13 +82,13 @@ function main() returns ExitCode
 		return exitFailed
 	end 'noSeed'
 	// The merge of two lists of passes is a small step of a landing's rebase, which runs without the machine's lock.
-	if command == passedRowsCommand then return ended(ran(command, args: rest))
+	if command == passedRowsCommand then return ended(ran(command, args: rest, table: table))
 	// selfargs only prints arguments, between the builds of tools/scripts/build-from-seed.sh, whose outputs in bin/ (that gate itself, c1)
 	// it must leave where they are, and whose argument list must hold nothing else: it neither takes the lock nor cleans bin/.
-	if command == selfArgsCommand then return ended(ran(command, args: fromLaunchDirectory(rest)))
+	if command == selfArgsCommand then return ended(ran(command, args: fromLaunchDirectory(rest), table: table))
 	// A landing holds the machine's lock only while it runs a step of the gate, so that its fetches, rebases and pushes hold up no other gate.
-	if command == landCommand then return land.run(fromLaunchDirectory(rest))
-	if command == selfTimeCommand and rest.count() > 0 and rest.get(0) == "union" then return selftime.run(rest)
+	if command == landCommand then return land.run(fromLaunchDirectory(rest), table: table)
+	if command == selfTimeCommand and rest.count() > 0 and rest.get(0) == "union" then return selftime.run(rest, table: table)
 	let held = try sys.holdMachineLock() otherwise (error) 'unlocked'
 		printError("{error.text()}\n")
 		return exitFailed
@@ -148,17 +148,17 @@ end 'launchRelative'
 
 // dispatched runs the command.
 function dispatched(command String, rest StringArray, table hosts.Targets) returns ExitCode
-	if command == selfabCommand then return selfab.run(rest)
-	if command == stdlibCommand then return library.run(rest)
-	if command == preemptCommand then return preempt.run(rest)
-	if command == specsCommand then return specs.runSpecs(rest)
+	if command == selfabCommand then return selfab.run(rest, table: table)
+	if command == stdlibCommand then return library.run(rest, table: table)
+	if command == preemptCommand then return preempt.run(rest, table: table)
+	if command == specsCommand then return specs.runSpecs(rest, table: table)
 	if command == specStepCommand then return specs.runStep(rest)
-	if command == selfTimeCommand then return selftime.run(rest)
+	if command == selfTimeCommand then return selftime.run(rest, table: table)
 	if command == scaleCommand then return scale.run(rest)
-	if command == chainCommand then return seed.runChain(rest)
+	if command == chainCommand then return seed.runChain(rest, table: table)
 	if command == suitesCommand then return suites.run(rest, table: table)
 	if command == checkCommand then return check.run(rest, table: table)
-	return ended(ran(command, args: rest))
+	return ended(ran(command, args: rest, table: table))
 end 'dispatched'
 
 // ended is the exit of a command that ran to its end or failed, saying the failure.
@@ -175,20 +175,20 @@ function printFailure(why String) returns ExitCode
 end 'printFailure'
 
 // ran runs a command of the compiler, the programs and the stamps, and gives its verdict.
-function ran(command String, args StringArray) returns sys.StepVerdict
-	try runCommand(command, args: args) otherwise (error) 'failed'
+function ran(command String, args StringArray, table hosts.Targets) returns sys.StepVerdict
+	try runCommand(command, args: args, table: table) otherwise (error) 'failed'
 		return sys.StepVerdict.failed(error.text())
 	end 'failed'
 	return sys.StepVerdict.passed
 end 'ran'
 
-function runCommand(command String, args StringArray) throws sys.Failure
+function runCommand(command String, args StringArray, table hosts.Targets) throws sys.Failure
 	if command == buildCommand 'build'
 		try requireArgs(args, count: 0)
-		try compilers.Builder.make().build()
+		try compilers.Builder.make().build(table)
 	end 'build' else if command == generateCommand 'generate'
 		try requireArgs(args, count: 0)
-		try programs.generate()
+		try programs.generate(table)
 	end 'generate' else if command == programCommand 'program'
 		if args.count() != 1 and args.count() != 2 then throw sys.fail(usage)
 		let source = try args.get(0) otherwise throw sys.fail(usage)
@@ -196,7 +196,7 @@ function runCommand(command String, args StringArray) throws sys.Failure
 		if args.count() == 2 'given'
 			compiler = args.get(1).clone()
 		end 'given' else 'current'
-			compiler = try compilers.Builder.make().current()
+			compiler = try compilers.Builder.make().current(table)
 		end 'current'
 		print("{try programs.program(compiler, source: source)}\n")
 	end 'program' else if command == selfArgsCommand 'selfargs'

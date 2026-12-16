@@ -32,6 +32,12 @@ export union CheckError implements Error
 	signalConstRow(name String)
 	signalTwice(line Count, name String, system String)
 	numberTwice(line Count, name String, other String, system String)
+	variableName(line Count, name String)
+	variableFile(line Count, name String, file String)
+	wordVariable(line Count, name String, variable String)
+	wordFile(line Count, name String, file String)
+	kindCount(line Count, name String, count String)
+	kindUnusedCount(line Count, name String)
 
 	export function text() returns String
 		return match self 'error'
@@ -51,6 +57,12 @@ export union CheckError implements Error
 			signalConstRow(name) gives "{tablePath}: a row declares {name}, which the signal rows make: delete the row"
 			signalTwice(line, name, system) gives "{at(line)}signal {name} has a number on {system} in two rows"
 			numberTwice(line, name, other, system) gives "{at(line)}signal {name} has the number of {other} on {system}"
+			variableName(line, name) gives "{at(line)}the variable {name} is not named as a variable is: ending in {variableSuffix}"
+			variableFile(line, name, file) gives "{at(line)}the variable {name} goes to {file}: a variable goes to the runtime or the IR"
+			wordVariable(line, name, variable) gives "{at(line)}the word {name} is of the variable {variable}, which no variable row declares"
+			wordFile(line, name, file) gives "{at(line)}the word {name} goes to {file}: a word goes to the runtime or the IR"
+			kindCount(line, name, count) gives "{at(line)}the kind {name} has the count offset {count}, which is no row of the runtime"
+			kindUnusedCount(line, name) gives "{at(line)}the kind {name} holds no kind and has a count offset"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -74,7 +86,49 @@ function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkSignals(table, linuxSystem: false)
 	try checkSignalConstNames(table)
 	try checkImports(table, systems: systems)
+	try checkVariables(table)
+	try checkKinds(table)
 end 'checkTable'
+
+// checkVariables refuses a variable whose name does not end in variableSuffix, which its refusal prefix is named from, a variable
+// or a word that goes to a file but the runtime's and the IR's, and a word of a variable no row declares.
+function checkVariables(table Table) throws CheckError
+	var declared = NameSet.create()
+	for v in table.variables 'variables'
+		if not v.name.endsWith(variableSuffix) then throw CheckError.variableName(v.line, name: v.name.clone())
+		match v.to.beyondRuntimeAndIr() 'file'
+			some(file) then throw CheckError.variableFile(v.line, name: v.name.clone(), file: file.clone())
+			none then declared.insert(v.name.clone())
+		end 'file'
+	end 'variables'
+	for w in table.variableWords 'words'
+		for variable in w.variables 'of'
+			if not declared.contains(variable) then throw CheckError.wordVariable(w.line, name: w.name.clone(), variable: variable.clone())
+		end 'of'
+		match w.to.beyondRuntimeAndIr() 'file'
+			some(file) then throw CheckError.wordFile(w.line, name: w.name.clone(), file: file.clone())
+			none then continue 'words'
+		end 'file'
+	end 'words'
+end 'checkVariables'
+
+// checkKinds refuses a kind whose count offset is no const row of the runtime's, and a place that no kind holds with one.
+function checkKinds(table Table) throws CheckError
+	for k in table.kinds 'kinds'
+		if not k.count.isSome() then continue 'kinds'
+		let count = k.count.clone().unwrap()
+		if not k.text.isSome() then throw CheckError.kindUnusedCount(k.line, name: k.name.clone())
+		if not runtimeConstNamed(table, name: count) then throw CheckError.kindCount(k.line, name: k.name.clone(), count: count.clone())
+	end 'kinds'
+end 'checkKinds'
+
+// runtimeConstNamed is whether a const row that the runtime gets has the name.
+function runtimeConstNamed(table Table, name String) returns bool
+	for c in table.consts 'consts'
+		if c.name == name and c.to.runtime then return true
+	end 'consts'
+	return false
+end 'runtimeConstNamed'
 
 // checkImports refuses an import row of a system the target table lacks or whose programs import nothing, Windows' with fixed
 // words, a name listed twice in a system, and two rows that are one case of ast.HostImport.

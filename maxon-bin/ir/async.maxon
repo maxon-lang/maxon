@@ -29,14 +29,15 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 			// Every argument is lowered by now, so nothing fails between the box and the async that takes it.
 			let at = try leading + i otherwise panic("lower: an argument past memory")
 			let view = try args.get(at) otherwise panic("lower: an async call's argument past its list")
-			try args.set(at, value: viewBox(l, view: view)) otherwise panic("lower: an async call's argument past its list")
+			let viewTy = applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(i).ty)
+			try args.set(at, value: viewBox(l, view: view, ty: viewTy)) otherwise panic("lower: an async call's argument past its list")
 		end 'view'
 	end 'views'
 	let words = resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
 	if words > 0 'inPlace'
 		// The area is a box of the call's, which the function writes and returns and the promise then owns: the coroutine
 		// frees it where the function throws or never starts (backend.emitAsyncThunk).
-		args.push(unfilledBox(l, words: words))
+		args.push(unfilledBox(l, words: words, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy))
 	end 'inPlace'
 	let promise = newReg(l, kind: IrKind.kindManaged)
 	let instr = l.b.asyncInstr(promise, target: target, args: args, owns: ast.ownedPlaces(owned, leading: leading))
@@ -62,14 +63,14 @@ function ownsArrayOfView(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: have, want: want)
 end 'ownsArrayOfView'
 
-// viewBox is a box of the words of view, a view of the whole of an array that a coroutine owns, which owns the array: the
+// viewBox is a box of the words of view, of the type ty, a view of the whole of an array that a coroutine owns, which owns the array: the
 // view's frame area is the caller's, which a promise that borrows nothing may outlive, and the thunk drops the array and
 // frees the box once the function returns (backend.emitAsyncThunk).
-function viewBox(mutates l Lowerer, view Reg) returns Reg
+function viewBox(mutates l Lowerer, view Reg, ty ast.TypeID) returns Reg
 	let source = viewSource(l, view: view)
 	let start = viewWord(l, view: view, word: viewStartWord)
 	let count = viewWord(l, view: view, word: viewCountWord)
-	let box = unfilledBox(l, words: viewWords)
+	let box = unfilledBox(l, words: viewWords, ty: ty)
 	emit(l, i: newStoreField(box, offset: wordOffset(viewSourceWord), src: source, borrow: false))
 	emit(l, i: newStoreField(box, offset: wordOffset(viewStartWord), src: start, borrow: false))
 	emit(l, i: newStoreField(box, offset: wordOffset(viewCountWord), src: count, borrow: false))

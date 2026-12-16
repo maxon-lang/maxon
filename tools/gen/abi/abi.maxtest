@@ -41,6 +41,12 @@ function accepted(src String, what String) returns output.Outputs
 	end 'refused'
 end 'accepted'
 
+// acceptedRuntimeAndIr is the runtime's file and the IR's of the table src, which a test expects accepted.
+function acceptedRuntimeAndIr(src String, what String) returns (String, String)
+	let outs = accepted(src, what: what)
+	return (fixture.outputCode(outs, path: runtimeOutput), fixture.outputCode(outs, path: irOutput))
+end 'acceptedRuntimeAndIr'
+
 test 'a small table generates each file of layouts and the imports'
 	let outs = accepted(smallTable(), what: "the small table")
 	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
@@ -200,9 +206,7 @@ let violationRows = "violation\tleak\tleak\t-\ta value still live at the end.\nv
 
 test 'a kind of violation is numbered by its place, and its tail and the accesses a report names go to the runtime and the IR'
 	let src = "{smallTable()}{violationRows}"
-	let outs = accepted(src, what: "the table of the violation rows")
-	let irCode = fixture.outputCode(outs, path: irOutput)
-	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	let (runtimeCode, irCode) = acceptedRuntimeAndIr(src, what: "the table of the violation rows")
 	if runtimeCode.contains("leakViolationTail") then panic("a kind of no tail has one")
 	if runtimeCode.contains("AccessKind") then panic("the runtime's file names the accesses, which the door is given")
 	Expect.contains(runtimeCode, needle: "\n// provenAccessViolationName names an access past the end.\nlet provenAccessViolationName = \"proven access out of range\"\n", message: "the name of a kind")
@@ -242,3 +246,49 @@ test 'the case of an import is its C name in camel case, without leading undersc
 	Expect.equal(importCaseOf("clock_gettime_nsec_np"), expected: "clockGettimeNsecNp")
 	Expect.equal(importCaseOf("pthread_key_create"), expected: "pthreadKeyCreate")
 end 'the case of an import is its C name in camel case, without leading underscores'
+
+// variableRows are two environment variables of the runtime, the first read by the compiler too, and the words of the first, after
+// the small table's rows, which end at line 11.
+let variableRows = "variable\thashTierVariable\tMAXON_HASH_TIER\truntime ir\tthe tier of the seeded hash.\nvariable\twerVariable\tMAXON_WER\truntime\twhether Windows reports the program's faults.\nvariableWord\thashTierVariable\thashTierAesName\taes\truntime ir\tthe tier that runs the AES rounds.\nvariableWord\twerVariable hashTierVariable\tswitchOn\ton\truntime\tthe word that turns a switch on.\n"
+
+test 'an environment variable and its words are lets of the files its row names, and the runtime has its refusal prefix'
+	let (runtimeCode, irCode) = acceptedRuntimeAndIr("{smallTable()}{variableRows}", what: "the table of the variable rows")
+	Expect.contains(runtimeCode, needle: "\n// hashTierVariable is the tier of the seeded hash.\nlet hashTierVariable = \"MAXON_HASH_TIER\"\n", message: "the runtime's variable")
+	Expect.contains(runtimeCode, needle: "\n// hashTierRefusalPrefix starts the refusal of a value of MAXON_HASH_TIER that the program cannot take: the variable's name and =.\nlet hashTierRefusalPrefix = \"MAXON_HASH_TIER=\"\n", message: "the refusal's prefix, made from the row")
+	Expect.contains(runtimeCode, needle: "\n// hashTierAesName is the tier that runs the AES rounds.\nlet hashTierAesName = \"aes\"\n", message: "the runtime's word")
+	Expect.contains(irCode, needle: "\n// hashTierVariable is the tier of the seeded hash.\nexport let hashTierVariable = \"MAXON_HASH_TIER\"\n", message: "the compiler's variable")
+	Expect.contains(irCode, needle: "\n// hashTierAesName is the tier that runs the AES rounds.\nexport let hashTierAesName = \"aes\"\n", message: "the compiler's word")
+	if irCode.contains("werVariable") or irCode.contains("switchOn") then panic("a variable or a word of the runtime's alone is in the IR's file")
+	if irCode.contains("RefusalPrefix") then panic("the IR's file has a refusal prefix, which only the runtime writes")
+end 'an environment variable and its words are lets of the files its row names, and the runtime has its refusal prefix'
+
+test 'a variable row names a variable, and a word row names variables of its table'
+	Expect.contains(tableProblem("{smallTable()}variable\thashTier\tMAXON_HASH_TIER\truntime\tx.\n"), needle: ":12: the variable hashTier is not named as a variable is: ending in Variable", message: "a variable of a name not ending in Variable")
+	Expect.contains(tableProblem("{smallTable()}variable\thashTierVariable\tMAXON_HASH_TIER\tbackend\tx.\n"), needle: ":12: the variable hashTierVariable goes to backend: a variable goes to the runtime or the IR", message: "a variable of another file")
+	Expect.contains(tableProblem("{smallTable()}variable\ta\tMAXON_A\tRuntime\tx.\n"), needle: "none of its column's words", message: "a file that is none")
+	Expect.contains(tableProblem("{smallTable()}variableWord\tnoVariable\tword\tx\truntime\tx.\n"), needle: ":12: the word word is of the variable noVariable, which no variable row declares", message: "a word of no variable")
+	Expect.contains(tableProblem("{smallTable()}variable\tuseVariable\tMAXON_USE\truntime\tx.\nvariableWord\tuseVariable\tword\tx\tbackend\tx.\n"), needle: ":13: the word word goes to backend: a word goes to the runtime or the IR", message: "a word of another file")
+	Expect.contains(tableProblem("{smallTable()}variable\tuseVariable\tMAXON_USE\truntime\tx.\nvariable\tuseVariable\tMAXON_USE\truntime\tx.\n"), needle: ":13: useVariable is declared twice", message: "a variable twice")
+end 'a variable row names a variable, and a word row names variables of its table'
+
+// kindRows are the places of three kinds of box after the small table's rows, which end at line 11: a counted kind (by the count
+// offset row it names), a kind of no count, and a place no kind holds.
+let kindRows = "const\tfrozenCountOffset\t0\twords\truntime\t-\twhere it holds how many owners share it.\nkind\trecord\trecord\t-\ta record's box.\nkind\tunusedOne\t-\t-\ta place that no kind holds.\nkind\tfrozenValue\tfrozen value\tfrozenCountOffset\ta frozen value's box.\n"
+
+test 'a kind of box is numbered by its place, a place no kind holds counts, and the runtime has the count offset of a counted kind'
+	let (runtimeCode, irCode) = acceptedRuntimeAndIr("{smallTable()}{kindRows}", what: "the table of the kind rows")
+	Expect.contains(irCode, needle: "\n// recordBoxKind is a record's box.\nexport let recordBoxKind = 0 as Count\n", message: "the first kind")
+	Expect.contains(irCode, needle: "export let frozenValueBoxKind = 2 as Count\n", message: "a kind after a place no kind holds")
+	if irCode.contains("unusedOne") then panic("a place no kind holds is named")
+	Expect.contains(irCode, needle: "export function boxKindName(kind Count) returns String\n\treturn match kind 'kind'\n\t\t0 gives \"record\"\n\t\t2 gives \"frozen value\"\n\t\tdefault gives panic(\"ir: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindName'\n", message: "the name of each kind")
+	Expect.contains(runtimeCode, needle: "let frozenValueBoxKind = 2 as Count\n", message: "the runtime's number of a kind")
+	Expect.contains(runtimeCode, needle: "function boxKindName(kind Count) returns String\n", message: "the runtime's name of a kind")
+	Expect.contains(runtimeCode, needle: "function boxKindCounted(kind Count) returns bool\n\treturn match kind 'kind'\n\t\t2 gives true\n\t\t0 gives false\n\t\tdefault gives panic(\"runtime: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindCounted'\n", message: "which kinds hold a count")
+	Expect.contains(runtimeCode, needle: "function boxKindCountOffset(kind Count) returns Count\n\treturn match kind 'kind'\n\t\t2 gives frozenCountOffset\n\t\tdefault gives panic(\"runtime: a box of kind \{kind\} holds no count\")\n\tend 'kind'\nend 'boxKindCountOffset'\n", message: "the count offset of a counted kind")
+end 'a kind of box is numbered by its place, a place no kind holds counts, and the runtime has the count offset of a counted kind'
+
+test 'a kind row names the count offset row of the runtime that its kind holds'
+	Expect.contains(tableProblem("{smallTable()}kind\tfrozenValue\tfrozen value\tfrozenCountOffset\ta box.\n"), needle: ":12: the kind frozenValue has the count offset frozenCountOffset, which is no row of the runtime", message: "a count offset of no row")
+	Expect.contains(tableProblem("{smallTable()}const\tfrozenCountOffset\t0\twords\tbackend\t-\tx.\nkind\tfrozenValue\tfrozen value\tfrozenCountOffset\ta box.\n"), needle: ":13: the kind frozenValue has the count offset frozenCountOffset, which is no row of the runtime", message: "a count offset the runtime does not get")
+	Expect.contains(tableProblem("{smallTable()}const\tfrozenCountOffset\t0\twords\truntime\t-\tx.\nkind\tunusedOne\t-\tfrozenCountOffset\ta place.\n"), needle: ":13: the kind unusedOne holds no kind and has a count offset", message: "a place of no kind with a count")
+end 'a kind row names the count offset row of the runtime that its kind holds'

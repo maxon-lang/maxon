@@ -32,10 +32,6 @@ function inPart(suite Suite, part String) returns StringArray
 	return names
 end 'inPart'
 
-function targetsTable() returns hosts.Targets
-	return try hosts.Targets.read() otherwise panic("matrix.sh did not read tools/scripts/targets/targets.tsv")
-end 'targetsTable'
-
 typealias Hosts = Array with Host
 
 // hostsOf are a host of each target of the table, and of each seeded one a host-only one too; a Windows host is host-only alone,
@@ -52,7 +48,7 @@ end 'hostsOf'
 // No lane of a seeded host runs the executables of a target that runs a cross-built compiler: the gate uses no emulator, and
 // they run on that target's native job alone. What another host does for that target is compile.
 test 'no lane of a seeded host runs a cross-built target'
-	let table = targetsTable()
+	let table = hosts.fixtureTargets()
 	for c in table.crossBuilt 'crossBuilt'
 		for h in hostsOf(table) 'hosts'
 			if h.crossBuilt() then continue 'hosts'
@@ -80,7 +76,7 @@ end 'no lane of a seeded host runs a cross-built target'
 // Every host says of every other target's executables whether it runs them, as the fault line of each target's program asks:
 // only macOS runs macOS's, and none fails the step for want of an answer.
 test 'every host answers whether it runs each target'
-	let table = targetsTable()
+	let table = hosts.fixtureTargets()
 	for h in hostsOf(table) 'hosts'
 		for t in table.all 'targets'
 			if t == h.target then continue 'targets'
@@ -94,7 +90,7 @@ end 'every host answers whether it runs each target'
 // only it can run: the compiler's own suites, the debug info with the fault line of its target's program, the spec tests, the
 // corpus, the behaviours reruns and the servers' tests.
 test 'a cross-built host reaches what only it runs'
-	let table = targetsTable()
+	let table = hosts.fixtureTargets()
 	for c in table.crossBuilt 'crossBuilt'
 		let h = Host.of(c, table: table, hostOnly: false, part: Option.none)
 		let suite = Suite.make(h.clone(), compiler: "maxon")
@@ -113,7 +109,7 @@ end 'a cross-built host reaches what only it runs'
 // the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, the steps that compile and run test
 // programs on the host in `run`, everything else in `main`.
 test 'the parts of the gate are the whole of it'
-	for h in hostsOf(targetsTable()) 'hosts'
+	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		let suite = Suite.make(h.clone(), compiler: "maxon")
 		for lane in reached(suite) 'lanes'
 			var runBy = 0 as Count
@@ -157,7 +153,7 @@ end 'the parts of the gate are the whole of it'
 // A lane no table names has no part, and partOf, which every run asks of every lane it reaches, panics on it where it would have
 // sent it to `main` by default.
 test 'a lane that the table of parts does not name has no part'
-	for h in hostsOf(targetsTable()) 'hosts'
+	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		for lane in ["nonesuch", "specs-behaviours", "{wslTarget}x", "", preludeLane, focusedLane] 'lanes'
 			if lanePart(lane, host: h).isSome() then panic("{h.target}: the lane {lane} has the part {lanePart(lane, host: h).unwrap()}")
 		end 'lanes'
@@ -177,7 +173,7 @@ function expectPart(h Host, lane String, part String)
 end 'expectPart'
 
 test 'a lane is in the part the table names'
-	for h in hostsOf(targetsTable()) 'hosts'
+	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		expectPart(h, lane: fuzzLane, part: partFuzz)
 		expectPart(h, lane: crossLane, part: partCross)
 		expectPart(h, lane: libraryLane, part: partCross)

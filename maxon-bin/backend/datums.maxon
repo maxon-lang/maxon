@@ -117,14 +117,29 @@ end 'plainBits'
 
 // pushText writes a String of the datum's texts: the address of its bytes, which the link fills in, and its word.
 function pushText(mutates data DataSection, d ir.Datum, index Count, textAt project.CountList)
-	let inline = inlineTextBits(d.textAt(index))
+	pushLiteral(data, text: d.textAt(index), bytesAt: try textAt.get(index) otherwise panic("textAt: index out of range"))
+end 'pushText'
+
+// pushLiteral writes the two words of the String of a literal text, whose bytes are at bytesAt of the data where it holds them
+// outside its words.
+function pushLiteral(mutates data DataSection, text String, bytesAt Count)
+	let inline = inlineTextBits(text)
 	if inline.isSome() 'inline'
 		pushWords(data.bytes, words: inline.clone().unwrap())
 		return
 	end 'inline'
-	pushPointer(data, address: try textAt.get(index) otherwise panic("textAt: index out of range"))
-	target.pushU64(data.bytes, v: try literalWord(d.textAt(index)) as Count otherwise panic("backend: a literal's word past a word"))
-end 'pushText'
+	pushPointer(data, address: bytesAt)
+	target.pushU64(data.bytes, v: try literalWord(text) as Count otherwise panic("backend: a literal's word past a word"))
+end 'pushLiteral'
+
+// layOutText writes the text at the end of the data as a piece of its own, the two words of its String and the bytes right
+// after them, and gives where the piece is.
+function layOutText(mutates data DataSection, text String) returns Count
+	let at = data.startPiece(false)
+	pushLiteral(data, text: text, bytesAt: try at + stringValueBytes otherwise panic("backend: a text past memory"))
+	data.pushTextBytes(text)
+	return at
+end 'layOutText'
 
 // pushPointer writes a word that the link fills in with the address of target, an offset of the data.
 function pushPointer(mutates data DataSection, address Count)

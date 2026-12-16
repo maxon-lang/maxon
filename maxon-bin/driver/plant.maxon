@@ -1,12 +1,17 @@
 // Plant is a defect that a test of --sanitize writes into the program's entry function as lowered (Options.plant), before the
-// optimizer and the interpreter's copy of the IR see it, so that a sanitized build and the interpreter meet the same access.
-// Every plant but emptySlot and emptyPop moves the index of the first access of its kind to the collection's count and marks a
-// call of it proven, as a wrong proof of the checker would leave it: a test's collection keeps room past its count, so a plain
-// build reads or writes memory the collection owns, but the entries of elementRemove and emptyPop test the index and the size
-// themselves, so a plain build stops there. emptyPop reads the count that the test before the first pop compares as 1, and
-// marks the pop proven. emptySlot drops the String that the first read taking its slot to be filled reads, right before that
-// read, which leaves the slot empty.
-enum Plant
+// optimizer and the interpreter's copy of the IR see it, so that a sanitized build and the interpreter meet the same defect.
+union Plant
+	accessPlant(kind AccessPlant)
+	heapPlant(kind HeapPlant)
+end 'Plant'
+
+// AccessPlant is a wrong access. Every one but emptySlot and emptyPop moves the index of the first access of its kind to the
+// collection's count and marks a call of it proven, as a wrong proof of the checker would leave it: a test's collection keeps
+// room past its count, so a plain build reads or writes memory the collection owns, but the entries of elementRemove and
+// emptyPop test the index and the size themselves, so a plain build stops there. emptyPop reads the count that the test before
+// the first pop compares as 1, and marks the pop proven. emptySlot drops the String that the first read taking its slot to be
+// filled reads, right before that read, which leaves the slot empty.
+enum AccessPlant
 	elementRead
 	byteRead
 	wordRead
@@ -14,35 +19,57 @@ enum Plant
 	elementRemove
 	emptyPop
 	emptySlot
-end 'Plant'
+end 'AccessPlant'
+
+// HeapPlant is a wrong ownership of a box, each a defect of the heap layer. doubleDrop drops the first String that a
+// register holds twice, which frees its bytes twice: a record's second drop would first drop the fields its first drop freed,
+// which the quarantine poisoned. copyAfterDrop puts the drop of a frozen value before its first copy, and storeAfterDrop the
+// drop of a record before its last field store; releaseTwice drops the last frozen value twice; retypedDrop drops the last
+// frozen value as its content's type, a record that holds nothing to drop, so that the box is freed at once, with its count
+// held; droppedDrop leaves out the drop of the first record.
+enum HeapPlant
+	doubleDrop
+	copyAfterDrop
+	storeAfterDrop
+	releaseTwice
+	retypedDrop
+	droppedDrop
+end 'HeapPlant'
 
 // plantIn writes plant into the function of fns, the module of p that ms holds, whose symbol is entry, the program's entry.
 function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionList, entry String, plant Plant)
 	for i in 0 upto fns.count() 'functions'
 		if ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fns.get(i)) != entry then continue 'functions'
-		let k = plantSite(p, ms: ms, f: fns.get(i), entry: entry, plant: plant)
-		let x = fns.get(i).instrAt(k).clone()
-		var edit = opt.Editor.new()
-		edit.begin(fns.get(i))
 		match plant 'plant'
-			elementRead or
-			byteRead or
-			wordWrite or
-			elementRemove then provenPastEnd(fns.get(i), edit: edit, k: k, call: x)
-			emptyPop then poppedEmpty(fns.get(i), edit: edit, k: k, call: x)
-			wordRead then wordPastEnd(fns.get(i), edit: edit, k: k, load: x)
-			emptySlot then emptied(p, f: fns.get(i), edit: edit, k: k, read: x)
+			accessPlant(kind) then accessPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
+			heapPlant(kind) then heapPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 		end 'plant'
-		edit.finishKeeping(fns.get(i))
 	end 'functions'
 end 'plantIn'
 
+function accessPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, plant AccessPlant)
+	let k = plantSite(p, ms: ms, f: f, entry: entry, plant: plant)
+	let x = f.instrAt(k).clone()
+	var edit = opt.Editor.new()
+	edit.begin(f)
+	match plant 'plant'
+		elementRead or
+		byteRead or
+		wordWrite or
+		elementRemove then provenPastEnd(f, edit: edit, k: k, call: x)
+		emptyPop then poppedEmpty(f, edit: edit, k: k, call: x)
+		wordRead then wordPastEnd(f, edit: edit, k: k, load: x)
+		emptySlot then emptied(p, f: f, edit: edit, k: k, read: x)
+	end 'plant'
+	edit.finishKeeping(f)
+end 'accessPlantIn'
+
 // plantSite is the first instruction of f, the entry, that plant changes.
-function plantSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, plant Plant) returns Count
+function plantSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, plant AccessPlant) returns Count
 	for k in 0 upto f.instrs.count() 'instrs'
 		if plants(plant, f: f, x: f.instrAt(k)) then return k
 	end 'instrs'
-	panic("driver: {entry} has no access that the plant {plant.name} changes:\n{ir.irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)}")
+	panic("driver: {entry} has no access that the plant {plant.name} changes:\n{irOf(p, ms: ms, f: f)}")
 end 'plantSite'
 
 // wordPastEnd puts in place of the word read k of f, which is load, the read of its collection's count and the word read at it.
@@ -99,7 +126,7 @@ function provenCall(call ir.Instr) returns ir.Instr
 	return proven
 end 'provenCall'
 
-function plants(plant Plant, f ir.IrFunction, x ir.Instr) returns bool
+function plants(plant AccessPlant, f ir.IrFunction, x ir.Instr) returns bool
 	return match plant 'plant'
 		elementRead gives calls(x, symbol: ir.Rt.rtArrayElem)
 		byteRead gives calls(x, symbol: ir.Rt.rtBytesElem)
@@ -114,3 +141,152 @@ end 'plants'
 function calls(x ir.Instr, symbol ir.Rt) returns bool
 	return x.op == ir.Opcode.opCallRuntime and ir.callRuntimeSymbol(x) == symbol
 end 'calls'
+
+// heapPlantIn writes plant into f, the entry.
+function heapPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, plant HeapPlant)
+	match plant 'plant'
+		doubleDrop then duplicatedDrop(p, ms: ms, f: f, entry: entry)
+		copyAfterDrop then droppedBeforeCopy(p, ms: ms, f: f, entry: entry)
+		storeAfterDrop then droppedBeforeStore(p, ms: ms, f: f, entry: entry)
+		releaseTwice then releasedTwice(p, ms: ms, f: f, entry: entry)
+		retypedDrop then droppedAsContent(p, ms: ms, f: f, entry: entry)
+		droppedDrop then leftOutDrop(p, ms: ms, f: f, entry: entry)
+	end 'plant'
+end 'heapPlantIn'
+
+// duplicatedDrop drops the String that the first drop of a register's String drops twice.
+function duplicatedDrop(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
+	let k = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.primString, ofRegister: true, last: false)
+	droppedTwice(f, k: k)
+end 'duplicatedDrop'
+
+// releasedTwice drops what the last drop of a frozen value drops twice.
+function releasedTwice(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
+	let k = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinFrozen, ofRegister: false, last: true)
+	droppedTwice(f, k: k)
+end 'releasedTwice'
+
+// leftOutDrop takes out the first drop of a record.
+function leftOutDrop(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
+	let k = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record, ofRegister: false, last: false)
+	var edit = opt.Editor.new()
+	edit.begin(f)
+	edit.remove(k)
+	edit.finishKeeping(f)
+end 'leftOutDrop'
+
+// droppedAsContent drops what the last drop of a frozen value drops as the type of its content, a record that holds
+// nothing to drop, whose drop frees its box and nothing else.
+function droppedAsContent(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
+	let k = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinFrozen, ofRegister: false, last: true)
+	let x = f.instrAt(k).clone()
+	let content = ast.contentType(ms.types, reads: p.types, t: droppedType(f, x: x))
+	var edit = opt.Editor.new()
+	edit.begin(f)
+	edit.replace(k, x: droppedAs(f, drop: x, t: content))
+	edit.finishKeeping(f)
+end 'droppedAsContent'
+
+// droppedBeforeCopy moves the last drop of a frozen value to before the first copy of a frozen value.
+function droppedBeforeCopy(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
+	let dropped = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinFrozen, ofRegister: false, last: true)
+	let copy = copySite(p, ms: ms, f: f, entry: entry)
+	movedBefore(f, dropped: dropped, before: copy)
+end 'droppedBeforeCopy'
+
+// droppedBeforeStore moves the first drop of a record to before the last store of a field that precedes it.
+function droppedBeforeStore(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
+	let dropped = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record, ofRegister: false, last: false)
+	let store = storeSite(p, ms: ms, f: f, entry: entry, before: dropped)
+	movedBefore(f, dropped: dropped, before: store)
+end 'droppedBeforeStore'
+
+// movedBefore moves the drop at dropped to before the instruction at before. A drop of a slot leaves the slot empty, so
+// nothing after the move may read the slot.
+function movedBefore(mutates f ir.IrFunction, dropped Count, before Count)
+	let drop = f.instrAt(dropped).clone()
+	let kept = f.instrAt(before).clone()
+	var edit = opt.Editor.new()
+	edit.begin(f)
+	edit.remove(dropped)
+	edit.replace(before, x: drop)
+	edit.replace(before, x: kept)
+	edit.finishKeeping(f)
+end 'movedBefore'
+
+// droppedTwice drops what the drop at k, of a register or of a slot, drops, a second time as a register: the slot's value
+// is read before its drop empties it.
+function droppedTwice(mutates f ir.IrFunction, k Count)
+	let drop = f.instrAt(k).clone()
+	var edit = opt.Editor.new()
+	edit.begin(f)
+	if drop.op == ir.Opcode.opDrop 'register'
+		edit.replace(k, x: drop.clone())
+		edit.replace(k, x: drop)
+	end 'register' else 'slot'
+		let slot = ir.dropSlotSlot(drop)
+		let held = f.newReg(f.slotAt(slot).clone())
+		let again = ir.newDrop(held, ty: typeIndexed(f, t: droppedType(f, x: drop)))
+		edit.replace(k, x: ir.newLoadSlot(held, slot: slot))
+		edit.replace(k, x: drop)
+		edit.replace(k, x: again)
+	end 'slot'
+	edit.finishKeeping(f)
+end 'droppedTwice'
+
+// droppedAs is the drop of what the drop does, of a register or of a slot, as the type t.
+function droppedAs(mutates f ir.IrFunction, drop ir.Instr, t ast.TypeID) returns ir.Instr
+	let ty = typeIndexed(f, t: t)
+	if drop.op == ir.Opcode.opDrop then return ir.newDrop(ir.dropSrc(drop), ty: ty)
+	return ir.newDropSlot(ir.dropSlotSlot(drop), ty: ty)
+end 'droppedAs'
+
+// typeIndexed is the index in f's types of t, put there.
+function typeIndexed(mutates f ir.IrFunction, t ast.TypeID) returns ir.Index
+	let at = ir.indexOf(f.types.count())
+	f.types.push(t)
+	return at
+end 'typeIndexed'
+
+// droppedType is the type that x, a drop of a register or of a slot, drops.
+function droppedType(f ir.IrFunction, x ir.Instr) returns ast.TypeID
+	if x.op == ir.Opcode.opDrop then return ir.dropTy(f, x: x)
+	return ir.dropSlotTy(f, x: x)
+end 'droppedType'
+
+// dropSite is the first, or the last where last is set, drop of f of a type of the kind: of a register where ofRegister is
+// set, else of a register or a slot.
+function dropSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, kind ast.TypeKind, ofRegister bool, last bool) returns Count
+	var found = Option.none as Option with Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		let drops = x.op == ir.Opcode.opDrop or (x.op == ir.Opcode.opDropSlot and not ofRegister)
+		if not drops or ast.typeKind(ms.types, reads: p.types, t: droppedType(f, x: x)) != kind then continue 'instrs'
+		if last or not found.isSome() then found = Option.some(k)
+	end 'instrs'
+	if not found.isSome() then panic("driver: {entry} has no drop of a {kind.name}:\n{irOf(p, ms: ms, f: f)}")
+	return found.unwrap()
+end 'dropSite'
+
+// copySite is the first copy of a frozen value in f.
+function copySite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String) returns Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opCopy and ast.typeKind(ms.types, reads: p.types, t: ir.copyTy(f, x: x)) == ast.TypeKind.builtinFrozen then return k
+	end 'instrs'
+	panic("driver: {entry} copies no frozen value:\n{irOf(p, ms: ms, f: f)}")
+end 'copySite'
+
+// storeSite is the last store of a field in f before the instruction at before.
+function storeSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, before Count) returns Count
+	var found = Option.none as Option with Count
+	for k in 0 upto before 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opStoreField then found = Option.some(k)
+	end 'instrs'
+	if not found.isSome() then panic("driver: {entry} stores no field before its instruction {before}:\n{irOf(p, ms: ms, f: f)}")
+	return found.unwrap()
+end 'storeSite'
+
+function irOf(p ast.Project, ms ast.ModuleState, f ir.IrFunction) returns String
+	return ir.irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+end 'irOf'

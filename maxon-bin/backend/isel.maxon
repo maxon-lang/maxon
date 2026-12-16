@@ -110,9 +110,6 @@ export type Selector
 	// asyncWords is how many argument words an async call of each function that the function being selected starts passes
 	// its coroutine (asyncCallWords), by function.
 	var asyncWords as CoroutineWordCounts
-	// typeNames are the symbols of the data that names each type that the unit's tables hold and its casts test, which
-	// the unit defines once each.
-	var typeNames as TableSet
 	var typeSymbols as CalleeSymbols
 	// datums are the constants of the executable's data that the unit defines, by symbol.
 	var datums as TableSet
@@ -150,15 +147,20 @@ export type Selector
 	var functionStart as Count
 	// zeroing is where the function being selected empties its owning slots (slotzero.maxon).
 	var zeroing as SlotZeroing
+	// sanitized is whether the build is given --sanitize: every box its code allocates is allocated through rt.allocTyped, which
+	// records the box's kind and type, in the runtime's tier too, which the checks leave out (ast.sanitizesModule), since a count
+	// door finds a box's count by the kind its record names.
+	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
+		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
 	// routines of its types, which are asked for in the order the code does.
 	function prepare(mutates self, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction)
 		canThrow = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).errTy != ast.noType
+		sanitized = p.switches.sanitizes
 		stringPlaces.clear()
 		floatResult = f.floatResult
 		level = f.level
@@ -169,7 +171,7 @@ export type Selector
 		for i in 0 upto f.tables.count() 'tables'
 			if firstSeen(tables, symbol: f.tables.get(i).symbol) 'new'
 				due.push(f.tables.get(i).clone())
-				_ = self.typeName(p, ms: ms, t: f.tables.get(i).concrete)
+				_ = u.typeNameOf(p, ms: ms, t: f.tables.get(i).concrete)
 			end 'new'
 		end 'tables'
 		for i in 0 upto f.datums.count() 'datums'
@@ -197,11 +199,21 @@ export type Selector
 				asyncWords.insert(started as Count, value: asyncCallWords(p, ms: ms, callee: started))
 			end 'async' else if op == ir.Opcode.opIsType 'isType'
 				let ty = ir.isTypeTy(f, x: f.instrs.get(k))
-				let named = self.typeName(p, ms: ms, t: ty)
+				let named = u.typeNameOf(p, ms: ms, t: ty)
 				typeSymbols.insert(ty as Count, value: named)
 			end 'isType' else if op == ir.Opcode.opCopy 'copy'
 				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyRoutine, ty: ir.copyTy(f, x: f.instrs.get(k)))
-			end 'copy'
+			end 'copy' else if op == ir.Opcode.opAlloc and sanitized 'alloc'
+				let boxed = ir.allocTy(f, x: f.instrs.get(k))
+				if boxed != ast.noType 'named'
+					let named = u.typeNameOf(p, ms: ms, t: boxed)
+					typeSymbols.insert(boxed as Count, value: named)
+				end 'named'
+			end 'alloc' else if op == ir.Opcode.opBox and sanitized 'box'
+				let concrete = ir.boxTable(f, x: f.instrs.get(k)).concrete
+				let named = u.typeNameOf(p, ms: ms, t: concrete)
+				typeSymbols.insert(concrete as Count, value: named)
+			end 'box'
 		end 'instrs'
 		ir.countReads(f, counts: readCount, scratch: reads)
 	end 'prepare'
@@ -320,17 +332,6 @@ export type Selector
 		let high = highPartner(f, block: irBlock, low: irAt).unwrap()
 		return f.instrAt(high).dst
 	end 'pairedHigh'
-
-	// typeName is the symbol of the word of data whose address names the type t, for the table of a value of it and the cast
-	// that tests for it, defined in the unit once.
-	function typeName(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
-		let symbol = typeNameSymbol(p, ms: ms, t: t)
-		if not typeNames.has(symbol) 'new'
-			typeNames.insert(symbol.clone(), value: true)
-			u.defineSharedData(symbol, size: wordBytes)
-		end 'new'
-		return symbol
-	end 'typeName'
 
 	// The selection rules' interface: what the generated selections (lower_x64_gen.maxon) call.
 
@@ -591,13 +592,33 @@ export type Selector
 		mir.writeBlock(done)
 	end 'dropString'
 
-	// allocInto allocates a box of a number of bytes into dst.
-	function allocInto(mutates self, dst MReg, bytes Count)
-		self.allocWith(dst, bytes: bytes, entry: ir.Rt.rtAlloc)
-	end 'allocInto'
+	// allocBox allocates into dst a box of a number of bytes, of the kind (a kind row of abi.tsv) that holds a value of the type
+	// ty, or of ast.noType: in a build given --sanitize it is allocated through rt.allocTyped, which gives the box a record naming
+	// both. prepare named every type that reaches here. allocateWork is the same choice for the routines.
+	function allocBox(mutates self, dst MReg, bytes Count, kind Count, ty ast.TypeID)
+		if not sanitized 'plain'
+			self.allocWith(dst, bytes: bytes, entry: ir.Rt.rtAlloc)
+			return
+		end 'plain'
+		let size = self.constant(try bytes as FullRangeInt otherwise panic("backend: a box past memory"))
+		self.addArg(size, float: false)
+		let kindWord = self.constant(try kind as FullRangeInt otherwise panic("backend: a kind past memory"))
+		self.addArg(kindWord, float: false)
+		var datum as MReg
+		if ty == ast.noType 'unnamed'
+			datum = self.constant(noTypeDatum)
+		end 'unnamed' else 'named'
+			let name = try typeSymbols.get(ty as Count) otherwise panic("backend: a box of a type that prepare did not name")
+			let symbol = name.clone()
+			datum = self.address(symbol)
+		end 'named'
+		self.addArg(datum, float: false)
+		self.callSymbol(ir.rtSymbol(ir.Rt.rtAllocTyped))
+		self.copy(dst, src: physOfNumber(internalResultOf(arch)))
+	end 'allocBox'
 
-	// allocWith is allocInto through the allocator's entry given: rt.alloc, or rt.allocUncounted for a record of the runtime's
-	// own that the counters of HeapStats leave out.
+	// allocWith allocates into dst a box of a number of bytes through the allocator's entry given: rt.alloc, or
+	// rt.allocUncounted for a record of the runtime's own that the counters of HeapStats leave out.
 	function allocWith(mutates self, dst MReg, bytes Count, entry ir.Rt)
 		let size = self.constant(try bytes as FullRangeInt otherwise panic("backend: a box past memory"))
 		self.addArg(size, float: false)
@@ -692,7 +713,7 @@ export type Selector
 	// closureBox allocates the box of a closure into box and fills in its header. drop is the routine that drops what it
 	// owns, or empty for none.
 	function closureBox(mutates self, box MReg, code String, drop String, captures Count)
-		self.allocInto(box, bytes: try closureCapturesOffset + captures * closureCaptureBytes otherwise panic("backend: a closure past memory"))
+		self.allocBox(box, bytes: try closureCapturesOffset + captures * closureCaptureBytes otherwise panic("backend: a closure past memory"), kind: ir.functionValueBoxKind, ty: ast.noType)
 		self.storeImm(box, disp: imm32Of(closureCountOffset), value: 1)
 		let codeAt = self.address(code)
 		self.store(box, disp: imm32Of(closureCodeOffset), src: codeAt)
@@ -1516,7 +1537,7 @@ function emitIsType(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 end 'emitIsType'
 
 function emitAlloc(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.allocInto(vregOf(ins.dst), bytes: ir.allocBytes(ins))
+	sel.allocBox(vregOf(ins.dst), bytes: ir.allocBytes(ins), kind: ir.recordBoxKind, ty: ir.allocTy(fn, x: ins))
 end 'emitAlloc'
 
 // emitCallRuntime calls a runtime entry. The entries that read the length of an array, a byte array or a string, read
@@ -1570,7 +1591,7 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'freeze'
 	if (symbol == ir.Rt.rtReplyGive or symbol == ir.Rt.rtReplyAnswer) and isStringReg(fn, r: fn.argAt(table.successor(start))) 'boxReply'
 		let box = sel.newTemp()
-		sel.allocInto(box, bytes: stringValueBytes)
+		sel.allocBox(box, bytes: stringValueBytes, kind: ir.recordBoxKind, ty: ast.noType)
 		sel.storeString(box, disp: imm32Of(stringBytesOffset), r: fn.argAt(table.successor(start)))
 		sel.addArg(argAt(fn, start: start, index: 0), float: false)
 		sel.addArg(box, float: false)
@@ -1799,7 +1820,7 @@ end 'emitBodyAddress'
 // emitBox makes an interface value: a box on the heap of the address of the table and the value.
 function emitBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let box = vregOf(ins.dst)
-	sel.allocInto(box, bytes: ifaceBoxBytes)
+	sel.allocBox(box, bytes: ifaceBoxBytes, kind: ir.interfaceValueBoxKind, ty: ir.boxTable(fn, x: ins).concrete)
 	sel.fillBox(fn, box: box, table: ir.boxTable(fn, x: ins), value: ir.boxValue(ins))
 end 'emitBox'
 

@@ -150,10 +150,12 @@ function alloc(bytes Count) returns Count
 	let box = classPop(heap, bytes: bytes)
 	if box == noBox 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: true)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: recordBoxKind)
 		heapProfileAlloc(heap, box: missed, bytes: bytes)
 		return missed
 	end 'miss'
 	zeroSlot(box, bytes: bytes)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: recordBoxKind)
 	heapProfileAlloc(heap, box: box, bytes: bytes)
 	return box
 end 'alloc'
@@ -168,9 +170,11 @@ function allocUnzeroed(bytes Count) returns Count
 	let box = classPop(heap, bytes: bytes)
 	if box == noBox 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: false)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: recordBoxKind)
 		heapProfileAlloc(heap, box: missed, bytes: bytes)
 		return missed
 	end 'miss'
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: recordBoxKind)
 	heapProfileAlloc(heap, box: box, bytes: bytes)
 	return box
 end 'allocUnzeroed'
@@ -247,14 +251,20 @@ function allocUncounted(bytes Count) returns Count
 		return allocUncounted(bytes)
 	end 'first'
 	let box = classPop(heap, bytes: bytes)
-	if box == noBox then return classMiss(heap, bytes: bytes, zeroed: true)
+	if box == noBox 'miss'
+		let missed = classMiss(heap, bytes: bytes, zeroed: true)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind)
+		return missed
+	end 'miss'
 	zeroSlot(box, bytes: bytes)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind)
 	return box
 end 'allocUncounted'
 
 // freeUncounted is free of a box that no counter counts.
 function freeUncounted(box Count)
 	if box == noBox then return
+	if sanitizeFree(box, counted: false) then return
 	poisonFreed(box)
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
 	let header = __Raw.loadWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0)
@@ -285,11 +295,13 @@ function grownBox(box Count, held Count, kept Count, bytes Count) returns Count
 		countAlloc(heap, bytes: bytes)
 		if held > largestSmallBytes and growInPlace(box, bytes: bytes) 'inPlace'
 			countFree(heap)
+			sanitizeResized(box, bytes: bytes)
 			heapProfileFree(box)
 			heapProfileAlloc(heap, box: box, bytes: bytes)
 			return box
 		end 'inPlace'
 		moved = allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: false)
+		sanitizeAllocated(heap, box: moved, bytes: bytes, kind: recordBoxKind)
 		heapProfileAlloc(heap, box: moved, bytes: bytes)
 	end 'large'
 	copyBytes(box, target: moved, count: kept)
@@ -323,6 +335,7 @@ end 'heapPages'
 // here, and before any list links the box.
 function free(box Count)
 	if box == noBox then return
+	if sanitizeFree(box, counted: true) then return
 	poisonFreed(box)
 	heapProfileFree(box)
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
@@ -661,7 +674,7 @@ end 'newHeapRecord'
 // process, with every stack the empty one, no chunk yet, and the size of each class's boxes; it holds the ladder's
 // constants to the keys and the record they lay out.
 function newClassRecord(pages Count) returns Count
-	let heap = pageAlloc(pages, count: pagesFor(heapRecordBytes), zeroFrom: 0, zeroTo: heapRecordBytes)
+	let heap = pageAlloc(pages, count: pagesFor(heapRecordRoom()), zeroFrom: 0, zeroTo: heapRecordRoom())
 	__Raw.storeWord(heap, offset: heapPagesOffset, value: pages)
 	let empty = __Raw.wrappingAdd(heap, right: heapEmptyStackOffset)
 	var key = 0 as Count
@@ -693,6 +706,12 @@ function newClassRecord(pages Count) returns Count
 	return heap
 end 'newClassRecord'
 
+// heapRecordRoom is the bytes a heap's record is made with: heapRecordBytes, which a build given --sanitize settles as
+// heapRecordRoomSanitized (ir.sanitizeSwaps), so that every other build copies the constant into newClassRecord.
+function heapRecordRoom() returns Count
+	return heapRecordBytes
+end 'heapRecordRoom'
+
 // processPages is the process's page heap: the one the main thread's heap names, or a new one when the main thread has no
 // heap yet, which is only before its first allocation, while it is the one thread there is (a scheduler is made by
 // allocations of the main thread's).
@@ -706,6 +725,7 @@ end 'processPages'
 function newPageHeap() returns Count
 	let pages = newArena(noArena, count: 0)
 	__Raw.storeWord(pages, offset: pagesCentralOffset, value: newClassRecord(pages))
+	sanitizeAtPages(pages)
 	return pages
 end 'newPageHeap'
 

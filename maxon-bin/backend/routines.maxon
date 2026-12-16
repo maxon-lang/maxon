@@ -32,6 +32,12 @@ let routineLocal4 = -48
 
 let routineLocal5 = -56
 
+// routineBoxSave is the local that a routine in a build given --sanitize keeps the box it lets go of an owner of in, across
+// the call of the runtime's count door (releaseHold), and boxSaveLocals how many locals it takes to have it.
+let routineBoxSave = routineLocal5
+
+let boxSaveLocals = 6
+
 // A count of owners (of a closure, a frozen value or a service) is stepped by one locked add, since the owners may be on
 // other threads: a new owner adds ownerJoins, one let go of adds ownerLeaves, and the one that found lastOwner there
 // ends the box.
@@ -344,11 +350,43 @@ function endDrop(mutates u CodeUnit, a ast.TargetArch, done LabelID)
 	rEpilogue(u, a: a)
 end 'endDrop'
 
-// allocate calls the allocator for a box of a size, leaving it in the work register.
-function allocate(mutates u CodeUnit, a ast.TargetArch, bytes Count)
+// noTypeDatum is the address of the name datum that rt.allocTyped is given for a box of no type the code names, the runtime's
+// noTypeDatum, whose report names the box by its kind.
+let noTypeDatum = 0 as FullRangeInt
+
+// allocate calls the allocator for a box of a size, of the kind and the type ty, leaving it in the work register (allocateWork).
+function allocate(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, bytes Count, kind Count, ty ast.TypeID)
 	rMovImm(u, a: a, dst: rWork, imm: try bytes as FullRangeInt otherwise panic("a box past memory"))
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAlloc)
+	allocateWork(u, a: a, p: p, ms: ms, entry: ir.Rt.rtAlloc, kind: kind, ty: ty)
 end 'allocate'
+
+// allocateKept is allocate with the box kept in the routine's first local, which the routines that fill a box and return it
+// read it back from.
+function allocateKept(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, bytes Count, kind Count, ty ast.TypeID)
+	allocate(u, a: a, p: p, ms: ms, bytes: bytes, kind: kind, ty: ty)
+	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
+end 'allocateKept'
+
+// allocateWork calls the allocator's entry for a box of the number of bytes in the work register, of the kind (a kind row of
+// abi.tsv) that holds a value of the type ty, or of ast.noType, and leaves it there: in a build given --sanitize it is
+// allocated through rt.allocTyped, which gives the box a record naming both, as Selector.allocBox allocates the boxes of a
+// module's code.
+function allocateWork(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, entry ir.Rt, kind Count, ty ast.TypeID)
+	if not p.switches.sanitizes 'plain'
+		callRuntimeWithWork(u, a: a, entry: entry)
+		return
+	end 'plain'
+	rMov(u, a: a, dst: rArg, src: rWork)
+	rMovImm(u, a: a, dst: rArgWord, imm: try kind as FullRangeInt otherwise panic("a kind past memory"))
+	if ty == ast.noType 'unnamed'
+		rMovImm(u, a: a, dst: rArgThird, imm: noTypeDatum)
+	end 'unnamed' else 'named'
+		let symbol = u.typeNameOf(p, ms: ms, t: ty)
+		rAddress(u, a: a, dst: rArgThird, symbol: symbol)
+	end 'named'
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtAllocTyped))
+	takeResult(u, a: a)
+end 'allocateWork'
 
 // emitRoutine emits the code of one routine.
 function emitRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, routine TypeRoutine)
@@ -411,7 +449,7 @@ end 'routineShapeOf'
 
 function emitDrop(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, shape RoutineShape, ty ast.TypeID)
 	match shape 'shape'
-		stringValue then dropString(u, a: a, checks: p.checksStrings)
+		stringValue then dropString(u, a: a, checks: p.checksStrings, sanitizes: p.switches.sanitizes)
 		cstring then dropNothing(u, a: a)
 		nativeRecord then dropNativeRecord(u, a: a, entry: ir.nativeDropEntry(ir.recordNativeDrop(ms.types, reads: p.types, t: ty)))
 		record then dropRecord(u, a: a, p: p, ms: ms, ty: ty)
@@ -419,7 +457,7 @@ function emitDrop(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates m
 		nullUnion then panic("routines: a union held in the null form is dropped as its payload (RoutineSet.symbol)")
 		array then dropArrayByElement(u, a: a, p: p, ms: ms, ty: ty)
 		groups then dropArray(u, a: a, p: p, ms: ms, ty: ty)
-		closure then dropClosure(u, a: a)
+		closure then dropClosure(u, a: a, p: p)
 		interfaceValue then dropInterfaceValue(u, a: a)
 		frozen then dropFrozen(u, a: a, p: p, ms: ms, ty: ty)
 		serviceRecord then dropServiceRecord(u, a: a, p: p, ms: ms, ty: ty)
@@ -431,7 +469,7 @@ end 'emitDrop'
 
 function emitCopy(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, shape RoutineShape, ty ast.TypeID)
 	match shape 'shape'
-		stringValue then copyString(u, a: a, checks: p.checksStrings)
+		stringValue then copyString(u, a: a, p: p, ms: ms)
 		cstring then copyWords(u, a: a)
 		nativeRecord or
 		record then copyRecord(u, a: a, p: p, ms: ms, ty: ty)
@@ -439,9 +477,9 @@ function emitCopy(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates m
 		nullUnion then copyNullUnion(u, a: a, p: p, ms: ms, ty: ty)
 		array then copyArrayByElement(u, a: a, p: p, ms: ms, ty: ty)
 		groups then copyArray(u, a: a, p: p, ms: ms, ty: ty)
-		closure then copyShared(u, a: a, countOffset: closureCountOffset)
-		interfaceValue then copyInterfaceValue(u, a: a)
-		frozen then copyShared(u, a: a, countOffset: frozenCountOffset)
+		closure then copyShared(u, a: a, sanitizes: p.switches.sanitizes, countOffset: closureCountOffset)
+		interfaceValue then copyInterfaceValue(u, a: a, p: p, ms: ms)
+		frozen then copyShared(u, a: a, sanitizes: p.switches.sanitizes, countOffset: frozenCountOffset)
 		cursor then copyCursor(u, a: a, p: p, ms: ms, ty: ty)
 		serviceRecord or
 		promise or
@@ -650,8 +688,7 @@ end 'dropCursor'
 function copyCursor(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let words = ir.cursorWords(p, ms: ms, t: ty)
 	routinePrologue(u, a: a, locals: 1)
-	allocate(u, a: a, bytes: ir.boxBytes(words, tagged: false))
-	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
+	allocateKept(u, a: a, p: p, ms: ms, bytes: ir.boxBytes(words, tagged: false), kind: ir.recordBoxKind, ty: ty)
 	for i in 0 upto words 'words'
 		copyWord(u, a: a, p: p, ms: ms, offset: ir.fieldOffset(i, tagged: false), ty: p.builtins.countTy)
 	end 'words'
@@ -896,9 +933,9 @@ end 'cancelPromiseAt'
 
 // dropClosure lets go of one of the function values that share a closure: the last one drops what the closure owns, by the
 // routine the closure holds, and frees the box.
-function dropClosure(mutates u CodeUnit, a ast.TargetArch)
-	let done = beginNonEmpty(u, a: a, locals: 0)
-	leaveUnlessLast(u, a: a, countOffset: closureCountOffset, done: done)
+function dropClosure(mutates u CodeUnit, a ast.TargetArch, p ast.Project)
+	let done = beginNonEmpty(u, a: a, locals: holdLocals(p, locals: 0))
+	leaveUnlessLast(u, a: a, sanitizes: p.switches.sanitizes, countOffset: closureCountOffset, done: done)
 	let release = branchOnArgWord(u, a: a, base: rArg, reg: rWork, disp: imm32Of(closureDropOffset), cond: MCond.equal)
 	rCallRegister(u, a: a, reg: rWork)
 	u.asm.bind(release)
@@ -906,14 +943,33 @@ function dropClosure(mutates u CodeUnit, a ast.TargetArch)
 end 'dropClosure'
 
 // leaveUnlessLast lets go of one owner of the box that the argument is, and jumps to done unless it was the last.
-function leaveUnlessLast(mutates u CodeUnit, a ast.TargetArch, countOffset Count, done LabelID)
+function leaveUnlessLast(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, countOffset Count, done LabelID)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineArg)
-	releaseHold(u, a: a, countOffset: countOffset, done: done)
+	releaseHold(u, a: a, sanitizes: sanitizes, countOffset: countOffset, done: done)
 end 'leaveUnlessLast'
 
+// holdLocals is how many locals a routine has that lets go of an owner of a box (releaseHold), of the locals it uses
+// itself: in a build given --sanitize it keeps the box in the last of those, routineBoxSave.
+function holdLocals(p ast.Project, locals Count) returns Count
+	if p.switches.sanitizes then return maxOf(locals, b: boxSaveLocals)
+	return locals
+end 'holdLocals'
+
 // releaseHold lets go of one owner of the box in the second register, whose count of owners is at countOffset, and goes
-// to done unless it was the last.
-function releaseHold(mutates u CodeUnit, a ast.TargetArch, countOffset Count, done LabelID)
+// to done unless it was the last. In a build given --sanitize the runtime's count door does it, by the count offset of the
+// box's kind, and the call leaves no register as it was, so the box is kept in the frame (holdLocals) and the second
+// register holds it again where the routine goes on.
+function releaseHold(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, countOffset Count, done LabelID)
+	if sanitizes 'door'
+		rStore(u, a: a, base: rFrame, disp: routineBoxSave, src: rSecond)
+		rMov(u, a: a, dst: rArg, src: rSecond)
+		rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtSanitizeRelease))
+		takeResult(u, a: a)
+		rCmpImm(u, a: a, left: rWork, imm: lastOwner)
+		rBranch(u, a: a, cond: MCond.notEqual, label: done)
+		rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineBoxSave)
+		return
+	end 'door'
 	rMovImm(u, a: a, dst: rWork, imm: ownerLeaves)
 	rLockAdd(u, a: a, base: rSecond, disp: imm32Of(countOffset), src: rWork)
 	rCmpImm(u, a: a, left: rWork, imm: lastOwner)
@@ -958,8 +1014,8 @@ end 'dropKeptAndReturn'
 // dropFrozen lets go of one owner of a frozen value: the last frees the box and then drops what it held, in the order
 // the interpreter frees them.
 function dropFrozen(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	let done = beginNonEmpty(u, a: a, locals: 2)
-	leaveUnlessLast(u, a: a, countOffset: frozenCountOffset, done: done)
+	let done = beginNonEmpty(u, a: a, locals: holdLocals(p, locals: 2))
+	leaveUnlessLast(u, a: a, sanitizes: p.switches.sanitizes, countOffset: frozenCountOffset, done: done)
 	keepHeld(u, a: a, offset: frozenValueOffset)
 	freeArgument(u, a: a)
 	dropKeptAndReturn(u, a: a, p: p, ms: ms, owner: ty, done: done)
@@ -1024,10 +1080,9 @@ end 'dropInterfaceValue'
 
 // copyInterfaceValue is a new box of the same table and a copy of the value, which the entry of the table that copies it
 // makes.
-function copyInterfaceValue(mutates u CodeUnit, a ast.TargetArch)
+function copyInterfaceValue(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState)
 	routinePrologue(u, a: a, locals: 1)
-	allocate(u, a: a, bytes: ifaceBoxBytes)
-	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
+	allocateKept(u, a: a, p: p, ms: ms, bytes: ifaceBoxBytes, kind: ir.interfaceValueBoxKind, ty: ast.noType)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineArg)
 	rLoad(u, a: a, dst: rThird, base: rSecond, disp: imm32Of(ifaceTableOffset))
 	rStore(u, a: a, base: rWork, disp: imm32Of(ifaceTableOffset), src: rThird)
@@ -1317,12 +1372,18 @@ function padEntry(mutates u CodeUnit, a ast.TargetArch, start Count)
 end 'padEntry'
 
 // copyShared is another owner of a box that its owners share, a closure, a frozen value or a service: the same box, with its
-// count raised by 1.
-function copyShared(mutates u CodeUnit, a ast.TargetArch, countOffset Count)
+// count raised by 1. In a build given --sanitize the runtime's count door does it, by the count offset of the box's kind.
+function copyShared(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, countOffset Count)
 	routinePrologue(u, a: a, locals: 0)
-	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
-	rMovImm(u, a: a, dst: rSecond, imm: ownerJoins)
-	rLockAdd(u, a: a, base: rWork, disp: imm32Of(countOffset), src: rSecond)
+	if sanitizes 'door'
+		rLoadArgWord(u, a: a, index: 0, base: rFrame, disp: routineArg)
+		rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtSanitizeShare))
+		rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
+	end 'door' else 'inline'
+		rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
+		rMovImm(u, a: a, dst: rSecond, imm: ownerJoins)
+		rLockAdd(u, a: a, base: rWork, disp: imm32Of(countOffset), src: rSecond)
+	end 'inline'
 	routineReturn(u, a: a)
 end 'copyShared'
 
@@ -1366,7 +1427,7 @@ export function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms
 	emitBehaviourFinish(u, p: p, ms: ms, symbol: finishSymbol(symbol), body: body, instance: instance, posted: posted)
 	u.beginSection()
 	u.defineFunction(symbol, instance: instance)
-	routinePrologue(u, a: a, locals: 1 as Count if posted else 0 as Count)
+	routinePrologue(u, a: a, locals: holdLocals(p, locals: 1 as Count if posted else 0 as Count))
 	let words = parameterWords(body.paramCount, strings: body.stringParams)
 	let inRegisters = internalArgsInRegisters(a, count: words)
 	requireThunkScratch(a, count: words)
@@ -1401,7 +1462,7 @@ function emitBehaviourFinish(mutates u CodeUnit, p ast.Project, mutates ms ast.M
 	let a = p.target.arch
 	u.beginSection()
 	u.defineFunction(symbol, instance: instance)
-	routinePrologue(u, a: a, locals: 1 as Count if posted else 0 as Count)
+	routinePrologue(u, a: a, locals: holdLocals(p, locals: 1 as Count if posted else 0 as Count))
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtBehaviourResumed)
 	endHoldsAndRecord(u, a: a, p: p, ms: ms, body: body, start: behaviourWordsOffset(), posted: posted)
@@ -1439,7 +1500,7 @@ end 'parkHoldAndRecord'
 function dropServiceHold(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = u.asm.newLabel()
 	rMov(u, a: a, dst: rSecond, src: rWork)
-	releaseHold(u, a: a, countOffset: serviceCountOffset, done: done)
+	releaseHold(u, a: a, sanitizes: p.switches.sanitizes, countOffset: serviceCountOffset, done: done)
 	rMov(u, a: a, dst: rWork, src: rSecond)
 	routineCall(u, a: a, p: p, ms: ms, kind: RoutineKind.dropRoutine, ty: ty)
 	u.asm.bind(done)
@@ -1516,7 +1577,7 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	rCallSymbol(u, a: a, symbol: calleeSymbol)
 	rCloseArgs(u, a: a, count: stacked)
 	if sig.result then rResultFromFloat(u, a: a)
-	if sig.stringResult then boxResultString(u, a: a)
+	if sig.stringResult then boxResultString(u, a: a, p: p, ms: ms)
 	if owns != 0 'moved'
 		keepResults(u, a: a)
 		dropOwnedArguments(u, a: a, p: p, ms: ms, callee: callee, args: args, owns: owns, started: true)
@@ -1529,7 +1590,7 @@ export function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast
 	rMovImm(u, a: a, dst: rError, imm: 0)
 	if sig.stringResult 'emptyString'
 		rMovImm(u, a: a, dst: rResultWord, imm: 0)
-		boxResultString(u, a: a)
+		boxResultString(u, a: a, p: p, ms: ms)
 	end 'emptyString'
 	u.asm.bind(join)
 	if placed then freeUnreturnedBox(u, a: a, args: args)
@@ -1544,9 +1605,9 @@ end 'emitAsyncThunk'
 
 // boxResultString puts the String a coroutine's function returned in a box of its own, whose address the coroutine keeps as
 // the word it gives: a promise holds a word, and the code that takes the value takes the String out of the box.
-function boxResultString(mutates u CodeUnit, a ast.TargetArch)
+function boxResultString(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState)
 	keepResults(u, a: a)
-	allocate(u, a: a, bytes: stringValueBytes)
+	allocate(u, a: a, p: p, ms: ms, bytes: stringValueBytes, kind: ir.recordBoxKind, ty: ast.noType)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineLocal0)
 	rStore(u, a: a, base: rWork, disp: imm32Of(stringBytesOffset), src: rSecond)
 	rLoad(u, a: a, dst: rSecond, base: rFrame, disp: routineLocal1)
@@ -1758,14 +1819,23 @@ function checkAsciiBit(mutates u CodeUnit, a ast.TargetArch)
 end 'checkAsciiBit'
 
 // dropString frees the bytes of a String or a Character that owns them: its word says so, with no access to memory. One that
-// holds its bytes in its two words owns nothing, as a literal and a view do.
-function dropString(mutates u CodeUnit, a ast.TargetArch, checks bool)
+// holds its bytes in its two words owns nothing, as a literal and a view do. In a build given --sanitize the runtime's door
+// frees the bytes, which is given the String's word as well, for the text a report of the free writes.
+function dropString(mutates u CodeUnit, a ast.TargetArch, checks bool, sanitizes bool)
 	let done = u.asm.newLabel()
 	routinePrologue(u, a: a, locals: 1)
 	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rArgWord)
 	skipUnlessWordHas(u, a: a, word: rArgWord, bits: RoutineKind.dropRoutine.stringBits(), done: done)
 	if checks then checkAsciiBit(u, a: a)
-	endDrop(u, a: a, done: done)
+	if sanitizes 'door'
+		rLoadArgWord(u, a: a, index: 0, base: rFrame, disp: routineArg)
+		rLoadArgWord(u, a: a, index: 1, base: rFrame, disp: routineLocal0)
+		rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtSanitizeFreeString))
+	end 'door' else 'free'
+		freeArgument(u, a: a)
+	end 'free'
+	u.asm.bind(done)
+	rEpilogue(u, a: a)
 end 'dropString'
 
 // dropNothing is the drop of a cstring, which owns no bytes: it is two words laid out as a String is, held where a String is,
@@ -1805,8 +1875,8 @@ function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	let shared = u.asm.newLabel()
 	let ofData = ir.staticErrorBox(ms.types, reads: p.types, box: ty)
 	if ofData then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: shared)
-	allocate(u, a: a, bytes: ir.recordBoxBytes(ms.types, reads: p.types, owner: ty))
-	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
+	let bytes = ir.recordBoxBytes(ms.types, reads: p.types, owner: ty)
+	allocateKept(u, a: a, p: p, ms: ms, bytes: bytes, kind: ir.recordBoxKind, ty: ty)
 	for i in 0 upto fields 'fields'
 		let offset = ir.recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i)
 		let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: ty, index: i)
@@ -1900,8 +1970,8 @@ function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		end 'static' else if not copiesPayloads(p, ms: ms, ty: ty, caseIndex: i) 'uncopied'
 			rTrap(u, a: a)
 		end 'uncopied' else 'boxed'
-			allocate(u, a: a, bytes: ir.caseBoxBytes(ms.types, reads: p.types, owner: ty, caseIndex: i))
-			rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
+			let bytes = ir.caseBoxBytes(ms.types, reads: p.types, owner: ty, caseIndex: i)
+			allocateKept(u, a: a, p: p, ms: ms, bytes: bytes, kind: ir.recordBoxKind, ty: ty)
 			rMovImm(u, a: a, dst: rSecond, imm: try i as FullRangeInt otherwise panic("a case index past memory"))
 			rStore(u, a: a, base: rWork, disp: imm32Of(ir.tagOffset), src: rSecond)
 			for j in 0 upto payload 'payload'
@@ -1965,13 +2035,13 @@ end 'copyArray'
 // a literal's copy is the same two words, since its bytes are the executable's and outlive every copy. A view's copy has
 // its word with the owned bit in place of the view bit. A Character's is a String's, and one that holds its bytes in its two
 // words has neither bit, so its copy is the same two words, as a literal's is.
-function copyString(mutates u CodeUnit, a ast.TargetArch, checks bool)
+function copyString(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState)
 	let shared = u.asm.newLabel()
 	let owned = u.asm.newLabel()
 	routinePrologue(u, a: a, locals: 2)
 	rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rArgWord)
 	skipUnlessWordHas(u, a: a, word: rArgWord, bits: RoutineKind.copyRoutine.stringBits(), done: shared)
-	if checks then checkAsciiBit(u, a: a)
+	if p.checksStrings then checkAsciiBit(u, a: a)
 	skipUnlessBits(u, a: a, bits: stringViewBit, done: owned)
 	rMovImm(u, a: a, dst: rWork, imm: stringViewBit - stringOwnedBit)
 	rSub(u, a: a, dst: rSecond, src: rWork)
@@ -1979,7 +2049,7 @@ function copyString(mutates u CodeUnit, a ast.TargetArch, checks bool)
 	u.asm.bind(owned)
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal0)
 	rShrImm(u, a: a, dst: rWork, shift: stringLengthShift)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAllocUnzeroed)
+	allocateWork(u, a: a, p: p, ms: ms, entry: ir.Rt.rtAllocUnzeroed, kind: ir.stringBoxKind, ty: ast.noType)
 	rStore(u, a: a, base: rFrame, disp: routineLocal1, src: rWork)
 	rMov(u, a: a, dst: rCopyTo, src: rWork)
 	rLoad(u, a: a, dst: rCopyFrom, base: rFrame, disp: routineArg)

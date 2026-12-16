@@ -1970,13 +1970,15 @@ export function newIsStrNiche(dst Reg, src Reg) returns Instr
 	return r
 end 'newIsStrNiche'
 
-// Alloc gives a new box of Bytes bytes. Drop, where it is there, is which of the library's native drops, from 1
-// (ir.nativeDropEntryOf), releases what the box holds: the box is a record's whose type has one (ast.libraryNativeDrop).
-// Native code ignores it, since the type's drop routine calls the entry; the interpreter runs the release when it frees the box.
-export function newAlloc(dst Reg, bytes Count, drop Count) returns Instr
+// Alloc gives a new box of Bytes bytes, which holds a value of the type Ty, or of ast.noType where the box is words that no type owns. Drop, where it is there, is
+// which of the library's native drops, from 1 (ir.nativeDropEntryOf), releases what the box holds: the box is a record's whose type has one (ast.libraryNativeDrop).
+// Native code ignores it, since the type's drop routine calls the entry; the interpreter runs the release when it frees the box. A build given --sanitize
+// names the box by Ty in what it reports (rt.allocTyped); a plain build's native code ignores Ty as well.
+export function newAlloc(dst Reg, bytes Count, ty Index, drop Count) returns Instr
 	var r = Instr.make(Opcode.opAlloc)
 	r.dst = dst
 	r.imm = try bytes as Word otherwise panic("ir: alloc bytes is out of range")
+	r.c = ty
 	r.sub = try drop as Byte otherwise panic("ir: alloc drop is out of range")
 	return r
 end 'newAlloc'
@@ -3414,6 +3416,11 @@ export function allocBytes(x Instr) returns Count
 	if x.op != Opcode.opAlloc then wrongInstr("allocBytes", found: x.op)
 	return try x.imm as Count otherwise panic("ir: alloc bytes is out of range")
 end 'allocBytes'
+
+export function allocTy(f IrFunction, x Instr) returns ast.TypeID
+	if x.op != Opcode.opAlloc then wrongInstr("allocTy", found: x.op)
+	return f.typeAt(x.c)
+end 'allocTy'
 
 export function allocHasDrop(x Instr) returns bool
 	if x.op != Opcode.opAlloc then wrongInstr("allocHasDrop", found: x.op)
@@ -6376,6 +6383,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	end 'opIsStrNiche'
 	if x.op == Opcode.opAlloc 'opAlloc'
 		x.dst = renamedReg(at.names, r: x.dst)
+		x.c = shiftedIndex(x.c, by: at.types)
 		return
 	end 'opAlloc'
 	if x.op == Opcode.opCall 'opCall'
@@ -7407,7 +7415,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opStrNiche then return "{resultText(x.dst)}strniche"
 	if x.op == Opcode.opIsStrNiche then return "{resultText(x.dst)}isstrniche %{isStrNicheSrc(x)}"
 	if x.op == Opcode.opAlloc 'opAlloc'
-		var text = "{resultText(x.dst)}alloc {allocBytes(x)}"
+		var text = "{resultText(x.dst)}alloc {allocBytes(x)} {ast.typeName(tt, reads: reads, t: allocTy(f, x: x))}"
 		if allocHasDrop(x) then text = "{text} drop {allocDrop(x).unwrap()}"
 		return text
 	end 'opAlloc'

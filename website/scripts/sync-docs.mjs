@@ -973,6 +973,62 @@ function checkCitedRepoPaths() {
   for (const problem of checkCitedRepoPathsIn(repoRoot)) fail(problem);
 }
 
+const RUNTIME_VARIABLES_TABLE = 'maxon-bin/backend/abi.tsv';
+const RUNTIME_VARIABLES_DOC = 'docs/CLI_REFERENCE.md';
+const RUNTIME_VARIABLES_HEADING = '**Read by a compiled program at run time:**';
+const RUNTIME_VARIABLES_FILE = 'runtime';
+
+// The variables a compiled program reads: the texts of the `variable` rows of the ABI table that go to the runtime, with their lines.
+function runtimeVariableRows(root) {
+  const rows = new Map();
+  readText(join(root, RUNTIME_VARIABLES_TABLE)).split('\n').forEach((line, index) => {
+    const cells = line.split('\t');
+    if (cells[0] === 'variable' && cells[3].split(' ').includes(RUNTIME_VARIABLES_FILE)) rows.set(cells[2], index + 1);
+  });
+  return rows;
+}
+
+// The names in the first column of the table of the variables a compiled program reads, with their lines, or null where the document has no such table.
+function documentedRuntimeVariables(root) {
+  const lines = readText(join(root, RUNTIME_VARIABLES_DOC)).split('\n');
+  const heading = lines.indexOf(RUNTIME_VARIABLES_HEADING);
+  if (heading < 0) return null;
+  const names = new Map();
+  let at = heading + 1;
+  while (at < lines.length && !lines[at].startsWith('|')) at += 1;
+  // The header row and the rule under it.
+  for (at += 2; at < lines.length && lines[at].startsWith('|'); at += 1) {
+    const firstCell = lines[at].split('|')[1];
+    for (const [, name] of firstCell.matchAll(/`(MAXON_[A-Z0-9_]+)`/g)) names.set(name, at + 1);
+  }
+  return names;
+}
+
+// Hold the table of the variables a compiled program reads in `docs/CLI_REFERENCE.md` to the `variable` rows of the ABI table that
+// go to the runtime, as Go's godebugs_test holds doc/godebug.md to internal/godebugs: the prose stays hand-written, and the set of
+// names cannot drift. Returns a list of problem messages.
+export function checkRuntimeVariablesIn(root) {
+  const rows = runtimeVariableRows(root);
+  const documented = documentedRuntimeVariables(root);
+  if (documented === null) return [`${RUNTIME_VARIABLES_DOC}: has no table headed "${RUNTIME_VARIABLES_HEADING}"`];
+  const found = [];
+  for (const [name, line] of documented) {
+    if (!rows.has(name)) {
+      found.push(`${RUNTIME_VARIABLES_DOC}:${line}: \`${name}\` is in the table of the variables a compiled program reads at run time, and no variable row of ${RUNTIME_VARIABLES_TABLE} that goes to the ${RUNTIME_VARIABLES_FILE} has that name`);
+    }
+  }
+  for (const [name, line] of rows) {
+    if (!documented.has(name)) {
+      found.push(`${RUNTIME_VARIABLES_TABLE}:${line}: the variable row \`${name}\` goes to the ${RUNTIME_VARIABLES_FILE} and is not in the table of the variables a compiled program reads at run time, ${RUNTIME_VARIABLES_DOC}`);
+    }
+  }
+  return found;
+}
+
+function checkRuntimeVariables() {
+  for (const problem of checkRuntimeVariablesIn(repoRoot)) fail(problem);
+}
+
 async function main() {
   const check = process.argv.includes('--check');
   const renderers = await loadRenderers();
@@ -1032,6 +1088,7 @@ async function main() {
   }
 
   checkCitedRepoPaths();
+  checkRuntimeVariables();
 
   const writes = [];
   for (const output of outputs) {

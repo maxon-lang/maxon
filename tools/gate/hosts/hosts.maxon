@@ -58,27 +58,33 @@ export let targetColumn = "target"
 let crossBuiltSelector = "roles=cross-built-compiler"
 
 // tableColumn is the column's cell of each row of the table of targets that every selector holds, in the table's order
-// (`matrix.sh list`).
-export function tableColumn(column String, selectors StringArray) returns StringArray throws sys.Failure
+// (`matrix.sh list`), read with the bash that bashProgram found: each call of bashProgram runs git, so a reader of several columns
+// finds it once.
+export function tableColumn(bash String, column String, selectors StringArray) returns StringArray throws sys.Failure
 	var args = [matrixScript, matrixList, column.clone()]
 	args.append(selectors.clone())
-	let bash = try bashProgram()
 	let out = try sys.ran("", env: sys.noEnvironment(), name: bash, args: args)
 	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(bash, args: args)}: {out.ending}")
 	return out.standardOutput.lines()
 end 'tableColumn'
 
-// Targets are the facts of the table of targets that the gate acts on, read once by each command that needs them.
+// Targets are the facts of the table of targets that the gate acts on. Reading them runs bash, so a gate process reads them once, in
+// main, and hands them to every command and step that needs them; a test builds them from `of`.
 export type Targets
 	// all are every target the compiler compiles for, in the table's order, which is the order the gate checks them in.
 	export var all as StringArray
 	// crossBuilt are the targets that have no seed and run the lanes of a compiler another host cross-built.
 	export var crossBuilt as StringArray
 
+	export static function of(all StringArray, crossBuilt StringArray) returns Targets
+		return Targets{all: all.clone(), crossBuilt: crossBuilt.clone()}
+	end 'of'
+
 	export static function read() returns Targets throws sys.Failure
+		let bash = try bashProgram()
 		var selectors = StringArray.create(0)
 		selectors.push(crossBuiltSelector.clone())
-		return Targets{all: try tableColumn(targetColumn, selectors: StringArray.create(0)), crossBuilt: try tableColumn(targetColumn, selectors: selectors)}
+		return Targets.of(try tableColumn(bash, column: targetColumn, selectors: StringArray.create(0)), crossBuilt: try tableColumn(bash, column: targetColumn, selectors: selectors))
 	end 'read'
 
 	export function hasSeed(target String) returns bool
@@ -99,6 +105,12 @@ export type Targets
 		return FilePath.joinedSpelling(staging, name: try seedName(target))
 	end 'librarySeedPath'
 end 'Targets'
+
+// fixtureTargets is the table of targets that the gate's tests stand on, so that a test runs no bash (a test of a module can name only
+// that module's own files of tests, so the one fixture is here). Targets.read's test holds it to tools/scripts/targets/targets.tsv.
+export function fixtureTargets() returns Targets
+	return Targets.of(["x64-windows", "x64-linux", "arm64-macos", "arm64-linux"], crossBuilt: ["arm64-linux"])
+end 'fixtureTargets'
 
 #if os(Windows)
 	let gitBashPath = "bin/bash.exe"

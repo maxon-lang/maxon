@@ -179,14 +179,14 @@ function boxMain(decl ast.FuncID, pair ast.TypeID) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
 	let kept = b.slot(ir.IrKind.kindManaged)
 	let box = b.reg()
-	b.emit(ir.newAlloc(box, bytes: ir.boxBytes(pairWords, tagged: false), drop: 0))
+	let pairIndex = b.typeIndex(pair)
+	b.emit(ir.newAlloc(box, bytes: ir.boxBytes(pairWords, tagged: false), ty: pairIndex, drop: 0))
 	b.emit(ir.newStoreSlot(kept, src: box, borrow: false))
 	let five = b.constant(5)
 	b.emit(ir.newStoreField(box, offset: ir.fieldOffset(0, tagged: false), src: five, borrow: false))
 	let text = b.str("written through a copy\n")
 	b.emit(ir.newStoreField(box, offset: ir.fieldOffset(1, tagged: false), src: text, borrow: false))
 	let copied = b.reg()
-	let pairIndex = b.typeIndex(pair)
 	b.emit(ir.newCopy(copied, src: box, ty: pairIndex))
 	let number = b.reg()
 	b.emit(ir.newLoadField(number, obj: copied, offset: ir.fieldOffset(0, tagged: false)))
@@ -214,7 +214,8 @@ end 'boxMain'
 function leakMain(decl ast.FuncID) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
 	let box = b.reg()
-	b.emit(ir.newAlloc(box, bytes: 8, drop: 0))
+	let at = b.typeIndex(ast.noType)
+	b.emit(ir.newAlloc(box, bytes: 8, ty: at, drop: 0))
 	let code = b.constant(3)
 	b.finish(ir.newRet(code))
 	return b.f
@@ -783,14 +784,14 @@ function arrayType(mutates p ast.Project, element ast.TypeID) returns ast.TypeID
 	return ty
 end 'arrayType'
 
-// copyRoutineOf is a unit of the copy routine of ty alone.
-function copyRoutineOf(mutates p ast.Project, ty ast.TypeID) returns CodeUnit
+// routineOf is a unit of the routine of the kind for ty alone.
+function routineOf(mutates p ast.Project, kind RoutineKind, ty ast.TypeID) returns CodeUnit
 	var ms = ast.lendProject(p)
 	var u = CodeUnit.new()
-	emitRoutine(u, a: p.target.arch, p: p, ms: ms, routine: TypeRoutine.make(RoutineKind.copyRoutine, ty: ty, symbol: "copy"))
+	emitRoutine(u, a: p.target.arch, p: p, ms: ms, routine: TypeRoutine.make(kind, ty: ty, symbol: kind.symbolPrefix()))
 	ast.giveBack(p, ms: ms)
 	return u
-end 'copyRoutineOf'
+end 'routineOf'
 
 // callsSymbol is whether the code of u calls symbol.
 function callsSymbol(u CodeUnit, symbol String) returns bool
@@ -803,7 +804,7 @@ end 'callsSymbol'
 // requireStorage panics unless the copy routine of ty, called name, takes its storage from the entry wanted and never
 // from rt.alloc.
 function requireStorage(mutates p ast.Project, ty ast.TypeID, name String, wanted ir.Rt)
-	let u = copyRoutineOf(p, ty: ty)
+	let u = routineOf(p, kind: RoutineKind.copyRoutine, ty: ty)
 	if not callsSymbol(u, symbol: ir.rtSymbol(wanted)) then panic("the copy of {name} does not call {ir.rtSymbol(wanted)}")
 	if callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtAlloc)) then panic("the copy of {name} allocates with rt.alloc")
 end 'requireStorage'
@@ -1435,3 +1436,126 @@ test 'a leaf that reads its frame pointer keeps a frame record and gives it on x
 		if holdsBytes(leafCode(machine, readsFrame: false), piece: arm64FrameRecordCode()) then panic("arm64 {machine.name()}: a leaf of a constant keeps a frame record")
 	end 'arm64'
 end 'a leaf that reads its frame pointer keeps a frame record and gives it on x64 and arm64'
+
+// The targets that the heap layer's calls are written for, each of which has its own routine and selection code.
+let heapTargets = [ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows), ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)]
+
+// longRecordName is the name of a record that a String holds outside its two words.
+let longRecordName = "ARecordWhoseNameIsTooLongForAStringsWords"
+
+// allocatingMain allocates a box of a record and ends.
+function allocatingMain(decl ast.FuncID, bytes Count, ty ast.TypeID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	_ = b.alloc(bytes, ty: ty)
+	let code = b.constant(3)
+	b.finish(ir.newRet(code))
+	return b.f
+end 'allocatingMain'
+
+// holdsName is whether the data of u holds the bytes of text, which a datum of a type's name lays out after its two words.
+function holdsName(u CodeUnit, text String) returns bool
+	return holdsBytes(u.data.bytes, piece: text.toByteArray())
+end 'holdsName'
+
+// requireTypedAlloc builds main, which allocates a box of the record named name, for the machine, with --sanitize where
+// sanitizes says, and holds its code to the entry it allocates by and its data to the record's name datum.
+function requireTypedAlloc(machine ast.Target, name String, sanitizes bool)
+	var p = ir.irProject()
+	p.target = machine.clone()
+	p.switches.sanitizes = sanitizes
+	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: name.clone())
+	entry.addField("n", ty: p.builtins.countTy, isVar: true, exported: true)
+	let record = allocRootType(p, entry: entry)
+	let decl = addFunction(p, name: "main", errTy: ast.noType)
+	var ms = ast.lendProject(p)
+	let symbol = typeNameSymbol(p, ms: ms, t: record)
+	let shown = ast.typeName(ms.types, reads: p.types, t: record)
+	ast.giveBack(p, ms: ms)
+	let u = unitOf(p, f: allocatingMain(decl, bytes: ir.boxBytes(1, tagged: false), ty: record))
+	let wanted = ir.Rt.rtAllocTyped if sanitizes else ir.Rt.rtAlloc
+	let other = ir.Rt.rtAlloc if sanitizes else ir.Rt.rtAllocTyped
+	let label = "{machine.name()} {name} sanitizes {sanitizes}"
+	if not callsSymbol(u, symbol: ir.rtSymbol(wanted)) then panic("{label}: the allocation does not call {ir.rtSymbol(wanted)}")
+	if callsSymbol(u, symbol: ir.rtSymbol(other)) then panic("{label}: the allocation calls {ir.rtSymbol(other)}")
+	let at = dataSymbolAt(u, symbol: symbol)
+	if not sanitizes 'plain'
+		if at.isSome() then panic("{label}: a plain build's allocation defines the name datum {symbol}")
+		return
+	end 'plain'
+	if not at.isSome() then panic("{label}: a sanitized build's allocation defines no name datum {symbol}")
+	if not holdsName(u, text: shown) then panic("{label}: the name datum {symbol} does not hold the text {shown}")
+end 'requireTypedAlloc'
+
+test 'an alloc is rt.alloc in a plain build and rt.allocTyped, with the name of its record as a datum, in a sanitized one'
+	for machine in heapTargets 'targets'
+		for name in ["Pair", longRecordName] 'names'
+			requireTypedAlloc(machine, name: name, sanitizes: false)
+			requireTypedAlloc(machine, name: name, sanitizes: true)
+		end 'names'
+	end 'targets'
+end 'an alloc is rt.alloc in a plain build and rt.allocTyped, with the name of its record as a datum, in a sanitized one'
+
+// requireTypedCopy holds the copy routines of a record and of a String, for the machine, to the allocations the build's switch
+// gives them: rt.alloc and rt.allocUnzeroed in a plain build, rt.allocTyped in a sanitized one, the record's with its name datum,
+// which a unit that holds two copies of the record defines once.
+function requireTypedCopy(machine ast.Target, sanitizes bool)
+	var p = ir.irProject()
+	p.target = machine.clone()
+	p.switches.sanitizes = sanitizes
+	let pair = addPairType(p)
+	let label = "{machine.name()} sanitizes {sanitizes}"
+	var ms = ast.lendProject(p)
+	let symbol = typeNameSymbol(p, ms: ms, t: pair)
+	var u = CodeUnit.new()
+	for name in ["copy", "copyAgain"] 'copies'
+		emitRoutine(u, a: p.target.arch, p: p, ms: ms, routine: TypeRoutine.make(RoutineKind.copyRoutine, ty: pair, symbol: name.clone()))
+	end 'copies'
+	ast.giveBack(p, ms: ms)
+	if callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtAllocTyped)) != sanitizes then panic("{label}: the copy of a record does not allocate as the build's switch says")
+	if callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtAlloc)) == sanitizes then panic("{label}: the copy of a record calls rt.alloc against the build's switch")
+	if dataSymbolAt(u, symbol: symbol).isSome() != sanitizes then panic("{label}: the copy of a record defines the name datum {symbol} against the build's switch")
+	let text = routineOf(p, kind: RoutineKind.copyRoutine, ty: p.builtins.stringTy)
+	if callsSymbol(text, symbol: ir.rtSymbol(ir.Rt.rtAllocTyped)) != sanitizes then panic("{label}: the copy of a String does not allocate as the build's switch says")
+	if callsSymbol(text, symbol: ir.rtSymbol(ir.Rt.rtAllocUnzeroed)) == sanitizes then panic("{label}: the copy of a String calls rt.allocUnzeroed against the build's switch")
+end 'requireTypedCopy'
+
+test 'a copy routine allocates by rt.alloc in a plain build and by rt.allocTyped, with the name of its record as a datum, in a sanitized one'
+	for machine in heapTargets 'targets'
+		requireTypedCopy(machine, sanitizes: false)
+		requireTypedCopy(machine, sanitizes: true)
+	end 'targets'
+end 'a copy routine allocates by rt.alloc in a plain build and by rt.allocTyped, with the name of its record as a datum, in a sanitized one'
+
+// frozenType is the type of a frozen value of element.
+function frozenType(mutates p ast.Project, element ast.TypeID) returns ast.TypeID
+	var shared = ast.lendProject(p)
+	let ty = ast.instantiateType(shared.types, reads: p.types, origin: p.builtins.frozenOrigin, args: ast.TypeIDList from [element])
+	ast.giveBack(p, ms: shared)
+	return ty
+end 'frozenType'
+
+// requireDoors holds the routines of a frozen value and of a String, for the machine, to the doors that the build's switch
+// gives them: a copy that shares through the runtime's door, a drop that lets go of an owner through its door, and a String
+// drop that frees its bytes through one, where sanitizes says, and the code of a plain build where it does not.
+function requireDoors(machine ast.Target, sanitizes bool)
+	var p = ir.irProject()
+	p.target = machine.clone()
+	p.switches.sanitizes = sanitizes
+	let pair = addPairType(p)
+	let frozen = frozenType(p, element: pair)
+	let label = "{machine.name()} sanitizes {sanitizes}"
+	let shared = routineOf(p, kind: RoutineKind.copyRoutine, ty: frozen)
+	if callsSymbol(shared, symbol: ir.rtSymbol(ir.Rt.rtSanitizeShare)) != sanitizes then panic("{label}: the copy of a frozen value does not share as the build's switch says")
+	let released = routineOf(p, kind: RoutineKind.dropRoutine, ty: frozen)
+	if callsSymbol(released, symbol: ir.rtSymbol(ir.Rt.rtSanitizeRelease)) != sanitizes then panic("{label}: the drop of a frozen value does not release as the build's switch says")
+	let text = routineOf(p, kind: RoutineKind.dropRoutine, ty: p.builtins.stringTy)
+	if callsSymbol(text, symbol: ir.rtSymbol(ir.Rt.rtSanitizeFreeString)) != sanitizes then panic("{label}: the drop of a String does not free its bytes as the build's switch says")
+	if callsSymbol(text, symbol: ir.rtSymbol(ir.Rt.rtFree)) == sanitizes then panic("{label}: the drop of a String frees its bytes through rt.free as the build's switch does not say")
+end 'requireDoors'
+
+test 'a routine shares, lets go of an owner and frees the bytes of a String through the runtime doors under --sanitize and by code of its own without'
+	for machine in heapTargets 'targets'
+		requireDoors(machine, sanitizes: false)
+		requireDoors(machine, sanitizes: true)
+	end 'targets'
+end 'a routine shares, lets go of an owner and frees the bytes of a String through the runtime doors under --sanitize and by code of its own without'

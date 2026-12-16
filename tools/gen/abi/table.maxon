@@ -23,6 +23,9 @@ enum RowKind
 	violation = tsv.Shape.of(5)
 	access = tsv.Shape.of(4)
 	detail = tsv.Shape.of(4)
+	variable = tsv.Shape.of(5)
+	variableWord = tsv.Shape.of(6)
+	kind = tsv.Shape.of(5)
 end 'RowKind'
 
 // Dests are the files a row is written to.
@@ -62,6 +65,18 @@ type Dests
 	static function runtimeAndTarget() returns Dests
 		return Dests{runtime: true, ir: false, backend: false, ast: false, debugger: false, toolchild: false, sampler: false, target: true}
 	end 'runtimeAndTarget'
+
+	// beyondRuntimeAndIr is the name of the first file the set holds other than the runtime's and the IR's, none where it holds
+	// only those.
+	function beyondRuntimeAndIr() returns Option with String
+		if backend then return Option.some("backend")
+		if ast then return Option.some("ast")
+		if debugger then return Option.some("debugger")
+		if toolchild then return Option.some("toolchild")
+		if sampler then return Option.some("sampler")
+		if target then return Option.some("target")
+		return Option.none
+	end 'beyondRuntimeAndIr'
 
 	function has(dest Dest) returns bool
 		return match dest 'dest'
@@ -385,6 +400,81 @@ end 'DetailRow'
 
 typealias DetailRows = Array with DetailRow
 
+// variableSuffix ends the name of every variable row, and refusalPrefixSuffix replaces it in the name of the constant that holds
+// the start of the variable's refusal.
+let variableSuffix = "Variable"
+
+let refusalPrefixSuffix = "RefusalPrefix"
+
+// VariableRow is an environment variable that the runtime reads, which the compiler's code names too where its row says so: its
+// name as a let, its text, and the files that get it, the runtime's and the IR's.
+type VariableRow
+	var line as Count
+	var name as String
+	var text as String
+	var to as Dests
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns VariableRow throws tsv.CellError
+		return VariableRow{line: row.line, name: row.column(1), text: row.column(2), to: try Dests.fromRow(row, at: 3), doc: row.column(4)}
+	end 'fromRow'
+
+	// refusalPrefixName is the name of the constant the runtime's refusal of a value of the variable starts with, hashSeedRefusalPrefix
+	// for hashSeedVariable.
+	function refusalPrefixName() returns String
+		let stem = try name.cutSuffix(variableSuffix) otherwise panic("abi: {name} is no variable's name")
+		return "{stem}{refusalPrefixSuffix}"
+	end 'refusalPrefixName'
+
+	// refusalPrefix is the text that starts the refusal of a value of the variable: its text and =.
+	function refusalPrefix() returns String
+		return "{text}="
+	end 'refusalPrefix'
+end 'VariableRow'
+
+typealias VariableRows = Array with VariableRow
+
+// VariableWordRow is a word that a value of an environment variable is, which both sides of the process boundary spell: the
+// variables whose value it is, its name as a let, its text and the files that get it.
+type VariableWordRow
+	var line as Count
+	var variables as StringArray
+	var name as String
+	var text as String
+	var to as Dests
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns VariableWordRow throws tsv.CellError
+		return VariableWordRow{line: row.line, variables: tsv.words(row.column(1)), name: row.column(2), text: row.column(3), to: try Dests.fromRow(row, at: 4), doc: row.column(5)}
+	end 'fromRow'
+end 'VariableWordRow'
+
+typealias VariableWordRows = Array with VariableWordRow
+
+// KindRow is a place among the kinds of box, which the interpreter, the native code and the sanitizer name alike: its number is
+// its place among these rows, its text a report writes (none for a place no kind holds), and the const row of the runtime that
+// holds where a box of the kind keeps its count of owners, none for a kind of no count.
+type KindRow
+	var line as Count
+	var name as String
+	var text as Option with String
+	var count as Option with String
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns KindRow
+		return KindRow{line: row.line, name: row.column(1), text: row.optional(2), count: row.optional(3), doc: row.column(4)}
+	end 'fromRow'
+
+	// numberName is the name of the kind's number, recordBoxKind for record.
+	function numberName() returns String
+		return "{name}{boxKindSuffix}"
+	end 'numberName'
+end 'KindRow'
+
+let boxKindSuffix = "BoxKind"
+
+typealias KindRows = Array with KindRow
+
 // Table is the whole table, each kind of row in its order.
 type Table
 	var consts as Consts
@@ -395,9 +485,12 @@ type Table
 	var violations as ViolationRows
 	var accesses as AccessRows
 	var details as DetailRows
+	var variables as VariableRows
+	var variableWords as VariableWordRows
+	var kinds as KindRows
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0)}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0)}
 	end 'empty'
 
 	// wordBytes is the size of a word, which parseTable has found.
@@ -416,6 +509,9 @@ type Table
 			violation then violations.push(ViolationRow.fromRow(row))
 			access then accesses.push(AccessRow.fromRow(row))
 			detail then details.push(DetailRow.fromRow(row))
+			variable then variables.push(try VariableRow.fromRow(row))
+			variableWord then variableWords.push(try VariableWordRow.fromRow(row))
+			kind then self.kinds.push(KindRow.fromRow(row))
 		end 'kind'
 	end 'add'
 end 'Table'
@@ -437,9 +533,10 @@ export union TableError implements Error
 	end 'text'
 end 'TableError'
 
-// parseTable reads the table's text. A name is declared once among the const, arm64, entry, violation, access and detail rows, whose
-// names the generated files' constants and cases are made of, and once among the import rows. A signal's name may have two rows, one for each system
-// whose flags differ, which checkTable holds to one number of a system each.
+// parseTable reads the table's text. A name is declared once among the const, arm64, entry, violation, access, detail, variable,
+// variableWord and kind rows, whose names the generated files' constants and cases are made of (a variableWord's is its third
+// column, its second naming the variables), and once among the import rows. A signal's name may have two rows, one for each
+// system whose flags differ, which checkTable holds to one number of a system each.
 function parseTable(src String) returns Table throws TableError
 	var table = Table.empty()
 	var names = NameSet.create()
@@ -448,7 +545,7 @@ function parseTable(src String) returns Table throws TableError
 		try row.shaped(kind.rawValue) otherwise (error) 'shape'
 			throw TableError.cell(error)
 		end 'shape'
-		if kind != RowKind.import and kind != RowKind.signal then try declare(names, name: row.column(1), line: row.line)
+		if kind != RowKind.import and kind != RowKind.signal then try declare(names, name: row.column(variableWordNameColumn if kind == RowKind.variableWord else 1), line: row.line)
 		try table.add(row, kind: kind) otherwise (error) 'cell'
 			throw TableError.cell(error)
 		end 'cell'
@@ -456,6 +553,9 @@ function parseTable(src String) returns Table throws TableError
 	_ = try wordBytesOf(table.consts)
 	return table
 end 'parseTable'
+
+// variableWordNameColumn is the column of a variableWord row that holds its name, after the variables it is a value of.
+let variableWordNameColumn = 2 as Count
 
 function wordBytesOf(consts Consts) returns Count throws TableError
 	for c in consts 'word'

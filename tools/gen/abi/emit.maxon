@@ -79,8 +79,8 @@ function layoutText(table Table, dest Dest) returns String
 	end 'rows'
 	let w = table.wordBytes()
 	return match dest 'dest'
-		runtime gives "{runtimeText(table, rows: rows)}{violationTexts(table)}{violationTails(table, exported: false)}{detailTexts(table, exported: false)}"
-		ir gives "{layoutFile(rows, wordBytes: w, exported: true, count: true)}{violationKinds(table)}{violationTails(table, exported: true)}{accessKinds(table)}{detailTexts(table, exported: true)}"
+		runtime gives "{runtimeText(table, rows: rows)}{violationTexts(table)}{violationTails(table, exported: false)}{detailTexts(table, exported: false)}{variableTexts(table, dest: Dest.runtime)}{kindTexts(table, dest: Dest.runtime)}"
+		ir gives "{layoutFile(rows, wordBytes: w, exported: true, count: true)}{violationKinds(table)}{violationTails(table, exported: true)}{accessKinds(table)}{detailTexts(table, exported: true)}{variableTexts(table, dest: Dest.ir)}{kindTexts(table, dest: Dest.ir)}"
 		ast gives layoutFile(rows, wordBytes: w, exported: true, count: true)
 		backend gives backendText(table, rows: rows)
 		target gives "{layoutFile(rows, wordBytes: w, exported: true, count: false)}{withoutHeader(layoutFile(signalNumbers(table), wordBytes: w, exported: true, count: false))}{signalsText(table)}"
@@ -148,6 +148,57 @@ function detailTexts(table Table, exported bool) returns String
 	end 'details'
 	return b
 end 'detailTexts'
+
+// markByteSuffix ends the name of the Byte of a word of one byte in the runtime's file.
+let markByteSuffix = "Byte"
+
+// variableTexts is each environment variable and each word of a variable's value that a file gets, a let apiece, and for the
+// runtime's file the start of each variable's refusal, which the runtime's refusal of a value writes before the value, and the
+// Byte of each word of one byte; the IR's are exported for another module.
+function variableTexts(table Table, dest Dest) returns String
+	let prefix = "export " if dest == Dest.ir else ""
+	var b = ""
+	for v in table.variables 'variables'
+		if not v.to.has(dest) then continue 'variables'
+		b = "{b}\n// {v.name} is {v.doc}\n{prefix}let {v.name} = {output.quoted(v.text)}\n"
+		if dest == Dest.runtime then b = "{b}\n// {v.refusalPrefixName()} starts the refusal of a value of {v.text} that the program cannot take: the variable's name and =.\nlet {v.refusalPrefixName()} = {output.quoted(v.refusalPrefix())}\n"
+	end 'variables'
+	for w in table.variableWords 'words'
+		if not w.to.has(dest) then continue 'words'
+		b = "{b}\n// {w.name} is {w.doc}\n{prefix}let {w.name} = {output.quoted(w.text)}\n"
+		if dest == Dest.runtime and w.text.byteLength() == 1 then b = "{b}\n// {w.name}{markByteSuffix} is the byte of {w.name}, which the runtime compares with a value's first byte.\nlet {w.name}{markByteSuffix} = {w.text.byteAt(0)} as Byte\n"
+	end 'words'
+	return b
+end 'variableTexts'
+
+// kindTexts is the number of each kind of box, its place among the kind rows (a place no kind holds is a number no kind has),
+// and boxKindName, the name of each; the runtime's file also has which kinds hold a count of owners and where, boxKindCounted and
+// boxKindCountOffset, each failing for a number that is no kind.
+function kindTexts(table Table, dest Dest) returns String
+	let prefix = "export " if dest == Dest.ir else ""
+	let site = "ir" if dest == Dest.ir else "runtime"
+	var b = ""
+	var names = ""
+	var counted = ""
+	var uncounted = ""
+	var offsets = ""
+	for i in 0 upto table.kinds.count() 'kinds'
+		let k = table.kinds.get(i)
+		if not k.text.isSome() then continue 'kinds'
+		b = "{b}\n// {k.numberName()} is {k.doc}\n{prefix}let {k.numberName()} = {i} as Count\n"
+		names = "{names}\t\t{i} gives {output.quoted(k.text.clone().unwrap())}\n"
+		if k.count.isSome() 'counted'
+			counted = "{counted}\t\t{i} gives true\n"
+			offsets = "{offsets}\t\t{i} gives {k.count.clone().unwrap()}\n"
+		end 'counted' else 'uncounted'
+			uncounted = "{uncounted}\t\t{i} gives false\n"
+		end 'uncounted'
+	end 'kinds'
+	b = "{b}\n// boxKindName is the name of a kind of box, as a report gives it.\n{prefix}function boxKindName(kind Count) returns String\n\treturn match kind 'kind'\n{names}\t\tdefault gives panic(\"{site}: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindName'\n"
+	if dest == Dest.ir then return b
+	b = "{b}\n// boxKindCounted is whether a box of the kind holds a count of its owners.\nfunction boxKindCounted(kind Count) returns bool\n\treturn match kind 'kind'\n{counted}{uncounted}\t\tdefault gives panic(\"{site}: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindCounted'\n"
+	return "{b}\n// boxKindCountOffset is where a box of the kind holds its count of owners.\nfunction boxKindCountOffset(kind Count) returns Count\n\treturn match kind 'kind'\n{offsets}\t\tdefault gives panic(\"{site}: a box of kind \{kind\} holds no count\")\n\tend 'kind'\nend 'boxKindCountOffset'\n"
+end 'kindTexts'
 
 function runtimeText(table Table, rows Consts) returns String
 	let w = table.wordBytes()

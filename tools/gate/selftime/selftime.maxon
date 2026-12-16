@@ -96,15 +96,15 @@ export type Options
 end 'Options'
 
 // run is `gate selftime`, and `gate selftime union <base> <ours> <theirs> <out>`, the merge of the table's rows in a conflict.
-export function run(args StringArray) returns ExitCode
-	try runCommand(args) otherwise (error) 'failed'
+export function run(args StringArray, table hosts.Targets) returns ExitCode
+	try runCommand(args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
 	return 0
 end 'run'
 
-function runCommand(args StringArray) throws sys.Failure
+function runCommand(args StringArray, table hosts.Targets) throws sys.Failure
 	if args.count() > 0 and args.get(0) == "union" 'union'
 		if args.count() != 5 then throw sys.fail("usage: gate selftime union <base> <ours> <theirs> <out>")
 		let merged = try union(try sys.readText(args.get(1)), ours: try sys.readText(args.get(2)), theirs: try sys.readText(args.get(3)))
@@ -114,7 +114,7 @@ function runCommand(args StringArray) throws sys.Failure
 	let o = try Options.parse(args)
 	// The table is read before the builds, which take a while to end in a file that cannot take their row.
 	try checkTable(o.table)
-	var record = try measure(o, log: quiet.Log.printed)
+	var record = try measure(o, table: table, log: quiet.Log.printed)
 	let watch = try recordRow(o.table, record: record)
 	print("{record.row()}\n")
 	if watch.text() != "" then print("{watch.text()}\n")
@@ -184,7 +184,7 @@ end 'thisMachine'
 
 // measure builds maxon-bin/ of the options' tree with the seed, C1 and C2, and gives the record of the builds: everything but the watch.
 // The caller holds the machine's lock of the heavy commands, which the builds take every core of.
-export function measure(o Options, log quiet.Log) returns Record throws sys.Failure
+export function measure(o Options, table hosts.Targets, log quiet.Log) returns Record throws sys.Failure
 	let tree = try sys.absolute(o.tree)
 	var info = StringArray.create(0)
 	info.append(["-C", tree.clone(), "log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s", o.commit.clone()])
@@ -204,7 +204,7 @@ export function measure(o Options, log quiet.Log) returns Record throws sys.Fail
 	stamped.note = note
 	stamped.host = host
 	stamped.lines = lines
-	return try Timing.timed(tree, work: work, log: log, stamped: stamped)
+	return try Timing.timed(tree, table: table, work: work, log: log, stamped: stamped)
 end 'measure'
 
 // Build is a build of maxon-bin/ as it was measured: its wall time, the most memory it held resident and the most it had committed, each 0
@@ -262,12 +262,13 @@ end 'busyWords'
 // busy one (watchedRun).
 type Timing implements sys.DirectoryWork
 	var tree as String
+	var table as hosts.Targets
 	var log as quiet.Log
 	var record as Record
 
 	function runIn(mutates self, root String) throws sys.Failure
 		let exe = hosts.executableSuffix()
-		let seed = try compilers.seedFor(tree)
+		let seed = try compilers.seedFor(tree, table: table)
 		let c1 = FilePath.joinedSpelling(root, name: "c1{exe}")
 		let c2 = FilePath.joinedSpelling(root, name: "c2{exe}")
 		let c3 = FilePath.joinedSpelling(root, name: "c3{exe}")
@@ -309,8 +310,8 @@ type Timing implements sys.DirectoryWork
 	end 'runIn'
 
 	// timed gives the stamped record, which names the commit and the machine, with the builds' figures and the ladder's put in.
-	static function timed(tree String, work String, log quiet.Log, consumes stamped Record) returns Record throws sys.Failure
-		var timing = Timing{tree: tree.clone(), log: log, record: stamped}
+	static function timed(tree String, table hosts.Targets, work String, log quiet.Log, consumes stamped Record) returns Record throws sys.Failure
+		var timing = Timing{tree: tree.clone(), table: table.clone(), log: log, record: stamped}
 		try sys.inDirectory(work, work: timing)
 		return timing.record
 	end 'timed'
