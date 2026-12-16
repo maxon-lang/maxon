@@ -1,0 +1,59 @@
+test 'a recorded name is read back as the file it names, for each kind of root'
+	let here = Directory.currentPath().path.clone()
+	let project = FilePath.joinedSpelling(here, name: "proj")
+	requireRoundTrip(project, file: FilePath.joinedSpelling(project, name: "sub/util.maxon"), named: "sub/util.maxon")
+	requireRoundTrip("proj/main.maxon", file: "proj/main.maxon", named: "main.maxon")
+	requireRoundTrip("proj/named.maxtest", file: "proj/named.maxtest", named: "named.maxtest")
+	requireRoundTrip("proj/named.maxtest", file: "proj/main.maxon", named: "main.maxon")
+	requireRoundTrip("main.maxon", file: "main.maxon", named: "main.maxon")
+	let outside = FilePath.joinedSpelling(here, name: "elsewhere/other.maxon")
+	requireRoundTrip(project, file: outside, named: outside)
+end 'a recorded name is read back as the file it names, for each kind of root'
+
+test 'the directory of a root that is one file holds it, and a directory is its own'
+	requireSamePath(rootDirectory("main.maxon"), expected: ".")
+	requireSamePath(rootDirectory("src/main.maxon"), expected: "src")
+	requireSamePath(rootDirectory("src/named.maxtest"), expected: "src")
+	requireSamePath(rootDirectory("src"), expected: "src")
+end 'the directory of a root that is one file holds it, and a directory is its own'
+
+test 'a file of a tier is named from its tier and read from the tier of the compiler that reads it'
+	let here = Directory.currentPath().path.clone()
+	let library = FilePath.joinedSpelling(here, name: "home/stdlib")
+	let runtime = FilePath.joinedSpelling(here, name: "home/runtime")
+	let scriptlib = FilePath.joinedSpelling(here, name: "home/scriptlib")
+	let places = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: "proj"), runtime: Option.some(runtime.clone()), library: Option.some(library.clone()), scriptlib: Option.some(scriptlib.clone()))
+	requireTierRoundTrip(places, tier: MxdbgSourceTier.library, file: FilePath.joinedSpelling(library, name: "core/Option.maxon"), named: "stdlib/core/Option.maxon")
+	requireTierRoundTrip(places, tier: MxdbgSourceTier.runtime, file: FilePath.joinedSpelling(runtime, name: "green.maxon"), named: "runtime/green.maxon")
+	requireTierRoundTrip(places, tier: MxdbgSourceTier.scriptlib, file: FilePath.joinedSpelling(scriptlib, name: "greeting/Greeting.maxon"), named: "scriptlib/greeting/Greeting.maxon")
+	let bare = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: "proj"), runtime: Option.none, library: Option.none, scriptlib: Option.none)
+	if bare.sourcePath("scriptlib/greeting/Greeting.maxon").isSome() then panic("a file of a tier the reader has no directory of is read from somewhere")
+	let shadow = FilePath.joinedSpelling(here, name: "proj/stdlib/core.maxon")
+	let program = places.recordedName(shadow, tier: MxdbgSourceTier.program)
+	requireSamePath(program, expected: shadow)
+end 'a file of a tier is named from its tier and read from the tier of the compiler that reads it'
+
+// requireTierRoundTrip panics unless the file of a tier, or of the program, is recorded as named, and is read back from that name
+// as the same file. A relative name is spelled with `/` on every host.
+function requireTierRoundTrip(places MxdbgSourcePlaces, tier MxdbgSourceTier, file String, named String)
+	let recorded = places.recordedName(file, tier: tier)
+	if FilePath.init(named).isAbsolute() then requireSamePath(recorded, expected: named)
+	if not FilePath.init(named).isAbsolute() and recorded != named then panic("the file {file} is named '{recorded}', not '{named}': a relative name carries `/` on every host")
+	match consumes places.sourcePath(recorded) 'read'
+		some(path) then requireSamePath(path, expected: file)
+		none then panic("the file {file}, named {recorded}, is read from nowhere")
+	end 'read'
+end 'requireTierRoundTrip'
+
+// requireRoundTrip panics unless the file of a program whose sidecar's header names root is recorded as named, and is read
+// back from that name as the same file.
+function requireRoundTrip(root String, file String, named String)
+	let places = MxdbgSourcePlaces.make(root.clone(), runtime: Option.none, library: Option.none, scriptlib: Option.none)
+	requireTierRoundTrip(places, tier: MxdbgSourceTier.program, file: file, named: named)
+end 'requireRoundTrip'
+
+// requireSamePath panics unless two spellings name one path from the working directory, as the host compares paths.
+function requireSamePath(actual String, expected String)
+	let here = Directory.currentPath()
+	if not FilePath.init(actual).resolve(here).equals(FilePath.init(expected).resolve(here)) then panic("'{actual}' is not '{expected}'")
+end 'requireSamePath'

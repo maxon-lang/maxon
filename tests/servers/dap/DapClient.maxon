@@ -359,6 +359,10 @@ let TargetsKey = "targets"
 
 let NameKey = "name"
 
+let SourceKey = "source"
+
+let PathKey = "path"
+
 let LabelKey = "label"
 
 let LineKey = "line"
@@ -429,6 +433,30 @@ end 'dapStringsOf'
 public function dapStackFrameNames(doc JsonDoc) returns StringArray
 	return dapStringsOf(doc, key: StackFramesKey, field: NameKey)
 end 'dapStackFrameNames'
+
+public type DapFrameSource
+	public var name as String
+	public var path as Option with String
+
+	public static function create(name String, path Option with String) returns DapFrameSource
+		return Self{name: name.clone(), path: path.clone()}
+	end 'create'
+end 'DapFrameSource'
+
+public typealias DapFrameSourceArray = Array with DapFrameSource
+
+// dapStackFrameSources are the source objects of the frames of a stack trace that have one: the name the sidecar records for the
+// file, and the path the adapter reads it from, none where it names none.
+public function dapStackFrameSources(doc JsonDoc) returns DapFrameSourceArray
+	var sources = DapFrameSourceArray.create(0)
+	for node in dapListNodes(doc, key: StackFramesKey) 'eachFrame'
+		let source = try doc.getChild(node, key: SourceKey) otherwise continue 'eachFrame'
+		let name = try doc.getString(source, key: NameKey) otherwise panic("dap tests: the source of a frame carries no `{NameKey}`: {Json.stringify(doc)}")
+		let path = try doc.getString(source, key: PathKey) otherwise ""
+		sources.push(DapFrameSource.create(name, path: Option.some(path.clone()) if not path.isEmpty() else Option.none))
+	end 'eachFrame'
+	return sources
+end 'dapStackFrameSources'
 
 public function dapStackFrameLines(doc JsonDoc) returns DapNumberArray
 	return dapNumbersOf(doc, key: StackFramesKey, field: LineKey)

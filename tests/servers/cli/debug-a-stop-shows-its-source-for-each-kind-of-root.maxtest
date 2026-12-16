@@ -1,0 +1,84 @@
+let RootFormsCaseDirName = "cli-debug-a-stop-shows-its-source-for-each-kind-of-root"
+
+let RootFormsProgramSource = "function counted() returns Count\n\tlet args = CommandLine.args()\n\treturn args.count()\nend 'counted'\n\nfunction main() returns ExitCode\n\tprint(\"counted \{counted()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let RootFormsTestSource = "test 'counted names the program'\n\tif counted() == 0 then panic(\"no arguments\")\nend 'counted names the program'\n"
+
+let RootFormsCommands = "--commands=break main.maxon:2;run;quit"
+
+let RootFormsStopLine = "\{\"line\":2,\"text\":\"\\tlet args = CommandLine.args()\",\"current\":true\}"
+
+let RootFormsSelectFlag = "--select=|0|"
+
+let RootFormsBinaryKey = "binary"
+
+// The sidecar names a file of the program from the directory of the root its header names, and the debugger reads it back from
+// there: a stop shows the line it stopped on whether the root was a directory, a file named with its directory, a file named
+// alone from its own directory, or a file of tests, whose sidecar names the project around it.
+test 'a stop shows the line it stopped on for each kind of root a program is built from'
+	if not (try harness.sessionsRun()) then return
+	let caseDir = harness.freshCaseDir(RootFormsCaseDirName)
+	let programDir = caseDir.join("prog")
+	try Directory.createAll(programDir) otherwise panic("the gate could not run — could not make {programDir.path}")
+	harness.writeStagedFile(programDir.join("main.maxon"), content: RootFormsProgramSource)
+	harness.writeStagedFile(programDir.join("counted.maxtest"), content: RootFormsTestSource)
+	try requireStopShowsSource("a directory", executable: builtFrom(caseDir, staged: caseDir, root: "prog", name: "directory"), arguments: StringArray.create(0))
+	try requireStopShowsSource("a file with its directory", executable: builtFrom(caseDir, staged: caseDir, root: "prog/main.maxon", name: "file"), arguments: StringArray.create(0))
+	try requireStopShowsSource("a file named alone", executable: builtFrom(caseDir, staged: programDir, root: "main.maxon", name: "bare"), arguments: StringArray.create(0))
+	let listed = harness.spawnCompiler(["test", "prog/counted.maxtest", "--list", "--build", "--json"].clone(), staged: caseDir)
+	try Expect.equal(listed.exitCode(), expected: 0, message: "the tests did not build: {listed.stdout}{listed.stderr}")
+	let doc = try Json.parse(listed.stdout.trim()) otherwise panic("the listing of the tests is no JSON: {listed.stdout}")
+	let binary = try doc.getString(doc.root, key: RootFormsBinaryKey) otherwise panic("the listing of the tests names no binary: {listed.stdout}")
+	try requireStopShowsSource("a file of tests", executable: FilePath.init(binary), arguments: [RootFormsSelectFlag].clone())
+	harness.discardStagedDir(caseDir)
+end 'a stop shows the line it stopped on for each kind of root a program is built from'
+
+let LibraryStopCaseDirName = "cli-debug-a-stop-in-a-file-of-the-library-shows-its-source"
+
+let LibraryStopProgramSource = "function main() returns ExitCode\n\tlet held = Option.some(CommandLine.args().count())\n\tif held.isSome() then print(\"held\\n\")\n\treturn 0\nend 'main'\n"
+
+let LibraryStopFile = "stdlib/core/Option.maxon"
+
+let LibraryStopDeclaration = "public function isSome() returns bool"
+
+// The sidecar names a file of the library from the library's directory, and the debugger reads it from the library of the
+// compiler that runs it: a stop in the library's isSome shows the first line of its body.
+test 'a stop in a file of the library shows the line it stopped on'
+	if not (try harness.sessionsRun()) then return
+	let library = try File.readText(harness.checkoutFile(LibraryStopFile)) otherwise panic("the gate could not run — could not read {LibraryStopFile}")
+	let rows = library.replace("\r", with: "").split("\n")
+	var declared = 0 as Count
+	while declared < rows.count() and not rows.get(declared).contains(LibraryStopDeclaration) 'rows'
+		declared = declared + 1
+	end 'rows'
+	if declared >= rows.count() then panic("the gate could not run — {LibraryStopFile} declares no `{LibraryStopDeclaration}`")
+	let line = declared + 2
+	let executable = harness.debuggeeIn(LibraryStopCaseDirName, source: LibraryStopProgramSource)
+	let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break Option.maxon:{line};run;quit", executable.path.clone()].clone(), staged: harness.testScratchDir())
+	harness.discardStagedDir(harness.testScratchDir().join(LibraryStopCaseDirName))
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	let shown = "\{\"line\":{line},\"text\":{Json.quote(rows.get(line - 1))},\"current\":true\}"
+	try Expect.isTrue(ran.stdout.contains(shown), message: "the stop in {LibraryStopFile} shows its line, {shown}: {ran.stdout}")
+end 'a stop in a file of the library shows the line it stopped on'
+
+// builtFrom is the executable a build of root, named as the command line names it from staged, writes into caseDir.
+function builtFrom(caseDir FilePath, staged FilePath, root String, name String) returns FilePath
+	let executable = caseDir.join("{name}{harness.WindowsExecutableSuffix if harness.hostTarget() == "x64-windows" else ""}")
+	let build = harness.spawnCompiler(["build", root.clone(), "--output={executable.path}"].clone(), staged: staged)
+	harness.requireBuiltOrPanic(build, output: executable, what: "the build of {root}")
+	return executable
+end 'builtFrom'
+
+// requireStopShowsSource fails unless a session that breaks on the line of counted that reads the arguments stops there once and
+// shows that line as its current one.
+function requireStopShowsSource(form String, executable FilePath, arguments StringArray) throws TestFailure
+	var words = [harness.DebugCommandName, "--batch", RootFormsCommands, executable.path.clone()].clone()
+	if arguments.count() > 0 'arguments'
+		words.push("--")
+		words.append(arguments.clone())
+	end 'arguments'
+	let ran = harness.spawnCompiler(words, staged: harness.testScratchDir())
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session of {form} ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.equal(ran.stdout.split("\"reason\":\"breakpoint\"").count(), expected: 2, message: "the program built from {form} stopped at the breakpoint once: {ran.stdout}")
+	try Expect.isTrue(ran.stdout.contains(RootFormsStopLine), message: "the stop of the program built from {form} shows its line: {ran.stdout}")
+end 'requireStopShowsSource'

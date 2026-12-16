@@ -132,7 +132,7 @@ end 'outerSite'
 // reply, says where it is read, and resolves a spelling of a break target to files.
 export type SourceFiles
 	var names as StringArray
-	var directory as String
+	var places as mxdbg.MxdbgSourcePlaces
 
 	export static function of(reader mxdbg.MxdbgReader) returns SourceFiles
 		var names = StringArray.create(0)
@@ -143,7 +143,7 @@ export type SourceFiles
 	end 'of'
 
 	export static function make(consumes names StringArray, root String) returns SourceFiles
-		return SourceFiles{names: names, directory: sourceDirectory(root)}
+		return SourceFiles{names: names, places: readingPlaces(root)}
 	end 'make'
 
 	// hasLabel is whether file names a source file recorded by the sidecar.
@@ -160,15 +160,10 @@ export type SourceFiles
 		return name.clone()
 	end 'label'
 
-	// path is where the file is read: the sidecar's name for it, from the root's directory when it is relative.
-	export function path(file mxdbg.MxdbgIndex) returns String
-		return self.pathOf(try names.get(file as Count) otherwise panic("SourceFiles.path: no file {file}"))
+	// path is where the file is read (MxdbgSourcePlaces.sourcePath), none for a file of a tier this compiler has no directory of.
+	export function path(file mxdbg.MxdbgIndex) returns Option with String
+		return places.sourcePath(try names.get(file as Count) otherwise panic("SourceFiles.path: no file {file}"))
 	end 'path'
-
-	function pathOf(name String) returns String
-		if project.isAbsolutePath(name) then return name.clone()
-		return FilePath.joinedSpelling(directory, name: name)
-	end 'pathOf'
 
 	// filesNamed are the files a spelling names, each compared as the host compares paths: an absolute spelling the file at
 	// that path, and any other the files whose name is the spelling or ends with it after a separator.
@@ -178,7 +173,13 @@ export type SourceFiles
 		let absolute = wanted.isAbsolute()
 		let key = wanted.normalize().comparisonSpelling()
 		for i in 0 upto names.count() 'files'
-			let spelled = self.pathOf(names.get(i)) if absolute else names.get(i).clone()
+			var spelled = names.get(i).clone()
+			if absolute 'located'
+				match consumes places.sourcePath(names.get(i)) 'path'
+					some(located) then spelled = located
+					none then continue 'files'
+				end 'path'
+			end 'located'
 			let name = (try FilePath.from(spelled) otherwise panic("SourceFiles: the sidecar names a file '{spelled}' that is no path")).normalize().comparisonSpelling()
 			if name == key or (not absolute and endsAfterSeparator(name, tail: key)) then files.push(i)
 		end 'files'
@@ -186,18 +187,19 @@ export type SourceFiles
 	end 'filesNamed'
 end 'SourceFiles'
 
+// readingPlaces are the directories the names of a sidecar whose header names root are read from by the compiler that runs: a
+// file of a tier of the library is read from that compiler's tier.
+export function readingPlaces(root String) returns mxdbg.MxdbgSourcePlaces
+	let home = project.findHome()
+	return mxdbg.MxdbgSourcePlaces.make(root.clone(), runtime: home.runtime.clone(), library: home.library.clone(), scriptlib: home.scriptlib.clone())
+end 'readingPlaces'
+
 // endsAfterSeparator is whether a path's last components are another, relative, path.
 function endsAfterSeparator(path String, tail String) returns bool
 	let n = path.byteLength()
 	let m = tail.byteLength()
 	return n > m and path.endsWith(tail) and FilePath.isSeparator(path.byteAt(n - m - 1))
 end 'endsAfterSeparator'
-
-// sourceDirectory is the directory the sidecar's names are from: its root, or the directory of a root that is one file.
-function sourceDirectory(root String) returns String
-	if root.endsWith(".maxon") then return project.parentDir(root)
-	return root.clone()
-end 'sourceDirectory'
 
 // sourceRadius is how many lines a stop shows on each side of its own, maxon's SourceWindowRadius.
 let sourceRadius = 2 as Count
@@ -216,7 +218,9 @@ end 'inSourceWindow'
 export function sourceWindow(sources SourceFiles, file mxdbg.MxdbgIndex, line Count) returns SourceLines
 	var window = SourceLines.create(0)
 	if not sources.hasLabel(file) or line == 0 then return window
-	let path = try FilePath.from(sources.path(file)) otherwise return window
+	let located = sources.path(file)
+	if not located.isSome() then return window
+	let path = try FilePath.from(located.clone().unwrap()) otherwise return window
 	let text = try File.readText(path) otherwise return window
 	var number = 1 as Count
 	var start = 0 as Count

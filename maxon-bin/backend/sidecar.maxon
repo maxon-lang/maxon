@@ -13,12 +13,13 @@ let noModule = -1 as diag.ModuleID
 function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 	var w = mxdbg.MxdbgWriter.create()
 	let shells = ShellSources.of(p)
+	let places = sourcePlacesOf(p)
 	var firstFile = project.CountList.create(0)
 	for m in 0 upto p.moduleCount() 'modules'
 		firstFile.push(w.fileCount())
 		match shells.slotOf(m) 'shell'
-			some(slot) then addFiles(w, p: p, m: m, files: shells.filesAt(slot))
-			none then addFiles(w, p: p, m: m, files: p.moduleAt(m).files)
+			some(slot) then addFiles(w, places: places, p: p, m: m, files: shells.filesAt(slot))
+			none then addFiles(w, places: places, p: p, m: m, files: p.moduleAt(m).files)
 		end 'shell'
 	end 'modules'
 	let ids = lines.types.types.writeInto(w)
@@ -76,9 +77,9 @@ function sidecarRoot(p ast.Project) returns String
 end 'sidecarRoot'
 
 // addFiles adds the files of module m of p to the sidecar's.
-function addFiles(mutates w mxdbg.MxdbgWriter, p ast.Project, m Count, files ast.FileSpanList)
+function addFiles(mutates w mxdbg.MxdbgWriter, places mxdbg.MxdbgSourcePlaces, p ast.Project, m Count, files ast.FileSpanList)
 	for file in files 'files'
-		w.addFile(recordedPath(p, m: m, path: file.path))
+		w.addFile(recordedName(places, p: p, m: m, path: file.path))
 	end 'files'
 end 'addFiles'
 
@@ -111,25 +112,30 @@ function isPlaced(kind mxdbg.MxdbgLocKind) returns bool
 	end 'kind'
 end 'isPlaced'
 
-// recordedPath is how the sidecar names a file of module m, as maxon's does: one of the runtime, of the standard library or of
-// a scriptlib package by its tier, runtime/<file> or the module's path and the file (stdlib/...), and one of the program
-// relative to its root, which the header names, when it is under it: a program of one file, whose root is that file, records its
-// name, which a reader joins to the root's directory, and a file outside the root its absolute path.
-function recordedPath(p ast.Project, m Count, path String) returns String
-	match p.moduleAt(m).tier.layer() 'layer'
-		runtime then return "{ast.runtimeQualifier}{portableSeparator}{ast.lastComponent(path)}"
-		library or
-		scriptlib then return "{p.moduleAt(m).path}{portableSeparator}{ast.lastComponent(path)}"
-		program then break
-	end 'layer'
-	return match project.pathBelow(path, dir: p.root) 'root'
-		some(rest) gives ast.lastComponent(path).clone() if rest.isEmpty() else rest.clone()
-		none gives project.absolutePath(path)
-	end 'root'
-end 'recordedPath'
+// sourcePlacesOf are the directories the sidecar's names are from: the root its header names and the tiers of the compiler
+// that builds it.
+function sourcePlacesOf(p ast.Project) returns mxdbg.MxdbgSourcePlaces
+	return mxdbg.MxdbgSourcePlaces.make(sidecarRoot(p), runtime: p.home.runtime.clone(), library: p.home.library.clone(), scriptlib: p.home.scriptlib.clone())
+end 'sourcePlacesOf'
 
-// portableSeparator joins the parts of a path the sidecar records by tier, maxon's PortablePathSeparator.
-let portableSeparator = "/"
+// recordedName is how the sidecar names the file at path of module m: a file of a staged copy by the file it was copied from,
+// since the header names the root of the original and the copy is deleted when the run ends.
+function recordedName(places mxdbg.MxdbgSourcePlaces, p ast.Project, m Count, path String) returns String
+	let authored = match consumes project.authoredPath(p, path: path) 'authored'
+		some(original) gives original
+		none gives path.clone()
+	end 'authored'
+	return places.recordedName(authored, tier: sourceTierOf(p.moduleAt(m).tier.layer()))
+end 'recordedName'
+
+function sourceTierOf(layer ast.ModuleLayer) returns mxdbg.MxdbgSourceTier
+	return match layer 'layer'
+		runtime gives mxdbg.MxdbgSourceTier.runtime
+		library gives mxdbg.MxdbgSourceTier.library
+		scriptlib gives mxdbg.MxdbgSourceTier.scriptlib
+		program gives mxdbg.MxdbgSourceTier.program
+	end 'layer'
+end 'sourceTierOf'
 
 function figureOf(n Count) returns mxdbg.MxdbgRecordFigure
 	return try n as mxdbg.MxdbgRecordFigure otherwise panic("backend: {n} is past a figure of the sidecar")

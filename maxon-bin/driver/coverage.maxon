@@ -229,6 +229,7 @@ end 'CovSummary'
 // eliminated has no code that could have counted, so its counter is read as none.
 function joinCoverage(consumes exe String, reader mxdbg.MxdbgReader, data mxdbg.MxcovData, target Option with ExitCode) returns CovReport
 	var files = StringArray.create(0)
+	let places = debugger.readingPlaces(reader.sourceRoot())
 	var fileOf = CovIndexOf.new()
 	var lines = CovLines.create(0)
 	var lineOf = CovIndexOf.new()
@@ -241,7 +242,7 @@ function joinCoverage(consumes exe String, reader mxdbg.MxdbgReader, data mxdbg.
 			file = fileOf.valueAt(slot)
 		end 'knownFile' else 'newFile'
 			fileOf.insert(point.file.clone(), value: file)
-			files.push(sourcePathOf(reader, name: point.file))
+			files.push(sourcePathOf(places, name: point.file))
 		end 'newFile'
 		let count = 0 if point.eliminated else (try data.counters.get(i) otherwise panic("coverage: a point past the counters, which countsEvery rules out"))
 		let line = point.line as Count
@@ -276,9 +277,13 @@ function armOrder(a CovArm, b CovArm) returns Ordering
 	return table.countOrderAfter(table.countOrderAfter(byLine, a: a.branchColumn, b: b.branchColumn), a: a.point, b: b.point)
 end 'armOrder'
 
-// sourcePathOf is where the file the sidecar names is read, as the debugger reads it.
-function sourcePathOf(reader mxdbg.MxdbgReader, name String) returns String
-	return debugger.SourceFiles.make([name.clone()].clone(), root: reader.sourceRoot()).path(0)
+// sourcePathOf is where the file the sidecar names is read, as the debugger reads it, and its name where this compiler has no
+// directory of its tier: the report then names a file it cannot list.
+function sourcePathOf(places mxdbg.MxdbgSourcePlaces, name String) returns String
+	return match consumes places.sourcePath(name) 'path'
+		some(located) gives located
+		none gives name.clone()
+	end 'path'
 end 'sourcePathOf'
 
 function armKindName(kind mxdbg.MxdbgCovKind) returns String

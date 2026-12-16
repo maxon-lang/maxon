@@ -4,11 +4,12 @@ type IdlePauseSession implements DapSession
 	let executable as FilePath
 	export var stopReason as String
 	export var frameNames as StringArray
+	export var frameSources as DapFrameSourceArray
 	export var stepAnswered as bool
 	export var attempts as Count
 
 	static function create(executable FilePath) returns IdlePauseSession
-		return Self{executable: executable.clone(), stopReason: "", frameNames: StringArray.create(0), stepAnswered: true, attempts: 0}
+		return Self{executable: executable.clone(), stopReason: "", frameNames: StringArray.create(0), frameSources: DapFrameSourceArray.create(0), stepAnswered: true, attempts: 0}
 	end 'create'
 
 	function drive(mutates self, mutates client DapClient) throws DapClientError
@@ -26,7 +27,9 @@ type IdlePauseSession implements DapSession
 			let stopped = try client.awaitEvent(StoppedEvent)
 			self.stopReason = dapBodyString(stopped, key: StopReasonKey)
 			threadId = dapBodyNumber(stopped, key: ThreadIdKey)
-			self.frameNames = dapStackFrameNames(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId)))
+			let trace = try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId))
+			self.frameNames = dapStackFrameNames(trace)
+			self.frameSources = dapStackFrameSources(trace)
 			idle = not namesHoldTheProgram(self.frameNames)
 			if not idle then _ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(threadId))
 		end 'untilIdle'
@@ -47,6 +50,31 @@ test 'pause stops a program idle in the scheduler, walks the runtime frames it w
 	try Expect.isFalse(session.stepAnswered, message: "a `next` from a pause that stands in no code of the program's own has no line to step to, and must be refused rather than started")
 	harness.discardStagedDir(staged)
 end 'pause stops a program idle in the scheduler, walks the runtime frames it waits in and refuses to step out of them'
+
+// The sidecar names a file of the runtime from the runtime's directory, and the adapter reads it from the runtime of the compiler
+// that runs it: each frame of the scheduler's wait names a file of the runtime that exists there.
+test 'a stop in the runtime names each frame by the runtime file it stands in'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: IdleRuntimeCaseLabel, fixture: IdleFixtureName)
+	var session = IdlePauseSession.create(harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged))
+	try dapRunSession(session, completing: "complete")
+	try Expect.isTrue(session.attempts < IdleMaxPauses, message: "the program never went idle in {IdleMaxPauses} pauses, so the stack below is not the idle program's")
+	var runtimeFrames = 0 as Count
+	for source in session.frameSources 'sources'
+		if not source.name.startsWith(RuntimeSourcePrefix) then continue 'sources'
+		runtimeFrames = runtimeFrames + 1
+		try Expect.isTrue(source.path.isSome(), message: "the frame in {source.name} names no path to read it from")
+		let path = source.path.clone().unwrap()
+		try Expect.equal(FilePath.init(path).comparisonSpelling(), expected: harness.checkoutFile(source.name).comparisonSpelling(), message: "the frame in {source.name} is read from {path}, not from the runtime of the compiler that ran")
+		try Expect.isTrue(File.exists(FilePath.init(path)), message: "the runtime file {path} of the frame in {source.name} is not there")
+	end 'sources'
+	try Expect.isTrue(runtimeFrames > 0, message: "an idle program waits in the runtime's frames, and none of its {session.frameSources.count()} frames with a source is in a file of the runtime")
+	harness.discardStagedDir(staged)
+end 'a stop in the runtime names each frame by the runtime file it stands in'
+
+let IdleRuntimeCaseLabel = "pause-names-the-runtime-file-an-idle-program-waits-in"
+
+let RuntimeSourcePrefix = "runtime/"
 
 let IdleFirstThreadId = 1
 
