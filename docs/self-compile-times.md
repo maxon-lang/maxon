@@ -981,6 +981,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | 66180b41 | A test process starts in its .maxtest file's directory, from any starting directory | 275029 | 6654 | 5638 | 4925 | 12404260 | 1125.3 | 1175.0 | eric-pc x64-windows |  | 2968 | 80638 | 2.2 | 19.4 | 2.3 |
 | 2026-12-16 | 8a6f32d6 | The coverage tests read their fixtures from their own directory, a debugged test starts where maxon test starts it, and a change of the test runner runs every step that runs maxon test | 275062 | 4769 | 4878 | 4940 | 12406372 | 1125.5 | 1173.1 | eric-pc x64-windows |  | 2971 | 80638 | 5.6 | 21.5 | 1.5 |
 | 2026-12-16 | ad89fced | A run through a launcher route returns once what its transport started has ended | 275063 | 4849 | 4844 | 4893 | 12406884 | 1114.5 | 1162.1 | eric-pc x64-windows |  | 2965 | 80681 | 3.4 | 17.1 | 1.3 |
+| 2026-12-16 | f11f721e | On macOS the monitor's sleep and the event queue's timed wait end on critical kqueue timers, which xnu arms with no leeway | 275063 | 4860 | 4917 | 4876 | 12406884 | 1122.7 | 1170.6 | eric-pc x64-windows |  | 3030 | 80740 | 0.9 | 17.0 | 1.7 |
 
 ## Growth with the size of a program
 
@@ -1119,6 +1120,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | 66180b41 | eric-pc x64-windows | 6 | 64289062 | 10329.9 | 10593 | 1121.7 | 1.999 | 2.11 | 1.85 | — | 167564046 | 2.015 |
 | 2026-12-16 | 8a6f32d6 | eric-pc x64-windows | 6 | 64289081 | 10330.3 | 10531 | 1121.8 | 1.999 | 2.15 | 1.86 | — | 167564065 | 2.015 |
 | 2026-12-16 | ad89fced | eric-pc x64-windows | 6 | 64296077 | 10330.9 | 10578 | 1122.7 | 1.999 | 2.06 | 1.84 | — | 167564025 | 2.015 |
+| 2026-12-16 | f11f721e | eric-pc x64-windows | 6 | 64296634 | 10331.0 | 10656 | 1126.1 | 1.999 | 2.12 | 1.85 | — | 167564025 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
