@@ -353,7 +353,7 @@ function mayChangeReceiver(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	if not path.isPlace() or not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: receiver)) then return false
 	let was = o.probing
 	o.probing = true
-	let ok = requireMutable(o, p: p, ms: ms, site: 0 as diag.U32, path: path, call: ast.noType)
+	let ok = requireMutable(o, p: p, ms: ms, site: 0 as diag.U32, path: path, call: ast.noType, change: ChangeKind.inPlace)
 	o.probing = was
 	return ok
 end 'mayChangeReceiver'
@@ -382,26 +382,36 @@ function borrowedMoveFix(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	return diag.Fix.none()
 end 'borrowedMoveFix'
 
-// requireWritable refuses a change to a place that is not mutable, and one that a match binding still borrows.
-function requireWritable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath)
-	requireWritableFor(o, p: p, ms: ms, site: site, path: path, call: ast.noType)
-end 'requireWritable'
+// ChangeKind is what a refused change does to the place it names, which decides the words of the refusal: a rebinding
+// replaces what the place holds, as an assignment to a variable or to a field does, and a change in place leaves the place
+// and changes what it holds, as a call that mutates it, a 'mutates' argument, a loop that changes its elements or a store
+// into a part of it does.
+export enum ChangeKind
+	rebinding
+	inPlace
+end 'ChangeKind'
+
+// requireWritableUnlent refuses a change to a place that is not mutable, at writeSite, and one that a let bound to a borrowed
+// result still borrows, at site.
+function requireWritableUnlent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, writeSite diag.U32, site diag.U32, path AccessPath, change ChangeKind, s OwnState)
+	requireWritableFor(o, p: p, ms: ms, site: writeSite, path: path, call: ast.noType, change: change)
+	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+end 'requireWritableUnlent'
 
 // requireWritableFor is requireWritable for a change that is a call of the value at path, of the function type call that
 // mutates its captures, or for a plain change when call is none.
-function requireWritableFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID)
+function requireWritableFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind)
 	if refusesGuardedWrite(o, p: p, ms: ms, path: path) then return
-	requireRebindable(o, p: p, ms: ms, site: site, path: path, call: call)
+	requireChangeable(o, p: p, ms: ms, site: site, path: path, call: call, change: change)
 end 'requireWritableFor'
 
-// requireRebindable is requireWritableFor for an assignment of the whole of a variable, which a guarded method may make
-// of a parameter as any function may: it is refused as a let parameter's reassignment, and changes no
-// caller's value.
-function requireRebindable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID)
-	if requireMutable(o, p: p, ms: ms, site: site, path: path, call: call) 'mutable'
+// requireChangeable is requireWritableFor without the rule of a guarded method, which may rebind a parameter as any function
+// may: the whole of a variable that is assigned is refused as a let parameter's reassignment, and changes no caller's value.
+function requireChangeable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind)
+	if requireMutable(o, p: p, ms: ms, site: site, path: path, call: call, change: change) 'mutable'
 		requireNotProjectedBy(o, p: p, ms: ms, path: path, site: site, byChange: true)
 	end 'mutable'
-end 'requireRebindable'
+end 'requireChangeable'
 
 // refusesGuardedWrite refuses a change of a read-only receiver or parameter of the guarded method, made in its body or in a
 // closure there that captures them, and says whether it did. It is the method that may not change them, wherever it writes
@@ -467,7 +477,7 @@ end 'isComparisonMethod'
 // requireMutable refuses a change to a place that is not mutable, and says whether it is. A part of the variable of a for
 // is a part of the element it borrows, so it is as mutable as that part of the collection. A call of a value whose type
 // call mutates its captures changes the value, so it is refused where a change is, saying so.
-function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID) returns bool
+function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	let text = pathText(o, p: p, ms: ms, path: path)
 	if not parallelAllows(o, place: path) 'parallel'
@@ -488,39 +498,37 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let writable = forVariable and lendsElementWritably(ms.tree(), st: root.definedAt)
 	if writable or (root.projected and not forVariable and path.steps.count() > 0) 'lent'
 		match consumes lenderOf(o, local: path.root) 'lender'
-			some(collection) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(collection, path: path), call: call)
+			some(collection) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(collection, path: path), call: call, change: change)
 			none then break
 		end 'lender'
 	end 'lent'
-	if (forVariable or root.projected) and path.steps.count() == 0 'forVariable'
+	if (forVariable or root.projected) and rebindsVariable(change, path: path) 'rebound'
 		var fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
 		if forVariable and not fix.isSome() then fix = forMutatesFix(o, p: p, ms: ms, st: root.definedAt)
-		let shown = withCopyChoice(diag.letReassigned(root.name), fix: fix)
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: shown)
-		return false
-	end 'forVariable'
-	// A plain for lends its elements read-only, their fields included: a change of a part of the variable is refused as a change
-	// of the whole is, and `for mutates` lends them to change.
-	if forVariable and not writable 'forField'
+		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
+	end 'rebound'
+	// A plain for lends its elements read-only, their fields included: a change in place of the variable or a part of it is
+	// refused, and `for mutates` lends them to change.
+	if forVariable and not writable 'plainFor'
 		let fix = forMutatesFix(o, p: p, ms: ms, st: root.definedAt)
 		if not fix.isSome() 'noMarker'
 			// The marker needs an array the function may write: where the array is not one, that is refused first, with its own
 			// fix (a let declared var), after which the marker is offered.
 			let lender = lenderOf(o, local: path.root)
-			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: throughElement(lender.unwrap(), path: path), call: call) then return false
+			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: throughElement(lender.unwrap(), path: path), call: call, change: change) then return false
 		end 'noMarker'
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: "'{text}' is a part of '{root.name}', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements")
-		return false
-	end 'forField'
+		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
+	end 'plainFor'
 	if root.projected 'projected'
 		let fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
-		let msg = advisedMessage(o, p: p, ms: ms, lead: "'{root.name}' borrows part of {lenderName(o, p: p, ms: ms, root: root)} and cannot be changed", t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it", fix: fix)
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: msg)
-		return false
+		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
 	end 'projected'
 	for i in 0 upto path.steps.count() 'steps'
 		if not path.steps.get(i).isElement() and not fieldIsVar(p, ms: ms, step: path.steps.get(i)) 'letField'
-			mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: letFieldFix(p, ms: ms, owner: path.steps.get(i).owner, field: fieldName(p, ms: ms, step: path.steps.get(i))), code: diag.errAssignToImmutable, msg: diag.letFieldReassigned(fieldName(p, ms: ms, step: path.steps.get(i))))
+			let field = fieldName(p, ms: ms, step: path.steps.get(i))
+			let reassigns = change == ChangeKind.rebinding and i + 1 == path.steps.count()
+			let shown = diag.letFieldReassigned(field) if reassigns else "'{field}' is a let field and cannot be changed in place; declare it with 'var'"
+			mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: letFieldFix(p, ms: ms, owner: path.steps.get(i).owner, field: field), code: diag.errAssignToImmutable, msg: shown)
 			return false
 		end 'letField'
 	end 'steps'
@@ -546,11 +554,69 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		return false
 	end 'owns'
 	if not isMutableLocal(root) 'immutable'
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: varFix(ms.tree(), stmt: root.definedAt), code: diag.errAssignToImmutable, msg: diag.letReassigned(root.name))
-		return false
+		let fix = varFix(ms.tree(), stmt: root.definedAt)
+		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
 	end 'immutable'
 	return true
 end 'requireMutable'
+
+// rebindsVariable is whether the change replaces the whole of the variable at the root of path, rather than what it holds or a
+// part of it.
+function rebindsVariable(change ChangeKind, path AccessPath) returns bool
+	return change == ChangeKind.rebinding and path.steps.count() == 0
+end 'rebindsVariable'
+
+// RootKind is what the local at the root of a refused change is, which decides what the refusal tells its author to write.
+enum RootKind
+	letLocal
+	plainBinding
+	rangeVariable
+	mutatesForVariable
+	plainForVariable
+	borrowedBinding
+end 'RootKind'
+
+// rootKindOf is what the local root is: the variable of a for, a binding that borrows from a match subject, a collection or a
+// call, a let, or any other binding, which only reads what it names (a payload that a match copies or consumes). The variable
+// of a `for mutates` is refused only where its collection is no place, which has no lender to ask.
+function rootKindOf(t ast.Tree, root ast.LocalEntry) returns RootKind
+	if isForVariable(t, l: root) and ast.forStmtIsRange(t, id: root.definedAt) then return RootKind.rangeVariable
+	if isForVariable(t, l: root) and lendsElementWritably(t, st: root.definedAt) then return RootKind.mutatesForVariable
+	if isForVariable(t, l: root) then return RootKind.plainForVariable
+	if root.projected then return RootKind.borrowedBinding
+	if root.definedAt != 0 and t.kindOf(root.definedAt) == ast.NodeKind.letStmt then return RootKind.letLocal
+	return RootKind.plainBinding
+end 'rootKindOf'
+
+// refuseLocal reports the refusal of a change of the place at path by the local at its root (refusalText), and is false, the
+// answer of requireMutable.
+function refuseLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.TypeID, root ast.LocalEntry, path AccessPath, change ChangeKind, consumes fix diag.Fix) returns bool
+	let shown = refusalText(o, p: p, ms: ms, root: root, path: path, change: change, fix: fix)
+	mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: fix, code: diag.errAssignToImmutable, msg: shown)
+	return false
+end 'refuseLocal'
+
+// refusalText is why a local that is not mutable refuses a change of the place at path, from what the local is and what the
+// change does: a rebinding of the variable is a reassignment of a let, and a change in place says what the local is and what
+// to write to change what it holds. fix is the repair the refusal carries.
+function refusalText(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, root ast.LocalEntry, path AccessPath, change ChangeKind, fix diag.Fix) returns String
+	if rebindsVariable(change, path: path) then return withCopyChoice(diag.letReassigned(root.name), fix: fix)
+	let text = pathText(o, p: p, ms: ms, path: path)
+	return match rootKindOf(ms.tree(), root: root) 'k'
+		letLocal gives "'{text}' cannot be changed because '{root.name}' is a let; declare it with 'var'"
+		plainBinding gives "'{text}' cannot be changed because '{root.name}' is a read-only binding; bind it to a var first: 'var x = {root.name}'"
+		rangeVariable gives "'{text}' cannot be changed because '{root.name}' is the count of a loop over a range; bind it to a var first: 'var x = {root.name}'"
+		mutatesForVariable gives "'{text}' cannot be changed because '{root.name}' is the variable of a loop over something that is no place, which nothing would see changed; bind the collection to a 'var' first"
+		plainForVariable gives plainForText(text, root: root, whole: path.steps.count() == 0)
+		borrowedBinding gives advisedMessage(o, p: p, ms: ms, lead: "'{root.name}' borrows part of {lenderName(o, p: p, ms: ms, root: root)} and cannot be changed", t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it", fix: fix)
+	end 'k'
+end 'refusalText'
+
+// plainForText is why the variable of a plain for, or a part of it, cannot be changed in place.
+function plainForText(text String, root ast.LocalEntry, whole bool) returns String
+	if whole then return "'{root.name}' is the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements"
+	return "'{text}' is a part of '{root.name}', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements"
+end 'plainForText'
 
 // mutableFail reports why the place text cannot be changed: for a call of a value whose type mutates its captures, as why
 // that call needs it mutable.
@@ -560,9 +626,7 @@ function mutableFail(mutates o Ownership, p ast.Project, ms ast.ModuleState, sit
 		failFixed(o, p: p, site: site, code: code, msg: msg, fix: fix)
 		return
 	end 'change'
-	var advice = ""
-	if fix.kind == fixKindVar then advice = "; declare it with 'var'"
-	failFixed(o, p: p, site: site, code: code, msg: "calling '{text}' changes the state its closure holds, since '{nameOfType(p, ms: ms, t: call)}' mutates captures, so it needs a place that may be changed: {msg}{advice}", fix: fix)
+	failFixed(o, p: p, site: site, code: code, msg: "calling '{text}' changes the state its closure holds, since '{nameOfType(p, ms: ms, t: call)}' mutates captures, so it needs a place that may be changed: {msg}", fix: fix)
 end 'mutableFail'
 
 // parallelWriteText is the refusal of a change or a move of text, a place from around a parallel loop, in its body.
@@ -1517,8 +1581,7 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		failFixed(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "the 'mutates' parameter '{dest.name}' changes its argument, so pass a variable, or a field or an element of one", fix: fix)
 		return out
 	end 'fresh'
-	requireWritable(o, p: p, ms: ms, site: site, path: path)
-	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: out)
+	requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: out)
 	return out
 end 'mutatesArgument'
 

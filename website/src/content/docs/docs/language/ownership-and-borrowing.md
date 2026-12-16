@@ -204,8 +204,9 @@ the place.
 
 ## Changing Elements in a Loop: `for mutates`
 
-`for x in xs` lends each element read-only, its fields included: changing `x` or a field of it is **E2013**, whose
-message names the fix. `for mutates x in xs` lends each element to be changed in place, with no copy. The array must be a
+`for x in xs` lends each element read-only, its fields included: changing `x` or a field of it in place is **E2013**,
+whose message says the variable is a plain `for`'s and to write `for mutates`; assigning `x` itself is `'x' is a let and
+cannot be reassigned`. `for mutates x in xs` lends each element to be changed in place, with no copy. The array must be a
 place the function may change (a `var`, a `mutates` parameter or a field of a mutable `self`); the marker on a range,
 a view, a `String` or a temporary is **E3990**. The loop holds the array while its body runs, so a body that changes the
 array itself is **E3186**.

@@ -207,7 +207,7 @@ The compiler reports it as:
 
 ### E2013 — `assignToImmutable`
 
-An assignment targets something that cannot be reassigned.
+A change is made to a place that cannot be changed there: assigning a `let`, a `for` variable, a match binding or a `let` field; or changing one in place, by a store into a field, a call that mutates it or a `mutates` argument; or changing a let parameter, a `consumes` parameter, a read-only `self`, a capture, a value lent to be read or a temporary. The message names the place and what to write: a rebinding says it cannot be reassigned, a `let` changed in place says to declare it `var`, a plain `for` variable says to write `for mutates`, and a binding of a match says it borrows part of the subject, so copy it into a `var` or change the subject itself.
 
 The compiler reports it as:
 

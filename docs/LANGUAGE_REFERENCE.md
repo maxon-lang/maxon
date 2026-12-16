@@ -2728,7 +2728,8 @@ literal passed for a `float` payload widens to the float: `Reading.celsius(21)` 
 Every payload is a `let`: it is never reassigned for the whole life of the value, like a `let` field, and
 assigning to a match binding of it is **E2013** (`'callee' is a let and cannot be reassigned`). A match
 binding is a read-only place: a field store into it, a `push` on the array it holds, a `mutates self` method
-on it or passing it to a `mutates` parameter is **E2013** too. To change what a payload holds, copy it into a
+on it or passing it to a `mutates` parameter is **E2013** too, whose message says the binding borrows part of the match
+subject and cannot be changed. To change what a payload holds, copy it into a
 `var` (`var x = p.clone()`) and assign the union a new case with it; to give a union a new payload, assign the
 union a new case: `b = Box.full(42)`. A union whose payloads are all value types is itself
 a value type.
@@ -3016,7 +3017,7 @@ function main() returns ExitCode
 	var xs = Counts.create(0)
 	xs.push(p.n) // so is a method that writes its receiver
 	// let q = Box.create(3)
-	// q.n = 4 // E2013: 'q' is a let and cannot be reassigned
+	// q.n = 4 // E2013: 'q.n' cannot be changed because 'q' is a let; declare it with 'var'
 	print("{p.n} {xs.count()}\n") // 2 1
 	return 0
 end 'main'
@@ -3027,7 +3028,9 @@ What a `let` refuses is any change:
 - Assigning to it is **E2013** (`'p' is a let and cannot be reassigned`). The same wording covers a `for`
   variable, a `match` or `if let` binding and a tuple element bound by `let`. A `let` field is `'version' is a
   let field and cannot be reassigned`. A store into a field of a `let`, or a call of a `mutates self` method on it, is
-  **E2013** too.
+  **E2013** too, worded for what it does: `'p.n' cannot be changed because 'p' is a let; declare it with 'var'`. A
+  `match` binding that is changed in place says it borrows part of the match subject, and a plain `for` variable says
+  to write `for mutates`.
 - Passing it to a `mutates` parameter is **E2013** too, because that parameter changes the caller's variable:
   bind it to a `var`.
 - A number, `bool`, enum or `String` held by a `let` cannot change at all, since changing one is reassigning
@@ -6263,8 +6266,9 @@ the place.
 
 ### Changing Elements in a Loop: `for mutates`
 
-`for x in xs` lends each element read-only, its fields included: changing `x` or a field of it is **E2013**, whose
-message names the fix. `for mutates x in xs` lends each element to be changed in place, with no copy. The array must be a
+`for x in xs` lends each element read-only, its fields included: changing `x` or a field of it in place is **E2013**,
+whose message says the variable is a plain `for`'s and to write `for mutates`; assigning `x` itself is `'x' is a let and
+cannot be reassigned`. `for mutates x in xs` lends each element to be changed in place, with no copy. The array must be a
 place the function may change (a `var`, a `mutates` parameter or a field of a mutable `self`); the marker on a range,
 a view, a `String` or a temporary is **E3990**. The loop holds the array while its body runs, so a body that changes the
 array itself is **E3186**.

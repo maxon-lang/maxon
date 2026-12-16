@@ -285,7 +285,7 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		end 'view'
 		if name.kind == ast.NameKind.nameLocal 'local'
 			let out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.make(OwnDestKind.destVariable, name: targetName), s: s)
-			requireRebindable(o, p: p, ms: ms, site: site, path: AccessPath.at(name.local), call: ast.noType)
+			requireChangeable(o, p: p, ms: ms, site: site, path: AccessPath.at(name.local), call: ast.noType, change: ChangeKind.rebinding)
 			requireUnlent(o, p: p, ms: ms, root: name.local, site: site, s: out)
 			if not out.dead 'live'
 				requireHeld(o, p: p, ms: ms, site: site, ob: OwnObliged.make(name.local, site: 0 as diag.U32, destroys: false), s: out, kind: OwnDropKind.dropOverwrite)
@@ -325,8 +325,7 @@ end 'assignTo'
 // assignField is the rest of the assignment st of the field path once its value is in. A field that cannot be changed is
 // refused at writeSite; holder is what holds the field, or 0 for a field of 'self' named alone.
 function assignField(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, holder ast.NodeID, path AccessPath, writeSite diag.U32, site diag.U32, consumes s OwnState) returns OwnState
-	requireWritable(o, p: p, ms: ms, site: writeSite, path: path)
-	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+	requireWritableUnlent(o, p: p, ms: ms, writeSite: writeSite, site: site, path: path, change: ChangeKind.rebinding, s: s)
 	match consumes assignPart(o, p: p, ms: ms, st: st, target: target, path: path, s: s) 'part'
 		some(next) then return next
 		none then break
@@ -806,8 +805,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		held = held and (walksItself or holdsBorrowOf(o, p: p, ms: ms, t: info.cursorTy))
 		let site = offsetOfOwn(o, p: p, ms: ms, node: source)
 		if walksItself and held and ast.isByAddress(info.advance.selfConv) and not changesProjection(o, p: p, ms: ms, e: source, site: site, what: "moved on as the cursor of a for") 'advances'
-			requireWritable(o, p: p, ms: ms, site: site, path: path)
-			requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: start)
+			requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: start)
 		end 'advances'
 	end 'protocol'
 	// A view lends its elements read-only, so the variable is no way to change the array, and a view that is no place, a
@@ -860,8 +858,7 @@ function requireLendsWritably(mutates o Ownership, p ast.Project, mutates ms ast
 		fail(o, p: p, site: site, code: diag.errMutatesLoopSource, msg: "a 'for mutates' changes the elements of the array it walks, which takes an array place the function may write: a 'var', a 'mutates' parameter or a field of a mutable 'self'; this one is a temporary that nothing would see changed; bind it to a 'var' first, or drop 'mutates'")
 		return
 	end 'temporary'
-	requireWritable(o, p: p, ms: ms, site: site, path: path)
-	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+	requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: s)
 end 'requireLendsWritably'
 
 // drainOwn checks a for over `xs.drain()`. xs must be a place the function may change, and the walk holds it against every
@@ -874,8 +871,7 @@ function drainOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	let site = offsetOfOwn(o, p: p, ms: ms, node: source)
 	let held = path.isPlace()
 	if held 'place'
-		requireWritable(o, p: p, ms: ms, site: site, path: path)
-		requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+		requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: s)
 	end 'place' else 'temporary'
 		fail(o, p: p, site: site, code: diag.errUnsupportedFeature, msg: "Unsupported: a `for` over `drain()` walks the array of a variable or a field, which it leaves at count 0; bind this one to a `var` first")
 	end 'temporary'

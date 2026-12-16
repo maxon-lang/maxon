@@ -460,7 +460,8 @@ literal passed for a `float` payload widens to the float: `Reading.celsius(21)` 
 Every payload is a `let`: it is never reassigned for the whole life of the value, like a `let` field, and
 assigning to a match binding of it is **E2013** (`'callee' is a let and cannot be reassigned`). A match
 binding is a read-only place: a field store into it, a `push` on the array it holds, a `mutates self` method
-on it or passing it to a `mutates` parameter is **E2013** too. To change what a payload holds, copy it into a
+on it or passing it to a `mutates` parameter is **E2013** too, whose message says the binding borrows part of the match
+subject and cannot be changed. To change what a payload holds, copy it into a
 `var` (`var x = p.clone()`) and assign the union a new case with it; to give a union a new payload, assign the
 union a new case: `b = Box.full(42)`. A union whose payloads are all value types is itself
 a value type.

@@ -1,0 +1,76 @@
+// E2013's text follows the kind of change and the kind of what is changed: a rebinding of a variable says it cannot be
+// reassigned, and a change in place of a let, a plain for's variable or a binding of a match says why that place cannot
+// be changed and what to write. Each case is one program with one refusal, held to its code, its place and its words.
+
+let changePrelude = "type Port\n\texport var n as Count\n\n\tstatic function make() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'make'\n\n\tfunction bump(mutates self)\n\t\tself.n = try self.n + 1 otherwise 0\n\tend 'bump'\nend 'Port'\n\nunion Slot\n\tholding(port Port)\n\tempty\nend 'Slot'\n\ntypealias Ports = Array with Port\n\nfunction bumpPort(mutates p Port)\n\tp.bump()\nend 'bumpPort'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n\n"
+
+let changeSlot = "\{0\}"
+
+let changeOfLet = "function probe()\n\tlet p = Port.make()\n\t\{0\}\nend 'probe'\n"
+
+let changeOfMatchBinding = "function probe(s Slot)\n\tmatch s 'm'\n\t\tholding(p) then \{0\}\n\t\tempty then break\n\tend 'm'\nend 'probe'\n"
+
+let changeOfForVariable = "function probe()\n\tvar xs = Ports.create(0)\n\tfor x in xs 'f'\n\t\t\{0\}\n\tend 'f'\nend 'probe'\n"
+
+let changeOfLetField = "type Shelf\n\texport let items as Ports\n\n\tfunction add(mutates self, p Port)\n\t\t\{0\}\n\tend 'add'\nend 'Shelf'\n"
+
+// requireChangeRefused holds the program's one E2013 to the place and the words.
+function requireChangeRefused(path String, body String, line Count, col Count, message String)
+	let e = fixedError(path, text: "{changePrelude}{body}", code: diag.errAssignToImmutable)
+	if e.line != line or e.col != col or e.message != message then panic("{path}: expected {line}:{col}: {message}\ngot {e.line}:{e.col}: {e.message}")
+end 'requireChangeRefused'
+
+let rebindsLet = "'p' is a let and cannot be reassigned"
+
+let letInPlace = "'p' cannot be changed because 'p' is a let; declare it with 'var'"
+
+let letPartInPlace = "'p.n' cannot be changed because 'p' is a let; declare it with 'var'"
+
+test 'a let, a match binding and a for variable that are rebound cannot be reassigned'
+	requireChangeRefused("let-rebound.maxon", body: changeOfLet.replace(changeSlot, with: "p = Port.make()"), line: 30, col: 2, message: rebindsLet)
+	requireChangeRefused("match-rebound.maxon", body: changeOfMatchBinding.replace(changeSlot, with: "p = Port.make()"), line: 30, col: 19, message: rebindsLet)
+	requireChangeRefused("for-rebound.maxon", body: changeOfForVariable.replace(changeSlot, with: "x = Port.make()"), line: 31, col: 3, message: "'x' is a let and cannot be reassigned")
+end 'a let, a match binding and a for variable that are rebound cannot be reassigned'
+
+test 'a let that is changed in place says it is a let and names var'
+	requireChangeRefused("let-method.maxon", body: changeOfLet.replace(changeSlot, with: "p.bump()"), line: 30, col: 2, message: letInPlace)
+	requireChangeRefused("let-argument.maxon", body: changeOfLet.replace(changeSlot, with: "bumpPort(p)"), line: 30, col: 11, message: letInPlace)
+	requireChangeRefused("let-field.maxon", body: changeOfLet.replace(changeSlot, with: "p.n = 3"), line: 30, col: 2, message: letPartInPlace)
+end 'a let that is changed in place says it is a let and names var'
+
+let bindingBorrows = "'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it"
+
+test 'a match binding that is changed in place borrows what it binds'
+	requireChangeRefused("match-method.maxon", body: changeOfMatchBinding.replace(changeSlot, with: "p.bump()"), line: 30, col: 19, message: bindingBorrows)
+	requireChangeRefused("match-argument.maxon", body: changeOfMatchBinding.replace(changeSlot, with: "bumpPort(p)"), line: 30, col: 28, message: bindingBorrows)
+	requireChangeRefused("match-field.maxon", body: changeOfMatchBinding.replace(changeSlot, with: "p.n = 3"), line: 30, col: 19, message: bindingBorrows)
+end 'a match binding that is changed in place borrows what it binds'
+
+let forVariableRefused = "'x' is the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements"
+
+let forPartRefused = "'x.n' is a part of 'x', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements"
+
+test 'a plain for variable that is changed in place says to write for mutates'
+	requireChangeRefused("for-method.maxon", body: changeOfForVariable.replace(changeSlot, with: "x.bump()"), line: 31, col: 3, message: forVariableRefused)
+	requireChangeRefused("for-argument.maxon", body: changeOfForVariable.replace(changeSlot, with: "bumpPort(x)"), line: 31, col: 12, message: forVariableRefused)
+	requireChangeRefused("for-field.maxon", body: changeOfForVariable.replace(changeSlot, with: "x.n = 3"), line: 31, col: 3, message: forPartRefused)
+end 'a plain for variable that is changed in place says to write for mutates'
+
+let changeOfConsumedBinding = "function probe(consumes s Slot)\n\tmatch consumes s 'm'\n\t\tholding(p) then \{0\}\n\t\tempty then break\n\tend 'm'\nend 'probe'\n"
+
+let changeOfUnplacedLoop = "function makePorts() returns Ports\n\treturn Ports.create(0)\nend 'makePorts'\n\nfunction probe()\n\tfor mutates x in makePorts() 'f'\n\t\t\{0\}\n\tend 'f'\nend 'probe'\n"
+
+test 'a binding that owns or copies its payload is read-only and is bound to a var to change'
+	requireChangeRefused("consumed-method.maxon", body: changeOfConsumedBinding.replace(changeSlot, with: "p.bump()"), line: 30, col: 19, message: "'p' cannot be changed because 'p' is a read-only binding; bind it to a var first: 'var x = p'")
+end 'a binding that owns or copies its payload is read-only and is bound to a var to change'
+
+test 'the variable of a for mutates over no place is refused after the loop is'
+	let e = fixedError("unplaced.maxon", text: "{changePrelude}{changeOfUnplacedLoop.replace(changeSlot, with: "x.bump()")}", code: diag.errAssignToImmutable)
+	let expected = "'x' cannot be changed because 'x' is the variable of a loop over something that is no place, which nothing would see changed; bind the collection to a 'var' first"
+	if e.line != 34 or e.col != 3 or e.message != expected then panic("unplaced.maxon: got {e.line}:{e.col}: {e.message}")
+end 'the variable of a for mutates over no place is refused after the loop is'
+
+test 'a let field is reassigned by a store and changed in place by a call'
+	requireChangeRefused("let-field-stored.maxon", body: changeOfLetField.replace(changeSlot, with: "items = Ports.create(0)"), line: 32, col: 3, message: "'items' is a let field and cannot be reassigned")
+	requireChangeRefused("let-field-called.maxon", body: changeOfLetField.replace(changeSlot, with: "items.push(p.clone())"), line: 32, col: 3, message: "'items' is a let field and cannot be changed in place; declare it with 'var'")
+end 'a let field is reassigned by a store and changed in place by a call'
