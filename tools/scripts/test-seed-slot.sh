@@ -12,29 +12,7 @@ cd "$repo_root"
 . tools/scripts/lib/archive.sh
 . tools/scripts/lib/system-temp.sh
 
-fail() {
-	echo "test-seed-slot.sh: FAIL: $*" >&2
-	exit 1
-}
-
-assert_eq() {
-	local actual="$1" expected="$2" label="$3"
-	[ "$actual" = "$expected" ] || fail "$label: got '$actual', expected '$expected'"
-}
-
-assert_contains() {
-	local haystack="$1" needle="$2" label="$3"
-	case "$haystack" in
-		*"$needle"*) ;;
-		*) fail "$label: expected '$needle' in '$haystack'" ;;
-	esac
-}
-
-assert_file_contains() {
-	local path="$1" needle="$2" label="$3"
-	[ -f "$path" ] || fail "$label: $path does not exist"
-	assert_contains "$(cat "$path")" "$needle" "$label"
-}
+. tools/scripts/lib/test-harness.sh
 
 stages_of() {
 	find "$(dirname "$1")" -maxdepth 1 -name "$(basename "$1")$SeedStageSuffix*" | wc -l | tr -d ' '
@@ -44,21 +22,6 @@ assert_no_stage() {
 	local slot="$1" label="$2"
 	assert_eq "$(stages_of "$slot")" 0 "$label left a staged seed beside $slot"
 	[ ! -e "$slot$SeedLockSuffix" ] || fail "$label left $slot$SeedLockSuffix behind"
-}
-
-# Polls for a condition that a held fetch reaches; a fetch with no hold point never does, and the case fails.
-WaitPolls=300
-WaitPollSeconds="0.1"
-
-wait_until() {
-	local label="$1" polls=0
-	shift
-
-	until "$@"; do
-		polls=$((polls + 1))
-		[ "$polls" -lt "$WaitPolls" ] || fail "$label never happened"
-		sleep "$WaitPollSeconds"
-	done
 }
 
 temp_make dir test-seed-slot
@@ -79,36 +42,6 @@ done
 
 tag_a="seed-2026-01-01-aaaaaaaaaaaa"
 tag_b="seed-2026-01-02-bbbbbbbbbbbb"
-
-# A fifth argument names the library directories the archive carries beside the binary, each holding one file that
-# names the payload, and a sixth the file to ship as the binary in place of a script that prints the payload.
-stage_dummy_dist() {
-	local dir="$1" tag="$2" target="$3" payload="$4" library="${5:-}" binary="${6:-}"
-	local stem archive target_exe stage directory
-
-	stem="$(maxon_archive_stem "$tag" "$target")"
-	archive="$dir/$(maxon_archive_file "$tag" "$target")"
-	target_exe="$(maxon_target_exe_ext "$target")"
-	stage="$work/stage-$(basename "$dir")-$tag-$target"
-
-	mkdir -p "$dir" "$stage/$stem"
-
-	if [ -n "$binary" ]; then
-		cp "$binary" "$stage/$stem/maxon$target_exe"
-	else
-		printf '#!/bin/sh\necho %s\n' "$payload" > "$stage/$stem/maxon$target_exe"
-	fi
-
-	chmod +x "$stage/$stem/maxon$target_exe"
-
-	for directory in $library; do
-		mkdir -p "$stage/$stem/$directory"
-		printf '%s\n' "$payload" > "$stage/$stem/$directory/files.txt"
-	done
-
-	make_archive "$archive" "$stage/$stem"
-	write_checksums "$dir" "$(basename "$archive")"
-}
 
 stage_dummy_dist "$work/dist-a" "$tag_a" "$host_target" "seed-a"
 stage_dummy_dist "$work/dist-b" "$tag_b" "$host_target" "seed-b"
@@ -331,43 +264,7 @@ assert_contains "$(cat "$work/allow-none.log")" "$unpublished_tag is not publish
 # A release host that answers a gateway timeout is asked again and a host that answers a client error is not: a 5xx is the host's
 # trouble and the same request succeeds a moment later, while a 404 or a 403 says the request itself is wrong. The mirror is served
 # over HTTP by a host that answers 504 to the first request for each of the seed's two files.
-release_python=""
-for candidate in python3 python; do
-	if "$candidate" -I -c 'import http.server' 2> /dev/null; then
-		release_python="$candidate"
-		break
-	fi
-done
-[ -n "$release_python" ] || fail "no python3 to serve a release over HTTP"
-
-release_host=""
 trap 'stop_release_host; temp_remove_all' EXIT
-
-start_release_host() {
-	local name="$1" root="$2"
-
-	shift 2
-	release_log="$work/release-host-$name.log"
-	: > "$release_log"
-	"$release_python" -I tools/scripts/test-release-server.py "$root" "$work/release-host-$name.port" "$release_log" "$@" &
-	release_host=$!
-	wait_until "the release host listening" test -s "$work/release-host-$name.port"
-	release_url="http://127.0.0.1:$(cat "$work/release-host-$name.port")"
-}
-
-stop_release_host() {
-	[ -z "$release_host" ] || kill "$release_host" 2> /dev/null || true
-	[ -z "$release_host" ] || wait "$release_host" 2> /dev/null || true
-	release_host=""
-}
-
-# The number of requests the release host answered with a status, or with any when there is none.
-release_requests() {
-	local count
-
-	count="$(grep -c "^${1:-[0-9]*} " "$release_log" || true)"
-	printf '%s' "$count"
-}
 
 forbidden_tag="seed-2026-01-04-dddddddddddd"
 archive_a="$(maxon_archive_file "$tag_a" "$host_target")"
@@ -518,73 +415,6 @@ if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
 	[ "$ps_rc" -ne 0 ] || fail "fetch-seed.ps1 must refuse a lock whose owner has ended"
 	assert_file_contains "$work/ps-ended.log" "which has ended" "fetch-seed.ps1 names an ended owner"
 	[ ! -e "$ps_slot" ] || fail "fetch-seed.ps1 installed past an ended owner's lock"
-fi
-
-# website/public/install.sh and install.ps1 read a release as the other scripts do: a gateway timeout is asked again and a 404
-# fails at once, naming the URL. Each is run the way a user runs it, against a release host that answers 504 once to the
-# release's checksums and to its archive. install.sh refuses Windows and install.ps1 every other system, so each runs on its own.
-install_version="9.9.9"
-install_missing_version="9.9.8"
-install_mirror="$work/install-mirror"
-install_binary=""
-[ "$MAXON_HOST_IS_WINDOWS" != 1 ] || install_binary="$(cygpath -u "$SYSTEMROOT")/System32/whoami.exe"
-stage_dummy_dist "$install_mirror/v$install_version" "$install_version" "$host_target" "maxon $install_version" "stdlib examples" "$install_binary"
-install_asset="$(maxon_archive_file "$install_version" "$host_target")"
-
-# install_run NAME ARGUMENT...: the installer's output and exit status go to $work/install-NAME.log and $install_rc.
-install_run() {
-	local name="$1"
-
-	shift
-	install_rc=0
-	"$@" > "$work/install-$name.log" 2>&1 < /dev/null || install_rc=$?
-}
-
-# install_check KIND INSTALLER...: `INSTALLER... VERSION` installs that release from $release_url into $install_root.
-install_check() {
-	local kind="$1"
-
-	shift
-	start_release_host "install-$kind" "$install_mirror" --once "v$install_version/$ChecksumsAsset=504" --once "v$install_version/$install_asset=504"
-	install_root="$work/install-root-$kind"
-
-	install_run "$kind-retry" "$@" "$install_version"
-	[ "$install_rc" -eq 0 ] || fail "$kind must retry a download whose first answers were 504: $(cat "$work/install-$kind-retry.log")"
-	assert_file_contains "$work/install-$kind-retry.log" "$release_url/v$install_version/$ChecksumsAsset answered HTTP 504" "$kind names the URL and the answer of a retry"
-	assert_file_contains "$work/install-$kind-retry.log" "$release_url/v$install_version/$install_asset answered HTTP 504" "$kind retries the archive too"
-	assert_eq "$(release_requests 504)" 2 "the release host's gateway timeouts for $kind"
-	assert_eq "$(grep -c "^200 /v$install_version/$install_asset\$" "$release_log" || true)" 1 "the archive downloads of $kind that succeeded"
-	[ -f "$install_root/bin/maxon$exe_ext" ] || fail "$kind installed no compiler past a gateway timeout: $(cat "$work/install-$kind-retry.log")"
-	[ -d "$install_root/stdlib" ] || fail "$kind installed no stdlib past a gateway timeout"
-
-	: > "$release_log"
-	install_run "$kind-404" "$@" "$install_missing_version"
-	[ "$install_rc" -ne 0 ] || fail "$kind must fail on a release the host answers 404 for"
-	assert_file_contains "$work/install-$kind-404.log" "$release_url/v$install_missing_version/$ChecksumsAsset" "$kind names the URL of a 404"
-	assert_file_contains "$work/install-$kind-404.log" "404" "$kind names the answer of a 404"
-	assert_eq "$(release_requests)" 1 "the requests a 404 earned $kind"
-	stop_release_host
-}
-
-install_sh() {
-	MAXON_INSTALL="$install_root" MAXON_DOWNLOAD_BASE="$release_url" sh -s -- --version "$1" --force --no-modify-path --no-claude-plugin < website/public/install.sh
-}
-
-install_ps1() {
-	local edition="$1" version="$2"
-
-	MAXON_INSTALL="$(cygpath -w "$install_root")" MAXON_DOWNLOAD_BASE="$release_url" "$edition" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-		-Command "& '$(cygpath -w "$repo_root/website/public/install.ps1")' -Version $version -Force -NoPathUpdate -NoClaudePlugin; exit \$LASTEXITCODE"
-}
-
-if [ "$MAXON_HOST_IS_WINDOWS" != 1 ]; then
-	install_check install.sh install_sh
-else
-	install_check install.ps1-windows-powershell install_ps1 powershell.exe
-
-	if command -v pwsh > /dev/null 2>&1; then
-		install_check install.ps1-powershell-7 install_ps1 pwsh
-	fi
 fi
 
 other_rc=0

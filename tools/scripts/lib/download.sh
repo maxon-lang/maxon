@@ -1,5 +1,5 @@
 # THE TRANSPORT OF EVERY DOWNLOAD THE SCRIPTS MAKE — written ONCE, so that no script reads a URL on its own terms.
-# `download_get` fetches a URL into a file and RETRIES what a repeat can cure: a 5xx answer from the server, and a connection
+# `download_get` reads a URL, into a file or only to learn where it leads, and RETRIES what a repeat can cure: a 5xx answer from the server, and a connection
 # that was reset, cut short or timed out. Any other answer, a 404 and every other client error included, ends it at once.
 # tools/scripts/lib/download.ps1 is its twin for PowerShell and holds the same policy.
 #
@@ -45,7 +45,9 @@ download_answer() {
 # download_get URL DESTINATION [curl argument...]
 # Returns 0 when DESTINATION holds the body, and 1 otherwise with DownloadStatus (the HTTP status, 000 where there was none) and
 # DownloadCurlExit describing the last attempt, for the caller to name (`download_answer`). A failed attempt leaves its body in
-# DESTINATION: the caller removes it. DownloadCaller, when set, names the script in the line printed before each new attempt.
+# DESTINATION: the caller removes it. DownloadFinalUrl is where the last attempt ended after its redirects: a caller that asks where
+# a URL leads (`/releases/latest`) passes /dev/null and reads it. DownloadCaller, when set, names the script in the line printed
+# before each new attempt.
 download_get() {
 	download_url="$1"
 	download_destination="$2"
@@ -56,7 +58,9 @@ download_get() {
 
 	while :; do
 		DownloadCurlExit=0
-		DownloadStatus="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code}' "$download_url")" || DownloadCurlExit=$?
+		download_reply="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code} %{url_effective}' "$download_url")" || DownloadCurlExit=$?
+		DownloadStatus="${download_reply%% *}"
+		DownloadFinalUrl="${download_reply#* }"
 
 		if [ "$DownloadCurlExit" = 0 ] && { [ "$DownloadStatus" = "$DownloadHttpOk" ] || [ "$DownloadStatus" = "$DownloadHttpNone" ]; }; then
 			return 0

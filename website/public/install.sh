@@ -71,14 +71,16 @@ main() {
 
 	if [ -n "${MAXON_DOWNLOAD_BASE:-}" ]; then
 		base="$MAXON_DOWNLOAD_BASE"
-		[ "$pinned" -eq 1 ] || fail "MAXON_DOWNLOAD_BASE needs --version: a mirror has no 'latest' to ask"
+		latest_url="$base/latest"
 		fetch() { download_get "$1" "$2"; }
 	else
 		base="https://github.com/$repo/releases/download"
+		latest_url="https://github.com/$repo/releases/latest"
 		# Only https, and only TLS 1.2 or later, for anything this script runs.
 		fetch() { download_get "$1" "$2" --proto '=https' --tlsv1.2; }
-		[ "$pinned" -eq 1 ] || version="$(latest_version)"
 	fi
+
+	[ "$pinned" -eq 1 ] || version="$(latest_version)"
 
 	if [ "$force" -eq 0 ] && [ -d "$root/stdlib" ] && [ "$(installed_version "$bin_dir/maxon")" = "$version" ]; then
 		if [ "$pinned" -eq 1 ]; then
@@ -171,7 +173,8 @@ Options:
 
 Environment:
   MAXON_INSTALL       where Maxon is installed (default ~/.maxon)
-  MAXON_DOWNLOAD_BASE a mirror of the release assets, laid out as <base>/v<version>/<asset>
+  MAXON_DOWNLOAD_BASE a mirror of the release assets, laid out as <base>/v<version>/<asset>; <base>/latest
+                      redirects to <base>/v<version> for an install with no --version
 
 Uninstall: rm -rf ~/.maxon, then remove what put it on PATH: the maxon link this
 script made in ~/.local/bin or ~/bin, or the line it added to your shell profile.
@@ -232,7 +235,9 @@ download_answer() {
 # download_get URL DESTINATION [curl argument...]
 # Returns 0 when DESTINATION holds the body, and 1 otherwise with DownloadStatus (the HTTP status, 000 where there was none) and
 # DownloadCurlExit describing the last attempt, for the caller to name (`download_answer`). A failed attempt leaves its body in
-# DESTINATION: the caller removes it. DownloadCaller, when set, names the script in the line printed before each new attempt.
+# DESTINATION: the caller removes it. DownloadFinalUrl is where the last attempt ended after its redirects: a caller that asks where
+# a URL leads (`/releases/latest`) passes /dev/null and reads it. DownloadCaller, when set, names the script in the line printed
+# before each new attempt.
 download_get() {
 	download_url="$1"
 	download_destination="$2"
@@ -243,7 +248,9 @@ download_get() {
 
 	while :; do
 		DownloadCurlExit=0
-		DownloadStatus="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code}' "$download_url")" || DownloadCurlExit=$?
+		download_reply="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code} %{url_effective}' "$download_url")" || DownloadCurlExit=$?
+		DownloadStatus="${download_reply%% *}"
+		DownloadFinalUrl="${download_reply#* }"
 
 		if [ "$DownloadCurlExit" = 0 ] && { [ "$DownloadStatus" = "$DownloadHttpOk" ] || [ "$DownloadStatus" = "$DownloadHttpNone" ]; }; then
 			return 0
@@ -413,12 +420,11 @@ detect_target() {
 
 # The newest release, from where GitHub redirects /releases/latest — no API call, so no rate limit.
 latest_version() {
-	url="$(curl --proto '=https' --tlsv1.2 -fsSLo /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")" \
-		|| fail "could not ask GitHub for the latest release"
-	tag="${url##*/}"
+	fetch "$latest_url" /dev/null || fail "could not ask $latest_url for the latest release ($(download_answer))"
+	tag="${DownloadFinalUrl##*/}"
 	case "$tag" in
 		v[0-9]*) check_version "${tag#v}"; echo "${tag#v}" ;;
-		*)       fail "could not read a version from $url" ;;
+		*)       fail "could not read a version from $DownloadFinalUrl" ;;
 	esac
 }
 

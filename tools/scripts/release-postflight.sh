@@ -33,6 +33,10 @@ cd "$repo_root"
 . tools/scripts/lib/checksums.sh
 # shellcheck disable=SC1091
 . tools/scripts/lib/system-temp.sh
+# shellcheck disable=SC1091
+. tools/scripts/lib/download.sh
+
+DownloadCaller="release-postflight.sh"
 
 Repo="maxon-lang/maxon"
 ReleasesUrl="https://github.com/$Repo/releases"
@@ -107,13 +111,9 @@ http_status_into() {
 	http_url="$1"
 	http_body="$2"
 	shift 2
-	http_status_code="$(curl -sSL --proto '=https' --tlsv1.2 "$@" -o "$http_body" -w '%{http_code}' "$http_url" 2>"$work/curl.err" || true)"
+	download_get "$http_url" "$http_body" --proto '=https' --tlsv1.2 "$@" 2>"$work/curl.err" || true
 
-	if [ -z "$http_status_code" ]; then
-		http_status_code="000"
-	fi
-
-	printf '%s' "$http_status_code"
+	printf '%s' "${DownloadStatus:-000}"
 }
 
 # ── the release itself ────────────────────────────────────────────────────────────────────────────
@@ -170,11 +170,17 @@ fi
 # ⛔ **THIS REDIRECT IS WHAT DECIDES WHICH RELEASE USERS GET.** Both one-line installers resolve
 # `releases/latest` to learn the newest version, so a release that did not become `latest` is a
 # release nobody installs however complete its assets are.
-latest_target="$(curl -sS --proto '=https' --tlsv1.2 -o /dev/null -w '%{redirect_url}' "$ReleasesUrl/latest" 2>"$work/latest.err" || true)"
+if download_get "$ReleasesUrl/latest" /dev/null --proto '=https' --tlsv1.2 2>"$work/latest.err"; then
+	latest_target="$DownloadFinalUrl"
+else
+	latest_target=""
+	latest_answer="$(download_answer)"
+fi
+
 if [ "$latest_target" = "$ReleasesUrl/tag/$tag" ]; then
 	check_pass latest-redirect "releases/latest resolves to $tag"
 elif [ -z "$latest_target" ]; then
-	check_fail latest-redirect "releases/latest returned no redirect"
+	check_fail latest-redirect "releases/latest answered $latest_answer, so it names no release"
 	check_detail "$work/latest.err"
 else
 	check_fail latest-redirect "releases/latest resolves to $latest_target, not $tag — the installers take that one"

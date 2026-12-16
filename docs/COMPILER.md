@@ -31,7 +31,7 @@ release, so no caller sees a partial seed or a missing record; a lock whose proc
 lock to remove. `tools/scripts/fetch-seed.sh TAG --copy-from=SEED` installs the seed at SEED the same way, with its library's staging
 where SEED has one, when its record names TAG and the target (else it exits 10): the gate gives another tree the repository's seed with
 it. A release is downloaded from its public URL, `<base>/<tag>/<asset>`, with `curl`, no sign-in and no `gh` (`<base>` is the
-repository's releases unless `MAXON_DOWNLOAD_BASE` names another). A 5xx answer and a connection that was reset, cut short or timed out are retried, six attempts with 1, 2, 4, 8 and 16 seconds between them (`tools/scripts/lib/download.sh`, `download.ps1`); a 404 or another client error fails at once, naming the URL. The installers, which are served on their own and cannot source the libraries, hold a copy of that policy between marker lines that `website/scripts/sync-docs.mjs` writes and its `--check` (the gate's step `site pages`) holds to the libraries. `tools/scripts/fetch-seed.ps1` is its twin for the download of
+repository's releases unless `MAXON_DOWNLOAD_BASE` names another). A 5xx answer and a connection that was reset, cut short or timed out are retried, six attempts with 1, 2, 4, 8 and 16 seconds between them (`tools/scripts/lib/download.sh`, `download.ps1`); a 404 or another client error fails at once, naming the URL. The installers' lookup of the latest release (`releases/latest`, or `<base>/latest` of a mirror) is read through the same door, as are `release-postflight.sh`'s reads of the release and the site. The installers, which are served on their own and cannot source the libraries, hold a copy of that policy between marker lines that `website/scripts/sync-docs.mjs` writes and its `--check` (the gate's step `site pages`) holds to the libraries. `tools/scripts/fetch-seed.ps1` is its twin for the download of
 the pinned x64 Windows seed, with Windows PowerShell's .NET alone, and writes the slot, its library's staging and its locks exactly
 as `fetch-seed.sh` does. `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs
 `tools/scripts/fetch-seed.ps1 -IfStale` on every start, so that building the tree on Windows needs no bash, and so
@@ -239,7 +239,7 @@ The cross-built compiler is a native `arm64-linux` program there, so every lane 
 cross-building host's work. No host uses an emulator. The
 compiler finds `runtime/` and `stdlib/` by walking up from its executable, which sits in `bin/` of that job's checkout.
 
-The job `scripts` runs the tests of the scripts that run once, whatever the lanes: `test-seed-slot.sh`, `test-ci-verdict.sh`, `test-workflows.sh`, `test-matrix.sh` (the selection and the options of `matrix.sh`: `--columns`, `--with` and `--each`) and the bench helper's.
+The job `scripts` runs the tests of the scripts that run once, whatever the lanes: `test-seed-slot.sh`, `test-install-scripts.sh` (`install.sh` on this Ubuntu job; `install.ps1` runs it on the Windows lane's job `gate-main`, under Windows PowerShell and PowerShell 7), `test-ci-verdict.sh`, `test-workflows.sh`, `test-matrix.sh` (the selection and the options of `matrix.sh`: `--columns`, `--with` and `--each`) and the bench helper's.
 A job fails on the step that fails, with the gate's own output.
 
 A run's verdict is not GitHub's conclusion of it. Every workflow but `ci-rerun.yml` (below) ends in the job `verdict`, the same

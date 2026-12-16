@@ -117,17 +117,28 @@ jobs:
       run:
         shell: bash
     steps:
+      # Before the artifact: a checkout cleans the workspace.
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: tools/scripts/lib/download.sh
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v7
         with:
           name: formula
 
-      # ⚠ Only the x64 Ubuntu image ships Homebrew; the arm64 one gets it the way a user would.
+      # ⚠ Only the x64 Ubuntu image ships Homebrew; the arm64 one gets it the way a user would. Its installer is read through the
+      # door of every download, which asks again after a 5xx answer.
       - name: Put Homebrew on PATH
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Linux" ]; then
             if [ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
-              NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+              . tools/scripts/lib/download.sh
+              DownloadCaller=homebrew.yml
+              brew_installer="$RUNNER_TEMP/homebrew-install.sh"
+              download_get https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh "$brew_installer" --proto '=https' --tlsv1.2 \
+                || { echo "::error::could not read Homebrew's installer ($(download_answer))"; exit 1; }
+              NONINTERACTIVE=1 /bin/bash "$brew_installer"
             fi
             echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
           fi
