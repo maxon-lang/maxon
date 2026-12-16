@@ -784,9 +784,11 @@ function recipient(to, options, fleet = readFleet()) {
   return options.account ?? known;
 }
 
-function requireBudgetRoom(to, options) {
+// An ASSIGN for a task already open is weighed without that task: counted, it would be the account's floor task refusing its
+// own delivery.
+function requireBudgetRoom(to, options, deliveredTask = null) {
   const acct = recipient(to, options);
-  const entry = budgetPlan().find(row => row.account === acct);
+  const entry = budgetPlan(readFleet(), deliveredTask).find(row => row.account === acct);
   if (!entry || ![PAUSE_ACTION, STOP_ACTION, HELD_ACTION].some(action => entry.action.startsWith(action))) return;
 
   const reason = `account ${acct} reads "${entry.action}"`;
@@ -841,7 +843,7 @@ function commandSend(options) {
   if (assigning) {
     if (!/^\d+$/.test(task ?? '')) fail('an ASSIGN names its task number first: ASSIGN <task> …');
     requireAssignable(to, Number(task));
-    requireBudgetRoom(to, options);
+    requireBudgetRoom(to, options, Number(task));
   }
   console.log(`sent ${postMessage(from, to, text).id} to ${to}`);
 
@@ -1174,8 +1176,8 @@ function commandStatus() {
   }
 }
 
-function budgetPlan(fleet = readFleet()) {
-  const openTasks = openIssues(LABELS.task).map(task => ({ number: task.number, title: task.title }));
+function budgetPlan(fleet = readFleet(), leftOutTask = null) {
+  const openTasks = openIssues(LABELS.task).filter(task => task.number !== leftOutTask).map(task => ({ number: task.number, title: task.title }));
   const { plan, changed } = planBudget(budgetInput({ pick: fleet.pick, names: fleet.names, openTasks, now: nowSeconds() }));
   for (const { account, comment, history } of changed) upsertComment(fleet.issue, comment, RECORD_KIND.history, account, history);
   return plan;

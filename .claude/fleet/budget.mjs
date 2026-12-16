@@ -168,8 +168,10 @@ export function budgetInput({ pick, names, openTasks, now }) {
 export function planBudget({ heartbeats, histories, usages, names, now, holds, clouds, starts, localOnly }) {
   const ageMinutes = at => (now - at) / SECONDS_PER_MINUTE;
   const live = heartbeats.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
-  // A worker on an open task counts until it is silent: counting it out at a long step would start a second session beside it.
-  const counted = heartbeats.filter(row => ageMinutes(row.at) < (row.state === STATE.working && row.task != null ? SILENT_HEARTBEAT_MINUTES : LIVE_HEARTBEAT_MINUTES));
+  // A worker whose last heartbeat carried a task counts until it is silent, whether that task is open or just closed: counting it
+  // out at a long step would start a second session beside it, and counting it out after its DONE, before its next heartbeat,
+  // would leave the account no session for its floor.
+  const counted = heartbeats.filter(row => ageMinutes(row.at) < (row.task != null ? SILENT_HEARTBEAT_MINUTES : LIVE_HEARTBEAT_MINUTES));
   const heard = heartbeats.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
   const orchestratorAccount = heartbeats.filter(row => row.id === ORCHESTRATOR_ID && row.account).sort((a, b) => b.at - a.at)[0]?.account ?? null;
   const accounts = [...new Set([...heard, ...usages.map(entry => entry.key), ...histories.map(entry => entry.key), ...names.keys()])].sort();
