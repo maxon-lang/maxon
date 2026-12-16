@@ -1243,8 +1243,8 @@ names, and starts in the Windows working directory as WSL translates it.
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Wsl.executable()` | `Executable` | `wsl.exe`, by name. |
-| `Wsl.maxonRun(program, arguments:, token:, endsTreeAtExit:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The program starts as its runtime's launcher (`runtime/README.md`, `linux_reaper.maxon`), which starts it again as the program and ends as it ends. WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them: with `endsTreeAtExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with `token`, which `Wsl.leftRunning` takes out. `token` names the launch, in the launcher's arguments, so that the route finds the launcher of one run: a `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended` or `survived` for the Linux tree. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. Throws `WslError.noDrive` for a path with no drive. |
-| `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | The standard error of a program that `maxonRun` ran with `endsTreeAtExit: true` and `token`, split: `stderr` is every byte the program wrote, and `left` (a `DescendantProcessArray`) each process the launcher ended, its id and its name. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token, and may follow output the program wrote on that line; a frame with another token, or none, is the program's own output and stays. |
+| `Wsl.maxonRun(program, arguments:, token:, ends:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The program starts as its runtime's launcher (`runtime/README.md`, `linux_reaper.maxon`), which starts it again as the program and ends as it ends. WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them, as `ends` says ([`WslLauncherEnds`](#wsllauncherends)): with `atExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with `token`, which `Wsl.leftRunning` takes out; with `atExitOrDeadline` it also holds the run's deadline, counted from the program's start inside Linux, and the Windows run takes `transportDeadline`, a backstop past it. `token` names the launch, in the launcher's arguments, so that the route finds the launcher of one run: a `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the Windows run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended` or `survived` for the Linux tree. A launcher the command does not find has nothing below it to end, its program having exited, or has not started and is ended by WSL's hangup once it does: the end is complete, and no dump is asked. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. Throws `WslError.noDrive` for a path with no drive. |
+| `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | The standard error of a program that `maxonRun` ran with `WslLauncherEnds.atExit` or `atExitOrDeadline` and `token`, split: `stderr` is every byte the program wrote, `left` (a `DescendantProcessArray`) each process the launcher ended once the program had ended, its id and its name, and `timedOut` whether the launcher ended the program's tree at the deadline it holds, which it frames as `deadline`. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token, and may follow output the program wrote on that line; a frame with another token, or none, is the program's own output and stays. |
 | `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Only a Maxon program can be its own launcher, so this program is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
 | `Wsl.readiness()` | `WslReadiness` | Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution, waits up to 60 s for it to exit, ends the probe's process tree (`wsl.exe` leaves `wslhost.exe` running in it) and judges the exit code with `readinessOf`. `unstarted(error)` when `wsl.exe` does not start or does not exit within the wait. |
 | `Wsl.readinessOf(exitCode)` | `WslReadiness` | What a probe's exit code says: `ready` for 0, and `noDistribution(exitCode)` for any other, as `wsl.exe` exits on a host with no distribution installed. |
@@ -1255,7 +1255,7 @@ names, and starts in the Windows working directory as WSL translates it.
 function main() returns ExitCode
 	var args = StringArray.create(0)
 	args.push("--version")
-	let run = try Wsl.maxonRun("C:\\out\\app", arguments: args, token: "app-run", endsTreeAtExit: false) otherwise return 1
+	let run = try Wsl.maxonRun("C:\\out\\app", arguments: args, token: "app-run", ends: WslLauncherEnds.atHangup) otherwise return 1
 	var config = Configuration.create(Wsl.executable())
 	config.arguments = run.arguments.clone()
 	config.launcherRoute = Option.some(run.route.clone())
@@ -1285,8 +1285,28 @@ takes with them. No launch line is built without the route that matches it.
 | `WslRun` member | Type | Description |
 |-----------------|------|-------------|
 | `arguments` | `StringArray` | The arguments of `wsl.exe` that start the program. |
-| `route` | [`LauncherRoute`](#launcherroute) | The route that reaches the program's Linux tree for the run's deadline and `endTree()`. |
-| `WslRun.create(arguments StringArray, route LauncherRoute)` | `WslRun` | Takes both. |
+| `route` | [`LauncherRoute`](#launcherroute) | The route that reaches the program's Linux tree for the deadline of the Windows run, its `RunEnd` and `endTree()`. |
+| `transportDeadline` | `MxWaitDeadline` | The deadline to give the Windows run of `wsl.exe`. `none` where the launcher holds no deadline. With `WslLauncherEnds.atExitOrDeadline`, a backstop that fires only for a transport that did not end: the program's deadline and dump grace, which the launcher counts from the program's start inside Linux, then 60 s for WSL's own start and end of its session, as `go test` kills a test binary a minute past the `-timeout` that the binary holds itself; `none` for one past the end of the clock. |
+| `WslRun.create(arguments StringArray, route LauncherRoute, transportDeadline MxWaitDeadline)` | `WslRun` | Takes all three. |
+
+### WslLauncherEnds
+
+```maxon
+union WslLauncherEnds
+	atHangup
+	atExit
+	atExitOrDeadline(deadlineMs WaitDeadlineMs, dumpGrace MxWaitDeadline)
+end 'WslLauncherEnds'
+```
+
+What WSL's launcher of a Maxon program ends besides its whole tree on WSL's hangup, which it gets once `wsl.exe` has ended
+(`Wsl.maxonRun`). `atHangup` ends nothing else: what the program left running runs on until then. `atExit` ends every process
+the program left running once it has ended, as a run with `Configuration.endsTreeAtExit` does, and names each in a frame with the
+token at the end of the program's standard error (`Wsl.leftRunning`). `atExitOrDeadline(deadlineMs, dumpGrace)` does that and
+holds the run's deadline, `deadlineMs` counted from the program's start inside Linux, so WSL's own start and end of its session
+count for nothing: at the deadline the program is sent SIGQUIT for the dump of its runtime's state where `dumpGrace` is `within`,
+and given that long to write it and end, then its whole tree is ended and a frame of the deadline is written with the token, which
+`Wsl.leftRunning` reads as `timedOut`. The Windows run then takes `WslRun.transportDeadline` as its deadline.
 
 ### WslLeftRunning
 
@@ -1296,7 +1316,8 @@ What `Wsl.leftRunning` found in the standard error of a program whose tree WSL's
 |-------------------------|------|-------------|
 | `stderr` | `String` | The program's standard error without the launcher's frames. |
 | `left` | `DescendantProcessArray` | Each process the launcher ended once the program had ended. |
-| `WslLeftRunning.create(stderr String, left DescendantProcessArray)` | `WslLeftRunning` | Takes both. |
+| `timedOut` | `bool` | Whether the launcher ended the program's tree at the deadline it holds (`WslLauncherEnds.atExitOrDeadline`). |
+| `WslLeftRunning.create(stderr String, left DescendantProcessArray, timedOut bool)` | `WslLeftRunning` | Takes all three. |
 
 ### WslReadiness
 
@@ -1420,6 +1441,7 @@ from the spawn would race the program.
 |--------|---------|-------------|
 | `RunEnd.create()` | `RunEnd` | The state of an end that nothing has asked for, which `spawn` starts. |
 | `end()` | `bool` | A message: ends the child of every run that holds the handle as its deadline would, and every later run's as it arrives, and replies once the trees of the runs that took the handle before it are ended: `true` where this call asked for the end, `false` where it was asked for already. |
+| `endAsked()` | `bool` | A message: whether `end()` has been asked, which tells a run that the `RunEnd` ended from one that its deadline ended, since both throw the same error. |
 | `cancel()` | — | A message that does not reply: ends the service as its owner's `shutdown()` does, which is the end. |
 | `RunEnd.cancelOf(runEnd)` | `PostedMessage` | The message that posts `cancel()` to the `RunEnd` of `runEnd`, which only the library's module can make: `stop.notifyStopped(RunEnd.cancelOf(runEnd))`. |
 

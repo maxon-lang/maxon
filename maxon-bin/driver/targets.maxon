@@ -101,27 +101,46 @@ function runnerName(runner TargetRunner) returns String
 	end 'runner'
 end 'runnerName'
 
-// RunnerLaunch is what a run of an executable through a runner starts: its arguments, and the launcher route that reaches its
-// program for the run's deadline and end, which a run through WSL has and a native one has none of.
+// RunnerLaunch is what a run of an executable through a runner starts: its arguments, the launcher route that reaches its
+// program for the end of the run, which a run through WSL has and a native one has none of, and the deadline of the run of the
+// process the runner starts.
 type RunnerLaunch
 	var arguments as StringArray
 	var route as Option with LauncherRoute
+	var deadlineMs as Count
 
-	static function make(consumes arguments StringArray, consumes route Option with LauncherRoute) returns RunnerLaunch
-		return RunnerLaunch{arguments: arguments, route: route}
+	static function make(consumes arguments StringArray, consumes route Option with LauncherRoute, deadlineMs Count) returns RunnerLaunch
+		return RunnerLaunch{arguments: arguments, route: route, deadlineMs: deadlineMs}
 	end 'make'
 end 'RunnerLaunch'
 
-// runnerLaunch is what a run of the executable at exe with its own arguments starts: the one place a run's whole argument
-// vector and its route are built, so that no caller appends to the one or goes without the other. Through WSL the launcher ends
-// what the program left running once it has ended, and names each in a frame with token, which names the launcher to the route.
-function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, token String) returns RunnerLaunch
+// dumpGraceMs is how long a run's deadline waits for the program, once asked for the dump of its runtime's state, to write it and
+// end, before its tree is ended (Configuration.dumpGrace, WslLauncherEnds.atExitOrDeadline).
+let dumpGraceMs = 500 as Count
+
+// runnerLaunch is what a run of the executable at exe with its own arguments, for no longer than deadlineMs, starts: the one place
+// a run's whole argument vector, its route and its deadline are built, so that no caller appends to the one or goes without the
+// others. Through WSL the launcher holds the program's deadline, counted from its start inside Linux, ends what the program left
+// running once it has ended, and names each, and the deadline, in a frame with token, which names the launcher to the route; the
+// deadline of wsl.exe's run is a backstop past it for WSL's own start and end of its session (WslRun.transportDeadline).
+function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, token String, deadlineMs Count) returns RunnerLaunch
 	match runner 'runner'
-		native then return RunnerLaunch.make(arguments.clone(), route: Option.none)
+		native then return RunnerLaunch.make(arguments.clone(), route: Option.none, deadlineMs: deadlineMs)
 		wsl then break
 	end 'runner'
-	let run = try Wsl.maxonRun(exe, arguments: arguments, token: token, endsTreeAtExit: true) otherwise panic("test: the executable {exe} has no drive, which WSL would find it on")
-	return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()))
+	#if bootstrap(true)
+		let run = try Wsl.maxonRun(exe, arguments: arguments, token: token, endsTreeAtExit: true) otherwise panic("test: the executable {exe} has no drive, which WSL would find it on")
+		return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()), deadlineMs: deadlineMs)
+	#else
+		let ends = WslLauncherEnds.atExitOrDeadline(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"), dumpGrace: MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs))
+		let run = try Wsl.maxonRun(exe, arguments: arguments, token: token, ends: ends) otherwise panic("test: the executable {exe} has no drive, which WSL would find it on")
+		// A backstop past the end of the clock is none, which the program's deadline, as far past, stands for.
+		let transportMs = match run.transportDeadline 'transport'
+			none gives deadlineMs
+			within(ms) gives ms as Count
+		end 'transport'
+		return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()), deadlineMs: transportMs)
+	#endif
 end 'runnerLaunch'
 
 // executableExtension is what the name of an executable for the target ends with, as maxon names them: the target

@@ -17,21 +17,26 @@ public type Wsl
 	/// runtime's launcher, which starts it again as the program and ends as it ends: WSL's `Relay`, which can lose what a process
 	/// wrote last when it reaps it among the orphans it adopted, then has the launcher alone as its child, and every orphan of the
 	/// program's tree is the launcher's. `token` names the launch: the route's asker finds the launcher by it, so it names one run
-	/// of the distribution at a time. With `endsTreeAtExit` the launcher also ends every process the program left running once the
-	/// program has ended, as a run with `Configuration.endsTreeAtExit` does, and writes a frame of each, with the token, at the end
-	/// of the program's standard error, which `Wsl.leftRunning` takes out. The route, which a `Configuration` takes as its
+	/// of the distribution at a time. `ends` says what else the launcher ends (`WslLauncherEnds`): what the program left running
+	/// once it has ended, with a frame of each at the end of the program's standard error, which `Wsl.leftRunning` takes out, and
+	/// with `atExitOrDeadline` the run's whole tree at its deadline. The route, which a `Configuration` takes as its
 	/// `launcherRoute` and a `StreamingSubprocess` with `setLauncherRoute`, runs a second `wsl.exe` command with the verb `dump` or
-	/// `end` for the run's deadline and `endTree`: the program is sent SIGQUIT, or the whole tree below the launcher is ended and
-	/// the route's command waits for that end, where the Windows run's own process, `wsl.exe`, reaches neither. WSL's hangup to
-	/// the launcher, once `wsl.exe` has ended, ends the tree only as a backstop for a run that dies. Throws `WslError.noDrive`
+	/// `end` for the deadline of the Windows run and `endTree`: the program is sent SIGQUIT, or the whole tree below the launcher is
+	/// ended and the route's command waits for that end, where the Windows run's own process, `wsl.exe`, reaches neither; a launcher it
+	/// does not find, whose program has exited or has not started, makes the end complete and asks no dump. WSL's hangup
+	/// to the launcher, once `wsl.exe` has ended, ends the tree only as a backstop for a run that dies. Throws `WslError.noDrive`
 	/// for a path with no drive.
-	public static function maxonRun(program String, arguments StringArray, token String, endsTreeAtExit bool) returns WslRun throws WslError
+	public static function maxonRun(program String, arguments StringArray, token String, ends WslLauncherEnds) returns WslRun throws WslError
 		let path = wslPosixQuoted(try Wsl.path(program))
 		let quotedToken = wslPosixQuoted(token)
 		var words = StringArray.create(0)
 		words.push(path.clone())
-		let marker = wslEndingLauncherMarker if endsTreeAtExit else wslLauncherMarker
-		words.push("{marker} {quotedToken}")
+		let launch = match ends 'ends'
+			atHangup gives "{wslLauncherMarker} {quotedToken}"
+			atExit gives "{wslEndingLauncherMarker} {quotedToken}"
+			atExitOrDeadline(deadlineMs, dumpGrace) gives "{wslDeadlineLauncherMarker} {quotedToken} {deadlineMs} {wslGraceMs(dumpGrace)}"
+		end 'ends'
+		words.push(launch)
 		words.push(path.clone())
 		for argument in arguments 'arguments'
 			words.push(wslPosixQuoted(argument))
@@ -41,7 +46,7 @@ public type Wsl
 		asking.push(wslAskerMarker)
 		asking.push(quotedToken)
 		asking.push(wslVerbParameter)
-		return WslRun.create(wslExecLine(words), route: LauncherRoute.create(Wsl.executable(), arguments: wslExecLine(asking)))
+		return WslRun.create(wslExecLine(words), route: LauncherRoute.create(Wsl.executable(), arguments: wslExecLine(asking)), transportDeadline: wslTransportDeadline(ends))
 	end 'maxonRun'
 
 	/// The arguments of `wsl.exe` that run a program of the distribution's own (`/bin/sh`, `cat`), found as the distribution's
@@ -56,15 +61,17 @@ public type Wsl
 		return wslExecLine(words)
 	end 'distributionProgram'
 
-	/// The standard error of a Maxon program that `maxonRun` ran with `endsTreeAtExit`, with the frames of the processes its launcher
-	/// ended taken out: `stderr` is the rest, byte for byte what the program wrote, and `left` the processes, each its id and its
-	/// name. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token; one that carries another token,
+	/// The standard error of a Maxon program that `maxonRun` ran with `WslLauncherEnds.atExit` or `atExitOrDeadline`, with the frames
+	/// of its launcher taken out: `stderr` is the rest, byte for byte what the program wrote, `left` the processes the launcher ended
+	/// once the program had ended, each its id and its name, and `timedOut` whether the launcher ended the program's tree at its
+	/// deadline. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token; one that carries another token,
 	/// or none, is the program's own output and stays.
 	public static function leftRunning(stderr String, token String) returns WslLeftRunning
 		let frameEnd = "{wslFrameTokenSeparator}{token}"
 		let fixedLength = wslFramePrefix.byteLength() + frameEnd.byteLength()
 		var kept = ByteArray.create(0)
 		var report = ByteArray.create(0)
+		var timedOut = false
 		let length = stderr.byteLength()
 		var lineStart = 0 as Count
 		while lineStart < length 'lines'
@@ -80,15 +87,20 @@ public type Wsl
 				let frame = line.sliceBytes(at, endPos: line.byteLength())
 				if frame.byteLength() >= fixedLength 'frame'
 					let nameStop = try frame.byteLength() - frameEnd.byteLength() otherwise panic("Wsl.leftRunning: a frame is longer than its end")
-					report.append(frame.sliceBytes(wslFramePrefix.byteLength(), endPos: nameStop).toByteArray())
-					report.push(wslNewlineByte)
+					let body = frame.sliceBytes(wslFramePrefix.byteLength(), endPos: nameStop)
+					if body == wslDeadlineFrame 'deadline'
+						timedOut = true
+					end 'deadline' else 'process'
+						report.append(body.toByteArray())
+						report.push(wslNewlineByte)
+					end 'process'
 					keptStop = try lineStart + at otherwise panic("Wsl.leftRunning: a frame past the standard error")
 				end 'frame'
 			end 'framed'
 			kept.append(stderr.sliceBytes(lineStart, endPos: keptStop).toByteArray())
 			lineStart = next
 		end 'lines'
-		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()))
+		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()), timedOut: timedOut)
 	end 'leftRunning'
 
 	/// Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution
@@ -127,28 +139,51 @@ public type Wsl
 	end 'path'
 end 'Wsl'
 
-/// The standard error of a Maxon program whose tree WSL's launcher ended (`Wsl.leftRunning`): `stderr` without the frames, and
-/// `left`, each process the launcher ended once the program had ended.
+/// The standard error of a Maxon program whose tree WSL's launcher ended (`Wsl.leftRunning`): `stderr` without the frames, `left`,
+/// each process the launcher ended once the program had ended, and `timedOut`, whether the launcher ended the tree at the run's
+/// deadline (`WslLauncherEnds.atExitOrDeadline`).
 public type WslLeftRunning
 	public let stderr as String
 	public let left as process.DescendantProcessArray
+	public let timedOut as bool
 
-	public static function create(stderr String, consumes left process.DescendantProcessArray) returns WslLeftRunning
-		return WslLeftRunning{stderr: stderr.clone(), left: left}
+	public static function create(stderr String, consumes left process.DescendantProcessArray, timedOut bool) returns WslLeftRunning
+		return WslLeftRunning{stderr: stderr.clone(), left: left, timedOut: timedOut}
 	end 'create'
 end 'WslLeftRunning'
 
-/// A Maxon program's run through WSL (`Wsl.maxonRun`): the `arguments` of `wsl.exe` that start it, and the `route` that a run
-/// takes with them, which reaches the program's Linux tree for the run's deadline and `endTree`. `Wsl.maxonRun` makes both, so no
-/// launch line is built without the route that matches it.
+/// A Maxon program's run through WSL (`Wsl.maxonRun`): the `arguments` of `wsl.exe` that start it, the `route` that a run
+/// takes with them, which reaches the program's Linux tree for the Windows run's deadline and `endTree`, and `transportDeadline`, the
+/// deadline to give the Windows run. `Wsl.maxonRun` makes all three, so no launch line is built without the route and the deadline
+/// that match it.
 public type WslRun
 	public let arguments as StringArray
 	public let route as LauncherRoute
+	/// `none` where the launcher holds no deadline. Where it holds one (`WslLauncherEnds.atExitOrDeadline`), a backstop that
+	/// fires only for a transport that did not end: the program's deadline and dump grace, which the launcher counts from the
+	/// program's start inside Linux, then 60 s for WSL's own start and end of its session, which the launcher cannot count, as
+	/// Go's `go test` kills a test binary a minute past the `-timeout` that the binary holds itself.
+	public let transportDeadline as MxWaitDeadline
 
-	public static function create(consumes arguments StringArray, consumes route LauncherRoute) returns Self
-		return Self{arguments: arguments, route: route}
+	public static function create(consumes arguments StringArray, consumes route LauncherRoute, consumes transportDeadline MxWaitDeadline) returns Self
+		return Self{arguments: arguments, route: route, transportDeadline: transportDeadline}
 	end 'create'
 end 'WslRun'
+
+/// What WSL's launcher of a Maxon program ends besides its whole tree on WSL's hangup, which it gets once `wsl.exe` has ended
+/// (`Wsl.maxonRun`).
+/// - `atHangup` — nothing else: what the program left running runs on until then.
+/// - `atExit` — every process the program left running once it has ended, as a run with `Configuration.endsTreeAtExit` does, each
+///   named in a frame with the token at the end of the program's standard error (`Wsl.leftRunning`).
+/// - `atExitOrDeadline(deadlineMs, dumpGrace)` — that, and the run's deadline, `deadlineMs` counted from the program's start inside
+///   Linux: the program is asked for the dump of its runtime's state (SIGQUIT) where `dumpGrace` is `within`, and given that long to
+///   write it and end, then its whole tree is ended and a frame of the deadline written with the token, which `Wsl.leftRunning` reads
+///   as `timedOut`. WSL's own start and end of its session count for nothing, as the Windows run's own deadline would count them.
+public union WslLauncherEnds
+	atHangup
+	atExit
+	atExitOrDeadline(deadlineMs WaitDeadlineMs, dumpGrace MxWaitDeadline)
+end 'WslLauncherEnds'
 
 /// What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program.
 /// - `ready` — it ran the probe and the probe exited 0.
@@ -193,6 +228,22 @@ let wslLauncherMarker = "\"$(printf '\\001maxon-launch')\""
 // wslEndingLauncherMarker is the word of the marker of the launcher's ending form, which writes the frames of what it ended with the
 // token that follows each launcher marker.
 let wslEndingLauncherMarker = "\"$(printf '\\001maxon-launch-end')\""
+
+// wslDeadlineLauncherMarker is the word of the marker of the launcher's deadline form, the ending form that also holds the run's
+// deadline: the token, then the deadline and the dump grace in decimal milliseconds, a grace of 0 asking for no dump.
+let wslDeadlineLauncherMarker = "\"$(printf '\\001maxon-launch-deadline')\""
+
+// wslDeadlineFrame is the body of the frame that the deadline form writes once the deadline has ended the tree
+// (runtime, launchDeadlineReport): no process's, whose body starts with its id.
+let wslDeadlineFrame = "deadline"
+
+// wslTransportBoundMs is how long the transport of a run that its launcher holds the deadline of may take past that deadline and
+// its grace, for WSL's start of its session before the program and its end after: Go's testKillTimeout, a minute past the
+// binary's own -timeout.
+let wslTransportBoundMs = 60000 as Count
+
+// wslNoDumpGrace is the grace that asks the launcher for no dump.
+let wslNoDumpGrace = 0 as Count
 
 // wslAskerMarker is the word of the marker of the launcher route's asker, whose words after it are the token of the launcher it asks
 // and the verb.
@@ -241,6 +292,30 @@ function wslExecLine(words StringArray) returns StringArray
 	arguments.push(line)
 	return arguments
 end 'wslExecLine'
+
+// wslGraceMs is the dump grace that the launcher's deadline form is given.
+function wslGraceMs(dumpGrace MxWaitDeadline) returns Count
+	return match dumpGrace 'grace'
+		none gives wslNoDumpGrace
+		within(timeoutMs) gives timeoutMs as Count
+	end 'grace'
+end 'wslGraceMs'
+
+// wslTransportDeadline is the deadline of the Windows run of a launch (WslRun.transportDeadline). One past the end of the clock
+// never comes, which is no deadline.
+function wslTransportDeadline(ends WslLauncherEnds) returns MxWaitDeadline
+	return match ends 'ends'
+		atHangup or
+		atExit gives MxWaitDeadline.none
+		atExitOrDeadline(deadlineMs, dumpGrace) gives wslBackstop(deadlineMs, graceMs: wslGraceMs(dumpGrace))
+	end 'ends'
+end 'wslTransportDeadline'
+
+function wslBackstop(deadlineMs WaitDeadlineMs, graceMs Count) returns MxWaitDeadline
+	let past = try deadlineMs as Count + graceMs otherwise return MxWaitDeadline.none
+	let backstop = try past + wslTransportBoundMs otherwise return MxWaitDeadline.none
+	return MxWaitDeadline.within(backstop as WaitDeadlineMs)
+end 'wslBackstop'
 
 // wslPosixQuoted is text as one word of a POSIX shell: in single quotes, which take every byte but the single quote literally.
 // Empty text is ''.

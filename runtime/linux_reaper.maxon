@@ -18,9 +18,12 @@
 // (a deadline's end of the Windows run): the processes of the tree that lead groups of their own would get no hangup, and would
 // outlive the run. Started with the marker's third form, it ends its program's tree once the
 // program has ended, as a run that ends its tree at its child's exit does (endsTreeAtExit), and writes a frame of each process it
-// ended, with the token, to the program's error stream, which it keeps for that: the library's Wsl.leftRunning takes them out. The
-// marker's fourth form is the asker of a launcher route (subprocess.maxon, routeAnswered): given a launcher's token and a verb, it
-// finds that launcher and either sends it SIGQUIT or ends the tree below it, which a run's deadline needs of a program that
+// ended, with the token, to the program's error stream, which it keeps for that: the library's Wsl.leftRunning takes them out. Its
+// deadline form does that too and holds the run's deadline, counted from the program's start inside Linux, where WSL's own start
+// and end of its session count for nothing: at the deadline it asks the program for its dump, ends the whole tree and writes a
+// frame of the deadline with the token. The
+// marker's last form is the asker of a launcher route (subprocess.maxon, routeAnswered): given a launcher's token and a verb, it
+// finds that launcher and either sends it SIGQUIT or ends the tree below it, which a run's end needs of a program that
 // runs where the Windows run's own process, wsl.exe, reaches neither.
 //
 // Both run before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
@@ -94,6 +97,8 @@
 
 	let endingLauncherName = "maxon-launch-end"
 
+	let deadlineLauncherName = "maxon-launch-deadline"
+
 	let askLauncherName = "maxon-launch-ask"
 
 	// The asker's argument vector: its name, the marker, the token of the launcher it asks, then the verb (routeDumpVerb or
@@ -102,8 +107,8 @@
 
 	let askVerbIndex = 3 as Count
 
-	// What the asker exits with: 0 for a verb that was done (the dump signal sent, the launcher's tree ended), then one for each way
-	// that it was not.
+	// What the asker exits with: 0 for a verb that was done (the dump signal sent, the launcher's tree ended, or no launcher of the token
+	// left to end), then one for each way that it was not.
 	let askNoLauncherExitCode = 3 as Count
 
 	let askIncompleteExitCode = 4 as Count
@@ -125,6 +130,21 @@
 	let launchTokenIndex = 2 as Count
 
 	let launchProgramIndex = 3 as Count
+
+	// The deadline form's argument vector has the run's deadline and dump grace, decimal milliseconds each, between the token and the
+	// program's vector; a grace of 0 asks for no dump.
+	let launchDeadlineIndex = 3 as Count
+
+	let launchGraceIndex = 4 as Count
+
+	let deadlineLaunchProgramIndex = 5 as Count
+
+	// launchUnbounded is the bound of a launcher's wait that has none: no deadline, or one past the end of the clock.
+	let launchUnbounded = 0xFFFFFFFFFFFFFFFF as Count
+
+	// launchDeadlineReport is the line of the frame that the deadline form writes once its deadline has ended the tree
+	// (the library's wslDeadlineFrame): no process's line, which starts with its id.
+	let launchDeadlineReport = "deadline\n"
 
 	// noToken is the token of a launch that reports nothing.
 	let noToken = 0 as Count
@@ -201,8 +221,9 @@
 		if startWord(0) <= reaperMarkerIndex then return
 		let marker = startWord(1 + reaperMarkerIndex)
 		if isMarker(marker, name: reaperName) then serveRun()
-		if isMarker(marker, name: launcherName) then serveLaunch(false)
-		if isMarker(marker, name: endingLauncherName) then serveLaunch(true)
+		if isMarker(marker, name: launcherName) then serveLaunch(false, deadlined: false)
+		if isMarker(marker, name: endingLauncherName) then serveLaunch(true, deadlined: false)
+		if isMarker(marker, name: deadlineLauncherName) then serveLaunch(true, deadlined: true)
 		if isMarker(marker, name: askLauncherName) then serveLaunchAsk()
 	end 'reaperAtStart'
 
@@ -503,22 +524,38 @@
 	// serveLaunch is the launcher's life, in its ending form or not: it names itself, becomes the subreaper of what
 	// it starts, makes the signalfd of every signal, takes its own streams for the program's, starts the program with every signal
 	// blocked in itself alone, gives up every fd it holds of the program's but the signalfd, and the program's error stream where the
-	// ending form keeps it, and serves the program (launchLoop). A program that did not execute ends it as a shell's exec does, with
-	// the path named on the error stream it was given.
-	function serveLaunch(ending bool)
-		if startWord(0) <= launchProgramIndex then refuse(launcherRefusedMessage)
-		let path = startWord(1 + launchProgramIndex)
+	// ending form keeps it, and serves the program (launchLoop), until the deadline that the deadline form was given, counted from the
+	// program's start. A program that did not execute ends it as a shell's exec does, with the path named on the error stream it was
+	// given.
+	function serveLaunch(ending bool, deadlined bool)
+		let programIndex = deadlineLaunchProgramIndex if deadlined else launchProgramIndex
+		if startWord(0) <= programIndex then refuse(launcherRefusedMessage)
+		var deadlineMs = 0 as Count
+		var graceMs = noDumpGrace
+		if deadlined 'deadline'
+			if not decimalRead(startWord(1 + launchDeadlineIndex), valueAddress: __Raw.addressOf(deadlineMs)) then refuse(launcherRefusedMessage)
+			if not decimalRead(startWord(1 + launchGraceIndex), valueAddress: __Raw.addressOf(graceMs)) then refuse(launcherRefusedMessage)
+		end 'deadline'
+		let path = startWord(1 + programIndex)
 		let run = startedRecord(launcherName)
 		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
 		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd)
 		let untaken = takeStreams(run, given: ownStreams)
 		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd)
-		let program = startReaped(run, path: path, at: launchProgramIndex, kept: everySignal)
+		let program = startReaped(run, path: path, at: programIndex, kept: everySignal)
 		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd))
+		let deadline = boundAfter(monotonicNanos(), ms: deadlineMs) if deadlined else launchUnbounded
 		let errors = childStream(run, stream: stderrFd) if ending else noFd
 		quietOwnFds(run, relay: signals, program: errors)
-		launchLoop(run, program: program, signals: signals, errors: errors, token: startWord(1 + launchTokenIndex) if ending else noToken)
+		launchLoop(run, program: program, signals: signals, errors: errors, token: startWord(1 + launchTokenIndex) if ending else noToken, deadline: deadline, graceMs: graceMs)
 	end 'serveLaunch'
+
+	// boundAfter is the monotonic clock's reading a count of milliseconds after another, or launchUnbounded for one past the end of the
+	// clock, which never comes.
+	function boundAfter(now Count, ms Count) returns Count
+		let nanos = try ms * nanosPerMilli otherwise return launchUnbounded
+		return try now + nanos otherwise launchUnbounded
+	end 'boundAfter'
 
 	// serveLaunchAsk is the life of the process that a launcher route starts (subprocess.maxon: routeAnswered), which never returns: it
 	// finds the launcher that was given the token, by the command lines in /proc, and does the verb to it, as Go's
@@ -526,6 +563,10 @@
 	// which it passes to its program; end ends every process below the launcher, as the launcher does on SIGHUP, and exits only once
 	// that walk is done. The exit code says which: 0 for the verb done, and askNoLauncherExitCode, askUnsentExitCode or
 	// askIncompleteExitCode otherwise. It names the launcher by its token, where Go names the binary, which is inexact.
+	//
+	// No launcher of the token is a complete end and a dump not given. Either its program has exited and the launcher with it, which
+	// leaves nothing below it (the ending forms end that tree before they exit), or it has not started yet, and the end of the run ends
+	// wsl.exe once the route has answered, so WSL's hangup ends a launcher that starts after it. Neither leaves a program to dump.
 	function serveLaunchAsk()
 		if startWord(0) <= askVerbIndex then refuse(askRefusedMessage)
 		let token = startWord(1 + askTokenIndex)
@@ -533,12 +574,12 @@
 		let dumps = isVerb(verb, name: routeDumpVerb)
 		if not dumps and not isVerb(verb, name: routeEndVerb) then refuse(askRefusedMessage)
 		var launcher = 0 as Count
-		if not launcherOfToken(token, pidAddress: __Raw.addressOf(launcher)) then exitProcess(askNoLauncherExitCode)
+		if not launcherOfToken(token, pidAddress: __Raw.addressOf(launcher)) then exitProcess(askNoLauncherExitCode if dumps else 0)
 		if dumps 'dump'
 			if failed(signalProcess(launcher, signal: dumpSignal)) then exitProcess(askUnsentExitCode)
 			exitProcess(0)
 		end 'dump'
-		if not belowEnded(launcher, errors: noFd, token: noToken) then exitProcess(askIncompleteExitCode)
+		if not belowEnded(launcher, errors: noFd, token: noToken, eachFramed: false) then exitProcess(askIncompleteExitCode)
 		exitProcess(0)
 	end 'serveLaunchAsk'
 
@@ -554,12 +595,6 @@
 		let directory = openPath(procDirectory, flags: linuxOpenDirectory, mode: 0)
 		if failed(directory) then return false
 		let tokenLength = cLength(token)
-		let tailBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.stringLength(endingLauncherName), right: tokenLength), right: 4)
-		let tails = allocUncounted(__Raw.wrappingAdd(tailBytes, right: tailBytes))
-		let plainEnd = storedText(storedMarker(tails, name: launcherName), bytes: token, length: tokenLength)
-		let plainLength = __Raw.wrappingSub(plainEnd, right: tails)
-		let endingEnd = storedText(storedMarker(plainEnd, name: endingLauncherName), bytes: token, length: tokenLength)
-		let endingLength = __Raw.wrappingSub(endingEnd, right: plainEnd)
 		let listing = allocUncounted(directoryBufferBytes)
 		let command = allocUncounted(askCommandBytes)
 		var found = false
@@ -573,7 +608,7 @@
 				while at < filled and not found 'records'
 					let record = __Raw.wrappingAdd(listing, right: at)
 					let pid = decimalArgument(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
-					if pid != noFd and launcherHolds(pid, command: command, tails: tails, plainLength: plainLength, endingLength: endingLength) 'launcher'
+					if pid != noFd and launcherHolds(pid, command: command, token: token, tokenLength: tokenLength) 'launcher'
 						__Raw.storeWord(pidAddress, offset: 0, value: pid)
 						found = true
 					end 'launcher'
@@ -584,15 +619,14 @@
 		end 'batches'
 		freeUncounted(command)
 		freeUncounted(listing)
-		freeUncounted(tails)
 		closeFd(directory)
 		return found
 	end 'launcherOfToken'
 
-	// launcherHolds is whether the command line of the process of an id is a launcher's of the token that the two tails hold, the
-	// plain form's marker and token, then the ending form's, each ended by a NUL: the bytes after the NUL that ends the program's
-	// path are a tail. A process that is gone, or whose path does not fit the room, holds none.
-	function launcherHolds(pid Count, command Count, tails Count, plainLength Count, endingLength Count) returns bool
+	// launcherHolds is whether the command line of the process of an id is a launcher's, of any form, given the token of a length: after
+	// the NUL that ends the program's path, the marker of a launcher's form and the token, each ended by a NUL. A process that is gone,
+	// or whose command line does not fit the room, holds none.
+	function launcherHolds(pid Count, command Count, token Count, tokenLength Count) returns bool
 		let path = __Raw.frameBuffer(procPathBytes)
 		let pathLength = cmdlinePath(path, pid: pid)
 		let fd = openPathBytes(path, length: pathLength, flags: linuxOpenReadOnly, mode: 0)
@@ -600,13 +634,26 @@
 		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: command, arg3: askCommandBytes)
 		closeFd(fd)
 		if failed(length) then return false
-		let tailAt = __Raw.wrappingAdd(bytesStop(command, from: 0, limit: length, sought: terminatorByte), right: 1)
-		if tailAt >= length then return false
-		let remaining = __Raw.wrappingSub(length, right: tailAt)
-		let tail = __Raw.wrappingAdd(command, right: tailAt)
-		if remaining >= plainLength and bytesEqual(tail, other: tails, count: plainLength) then return true
-		return remaining >= endingLength and bytesEqual(tail, other: __Raw.wrappingAdd(tails, right: plainLength), count: endingLength)
+		let markerAt = __Raw.wrappingAdd(bytesStop(command, from: 0, limit: length, sought: terminatorByte), right: 1)
+		if markerAt >= length then return false
+		let markerEnd = bytesStop(command, from: markerAt, limit: length, sought: terminatorByte)
+		if markerEnd >= length or not launchMarkerOf(__Raw.wrappingAdd(command, right: markerAt), length: __Raw.wrappingSub(markerEnd, right: markerAt)) then return false
+		let tokenAt = __Raw.wrappingAdd(markerEnd, right: 1)
+		let tokenEnd = bytesStop(command, from: tokenAt, limit: length, sought: terminatorByte)
+		if tokenEnd >= length or __Raw.wrappingSub(tokenEnd, right: tokenAt) != tokenLength then return false
+		return bytesEqual(__Raw.wrappingAdd(command, right: tokenAt), other: token, count: tokenLength)
 	end 'launcherHolds'
+
+	// launchMarkerOf is whether the argument of a length at an address, ended by a NUL, is the marker of one of the launcher's forms.
+	function launchMarkerOf(argument Count, length Count) returns bool
+		return markerOfLength(argument, length: length, name: launcherName) or markerOfLength(argument, length: length, name: endingLauncherName) or markerOfLength(argument, length: length, name: deadlineLauncherName)
+	end 'launchMarkerOf'
+
+	// markerOfLength is whether the argument of a length at an address, ended by a NUL, is the marker of a name: isMarker, which reads
+	// as many bytes as the marker has, read only where the argument has them.
+	function markerOfLength(argument Count, length Count, name String) returns bool
+		return length == __Raw.wrappingAdd(__Raw.stringLength(name), right: 1) and isMarker(argument, name: name)
+	end 'markerOfLength'
 
 	// The room of the path of a process's command line: /proc/, the id's decimal digits, /cmdline and a terminator.
 	let procPathBytes = 64 as Count
@@ -636,34 +683,89 @@
 	// has ended the tree the program left and reported it with its token. Each wake reaps every other child and passes on each signal
 	// but SIGCHLD and SIGHUP that the launcher was sent: the program is reaped only here, so the id it is sent to is still its own. A
 	// SIGHUP ends the whole tree, which nobody reads a report of any more.
-	function launchLoop(run Count, program Count, signals Count, errors Count, token Count)
+	//
+	// The deadline form holds the run's deadline itself, as Go's test binary holds its -test.timeout (testing's M.startAlarm) and cmd/go's
+	// kill of it is only a backstop (testKillTimeout): at the deadline the program is sent SIGQUIT for its dump and given the grace to
+	// write it and end, and then the whole tree is ended and the deadline framed with the token (deadlineEnded). Go's alarm panics in
+	// the binary's own process; the launcher is a process apart, which outlives its program to end the tree and report.
+	function launchLoop(run Count, program Count, signals Count, errors Count, token Count, deadline Count, graceMs Count)
 		let info = fieldAt(run, offset: runRelayRecordOffset)
 		var reporting = token
+		var bound = deadline
+		var dumpAsked = false
 		while true 'serve'
 			if childEnded(program, info: info, options: noWaitOptions, usage: noUsage) 'ended'
 				let status = waitStatusOfSiginfo(info)
-				if reporting != noToken then _ = belowEnded(osProcessId(), errors: errors, token: reporting)
+				if dumpAsked 'inTheGrace'
+					deadlineEnded(errors, token: reporting)
+				end 'inTheGrace' else if reporting != noToken 'atTheExit'
+					_ = belowEnded(osProcessId(), errors: errors, token: reporting, eachFramed: true)
+				end 'atTheExit'
 				endAsProgram(run, status: status)
 			end 'ended'
 			_ = reapOthers(program)
+			if bound != launchUnbounded and monotonicNanos() >= bound 'due'
+				if not dumpAsked and graceMs != noDumpGrace and not failed(signalProcess(program, signal: dumpSignal)) 'dump'
+					dumpAsked = true
+					bound = boundAfter(monotonicNanos(), ms: graceMs)
+					continue 'serve'
+				end 'dump'
+				deadlineEnded(errors, token: reporting)
+				reporting = noToken
+				dumpAsked = false
+				bound = launchUnbounded
+				continue 'serve'
+			end 'due'
+			if not signalAwaited(signals, bound: bound) then continue 'serve'
 			let got = __Raw.syscall3(linuxSysRead, arg1: signals, arg2: info, arg3: linuxSiginfoBytes)
 			if failed(got) and not interrupted(got) then panic("the launcher's signalfd refused a read")
 			let signal = __Raw.loadWord32(info, offset: linuxSignalfdSignoOffset)
 			if got == linuxSiginfoBytes and signal == linuxSighup 'hungUp'
-				_ = belowEnded(osProcessId(), errors: noFd, token: noToken)
+				_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false)
 				reporting = noToken
+				dumpAsked = false
+				bound = launchUnbounded
 			end 'hungUp' else if got == linuxSiginfoBytes and signal != linuxSigchld 'passed'
 				_ = signalProcess(program, signal: signal)
 			end 'passed'
 		end 'serve'
 	end 'launchLoop'
 
+	// signalAwaited is whether a signal is ready on the launcher's signalfd, waited for until a bound of the monotonic clock, ppoll's,
+	// or for as long as it takes where it has none; a wait that the bound ended has none ready.
+	function signalAwaited(signals Count, bound Count) returns bool
+		let poll = __Raw.frameBuffer(linuxPollFdBytes)
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		pollSet(poll, index: 0, fd: signals)
+		var timeout = noTimeout
+		if bound != launchUnbounded 'bounded'
+			let now = monotonicNanos()
+			let left = __Raw.wrappingSub(bound, right: now) if bound > now else 0
+			__Raw.storeWord(time, offset: 0, value: left / nanosPerSecond)
+			__Raw.storeWord(time, offset: wordBytes, value: left mod nanosPerSecond)
+			timeout = time
+		end 'bounded'
+		let ready = __Raw.syscall5(linuxSysPpoll, arg1: poll, arg2: 1, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
+		return not failed(ready) and ready > 0
+	end 'signalAwaited'
+
+	// deadlineEnded ends the tree below the launcher at its program's deadline, the program among them, and then, given a token, frames
+	// the deadline (launchDeadlineReport) on the error stream of errors after the line of an end that was not complete: the processes
+	// are not framed, since what the deadline ended is no process the program left running.
+	function deadlineEnded(errors Count, token Count)
+		_ = belowEnded(osProcessId(), errors: errors, token: token, eachFramed: false)
+		if token == noToken then return
+		let slot = __Raw.frameBuffer(slotBytes)
+		initSlot(slot, handle: errors)
+		writeFramedLines(slot, report: __Raw.stringBytes(launchDeadlineReport), length: __Raw.stringLength(launchDeadlineReport), token: token, tokenLength: cLength(token))
+	end 'deadlineEnded'
+
 	// belowEnded ends every process below the process of an id, a launcher, the subreaper of its program's tree (its own, or the
 	// asker's end of another's), by the walk that ends a Linux run's tree from its reaper (endBelow, by the thread's own sleep: the
-	// launcher has no scheduler). Given a token it writes a frame of each process it ended to the error stream of errors
-	// (writeFramedLines), then a line where the end was not complete, which it says: a process that could not be opened, or that still
-	// ran after the end's bound, is not.
-	function belowEnded(pid Count, errors Count, token Count) returns bool
+	// launcher has no scheduler). Given a token it writes a line to the error stream of errors where the end was not complete, which it
+	// says: a process that could not be opened, or that still ran after the end's bound, is not; and where eachFramed, a frame of each
+	// process it ended first (writeFramedLines).
+	function belowEnded(pid Count, errors Count, token Count, eachFramed bool) returns bool
 		var opened = 0 as Count
 		let own = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		if own == noMember 'unopened'
@@ -673,7 +775,7 @@
 		var complete = 0 as Count
 		var unended = 0 as Count
 		let found = endBelow(own, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
-		if token != noToken 'report'
+		if token != noToken and eachFramed 'framed'
 			let length = foundReport(found, report: 0, capacity: 0)
 			let report = allocUncounted(__Raw.wrappingAdd(length, right: 1))
 			_ = foundReport(found, report: report, capacity: length)
@@ -681,8 +783,8 @@
 			initSlot(slot, handle: errors)
 			writeFramedLines(slot, report: report, length: length, token: token, tokenLength: cLength(token))
 			freeUncounted(report)
-			if complete == 0 then launchEndIncomplete(errors, unended: unended)
-		end 'report'
+		end 'framed'
+		if token != noToken and complete == 0 then launchEndIncomplete(errors, unended: unended)
 		foundRelease(found)
 		memberRelease(own)
 		return complete != 0

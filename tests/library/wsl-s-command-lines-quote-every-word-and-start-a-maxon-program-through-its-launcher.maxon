@@ -1,17 +1,23 @@
 // Wsl's command lines: each argument is one single-quoted word of the shell, whatever bytes it holds; a Maxon program is started
-// through its runtime's launcher, whose token follows its marker in both of its forms, and a program of the distribution's own is
-// not; the launch comes with the route that asks the launcher for its dump and ends its tree, the same line with the asker's marker
-// and the verb as the shell's `$0`; a Windows path is read the same on every host. Wsl.leftRunning takes out of a standard error the
-// frames that carry the token, at the end of a line or after output on it, and leaves every other byte.
+// through its runtime's launcher, whose token follows its marker in each of its forms, the deadline form's with the deadline and the
+// dump grace after it, and a program of the distribution's own is not; the launch comes with the route that asks the launcher for
+// its dump and ends its tree, the same line with the asker's marker and the verb as the shell's `$0`, and with the deadline of
+// wsl.exe's run, a backstop past the launcher's deadline and grace where it holds one; a Windows path is read the same on every host.
+// Wsl.leftRunning takes out of a standard error the frames that carry the token, at the end of a line or after output on it, the
+// deadline's among them, and leaves every other byte.
 //> --exec /bin/sh -c exec 'p' '' 'a b' 'it'\''s' ''\''' '$HOME `id` $(id)' 'a\b\' 'two
 //> lines "q"'
 //> --exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
 //> --exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-end')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-deadline')" 'tok'\''1' 1500 250 '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-deadline')" 'tok'\''1' 1500 0 '/mnt/c/Dev/out dir/prog' 'x'
 //> wsl.exe --exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog' "$(printf '\001maxon-launch-ask')" 'tok'\''1' "$0"
+//> backstops: none none 61750 61500
 //> --exec /bin/sh -c exec 'cat' '/tmp/a b'
-//> [out\nmid-line @@maxon-spec@@!9 other\tnot-tok\nlast]
+//> [out\nmid-line @@maxon-spec@@!9 other\tnot-tok\nlast], timed out false
 //> 7 sleep
 //> 8 a b
+//> [out\n@@maxon-spec@@!deadline\tnot-tok\n], timed out true
 //> /mnt/d/a/b/c
 //> /mnt/e/
 //> no drive: \\server\share
@@ -41,24 +47,49 @@ function showPath(windowsPath String)
 	print("{shown.trim()}\n")
 end 'showPath'
 
-function main() returns ExitCode
-	show(Wsl.distributionProgram("p", arguments: quotingCases()))
+function launched(ends WslLauncherEnds) returns WslRun
 	var one = StringArray.create(0)
 	one.push("x")
-	let plain = try Wsl.maxonRun("C:\\Dev\\out dir/prog", arguments: one, token: "tok'1", endsTreeAtExit: false) otherwise panic("a path with a drive was refused")
+	return try Wsl.maxonRun("C:\\Dev\\out dir/prog", arguments: one, token: "tok'1", ends: ends) otherwise panic("a path with a drive was refused")
+end 'launched'
+
+function backstop(run WslRun) returns String
+	return match run.transportDeadline 'deadline'
+		none gives "none"
+		within(ms) gives "{ms}"
+	end 'deadline'
+end 'backstop'
+
+function escaped(text String) returns String
+	return text.replace("\n", with: "\\n").replace("\t", with: "\\t")
+end 'escaped'
+
+function main() returns ExitCode
+	show(Wsl.distributionProgram("p", arguments: quotingCases()))
+	let plain = launched(WslLauncherEnds.atHangup)
 	show(plain.arguments)
 	var file = StringArray.create(0)
 	file.push("/tmp/a b")
-	let ending = try Wsl.maxonRun("C:\\Dev\\out dir/prog", arguments: one, token: "tok'1", endsTreeAtExit: true) otherwise panic("a path with a drive was refused")
+	let ending = launched(WslLauncherEnds.atExit)
 	show(ending.arguments)
+	let deadlined = launched(WslLauncherEnds.atExitOrDeadline(1500, dumpGrace: MxWaitDeadline.within(250)))
+	show(deadlined.arguments)
+	let undumped = launched(WslLauncherEnds.atExitOrDeadline(1500, dumpGrace: MxWaitDeadline.none))
+	show(undumped.arguments)
 	print("{plain.route.executable.displayName()} {plain.route.arguments.joined(separator: " ")}\n")
-	if plain.route.arguments.joined(separator: " ") != ending.route.arguments.joined(separator: " ") then panic("the route depends on the launcher's form")
+	for other in [ending.route.clone(), deadlined.route.clone(), undumped.route.clone()] 'routes'
+		if plain.route.arguments.joined(separator: " ") != other.arguments.joined(separator: " ") then panic("the route depends on the launcher's form")
+	end 'routes'
+	print("backstops: {backstop(plain)} {backstop(ending)} {backstop(deadlined)} {backstop(undumped)}\n")
 	show(Wsl.distributionProgram("cat", arguments: file))
 	let found = Wsl.leftRunning("out\nmid-line @@maxon-spec@@!7 sleep\ttok'1\n@@maxon-spec@@!9 other\tnot-tok\n@@maxon-spec@@!8 a b\ttok'1\nlast", token: "tok'1")
-	print("[{found.stderr.replace("\n", with: "\\n").replace("\t", with: "\\t")}]\n")
+	print("[{escaped(found.stderr)}], timed out {found.timedOut}\n")
 	for entry in found.left 'left'
 		print("{entry.pid} {entry.name}\n")
 	end 'left'
+	let expired = Wsl.leftRunning("out\n@@maxon-spec@@!deadline\tnot-tok\n@@maxon-spec@@!deadline\ttok'1\n", token: "tok'1")
+	print("[{escaped(expired.stderr)}], timed out {expired.timedOut}\n")
+	if expired.left.count() != 0 then panic("the deadline's frame was read as a process")
 	showPath("D:\\a\\b/c")
 	showPath("e:\\")
 	showPath("\\\\server\\share")

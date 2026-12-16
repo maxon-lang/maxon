@@ -1691,10 +1691,10 @@ unflagged: code 0, not asked
 
 <!-- test: subprocess-wsl-s-launcher-ends-the-tree-its-program-left-and-on-a-hangup-the-whole-tree -->
 <!-- unsupported-targets: x64-windows, arm64-macos -->
-**WSL'S LAUNCHER ENDS WHAT ITS PROGRAM LEFT RUNNING WHEN `Wsl.maxonRun` IS GIVEN `endsTreeAtExit`, AND ITS WHOLE TREE WHEN WSL
+**WSL'S LAUNCHER ENDS WHAT ITS PROGRAM LEFT RUNNING WHEN `Wsl.maxonRun` IS GIVEN `WslLauncherEnds.atExit`, AND ITS WHOLE TREE WHEN WSL
 HANGS UP ON IT.** A Windows program runs a Maxon program built for Linux through `wsl.exe` and the program's own runtime,
 started as its launcher (`Wsl.maxonRun`). The Windows run's tree is `wsl.exe`'s, and the Linux processes are outside
-it, so the launcher, the subreaper of the program's tree, ends them: given `endsTreeAtExit`, once the program has ended, with a
+it, so the launcher, the subreaper of the program's tree, ends them: given `WslLauncherEnds.atExit`, once the program has ended, with a
 frame of each at the end of the program's standard error, which `Wsl.leftRunning` takes out; and on the hangup that WSL
 sends it once `wsl.exe` has ended, which a deadline of the Windows run does, the whole tree, the program first among them.
 
@@ -1748,7 +1748,7 @@ end 'startLeftovers'
 // launchArguments is what /bin/sh is given to run the line that wsl.exe runs for this program (Wsl.maxonRun), with the
 // program's own path in place of the placeholder's.
 function launchArguments(path String, mode String, endsTree bool) returns StringArray
-	let run = try Wsl.maxonRun(placeholderPath, arguments: argumentsFor(mode), token: endToken, endsTreeAtExit: endsTree) otherwise panic("the placeholder has a drive")
+	let run = try Wsl.maxonRun(placeholderPath, arguments: argumentsFor(mode), token: endToken, ends: WslLauncherEnds.atExit if endsTree else WslLauncherEnds.atHangup) otherwise panic("the placeholder has a drive")
 	let line = try run.arguments.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
 	var argv = StringArray.create(0)
 	argv.push("-c")

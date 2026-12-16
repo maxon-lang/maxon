@@ -1,19 +1,14 @@
 // The library's Wsl writes the line (the corpus case of Wsl's command lines holds its quoting); the runner starts every x64 Linux
-// executable through it, as a Maxon program, in the launcher's ending form with the run's token.
+// executable through it, as a Maxon program, in the launcher's deadline form with the run's token, deadline and dump grace; wsl.exe's
+// own run has the transport's backstop past them.
 test 'wsl runs the program through its launcher in one shell command line'
-	var arguments = StringArray.create(0)
-	arguments.push("")
-	arguments.push("a b")
-	arguments.push("it's")
-	arguments.push("$x")
-	arguments.push("\\")
-	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: arguments, token: "42-7")
+	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: quotedWords(), token: "42-7", deadlineMs: 10000)
 	let got = launch.arguments.clone()
 	var wanted = StringArray.create(0)
 	wanted.push("--exec")
 	wanted.push("/bin/sh")
 	wanted.push("-c")
-	wanted.push("exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-end')\" '42-7' '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
+	wanted.push("exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-deadline')\" '42-7' 10000 500 '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
 	if got.count() != wanted.count() then panic("runners: wsl is started with {got.count()} arguments when it should be {wanted.count()}")
 	for i in 0 upto wanted.count() 'arguments'
 		if got.get(i) != wanted.get(i) then panic("runners: argument {i} of wsl is {got.get(i)} when it should be {wanted.get(i)}")
@@ -21,17 +16,25 @@ test 'wsl runs the program through its launcher in one shell command line'
 	let route = launch.route.clone().unwrap()
 	let asking = route.arguments.joined(separator: " ")
 	if asking != "--exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-ask')\" '42-7' \"$0\"" then panic("runners: the route of a wsl run asks with {asking}")
+	if launch.deadlineMs != 70500 then panic("runners: wsl.exe's run has a deadline of {launch.deadlineMs} ms when it should be the backstop of 70500 ms")
 end 'wsl runs the program through its launcher in one shell command line'
 
+// quotedWords are a program's arguments that a shell would split, expand or lose unquoted.
+function quotedWords() returns StringArray
+	var words = StringArray.create(0)
+	words.push("")
+	words.push("a b")
+	words.push("it's")
+	words.push("$x")
+	words.push("\\")
+	return words
+end 'quotedWords'
+
 test 'a native run starts the executable with its own arguments alone'
-	var arguments = StringArray.create(0)
-	arguments.push("")
-	arguments.push("a b")
-	let launch = runnerLaunch(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: arguments, token: "42-7")
-	let got = launch.arguments.clone()
-	if got.count() != 2 then panic("runners: a native run has {got.count()} arguments when it should have 2")
-	if got.get(0) != "" or got.get(1) != "a b" then panic("runners: a native run's arguments are not the program's")
+	let launch = runnerLaunch(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: quotedWords(), token: "42-7", deadlineMs: 10000)
+	if launch.arguments.joined(separator: "|") != quotedWords().joined(separator: "|") then panic("runners: a native run's arguments are not the program's")
 	if launch.route.isSome() then panic("runners: a native run has a launcher route")
+	if launch.deadlineMs != 10000 then panic("runners: a native run has a deadline of {launch.deadlineMs} ms when it should be its own")
 end 'a native run starts the executable with its own arguments alone'
 
 // A held run's program writes a marker file when it reaches its point, and the test ends the run then (RunEnd), as its deadline
@@ -371,6 +374,54 @@ test 'a Linux program that panics after it starts a process is reported through 
 	let (entry, _) = leftSleeper(runOnce("wsl-panicker", source: leaverSource(panicsEnding), deadlineMs: leaverDeadlineMs, what: what, target: linux.target, runner: linux.runner), what: what)
 	if not entry.endsWith(" sleep") then panic("runners: {what} is reported leaving {entry}, not its sleeper")
 end 'a Linux program that panics after it starts a process is reported through WSL naming it'
+
+// outlivingSource prints a line and sleeps far past outlivedDeadlineMs.
+let outlivingSource = "function main() returns ExitCode\n\tprint(\"before the stall\\n\")\n\tsleep(60000)\n\treturn 0\nend 'main'\n"
+
+let outlivedDeadlineMs = 500 as Count
+
+// Through WSL the launcher holds the program's deadline, counted from its start inside Linux, asks it for its dump, ends its tree and
+// frames the deadline, which the report takes out.
+test 'a Linux program that outlives its deadline is reported through WSL as its launcher ended it, with its dump'
+	let host = linuxHost()
+	if not host.isSome() then return
+	let linux = host.unwrap()
+	let what = "the Linux program that outlives its deadline"
+	let report = timedOutOf(runOnce("wsl-outliving", source: outlivingSource, deadlineMs: outlivedDeadlineMs, what: what, target: linux.target, runner: linux.runner), what: what)
+	for wanted in ["timed out: the program ran past its deadline of {outlivedDeadlineMs} ms", "maxon: SIGQUIT: runtime state\n", "stdout, its end:\nbefore the stall"] 'wanted'
+		if not findText(report, needle: wanted).isSome() then panic("runners: the report of {what} holds no `{wanted}`: {report}")
+	end 'wanted'
+	if findText(report, needle: descendantsFramePrefix).isSome() then panic("runners: the report of {what} holds a frame of its launcher: {report}")
+end 'a Linux program that outlives its deadline is reported through WSL as its launcher ended it, with its dump'
+
+// endedKind is how a run that its Windows deadline or RunEnd ended is reported: the reason of a run that did not start, or outlived.
+function endedKind(consumes run StartedRun) returns String
+	return match consumes run 'run'
+		exited gives "exited"
+		unstarted(reason) gives reason.clone()
+		outlived gives "outlived"
+	end 'run'
+end 'endedKind'
+
+function wslStart(runEnd Option with RunEnd.handle) returns RunStart
+	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\prog.exe", arguments: StringArray.create(0), token: "42-7", deadlineMs: outlivedDeadlineMs)
+	let exe = try FilePath.from("C:\\Dev\\prog.exe") otherwise panic("runners: no path")
+	return RunStart.make(exe, launch: launch, directory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: outlivedDeadlineMs, runner: TargetRunner.wsl, token: "42-7", runEnd: runEnd)
+end 'wslStart'
+
+// Through WSL the Windows run's own deadline is the transport's backstop: a run it ends is a wsl.exe that did not end, never the
+// program's time out, which its launcher frames; a run whose RunEnd was asked is the RunEnd's end.
+test 'a run through WSL that its backstop ended is reported as a transport that did not end'
+	let backstopped = endedKind(endedRun(wslStart(Option.none), survivors: "", stdout: "", stderr: "hung"))
+	if not backstopped.startsWith("the transport did not end: the run through WSL lasted 61000 ms, past the deadline of 500 ms") then panic("runners: a run through WSL that its backstop ended is reported as {backstopped}")
+	let runEnd = spawn RunEnd.create()
+	let asked = try await runEnd.handle.end() otherwise false
+	if not asked then panic("runners: the RunEnd was not asked")
+	let ended = endedKind(endedRun(wslStart(Option.some(runEnd.handle)), survivors: "", stdout: "", stderr: ""))
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	if ended != "outlived" then panic("runners: a run through WSL that its RunEnd ended is reported as {ended}")
+end 'a run through WSL that its backstop ended is reported as a transport that did not end'
 
 // groupSleeperSource starts a sleeper detached, which leads a group of its own, writes its id to the file at pidFile and then the
 // marker, and sleeps far past heldDeadlineMs.
