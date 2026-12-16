@@ -333,7 +333,7 @@ A directive that takes a value is written with its colon (`<!-- Args: -->` is an
 | `<!-- targets: ... -->` | Retired. The parser refuses it: nothing reads it, so a case carrying it would run everywhere. Spell the lanes that cannot serve the case with `unsupported-targets:` instead |
 | `<!-- MmTrace -->` | maxon's memory-manager trace capture (see [mm-trace blocks](#mm-trace-blocks)). Not provided: this compiler has no per-allocation trace, and a case carrying it is skipped with that reason |
 | `<!-- LogTrace -->` | The same capture mode for the other family of the debug stream — the events the program writes through `__DebugStream` — compared to a ` ```log-trace ` block. A case selects one family, never both |
-| `<!-- AsyncTrace -->` | maxon's `--async-trace` capture of the scheduler's events. The case is compiled on a runtime given `--async-trace` and run natively, never under the interpreter; its ` ```stderr ` block pins the trace's lines, in Go's runtime/trace names (DIFFERENCES.md) |
+| `<!-- AsyncTrace -->` | maxon's `--async-trace` capture of the scheduler's events. The case is compiled on a runtime given `--async-trace`; its ` ```stderr ` block pins the trace's lines, in Go's runtime/trace names (DIFFERENCES.md) |
 | `<!-- DebugInfo -->` | Compile this case with debug info on, the way `maxon build` does; every other case compiles with it off |
 | `<!-- Bootstrap -->` | Compile this case as a build by a seed does, with `--bootstrap`: `bootstrap(true)` holds in its conditions and `bootstrap(false)` does not, where every other case has the reverse |
 | `<!-- PoisonFreed -->` | maxon's `--poison-freed` build of a case that pins Target IR. This runner builds every case with `--poison-freed`; a case carrying the marker pins the code of that build, and is skipped as the `TargetIr` pins are |
@@ -347,7 +347,7 @@ A directive that takes a value is written with its colon (`<!-- Args: -->` is an
 | `<!-- tier: stdlib -->`, `<!-- tier: stdlib/<module> -->` | Compile the case as library-tier source: its files are staged inside a private copy of `stdlib/`, so the case may name what only sources of the `stdlib/`, `runtime/` and `maxon-bin/` found above the running compiler may (`__Builtins`, `.managed`, `__ManagedMemory`, `cstring`; E3185 elsewhere) and sees the unmarked declarations of `stdlib/` that a program outside it cannot (E3008). An unmarked declaration is visible in its declaring directory's subtree, so `stdlib` stages the case at the `stdlib/` root, where it sees the root files' unmarked declarations, and `stdlib/<module>` (for example `stdlib/net/tls`) stages it in that module's directory, where it sees that module's as well as the root files', and compiles with the module's files of tests that are not run by hand, whose helpers it may call (the replay seams of `stdlib/net/tls`); a directory that is no module of the library is a parse failure naming it. `maxon lint` of the library reads such a case as module code, as it reads a file of tests: its uses count as uses of that module's declarations (a seam that only staged cases call is no `E3219`), and nothing of the case is judged. It is for a case whose subject is that surface; a case that only uses one reaches it through the safe standard-library API. The case runs in a program of its own. |
 | `<!-- process: own -->` | Accepted and needs nothing: every case compiles and runs in a program of its own. It marks a case that observes state the whole process shares |
 
-A spec file of this repository's `specs/` also carries the lines of the conversion from maxon's specs, which are claimed comment lines like the directives above and which "The spec tests" in [COMPILER.md](COMPILER.md#the-spec-tests) describes: `<!-- skip: reason -->`, `<!-- skip-on: targets: reason -->`, `<!-- manual: reason -->`, `<!-- native: reason -->`, `<!-- deadline: reason -->` and `<!-- positions: moved -->`.
+A spec file of this repository's `specs/` also carries the lines of the conversion from maxon's specs, which are claimed comment lines like the directives above and which "The spec tests" in [COMPILER.md](COMPILER.md#the-spec-tests) describes: `<!-- skip: reason -->`, `<!-- skip-on: targets: reason -->`, `<!-- manual: reason -->`, `<!-- deadline: reason -->` and `<!-- positions: moved -->`.
 
 #### Which lanes a case excludes
 
@@ -382,7 +382,7 @@ parse failure naming the file and line, and the run exits 1. It refuses:
 - a `<!-- … -->` comment line in the region that no directive claims, inside a case or outside any (a
   misspelling, or a marker newer than the parser); the failure lists the directives above;
 - two comments on one line, a directive repeated in one case (`env` repeats, once for each variable), a second
-  `manual`, `native`, `deadline` or `positions` line, or a comment line written after the case's first fence;
+  `manual`, `deadline` or `positions` line, or a comment line written after the case's first fence;
 - a flag written with a value: `MmTrace`, `LogTrace`, `AsyncTrace`, `DebugInfo`, `Bootstrap` and `PoisonFreed` match by their
   whole body, so `<!-- DebugInfos -->` is a comment line that no directive claims;
 - a valued directive with an unrecognized value, an `env` line that sets a variable the harness sets itself, and
@@ -500,8 +500,8 @@ from an empty one of its own. The directory holds what the cases make and nothin
 tier copies and build cache are in `minimaxon-spec-<space>-<pid>` of the compiler's directory of the temporary directory, which
 a run removes at its end and, for runs that have ended, at its start. Every entry still in the run's directory when the run ends is
 reported after the summary as `left .spec-run/<name>`, and the run exits 1, as it does when the run cannot remove
-one of its own directories. Under `--interpret` the interpreter runs each case again in `.spec-interpreted-<space>-<pid>/`,
-beside it at the same depth: the interpreter ends a run at what it does not model, before the case removes what it made,
+one of its own directories. Under `--sanitize` the case's program is built and run again in `.spec-sanitized-<space>-<pid>/`,
+beside it at the same depth: a report of the sanitizer ends a run before the case removes what it made,
 so that directory is removed at the run's end without naming its entries, and only an entry it cannot remove fails the run.
 What it cannot remove of an ended run's is one line on stderr, and changes no exit
 code. Removing waits up to about 2 s for an entry another process holds against deletion (on Windows a
@@ -528,9 +528,8 @@ while the program is its parent, and not once its parent has ended.
 
 ### The hash seed and tier
 
-Every program a run starts is handed the run's drawn `MAXON_HASH_SEED` and its `MAXON_HASH_TIER`, and so is the
-interpreter's run of it under `--interpret`, with the tier `software`, the interpreter's one tier, unless the run or the case
-names one. The report of a case that fails after its program has run ends with the pair the program ran under (a compile failure has
+Every program a run starts is handed the run's drawn `MAXON_HASH_SEED` and its `MAXON_HASH_TIER`, the build with
+`--sanitize` of a case included, unless the run or the case names one. The report of a case that fails after its program has run ends with the pair the program ran under (a compile failure has
 run nothing and names none; [`maxon spec-test`](CLI_REFERENCE.md#commands)). The report of a wrong exit code, a crash or a timeout shows the end of each
 stream, its last 20 lines and at most 2000 bytes, never its head. A case whose output follows a hash, such as a map's
 iteration order, differs from run to run; a case whose subject is one seed or one tier pins it with
@@ -562,6 +561,9 @@ case runs in a process of its own.
 
 # Only two spec files, held to their rows of specs/passed.txt; the record rewrites their rows and writes every other row back
 ./maxon-bin/.maxon/maxon.exe spec-test specs --only=strings.md --only=arrays.md --require-passed --record-passed
+
+# Every case that passes is built again with --sanitize and run once more: it fails for a `sanitizer:` report or a timeout alone
+./maxon-bin/.maxon/maxon.exe spec-test --sanitize --filter=arithmetic/
 ```
 
 #### Adding Tests

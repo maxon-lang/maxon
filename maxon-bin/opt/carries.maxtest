@@ -108,10 +108,9 @@ function guardXor(mutates b ir.Builder, block ir.BlockID, left ir.Reg, right ir.
 	return guardEmit(b, block: block, x: x)
 end 'guardXor'
 
-// guardFinish ends g's entry with the guard of a length check, to fail where length is below 4, the body with the return of
-// result and fail with failEnd, then finishes the function and arranges its carry pairs, which must move an instruction and
-// count pairs.
-function guardFinish(mutates b ir.Builder, g GuardBlocks, length ir.Reg, result ir.Reg, consumes failEnd ir.Term, pairs Count) returns ir.IrFunction
+// guardEnd ends g's entry with the guard of a length check, to fail where length is below 4, the body with the return of
+// result and fail with failEnd, and finishes the function.
+function guardEnd(mutates b ir.Builder, g GuardBlocks, length ir.Reg, result ir.Reg, consumes failEnd ir.Term) returns ir.IrFunction
 	let four = ir.newConst(b.f.newReg(ir.IrKind.kindScalar), value: 4)
 	let limit = guardEmit(b, block: g.entry, x: four)
 	let test = ir.newCmp(b.f.newReg(ir.IrKind.kindScalar), op: ir.CmpOp.cmpLt, left: length, right: limit, unsigned: true)
@@ -119,7 +118,12 @@ function guardFinish(mutates b ir.Builder, g GuardBlocks, length ir.Reg, result 
 	b.terminate(g.entry, t: ir.newBranch(short, ifTrue: g.fail, ifFalse: g.body))
 	b.terminate(g.body, t: ir.newRet(result))
 	b.terminate(g.fail, t: failEnd)
-	var f = b.finish()
+	return b.finish()
+end 'guardEnd'
+
+// guardFinish is guardEnd's function with its carry pairs arranged, which must move an instruction and count pairs.
+function guardFinish(mutates b ir.Builder, g GuardBlocks, length ir.Reg, result ir.Reg, consumes failEnd ir.Term, pairs Count) returns ir.IrFunction
+	var f = guardEnd(b, g: g, length: length, result: result, failEnd: failEnd)
 	var carries = CarryPairs.new()
 	var analysis = Analysis.new()
 	if not carries.arrange(f, analysis: analysis) then panic("nothing moved")
@@ -200,24 +204,44 @@ test 'what stands between links goes above the chain where it can'
 	if pairsPlace(f, r: stays) < pairsPlace(f, r: c0) then panic("a product of the chain's out went above it")
 end 'what stands between links goes above the chain where it can'
 
+// GuardedLimbs is a subtract of two limbs, s minus q, in a function of GuardBlocks whose fifth parameter is the length its guard
+// tests: the borrows, written in its entry, and the differences, written in its body after the guard.
+type GuardedLimbs
+	var g as GuardBlocks
+	var s0 as ir.Reg
+	var borrow0 as ir.Reg
+	var borrow1 as ir.Reg
+	var d0 as ir.Reg
+	var d1 as ir.Reg
+
+	static function start(mutates b ir.Builder, consumes name String) returns GuardedLimbs
+		let g = GuardBlocks.start(b, name: name, paramCount: 5)
+		let s0 = table.itemAt(g.params, at: 0)
+		let s1 = table.itemAt(g.params, at: 1)
+		let q0 = table.itemAt(g.params, at: 2)
+		let q1 = table.itemAt(g.params, at: 3)
+		let borrow0 = guardCarry(b, block: g.entry, op: ir.CarryOp.carryBorrowOut, left: s0, right: q0, carryIn: g.zero)
+		let borrow1 = guardCarry(b, block: g.entry, op: ir.CarryOp.carryBorrowOut, left: s1, right: q1, carryIn: borrow0)
+		let d0 = guardCarry(b, block: g.body, op: ir.CarryOp.carryDifference, left: s0, right: q0, carryIn: g.zero)
+		let d1 = guardCarry(b, block: g.body, op: ir.CarryOp.carryDifference, left: s1, right: q1, carryIn: borrow0)
+		return GuardedLimbs{g: g, s0: s0, borrow0: borrow0, borrow1: borrow1, d0: d0, d1: d1}
+	end 'start'
+
+	function length() returns ir.Reg
+		return table.itemAt(g.params, at: 4)
+	end 'length'
+end 'GuardedLimbs'
+
 test 'differences after a guard go up beside their borrows'
 	var b = ir.Builder.new()
-	let g = GuardBlocks.start(b, name: "subtractOnce", paramCount: 5)
-	let s0 = table.itemAt(g.params, at: 0)
-	let s1 = table.itemAt(g.params, at: 1)
-	let q0 = table.itemAt(g.params, at: 2)
-	let q1 = table.itemAt(g.params, at: 3)
-	let borrow0 = guardCarry(b, block: g.entry, op: ir.CarryOp.carryBorrowOut, left: s0, right: q0, carryIn: g.zero)
-	let borrow1 = guardCarry(b, block: g.entry, op: ir.CarryOp.carryBorrowOut, left: s1, right: q1, carryIn: borrow0)
-	let d0 = guardCarry(b, block: g.body, op: ir.CarryOp.carryDifference, left: s0, right: q0, carryIn: g.zero)
-	let d1 = guardCarry(b, block: g.body, op: ir.CarryOp.carryDifference, left: s1, right: q1, carryIn: borrow0)
-	let both = guardXor(b, block: g.body, left: d0, right: d1)
-	let result = guardXor(b, block: g.body, left: both, right: borrow1)
-	let f = guardFinish(b, g: g, length: table.itemAt(g.params, at: 4), result: result, failEnd: ir.newTrap(), pairs: 2)
-	expectRightAfter(f, first: d0, then: borrow0, label: "the first pair")
-	expectRightAfter(f, first: borrow0, then: d1, label: "the link")
-	expectRightAfter(f, first: d1, then: borrow1, label: "the second pair")
-	if pairsBlockOf(f, r: d1) != pairsBlockOf(f, r: s0) then panic("a difference is not in its borrow's block")
+	let l = GuardedLimbs.start(b, name: "subtractOnce")
+	let both = guardXor(b, block: l.g.body, left: l.d0, right: l.d1)
+	let result = guardXor(b, block: l.g.body, left: both, right: l.borrow1)
+	let f = guardFinish(b, g: l.g, length: l.length(), result: result, failEnd: ir.newTrap(), pairs: 2)
+	expectRightAfter(f, first: l.d0, then: l.borrow0, label: "the first pair")
+	expectRightAfter(f, first: l.borrow0, then: l.d1, label: "the link")
+	expectRightAfter(f, first: l.d1, then: l.borrow1, label: "the second pair")
+	if pairsBlockOf(f, r: l.d1) != pairsBlockOf(f, r: l.s0) then panic("a difference is not in its borrow's block")
 end 'differences after a guard go up beside their borrows'
 
 test 'a carry after a guard goes up beside its sum, and none pairs across sibling blocks'

@@ -1,0 +1,304 @@
+// The checks of --sanitize (sanitize.maxon), and the code they are written into: a copy of refine's output put in the backend's
+// order again (sanitizedCode).
+
+// orderedText is the IR of f, as --emit-ir writes it.
+function orderedText(p ast.Project, f ir.IrFunction) returns String
+	return ir.irText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
+end 'orderedText'
+
+// The end of refine (backendOrder) on its own output leaves it as it is: the pairs it put side by side, two across a guard and
+// one in a block, and the frame boxes it laid out, one of two named. So running it again on a copy of refine's output that
+// only gained checks orders the checks alone.
+test 'the backend tail leaves refine s output unchanged'
+	var p = ir.irProject()
+	var b = ir.Builder.new()
+	let l = GuardedLimbs.start(b, name: "ordered")
+	let carry = guardCarry(b, block: l.g.body, op: ir.CarryOp.carryCarryOut, left: l.d0, right: l.d1, carryIn: l.g.zero)
+	let sum = guardCarry(b, block: l.g.body, op: ir.CarryOp.carrySum, left: l.d0, right: l.d1, carryIn: l.g.zero)
+	_ = b.f.newFrameBox()
+	let box = b.f.newFrameBox()
+	let text = b.f.newReg(ir.IrKind.kindString)
+	let literal = b.str(text, text: "ordered")
+	b.emit(l.g.body, i: literal)
+	let bytes = ir.newStrBytes(b.f.newReg(ir.IrKind.kindScalar), src: text, box: box)
+	let data = guardEmit(b, block: l.g.body, x: bytes)
+	let outs = guardXor(b, block: l.g.body, left: l.borrow1, right: carry)
+	let both = guardXor(b, block: l.g.body, left: sum, right: outs)
+	let result = guardXor(b, block: l.g.body, left: both, right: data)
+	var f = guardEnd(b, g: l.g, length: l.length(), result: result, failEnd: ir.newTrap())
+	let written = orderedText(p, f: f)
+	var o = Optimizer.new()
+	backendOrder(o, f: f)
+	let ordered = orderedText(p, f: f)
+	if ordered == written then panic("the backend order moved no pair and laid out no frame box:\n{written}")
+	if o.carries.paired != 3 then panic("{o.carries.paired} pairs, not 3")
+	if f.frameBoxes != 1 then panic("{f.frameBoxes} frame boxes, not the 1 named")
+	backendOrder(o, f: f)
+	let again = orderedText(p, f: f)
+	if again != ordered then panic("the backend order changed its own output:\n{ordered}\nbecame\n{again}")
+end 'the backend tail leaves refine s output unchanged'
+
+// SiteFunction is a function of one block that loads a collection and an index and takes the collection's elements: by a
+// Buffer of an array, or by a StrBytes of a String.
+type SiteFunction
+	var b as ir.BpFn
+	var block as ir.BlockID
+	var index as ir.Reg
+	var data as ir.Reg
+	var result as ir.Reg
+
+	static function start(mutates p ast.Project, string bool) returns SiteFunction
+		var b = ir.BpFn.new(p)
+		let block = b.block()
+		let collection = loadedCollection(b, block: block, kind: ir.IrKind.kindString if string else ir.IrKind.kindManaged)
+		let index = b.loadedParam(block, param: 1)
+		var data = ir.noReg
+		if string 'string'
+			data = b.stringBytes(block, src: collection)
+		end 'string' else 'array'
+			data = b.b.f.newReg(ir.IrKind.kindScalar)
+			b.b.emit(block, i: ir.newBuffer(data, src: collection))
+		end 'array'
+		let result = b.b.f.newReg(ir.IrKind.kindScalar)
+		return SiteFunction{b: b, block: block, index: index, data: data, result: result}
+	end 'start'
+
+	// sanitized ends the function in the access x and a return of what it reads, and gives it as the sanitizer leaves it,
+	// held to the verifier's rules for IR the optimizer left.
+	function sanitized(mutates self, p ast.Project, consumes x ir.Instr, label String) returns ir.IrFunction
+		b.b.emit(block, i: x)
+		b.b.terminate(block, t: ir.newRet(result))
+		return sanitizedOf(b, p: p, label: label)
+	end 'sanitized'
+end 'SiteFunction'
+
+// loadedCollection is a register of kind that block loads the function's first parameter into.
+function loadedCollection(mutates b ir.BpFn, block ir.BlockID, kind ir.IrKind) returns ir.Reg
+	let collection = b.b.f.newReg(kind)
+	b.b.emit(block, i: ir.newLoadParam(collection, param: 0))
+	return collection
+end 'loadedCollection'
+
+// sanitizedOf is the function b built, which has a place for a check, as the sanitizer leaves it, held to the verifier's rules
+// for IR the optimizer left.
+function sanitizedOf(mutates b ir.BpFn, p ast.Project, label String) returns ir.IrFunction
+	var f = b.b.finish()
+	var s = Sanitizer.new()
+	if not s.sanitize(f, p: p, ms: ast.ModuleState.ofProject()) then panic("{label}: the sanitizer finds no access to test")
+	ir.expectVerified(label, p: p, f: f, optimized: true)
+	return f
+end 'sanitizedOf'
+
+// testsCalling is where the Bounds of the first block of f are whose fail block calls the report door symbol.
+function testsCalling(f ir.IrFunction, symbol ir.Rt) returns Array with Count
+	var at = Array.create(0) as Array with Count
+	let own = try f.blocks.get(0) otherwise panic("a function with no block")
+	for k in own.first upto own.endAt 'instrs'
+		let x = try f.instrs.get(k) otherwise panic("a block past the instructions")
+		if x.op != ir.Opcode.opBounds then continue 'instrs'
+		let fail = try f.blocks.get(ir.blockIndex(ir.boundsFail(x))) otherwise panic("a Bounds that fails to no block")
+		for t in fail.first upto fail.endAt 'trap'
+			let y = try f.instrs.get(t) otherwise panic("a block past the instructions")
+			if y.op == ir.Opcode.opCallRuntime and ir.callRuntimeSymbol(y) == symbol then at.push(k)
+		end 'trap'
+	end 'instrs'
+	return at
+end 'testsCalling'
+
+// accessAt is where the first instruction of op is in f.
+function accessAt(f ir.IrFunction, op ir.Opcode, label String) returns Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).op == op then return k
+	end 'instrs'
+	panic("{label}: no {ir.opcodeName(op)}")
+end 'accessAt'
+
+// expectOutsideTest holds f to one test of an index, before its access of op: a Bounds whose fail block calls
+// rt.sanitizeOutside. It gives where the Bounds is.
+function expectOutsideTest(f ir.IrFunction, op ir.Opcode, label String) returns Count
+	let tests = testsCalling(f, symbol: ir.Rt.rtSanitizeOutside)
+	if tests.count() != 1 then panic("{label}: {tests.count()} tests of the index that report an access outside, not 1")
+	let test = tests.get(0)
+	if test > accessAt(f, op: op, label: label) then panic("{label}: the index is tested after the access")
+	return test
+end 'expectOutsideTest'
+
+// expectTestedSum holds the index that the Bounds at test tests to index plus the constant offset.
+function expectTestedSum(f ir.IrFunction, test Count, index ir.Reg, offset ir.Word, label String)
+	let at = ir.boundsIndex(try f.instrs.get(test) otherwise panic("{label}: a test past the instructions"))
+	if offset == 0 'own'
+		if at != index then panic("{label}: the index tested is not the access's")
+		return
+	end 'own'
+	for x in f.instrs 'instrs'
+		if x.dst != at then continue 'instrs'
+		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binLeft(x) != index then panic("{label}: the index tested is not a sum of the access's index")
+		for y in f.instrs 'constants'
+			if y.dst != ir.binRight(x) then continue 'constants'
+			if y.op != ir.Opcode.opConst or ir.constValue(y) != offset then panic("{label}: the index tested is not the access's index plus {offset}")
+			return
+		end 'constants'
+	end 'instrs'
+	panic("{label}: no sum defines the index tested")
+end 'expectTestedSum'
+
+// expectSiteTested sanitizes site's function, which ends in x, an access of op, and holds it to one test before the access of
+// the access's index plus offset, which fails to a report of the access outside.
+function expectSiteTested(p ast.Project, consumes site SiteFunction, consumes x ir.Instr, op ir.Opcode, offset ir.Word, label String)
+	var s = site
+	let f = s.sanitized(p, x: x, label: label)
+	expectTestedSum(f, test: expectOutsideTest(f, op: op, label: label), index: s.index, offset: offset, label: label)
+end 'expectSiteTested'
+
+// Each access of the elements that a Buffer or a StrBytes gave at an index has the test of the index that the interpreter
+// makes: an index plus the displacement, and for a word the bytes past the first that it reads, below the collection's
+// length, before the access, failing to a block that reports the access outside.
+test 'the sanitizer tests the index of each access of a collection s elements'
+	var p = ir.irProject()
+	let element = SiteFunction.start(p, string: false)
+	let read = ir.newElemAt(element.result, data: element.data, index: element.index, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: false)
+	expectSiteTested(p, site: element, x: read, op: ir.Opcode.opElemAt, offset: 0, label: "elemat")
+	let address = SiteFunction.start(p, string: false)
+	let addressAt = ir.newElemAddrAt(address.result, data: address.data, index: address.index, shift: ir.stringElementShift, disp: 2)
+	expectSiteTested(p, site: address, x: addressAt, op: ir.Opcode.opElemAddrAt, offset: 2, label: "elemaddrat")
+	let byte = SiteFunction.start(p, string: true)
+	let byteAt = ir.newByteAt(byte.result, data: byte.data, index: byte.index, disp: 1)
+	expectSiteTested(p, site: byte, x: byteAt, op: ir.Opcode.opByteAt, offset: 1, label: "byteat")
+	let word = SiteFunction.start(p, string: false)
+	let wordAt = ir.newWordAt(word.result, data: word.data, index: word.index, width: ir.RawWidth.width32, disp: ir.noDisplacement)
+	expectSiteTested(p, site: word, x: wordAt, op: ir.Opcode.opWordAt, offset: 3, label: "wordat")
+end 'the sanitizer tests the index of each access of a collection s elements'
+
+// ProvenCase is a function of one block that makes a proven call of an entry on a box and the words after it, each loaded
+// from a parameter, as the sanitizer leaves it: the registers of the call's arguments, and the Bounds before the call that
+// report an access outside, of a project of its own, named by label in a failure.
+type ProvenCase
+	var p as ast.Project
+	var label as String
+	var f as ir.IrFunction
+	var args as ir.RegList
+	var bounds as Array with ir.Instr
+
+	// tested is the case of the entry symbol, held to tests of those Bounds, each reporting access as the entry names it.
+	static function tested(symbol ir.Rt, words Count, tests Count, access ir.AccessKind, label String) returns ProvenCase
+		var p = ir.irProject()
+		var b = ir.BpFn.new(p)
+		let block = b.block()
+		var args = ir.RegList.create(0)
+		args.push(loadedCollection(b, block: block, kind: ir.IrKind.kindManaged))
+		for i in 0 upto words 'words'
+			args.push(b.loadedParam(block, param: table.successor(i)))
+		end 'words'
+		let call = b.b.callRuntime(ir.noReg, symbol: symbol, args: args, routine: ast.noFunc, proven: true)
+		b.b.emit(block, i: call)
+		let zero = b.konst(block, value: 0)
+		b.b.terminate(block, t: ir.newRet(zero))
+		let f = sanitizedOf(b, p: p, label: label)
+		let at = testsCalling(f, symbol: ir.Rt.rtSanitizeOutside)
+		if at.count() != tests then panic("{label}: {at.count()} tests that report an access outside, not {tests}")
+		var bounds = Array.create(0) as Array with ir.Instr
+		for k in at 'tests'
+			if k > accessAt(f, op: ir.Opcode.opCallRuntime, label: label) then panic("{label}: a test after the call")
+			let test = (try f.instrs.get(k) otherwise panic("{label}: a test past the instructions")).clone()
+			let reported = reportedAccess(f, test: test, label: label)
+			if reported != ir.accessName(access) then panic("{label}: a test reports {reported}, not {ir.accessName(access)}")
+			bounds.push(test)
+		end 'tests'
+		return ProvenCase{p: p, label: label.clone(), f: f, args: args, bounds: bounds}
+	end 'tested'
+
+	// expectTest holds the Bounds at to a test of the argument index.
+	function expectTest(at Count, index Count)
+		if ir.boundsIndex(table.itemAt(bounds, at: at)) != table.itemAt(args, at: index) then panic("{label}: test {at} is not of argument {index}")
+	end 'expectTest'
+
+	// expectLength holds the Bounds at to a test below the collection's length.
+	function expectLength(at Count)
+		let limit = ir.boundsLength(table.itemAt(bounds, at: at))
+		for x in f.instrs 'instrs'
+			if x.dst != limit then continue 'instrs'
+			if x.op != ir.Opcode.opLength or ir.lengthSrc(x) != table.itemAt(args, at: 0) then panic("{label}: {ir.opcodeName(x.op)} defines the limit, not the length of the collection")
+			return
+		end 'instrs'
+		panic("{label}: nothing defines the limit")
+	end 'expectLength'
+end 'ProvenCase'
+
+// reportedAccess is the access that the trap the Bounds test fails to names in its report.
+function reportedAccess(f ir.IrFunction, test ir.Instr, label String) returns String
+	let fail = try f.blocks.get(ir.blockIndex(ir.boundsFail(test))) otherwise panic("{label}: a Bounds that fails to no block")
+	for t in fail.first upto fail.endAt 'trap'
+		let y = try f.instrs.get(t) otherwise panic("{label}: a block past the instructions")
+		if y.op != ir.Opcode.opCallRuntime then continue 'trap'
+		let name = f.argAt(table.successor(ir.callRuntimeArgsStart(y)))
+		for z in f.instrs 'names'
+			if z.dst == name and z.op == ir.Opcode.opStr then return ir.strText(f, x: z)
+		end 'names'
+	end 'trap'
+	panic("{label}: a trap that names no access")
+end 'reportedAccess'
+
+// A proven call is tested by what its entry's proven column says the checker proved (ir.provenAccess): an index below the
+// collection's length, before the call.
+test 'the sanitizer tests the index of a proven call below the length'
+	let c = ProvenCase.tested(ir.Rt.rtArrayRemove, words: 1, tests: 1, access: ir.AccessKind.remove, label: "remove")
+	c.expectTest(0, index: 1)
+	c.expectLength(0)
+end 'the sanitizer tests the index of a proven call below the length'
+
+// A count not 0 is 0 below the length.
+test 'the sanitizer tests the collection of a proven pop not empty'
+	let c = ProvenCase.tested(ir.Rt.rtArrayPop, words: 0, tests: 1, access: ir.AccessKind.pop, label: "pop")
+	c.expectLength(0)
+	let zero = ir.boundsIndex(table.itemAt(c.bounds, at: 0))
+	for x in c.f.instrs 'instrs'
+		if x.dst != zero then continue 'instrs'
+		if x.op != ir.Opcode.opConst or ir.constValue(x) != 0 then panic("pop: the index tested is not 0")
+	end 'instrs'
+end 'the sanitizer tests the collection of a proven pop not empty'
+
+// The room of a width at an index, with no sum that could wrap: the width no more than the length, then the index no more
+// than what is left of it.
+test 'the sanitizer tests the room of a proven word write'
+	let c = ProvenCase.tested(ir.Rt.rtBytesWriteWord, words: 3, tests: 2, access: ir.AccessKind.wordWrite, label: "word")
+	c.expectTest(0, index: 3)
+	c.expectTest(1, index: 1)
+	let text = orderedText(c.p, f: c.f)
+	if not text.contains("add") or not text.contains("sub") then panic("word: no limits of the length plus 1 and the rest plus 1:\n{text}")
+end 'the sanitizer tests the room of a proven word write'
+
+// A filled read of an element is tested, after it, against the empty slot, failing to a block that reports the empty slot,
+// besides the test of its index.
+test 'the sanitizer tests a filled element against the empty slot'
+	var p = ir.irProject()
+	var element = SiteFunction.start(p, string: false)
+	let read = element.result
+	let f = element.sanitized(p, x: ir.newElemAt(read, data: element.data, index: element.index, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: true), label: "filled")
+	_ = expectOutsideTest(f, op: ir.Opcode.opElemAt, label: "filled")
+	expectSlotTest(f, op: ir.Opcode.opElemAt, symbol: ir.Rt.rtSanitizeEmpty, read: read, access: ir.AccessKind.elementRead, label: "filled")
+end 'the sanitizer tests a filled element against the empty slot'
+
+// A filled read through the address of an element, which the expansion did not make one read, is tested after it as well,
+// failing to a block that reports it with no index, as the interpreter's report of it names none.
+test 'the sanitizer tests a filled read through an element s address against the empty slot'
+	var p = ir.irProject()
+	var element = SiteFunction.start(p, string: false)
+	let address = element.b.b.f.newReg(ir.IrKind.kindScalar)
+	element.b.b.emit(element.block, i: ir.newElemAddrAt(address, data: element.data, index: element.index, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	let read = element.result
+	let f = element.sanitized(p, x: ir.newLoadAt(read, addr: address, filled: true), label: "through")
+	expectSlotTest(f, op: ir.Opcode.opLoadAt, symbol: ir.Rt.rtSanitizeEmptyAddress, read: read, access: ir.AccessKind.elementReadThroughAddress, label: "through")
+end 'the sanitizer tests a filled read through an element s address against the empty slot'
+
+// expectSlotTest holds f to one test, after its read of op, that the element read is not the empty slot, failing to a report
+// of the access by the door symbol.
+function expectSlotTest(f ir.IrFunction, op ir.Opcode, symbol ir.Rt, read ir.Reg, access ir.AccessKind, label String)
+	let tests = testsCalling(f, symbol: symbol)
+	if tests.count() != 1 then panic("{label}: {tests.count()} tests of the slot that report it empty, not 1")
+	let at = tests.get(0)
+	let test = try f.instrs.get(at) otherwise panic("{label}: a test past the instructions")
+	if at < accessAt(f, op: op, label: label) then panic("{label}: the slot is tested before it is read")
+	if ir.boundsLength(test) != read then panic("{label}: the word tested is not the element read")
+	let reported = reportedAccess(f, test: test, label: label)
+	if reported != ir.accessName(access) then panic("{label}: the test reports {reported}, not {ir.accessName(access)}")
+end 'expectSlotTest'

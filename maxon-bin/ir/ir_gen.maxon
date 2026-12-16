@@ -115,6 +115,7 @@ export enum Opcode
 	opElemAt
 	opElemAddrAt
 	opByteAt
+	opWordAt
 	opStrPtr
 	opStrBytes
 	opStrWord
@@ -414,7 +415,7 @@ export function receiverConvOf(code Byte) returns ReceiverConv
 	end 'code'
 end 'receiverConvOf'
 
-// RawWidth is how many bits a LoadRaw or a StoreRaw moves.
+// RawWidth is how many bits a LoadRaw, a StoreRaw or a WordAt moves.
 export enum RawWidth
 	width8
 	width16
@@ -812,7 +813,7 @@ export let flagProven = 16 as Byte
 // flagFloatResult is on a call whose result is a float, which native code returns in an xmm register.
 export let flagFloatResult = 32 as Byte
 
-// flagFilled is on a LoadAt or an ElemLoad of an element of an array that is read with no test for an empty slot, since
+// flagFilled is on a LoadAt or an ElemLoad, and the ElemAt a native build splits it into, of an element of an array that is read with no test for an empty slot, since
 // no slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
 export let flagFilled = 64 as Byte
 
@@ -922,7 +923,7 @@ export function opEffects(op Opcode) returns Count
 			end 'from43'
 		end 'from29'
 	end 'below58' else 'from58'
-		if op.ordinal < 86 'below86'
+		if op.ordinal < 87 'below87'
 			if op.ordinal < 72 'below72'
 				if op.ordinal < 65 'below65'
 					if op == Opcode.opElemLoad then return 1
@@ -958,19 +959,20 @@ export function opEffects(op Opcode) returns Count
 					if op == Opcode.opCpuid then return 0
 					if op == Opcode.opXgetbv then return 0
 					if op == Opcode.opBuffer then return 1
+					if op == Opcode.opElemAt then return 1
 				end 'from79'
 			end 'from72'
-		end 'below86' else 'from86'
-			if op.ordinal < 100 'below100'
-				if op.ordinal < 93 'below93'
-					if op == Opcode.opElemAt then return 1
+		end 'below87' else 'from87'
+			if op.ordinal < 101 'below101'
+				if op.ordinal < 94 'below94'
 					if op == Opcode.opElemAddrAt then return 0
 					if op == Opcode.opByteAt then return 1
+					if op == Opcode.opWordAt then return 1
 					if op == Opcode.opStrPtr then return 0
 					if op == Opcode.opStrBytes then return 0
 					if op == Opcode.opStrWord then return 0
 					if op == Opcode.opStrMake then return 0
-				end 'below93' else 'from93'
+				end 'below94' else 'from94'
 					if op == Opcode.opStrNiche then return 0
 					if op == Opcode.opIsStrNiche then return 0
 					if op == Opcode.opAlloc then return 12
@@ -978,9 +980,9 @@ export function opEffects(op Opcode) returns Count
 					if op == Opcode.opCallRuntime then return 31
 					if op == Opcode.opWhen then return 15
 					if op == Opcode.opAsync then return 15
-				end 'from93'
-			end 'below100' else 'from100'
-				if op.ordinal < 107 'below107'
+				end 'from94'
+			end 'below101' else 'from101'
+				if op.ordinal < 108 'below108'
 					if op == Opcode.opClosure then return 13
 					if op == Opcode.opFuncValue then return 12
 					if op == Opcode.opCallValue then return 31
@@ -988,7 +990,7 @@ export function opEffects(op Opcode) returns Count
 					if op == Opcode.opFrameBox then return 2
 					if op == Opcode.opFrameArea then return 0
 					if op == Opcode.opFrameWipe then return 2
-				end 'below107' else 'from107'
+				end 'below108' else 'from108'
 					if op == Opcode.opCallWitness then return 31
 					if op == Opcode.opIsType then return 5
 					if op == Opcode.opDrop then return 20
@@ -997,9 +999,9 @@ export function opEffects(op Opcode) returns Count
 					if op == Opcode.opMoveSlot then return 3
 					if op == Opcode.opMoveAt then return 3
 					if op == Opcode.opCopy then return 13
-				end 'from107'
-			end 'from100'
-		end 'from86'
+				end 'from108'
+			end 'from101'
+		end 'from87'
 	end 'from58'
 	panic("ir: an operation of no kind has no effects")
 end 'opEffects'
@@ -1870,13 +1872,14 @@ end 'newBuffer'
 
 // ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift
 // bytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
-export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word) returns Instr
+export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, filled bool) returns Instr
 	var r = Instr.make(Opcode.opElemAt)
 	r.dst = dst
 	r.a = data
 	r.b = index
 	r.sub = try shift as Byte otherwise panic("ir: elemAt shift is out of range")
 	r.imm = disp
+	if filled then r.flags = r.flags or flagFilled
 	return r
 end 'newElemAt'
 
@@ -1901,6 +1904,18 @@ export function newByteAt(dst Reg, data Reg, index Reg, disp Word) returns Instr
 	r.imm = disp
 	return r
 end 'newByteAt'
+
+// WordAt reads Width bits from byte Index plus Disp of Data, the bytes of a byte array or a string that Buffer or StrBytes
+// gave, on, as the LoadWord it is split from reads them, where a Bounds has checked the last of them.
+export function newWordAt(dst Reg, data Reg, index Reg, width RawWidth, disp Word) returns Instr
+	var r = Instr.make(Opcode.opWordAt)
+	r.dst = dst
+	r.a = data
+	r.b = index
+	r.sub = rawWidthCode(width)
+	r.imm = disp
+	return r
+end 'newWordAt'
 
 // StrPtr gives the address of the first byte of the string Src, its first word.
 export function newStrPtr(dst Reg, src Reg) returns Instr
@@ -2348,6 +2363,7 @@ export function opcodeName(op Opcode) returns String
 	if op == Opcode.opElemAt then return "ElemAt"
 	if op == Opcode.opElemAddrAt then return "ElemAddrAt"
 	if op == Opcode.opByteAt then return "ByteAt"
+	if op == Opcode.opWordAt then return "WordAt"
 	if op == Opcode.opStrPtr then return "StrPtr"
 	if op == Opcode.opStrBytes then return "StrBytes"
 	if op == Opcode.opStrWord then return "StrWord"
@@ -3299,6 +3315,11 @@ export function elemAtDisp(x Instr) returns Word
 	return x.imm
 end 'elemAtDisp'
 
+export function elemAtFilled(x Instr) returns bool
+	if x.op != Opcode.opElemAt then wrongInstr("elemAtFilled", found: x.op)
+	return (x.flags and flagFilled) != 0
+end 'elemAtFilled'
+
 export function elemAddrAtData(x Instr) returns Reg
 	if x.op != Opcode.opElemAddrAt then wrongInstr("elemAddrAtData", found: x.op)
 	return x.a
@@ -3333,6 +3354,26 @@ export function byteAtDisp(x Instr) returns Word
 	if x.op != Opcode.opByteAt then wrongInstr("byteAtDisp", found: x.op)
 	return x.imm
 end 'byteAtDisp'
+
+export function wordAtData(x Instr) returns Reg
+	if x.op != Opcode.opWordAt then wrongInstr("wordAtData", found: x.op)
+	return x.a
+end 'wordAtData'
+
+export function wordAtIndex(x Instr) returns Reg
+	if x.op != Opcode.opWordAt then wrongInstr("wordAtIndex", found: x.op)
+	return x.b
+end 'wordAtIndex'
+
+export function wordAtWidth(x Instr) returns RawWidth
+	if x.op != Opcode.opWordAt then wrongInstr("wordAtWidth", found: x.op)
+	return rawWidthOf(x.sub)
+end 'wordAtWidth'
+
+export function wordAtDisp(x Instr) returns Word
+	if x.op != Opcode.opWordAt then wrongInstr("wordAtDisp", found: x.op)
+	return x.imm
+end 'wordAtDisp'
 
 export function strPtrSrc(x Instr) returns Reg
 	if x.op != Opcode.opStrPtr then wrongInstr("strPtrSrc", found: x.op)
@@ -3870,7 +3911,7 @@ export function instrDef(x Instr) returns Option with Reg
 			end 'from43'
 		end 'from29'
 	end 'below58' else 'from58'
-		if x.op.ordinal < 86 'below86'
+		if x.op.ordinal < 87 'below87'
 			if x.op.ordinal < 72 'below72'
 				if x.op.ordinal < 65 'below65'
 					if x.op == Opcode.opElemLoad then return Option.some(x.dst)
@@ -3906,19 +3947,20 @@ export function instrDef(x Instr) returns Option with Reg
 					if x.op == Opcode.opCpuid then return Option.some(x.dst)
 					if x.op == Opcode.opXgetbv then return Option.some(x.dst)
 					if x.op == Opcode.opBuffer then return Option.some(x.dst)
+					if x.op == Opcode.opElemAt then return Option.some(x.dst)
 				end 'from79'
 			end 'from72'
-		end 'below86' else 'from86'
-			if x.op.ordinal < 100 'below100'
-				if x.op.ordinal < 93 'below93'
-					if x.op == Opcode.opElemAt then return Option.some(x.dst)
+		end 'below87' else 'from87'
+			if x.op.ordinal < 101 'below101'
+				if x.op.ordinal < 94 'below94'
 					if x.op == Opcode.opElemAddrAt then return Option.some(x.dst)
 					if x.op == Opcode.opByteAt then return Option.some(x.dst)
+					if x.op == Opcode.opWordAt then return Option.some(x.dst)
 					if x.op == Opcode.opStrPtr then return Option.some(x.dst)
 					if x.op == Opcode.opStrBytes then return Option.some(x.dst)
 					if x.op == Opcode.opStrWord then return Option.some(x.dst)
 					if x.op == Opcode.opStrMake then return Option.some(x.dst)
-				end 'below93' else 'from93'
+				end 'below94' else 'from94'
 					if x.op == Opcode.opStrNiche then return Option.some(x.dst)
 					if x.op == Opcode.opIsStrNiche then return Option.some(x.dst)
 					if x.op == Opcode.opAlloc then return Option.some(x.dst)
@@ -3935,9 +3977,9 @@ export function instrDef(x Instr) returns Option with Reg
 						return Option.some(x.dst)
 					end 'opWhen'
 					if x.op == Opcode.opAsync then return Option.some(x.dst)
-				end 'from93'
-			end 'below100' else 'from100'
-				if x.op.ordinal < 107 'below107'
+				end 'from94'
+			end 'below101' else 'from101'
+				if x.op.ordinal < 108 'below108'
 					if x.op == Opcode.opClosure then return Option.some(x.dst)
 					if x.op == Opcode.opFuncValue then return Option.some(x.dst)
 					if x.op == Opcode.opCallValue 'opCallValue'
@@ -3948,7 +3990,7 @@ export function instrDef(x Instr) returns Option with Reg
 					if x.op == Opcode.opFrameBox then return Option.some(x.dst)
 					if x.op == Opcode.opFrameArea then return Option.some(x.dst)
 					if x.op == Opcode.opFrameWipe then return Option.none
-				end 'below107' else 'from107'
+				end 'below108' else 'from108'
 					if x.op == Opcode.opCallWitness 'opCallWitness'
 						if x.dst == noReg then return Option.none
 						return Option.some(x.dst)
@@ -3960,9 +4002,9 @@ export function instrDef(x Instr) returns Option with Reg
 					if x.op == Opcode.opMoveSlot then return Option.some(x.dst)
 					if x.op == Opcode.opMoveAt then return Option.some(x.dst)
 					if x.op == Opcode.opCopy then return Option.some(x.dst)
-				end 'from107'
-			end 'from100'
-		end 'from86'
+				end 'from108'
+			end 'from101'
+		end 'from87'
 	end 'from58'
 	panic("ir: an instruction has no opcode")
 end 'instrDef'
@@ -4049,7 +4091,7 @@ export function instrFail(x Instr) returns Option with BlockID
 			end 'from43'
 		end 'from29'
 	end 'below58' else 'from58'
-		if x.op.ordinal < 86 'below86'
+		if x.op.ordinal < 87 'below87'
 			if x.op.ordinal < 72 'below72'
 				if x.op.ordinal < 65 'below65'
 					if x.op == Opcode.opElemLoad then return Option.none
@@ -4085,19 +4127,20 @@ export function instrFail(x Instr) returns Option with BlockID
 					if x.op == Opcode.opCpuid then return Option.none
 					if x.op == Opcode.opXgetbv then return Option.none
 					if x.op == Opcode.opBuffer then return Option.none
+					if x.op == Opcode.opElemAt then return Option.none
 				end 'from79'
 			end 'from72'
-		end 'below86' else 'from86'
-			if x.op.ordinal < 100 'below100'
-				if x.op.ordinal < 93 'below93'
-					if x.op == Opcode.opElemAt then return Option.none
+		end 'below87' else 'from87'
+			if x.op.ordinal < 101 'below101'
+				if x.op.ordinal < 94 'below94'
 					if x.op == Opcode.opElemAddrAt then return Option.none
 					if x.op == Opcode.opByteAt then return Option.none
+					if x.op == Opcode.opWordAt then return Option.none
 					if x.op == Opcode.opStrPtr then return Option.none
 					if x.op == Opcode.opStrBytes then return Option.none
 					if x.op == Opcode.opStrWord then return Option.none
 					if x.op == Opcode.opStrMake then return Option.none
-				end 'below93' else 'from93'
+				end 'below94' else 'from94'
 					if x.op == Opcode.opStrNiche then return Option.none
 					if x.op == Opcode.opIsStrNiche then return Option.none
 					if x.op == Opcode.opAlloc then return Option.none
@@ -4105,9 +4148,9 @@ export function instrFail(x Instr) returns Option with BlockID
 					if x.op == Opcode.opCallRuntime then return Option.none
 					if x.op == Opcode.opWhen then return Option.none
 					if x.op == Opcode.opAsync then return Option.none
-				end 'from93'
-			end 'below100' else 'from100'
-				if x.op.ordinal < 107 'below107'
+				end 'from94'
+			end 'below101' else 'from101'
+				if x.op.ordinal < 108 'below108'
 					if x.op == Opcode.opClosure then return Option.none
 					if x.op == Opcode.opFuncValue then return Option.none
 					if x.op == Opcode.opCallValue then return Option.none
@@ -4115,7 +4158,7 @@ export function instrFail(x Instr) returns Option with BlockID
 					if x.op == Opcode.opFrameBox then return Option.none
 					if x.op == Opcode.opFrameArea then return Option.none
 					if x.op == Opcode.opFrameWipe then return Option.none
-				end 'below107' else 'from107'
+				end 'below108' else 'from108'
 					if x.op == Opcode.opCallWitness then return Option.none
 					if x.op == Opcode.opIsType then return Option.none
 					if x.op == Opcode.opDrop then return Option.none
@@ -4124,9 +4167,9 @@ export function instrFail(x Instr) returns Option with BlockID
 					if x.op == Opcode.opMoveSlot then return Option.none
 					if x.op == Opcode.opMoveAt then return Option.none
 					if x.op == Opcode.opCopy then return Option.none
-				end 'from107'
-			end 'from100'
-		end 'from86'
+				end 'from108'
+			end 'from101'
+		end 'from87'
 	end 'from58'
 	panic("ir: an instruction has no opcode")
 end 'instrFail'
@@ -4352,7 +4395,7 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 			end 'from43'
 		end 'from29'
 	end 'below58' else 'from58'
-		if x.op.ordinal < 86 'below86'
+		if x.op.ordinal < 87 'below87'
 			if x.op.ordinal < 72 'below72'
 				if x.op.ordinal < 65 'below65'
 					if x.op == Opcode.opElemLoad 'opElemLoad'
@@ -4486,16 +4529,16 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 						out.push(bufferSrc(x))
 						return
 					end 'opBuffer'
-				end 'from79'
-			end 'from72'
-		end 'below86' else 'from86'
-			if x.op.ordinal < 100 'below100'
-				if x.op.ordinal < 93 'below93'
 					if x.op == Opcode.opElemAt 'opElemAt'
 						out.push(elemAtData(x))
 						out.push(elemAtIndex(x))
 						return
 					end 'opElemAt'
+				end 'from79'
+			end 'from72'
+		end 'below87' else 'from87'
+			if x.op.ordinal < 101 'below101'
+				if x.op.ordinal < 94 'below94'
 					if x.op == Opcode.opElemAddrAt 'opElemAddrAt'
 						out.push(elemAddrAtData(x))
 						out.push(elemAddrAtIndex(x))
@@ -4506,6 +4549,11 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 						out.push(byteAtIndex(x))
 						return
 					end 'opByteAt'
+					if x.op == Opcode.opWordAt 'opWordAt'
+						out.push(wordAtData(x))
+						out.push(wordAtIndex(x))
+						return
+					end 'opWordAt'
 					if x.op == Opcode.opStrPtr 'opStrPtr'
 						out.push(strPtrSrc(x))
 						return
@@ -4523,7 +4571,7 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 						out.push(strMakeWord(x))
 						return
 					end 'opStrMake'
-				end 'below93' else 'from93'
+				end 'below94' else 'from94'
 					if x.op == Opcode.opStrNiche then return
 					if x.op == Opcode.opIsStrNiche 'opIsStrNiche'
 						out.push(isStrNicheSrc(x))
@@ -4547,9 +4595,9 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 						f.regsInto(asyncArgsStart(x), count: asyncArgsCount(x), out: out)
 						return
 					end 'opAsync'
-				end 'from93'
-			end 'below100' else 'from100'
-				if x.op.ordinal < 107 'below107'
+				end 'from94'
+			end 'below101' else 'from101'
+				if x.op.ordinal < 108 'below108'
 					if x.op == Opcode.opClosure 'opClosure'
 						f.regsInto(closureCapturesStart(x), count: closureCapturesCount(x), out: out)
 						return
@@ -4569,7 +4617,7 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 					end 'opFrameBox'
 					if x.op == Opcode.opFrameArea then return
 					if x.op == Opcode.opFrameWipe then return
-				end 'below107' else 'from107'
+				end 'below108' else 'from108'
 					if x.op == Opcode.opCallWitness 'opCallWitness'
 						f.regsInto(callWitnessArgsStart(x), count: callWitnessArgsCount(x), out: out)
 						return
@@ -4596,9 +4644,9 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 						out.push(copySrc(x))
 						return
 					end 'opCopy'
-				end 'from107'
-			end 'from100'
-		end 'from86'
+				end 'from108'
+			end 'from101'
+		end 'from87'
 	end 'from58'
 	panic("ir: an instruction has no opcode")
 end 'instrReads'
@@ -4851,7 +4899,7 @@ export function instrWrites(x Instr, mutates out RegList)
 			end 'from43'
 		end 'from29'
 	end 'below58' else 'from58'
-		if x.op.ordinal < 86 'below86'
+		if x.op.ordinal < 87 'below87'
 			if x.op.ordinal < 72 'below72'
 				if x.op.ordinal < 65 'below65'
 					if x.op == Opcode.opElemLoad 'opElemLoad'
@@ -4968,15 +5016,15 @@ export function instrWrites(x Instr, mutates out RegList)
 						out.push(x.dst)
 						return
 					end 'opBuffer'
-				end 'from79'
-			end 'from72'
-		end 'below86' else 'from86'
-			if x.op.ordinal < 100 'below100'
-				if x.op.ordinal < 93 'below93'
 					if x.op == Opcode.opElemAt 'opElemAt'
 						out.push(x.dst)
 						return
 					end 'opElemAt'
+				end 'from79'
+			end 'from72'
+		end 'below87' else 'from87'
+			if x.op.ordinal < 101 'below101'
+				if x.op.ordinal < 94 'below94'
 					if x.op == Opcode.opElemAddrAt 'opElemAddrAt'
 						out.push(x.dst)
 						return
@@ -4985,6 +5033,10 @@ export function instrWrites(x Instr, mutates out RegList)
 						out.push(x.dst)
 						return
 					end 'opByteAt'
+					if x.op == Opcode.opWordAt 'opWordAt'
+						out.push(x.dst)
+						return
+					end 'opWordAt'
 					if x.op == Opcode.opStrPtr 'opStrPtr'
 						out.push(x.dst)
 						return
@@ -5001,7 +5053,7 @@ export function instrWrites(x Instr, mutates out RegList)
 						out.push(x.dst)
 						return
 					end 'opStrMake'
-				end 'below93' else 'from93'
+				end 'below94' else 'from94'
 					if x.op == Opcode.opStrNiche 'opStrNiche'
 						out.push(x.dst)
 						return
@@ -5031,9 +5083,9 @@ export function instrWrites(x Instr, mutates out RegList)
 						out.push(x.dst)
 						return
 					end 'opAsync'
-				end 'from93'
-			end 'below100' else 'from100'
-				if x.op.ordinal < 107 'below107'
+				end 'from94'
+			end 'below101' else 'from101'
+				if x.op.ordinal < 108 'below108'
 					if x.op == Opcode.opClosure 'opClosure'
 						out.push(x.dst)
 						return
@@ -5059,7 +5111,7 @@ export function instrWrites(x Instr, mutates out RegList)
 						return
 					end 'opFrameArea'
 					if x.op == Opcode.opFrameWipe then return
-				end 'below107' else 'from107'
+				end 'below108' else 'from108'
 					if x.op == Opcode.opCallWitness 'opCallWitness'
 						if x.dst != noReg then out.push(x.dst)
 						if callWitnessHasErrReg(x) then out.push(callWitnessErrReg(x).unwrap())
@@ -5084,9 +5136,9 @@ export function instrWrites(x Instr, mutates out RegList)
 						out.push(x.dst)
 						return
 					end 'opCopy'
-				end 'from107'
-			end 'from100'
-		end 'from86'
+				end 'from108'
+			end 'from101'
+		end 'from87'
 	end 'from58'
 	panic("ir: an instruction has no opcode")
 end 'instrWrites'
@@ -5303,7 +5355,7 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 			end 'from43'
 		end 'from29'
 	end 'below58' else 'from58'
-		if x.op.ordinal < 86 'below86'
+		if x.op.ordinal < 87 'below87'
 			if x.op.ordinal < 72 'below72'
 				if x.op.ordinal < 65 'below65'
 					if x.op == Opcode.opElemLoad 'opElemLoad'
@@ -5437,16 +5489,16 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 						x.a = renamedReg(names, r: x.a)
 						return
 					end 'opBuffer'
-				end 'from79'
-			end 'from72'
-		end 'below86' else 'from86'
-			if x.op.ordinal < 100 'below100'
-				if x.op.ordinal < 93 'below93'
 					if x.op == Opcode.opElemAt 'opElemAt'
 						x.a = renamedReg(names, r: x.a)
 						x.b = renamedReg(names, r: x.b)
 						return
 					end 'opElemAt'
+				end 'from79'
+			end 'from72'
+		end 'below87' else 'from87'
+			if x.op.ordinal < 101 'below101'
+				if x.op.ordinal < 94 'below94'
 					if x.op == Opcode.opElemAddrAt 'opElemAddrAt'
 						x.a = renamedReg(names, r: x.a)
 						x.b = renamedReg(names, r: x.b)
@@ -5457,6 +5509,11 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 						x.b = renamedReg(names, r: x.b)
 						return
 					end 'opByteAt'
+					if x.op == Opcode.opWordAt 'opWordAt'
+						x.a = renamedReg(names, r: x.a)
+						x.b = renamedReg(names, r: x.b)
+						return
+					end 'opWordAt'
 					if x.op == Opcode.opStrPtr 'opStrPtr'
 						x.a = renamedReg(names, r: x.a)
 						return
@@ -5474,7 +5531,7 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 						x.b = renamedReg(names, r: x.b)
 						return
 					end 'opStrMake'
-				end 'below93' else 'from93'
+				end 'below94' else 'from94'
 					if x.op == Opcode.opStrNiche then return
 					if x.op == Opcode.opIsStrNiche 'opIsStrNiche'
 						x.a = renamedReg(names, r: x.a)
@@ -5498,9 +5555,9 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 						renameRegs(args, start: asyncArgsStart(x), count: asyncArgsCount(x), names: names)
 						return
 					end 'opAsync'
-				end 'from93'
-			end 'below100' else 'from100'
-				if x.op.ordinal < 107 'below107'
+				end 'from94'
+			end 'below101' else 'from101'
+				if x.op.ordinal < 108 'below108'
 					if x.op == Opcode.opClosure 'opClosure'
 						renameRegs(args, start: closureCapturesStart(x), count: closureCapturesCount(x), names: names)
 						return
@@ -5520,7 +5577,7 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 					end 'opFrameBox'
 					if x.op == Opcode.opFrameArea then return
 					if x.op == Opcode.opFrameWipe then return
-				end 'below107' else 'from107'
+				end 'below108' else 'from108'
 					if x.op == Opcode.opCallWitness 'opCallWitness'
 						renameRegs(args, start: callWitnessArgsStart(x), count: callWitnessArgsCount(x), names: names)
 						return
@@ -5547,9 +5604,9 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 						x.a = renamedReg(names, r: x.a)
 						return
 					end 'opCopy'
-				end 'from107'
-			end 'from100'
-		end 'from86'
+				end 'from108'
+			end 'from101'
+		end 'from87'
 	end 'from58'
 	panic("ir: an instruction has no opcode")
 end 'renameInstrReads'
@@ -6280,6 +6337,12 @@ export function relocateInstr(mutates x Instr, at Relocation)
 		x.b = renamedReg(at.names, r: x.b)
 		return
 	end 'opByteAt'
+	if x.op == Opcode.opWordAt 'opWordAt'
+		x.dst = renamedReg(at.names, r: x.dst)
+		x.a = renamedReg(at.names, r: x.a)
+		x.b = renamedReg(at.names, r: x.b)
+		return
+	end 'opWordAt'
 	if x.op == Opcode.opStrPtr 'opStrPtr'
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
@@ -6552,6 +6615,7 @@ export interface InstrVisitor
 	function visitElemAt(mutates self, f IrFunction, x Instr)
 	function visitElemAddrAt(mutates self, f IrFunction, x Instr)
 	function visitByteAt(mutates self, f IrFunction, x Instr)
+	function visitWordAt(mutates self, f IrFunction, x Instr)
 	function visitStrPtr(mutates self, f IrFunction, x Instr)
 	function visitStrBytes(mutates self, f IrFunction, x Instr)
 	function visitStrWord(mutates self, f IrFunction, x Instr)
@@ -6833,7 +6897,7 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 			end 'from43'
 		end 'from29'
 	end 'below58' else 'from58'
-		if x.op.ordinal < 86 'below86'
+		if x.op.ordinal < 87 'below87'
 			if x.op.ordinal < 72 'below72'
 				if x.op.ordinal < 65 'below65'
 					if x.op == Opcode.opElemLoad 'opElemLoad'
@@ -6953,15 +7017,15 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitBuffer(f, x: x)
 						return
 					end 'opBuffer'
-				end 'from79'
-			end 'from72'
-		end 'below86' else 'from86'
-			if x.op.ordinal < 100 'below100'
-				if x.op.ordinal < 93 'below93'
 					if x.op == Opcode.opElemAt 'opElemAt'
 						visitor.visitElemAt(f, x: x)
 						return
 					end 'opElemAt'
+				end 'from79'
+			end 'from72'
+		end 'below87' else 'from87'
+			if x.op.ordinal < 101 'below101'
+				if x.op.ordinal < 94 'below94'
 					if x.op == Opcode.opElemAddrAt 'opElemAddrAt'
 						visitor.visitElemAddrAt(f, x: x)
 						return
@@ -6970,6 +7034,10 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitByteAt(f, x: x)
 						return
 					end 'opByteAt'
+					if x.op == Opcode.opWordAt 'opWordAt'
+						visitor.visitWordAt(f, x: x)
+						return
+					end 'opWordAt'
 					if x.op == Opcode.opStrPtr 'opStrPtr'
 						visitor.visitStrPtr(f, x: x)
 						return
@@ -6986,7 +7054,7 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitStrMake(f, x: x)
 						return
 					end 'opStrMake'
-				end 'below93' else 'from93'
+				end 'below94' else 'from94'
 					if x.op == Opcode.opStrNiche 'opStrNiche'
 						visitor.visitStrNiche(f, x: x)
 						return
@@ -7015,9 +7083,9 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitAsync(f, x: x)
 						return
 					end 'opAsync'
-				end 'from93'
-			end 'below100' else 'from100'
-				if x.op.ordinal < 107 'below107'
+				end 'from94'
+			end 'below101' else 'from101'
+				if x.op.ordinal < 108 'below108'
 					if x.op == Opcode.opClosure 'opClosure'
 						visitor.visitClosure(f, x: x)
 						return
@@ -7046,7 +7114,7 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitFrameWipe(f, x: x)
 						return
 					end 'opFrameWipe'
-				end 'below107' else 'from107'
+				end 'below108' else 'from108'
 					if x.op == Opcode.opCallWitness 'opCallWitness'
 						visitor.visitCallWitness(f, x: x)
 						return
@@ -7079,9 +7147,9 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitCopy(f, x: x)
 						return
 					end 'opCopy'
-				end 'from107'
-			end 'from100'
-		end 'from86'
+				end 'from108'
+			end 'from101'
+		end 'from87'
 	end 'from58'
 	panic("ir: an instruction has no opcode")
 end 'visitInstr'
@@ -7317,7 +7385,9 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opXgetbv then return "{resultText(x.dst)}xgetbv %{xgetbvIndex(x)}"
 	if x.op == Opcode.opBuffer then return "{resultText(x.dst)}buffer %{bufferSrc(x)}"
 	if x.op == Opcode.opElemAt 'opElemAt'
-		return "{resultText(x.dst)}elemat %{elemAtData(x)}, %{elemAtIndex(x)} shl {elemAtShift(x)} disp {elemAtDisp(x)}"
+		var text = "{resultText(x.dst)}elemat %{elemAtData(x)}, %{elemAtIndex(x)} shl {elemAtShift(x)} disp {elemAtDisp(x)}"
+		if elemAtFilled(x) then text = "{text} filled"
+		return text
 	end 'opElemAt'
 	if x.op == Opcode.opElemAddrAt 'opElemAddrAt'
 		return "{resultText(x.dst)}elemaddrat %{elemAddrAtData(x)}, %{elemAddrAtIndex(x)} shl {elemAddrAtShift(x)} disp {elemAddrAtDisp(x)}"
@@ -7325,6 +7395,9 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opByteAt 'opByteAt'
 		return "{resultText(x.dst)}byteat %{byteAtData(x)}, %{byteAtIndex(x)} disp {byteAtDisp(x)}"
 	end 'opByteAt'
+	if x.op == Opcode.opWordAt 'opWordAt'
+		return "{resultText(x.dst)}wordat.{rawWidthText(wordAtWidth(x))} %{wordAtData(x)}, %{wordAtIndex(x)} disp {wordAtDisp(x)}"
+	end 'opWordAt'
 	if x.op == Opcode.opStrPtr then return "{resultText(x.dst)}strptr %{strPtrSrc(x)}"
 	if x.op == Opcode.opStrBytes 'opStrBytes'
 		return "{resultText(x.dst)}strbytes %{strBytesSrc(x)} in frame box {strBytesBox(x)}"
@@ -7665,6 +7738,11 @@ export function printedOpNames() returns ast.StringList
 	names.push("word")
 	names.push("word.array")
 	names.push("word.string")
+	names.push("wordat")
+	names.push("wordat.16")
+	names.push("wordat.32")
+	names.push("wordat.64")
+	names.push("wordat.8")
 	names.push("xgetbv")
 	names.push("xor")
 	names.push("xor.u")

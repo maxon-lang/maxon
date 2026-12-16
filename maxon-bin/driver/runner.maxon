@@ -151,14 +151,33 @@ end 'SpecFile'
 
 typealias SpecFiles = Array with SpecFile
 
-// Bench is what every lane of a run of tests reads, frozen: the runtime that every compile shares, the host's runtime
-// that a spec test compiled only, for another target, is compiled on again when it does not compile as it should (none
-// otherwise), the runtime given --async-trace that a spec test marked AsyncTrace is compiled on (none where the run has none),
-// the tests, the spec files they are tests of, how the run goes, where the executables are made, and the board.
-type Bench
+// RunRuntimes are the runtimes the compiles of a run of tests are made on: shared, which every compile shares; host, the host's
+// runtime, which a spec test compiled only, for another target, is compiled on again when it does not compile as it should;
+// traced, given --async-trace, which a spec test marked AsyncTrace is compiled on; and sanitized and sanitizedTraced, the twins
+// of shared and traced given --sanitize, which a run that sanitizes compiles each program that passed on again. Each but
+// shared is none in a run that has no use for it.
+type RunRuntimes
 	var shared as SharedRuntime
 	var host as SharedRuntime
 	var traced as SharedRuntime
+	var sanitized as SharedRuntime
+	var sanitizedTraced as SharedRuntime
+
+	static function make(consumes shared SharedRuntime, consumes host SharedRuntime, consumes traced SharedRuntime, consumes sanitized SharedRuntime, consumes sanitizedTraced SharedRuntime) returns RunRuntimes
+		return RunRuntimes{shared: shared, host: host, traced: traced, sanitized: sanitized, sanitizedTraced: sanitizedTraced}
+	end 'make'
+
+	// sanitizedOf is the twin of the runtime that a program marked traced or not was compiled on.
+	function sanitizedOf(traces bool) returns borrowed SharedRuntime
+		if traces then return sanitizedTraced
+		return sanitized
+	end 'sanitizedOf'
+end 'RunRuntimes'
+
+// Bench is what every lane of a run of tests reads, frozen: the runtimes of its compiles, the tests, the spec files they are
+// tests of, how the run goes, where the executables are made, and the board.
+type Bench
+	var runtimes as RunRuntimes
 	var jobs as Jobs
 	var files as SpecFiles
 	var corpus as CorpusOptions
@@ -167,8 +186,8 @@ type Bench
 	var width as RunWidth
 	var board as Board.handle
 
-	static function make(consumes shared SharedRuntime, consumes host SharedRuntime, consumes traced SharedRuntime, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes board Board.handle) returns Bench
-		return Bench{shared: shared, host: host, traced: traced, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width.clone(), board: board}
+	static function make(consumes runtimes RunRuntimes, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes board Board.handle) returns Bench
+		return Bench{runtimes: runtimes, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width.clone(), board: board}
 	end 'make'
 end 'Bench'
 
@@ -200,7 +219,8 @@ typealias PendingRuns = Array with PendingRun
 // CorpusPending is a program of the corpus that compiled: its executable is run runs times, and then, unless it says it is
 // too heavy for that or the run is of the behaviours alone, what it lowered runs under the interpreter. The executable of a
 // program that --repeat=N made N jobs of is shared by them (shared): none of them deletes it, and the board does when the
-// last copy has ended.
+// last copy has ended. Where the run sanitizes, the first copy of a program outside the runtime's tier is compiled again with
+// the sanitizer and run once more (sanitizes).
 type CorpusPending
 	var index as Count
 	var exe as String
@@ -208,10 +228,11 @@ type CorpusPending
 	var compiled as CompiledProgram
 	var runs as Count
 	var interprets as bool
+	var sanitizes as bool
 	var shared as bool
 
-	static function make(index Count, consumes exe String, consumes expect Expectation, consumes compiled CompiledProgram, runs Count, interprets bool, shared bool) returns CorpusPending
-		return CorpusPending{index: index, exe: exe, expect: expect, compiled: compiled, runs: runs, interprets: interprets, shared: shared}
+	static function make(index Count, consumes exe String, consumes expect Expectation, consumes compiled CompiledProgram, runs Count, interprets bool, sanitizes bool, shared bool) returns CorpusPending
+		return CorpusPending{index: index, exe: exe, expect: expect, compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: shared}
 	end 'make'
 end 'CorpusPending'
 
@@ -231,18 +252,16 @@ type SharedExecutable
 	end 'make'
 end 'SharedExecutable'
 
-// SpecPending is a test of a spec file that compiled, whose executable is run once, and then, when the run is of the interpreter
-// too (interprets), what it lowered runs under the interpreter.
+// SpecPending is a test of a spec file that compiled, whose executable is run once, and then, where the run sanitizes, compiled
+// again with the sanitizer and run once more.
 type SpecPending
 	var index as Count
 	var exe as String
 	var test as SpecTest
 	var file as Count
-	var compiled as CompiledProgram
-	var interprets as bool
 
-	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, consumes compiled CompiledProgram, interprets bool) returns SpecPending
-		return SpecPending{index: index, exe: exe, test: test, file: file, compiled: compiled, interprets: interprets}
+	static function make(index Count, consumes exe String, consumes test SpecTest, file Count) returns SpecPending
+		return SpecPending{index: index, exe: exe, test: test, file: file}
 	end 'make'
 end 'SpecPending'
 
@@ -356,7 +375,7 @@ type CorpusTally
 		var status = "PASS"
 		if result.outcome == TestOutcome.testFailed 'failed'
 			status = "FAIL"
-			failures.push("{job.name}{hashPinNote(job.file, pins: pins, interpreted: result.interpreted)}: {result.detail}")
+			failures.push("{job.name}{hashPinNote(job.file, pins: pins, run: result.failedRun)}: {result.detail}")
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			status = "SKIP"
 			let lacked = honours.hostSkipOf(job.expect.hosts)
@@ -390,11 +409,17 @@ type CorpusTally
 end 'CorpusTally'
 
 // hashPinNote is what the line of a failed program says of the hash pins it ran under, with the command that runs it again
-// under them: the run's pins and `execute` for its executable, or the interpreted pins and `interp` for the interpreter's run.
-function hashPinNote(file String, pins HashPins, interpreted bool) returns String
-	let pinned = pins.interpreted().reportLine() if interpreted else pins.reportLine()
-	let command = commandline.interpCommandName if interpreted else commandline.executeCommandName
-	return " ({pinned}; rerun: {pinned} maxon {commandline.hashEnvironmentFlag} {command} {file})"
+// under them: the run's pins and `execute` for its executable, and with `--sanitize` for its sanitized build, or the interpreted
+// pins and `interp` for the interpreter's run. A build flag goes before the command word: `execute` takes the word after it as
+// the program's path.
+function hashPinNote(file String, pins HashPins, run FailedRun) returns String
+	let pinned = pins.interpreted().reportLine() if run == FailedRun.interpreted else pins.reportLine()
+	let command = match run 'command'
+		native gives "{commandline.hashEnvironmentFlag} {commandline.executeCommandName}"
+		sanitized gives "{commandline.hashEnvironmentFlag} {commandline.sanitizeFlag} {commandline.executeCommandName}"
+		interpreted gives "{commandline.hashEnvironmentFlag} {commandline.interpCommandName}"
+	end 'command'
+	return " ({pinned}; rerun: {pinned} maxon {command} {file})"
 end 'hashPinNote'
 
 let overTwoSeconds = 2000000000 as Count
@@ -653,7 +678,7 @@ service Board
 	// runShared queues the run of the executable of the first copy for the copy at index.
 	function runShared(mutates self, bench frozen with Bench, index Count, consumes executable SharedExecutable)
 		underWay = offsetBy(underWay, by: 1)
-		queueRun(bench, pending: PendingRun.corpus(CorpusPending.make(index, exe: executable.exe.clone(), expect: executable.expect.clone(), compiled: CompiledProgram.nothing(), runs: 1, interprets: false, shared: true)))
+		queueRun(bench, pending: PendingRun.corpus(CorpusPending.make(index, exe: executable.exe.clone(), expect: executable.expect.clone(), compiled: CompiledProgram.nothing(), runs: 1, interprets: false, sanitizes: false, shared: true)))
 	end 'runShared'
 
 	// startCopies starts the copies after the first, which is at first, unless the program runs alone, which starts them in
@@ -866,13 +891,11 @@ function probedHonours(options CorpusOptions, jobs Jobs, shared SharedRuntime) r
 end 'probedHonours'
 
 // runJobs runs the jobs on the lanes of a parallel loop, files being the spec files they are tests of, and gives the code the
-// process exits with, which the last result the board took in left, once every lane and the board have ended. host is the
-// host's runtime of a compile-only spec run for another target (Bench), and none in any other run; traced is the runtime of a
-// spec run's AsyncTrace tests (Bench), and none in any other run.
-function runJobs(consumes shared SharedRuntime, consumes host SharedRuntime, consumes traced SharedRuntime, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes tally Tally) returns ExitCode
+// process exits with, which the last result the board took in left, once every lane and the board have ended.
+function runJobs(consumes runtimes RunRuntimes, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes tally Tally) returns ExitCode
 	let board = spawn Board.create(jobs.count(), tally: tally, scratch: scratch.clone())
 	let lanes = width.window
-	let bench = freeze(Bench.make(shared, host: host, traced: traced, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width, board: board.handle))
+	let bench = freeze(Bench.make(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width, board: board.handle))
 	try board.start(share(bench)) otherwise panic("test: the board ended before the run")
 	parallel _ in 0 upto lanes 'lanes'
 		runLane(bench)
@@ -923,8 +946,8 @@ end 'settleJob'
 function stageJob(bench frozen with Bench, index Count) returns Staged
 	let exe = bench.scratch.executableAt(index)
 	return match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
-		corpus(value) gives stageProgram(bench.shared, job: value, index: index, exe: exe, options: bench.corpus)
-		spec(value) gives stageSpecTest(bench.shared, host: bench.host, traced: bench.traced, job: value, file: try bench.files.get(value.file) otherwise panic("files: index out of range"), index: index, exe: exe, options: bench.corpus)
+		corpus(value) gives stageProgram(bench.runtimes.shared, job: value, index: index, exe: exe, options: bench.corpus)
+		spec(value) gives stageSpecTest(bench.runtimes, job: value, file: try bench.files.get(value.file) otherwise panic("files: index out of range"), index: index, exe: exe, options: bench.corpus)
 	end 'job'
 end 'stageJob'
 
@@ -935,10 +958,18 @@ function runPending(bench frozen with Bench, consumes pending PendingRun)
 	end 'pending'
 end 'runPending'
 
-// runCompiledProgram runs the executable of a program of the corpus, lets another executable run, and then runs the program under the
-// interpreter when it is to.
+// runCompiledProgram runs the executable of a program of the corpus, and its sanitized build when it is to, lets another
+// executable run, and then runs the program under the interpreter when it is to.
 function runCompiledProgram(bench frozen with Bench, consumes pending CorpusPending)
 	var result = runNativeRuns(pending.exe, expect: pending.expect, runs: pending.runs, options: bench.corpus, serial: pending.index)
+	if result.outcome == TestOutcome.testPassed and pending.sanitizes 'sanitized'
+		let file = match (try bench.jobs.get(pending.index) otherwise panic("jobs: index out of range")) 'job'
+			corpus(value) gives value.file.clone()
+			spec(_) gives panic("test: a program of the corpus is a spec test")
+		end 'job'
+		let sanitized = sanitizedProgramRun(bench.runtimes.sanitized, file: file, exe: bench.scratch.sanitizedExecutableAt(pending.index), expect: pending.expect, options: bench.corpus, serial: pending.index)
+		result = keepingTimes(sanitized, earlier: result)
+	end 'sanitized'
 	releaseExecutable(bench)
 	if result.outcome != TestOutcome.testFailed and pending.interprets 'interpreted'
 		result = interpretedAfter(result, compiled: pending.compiled, expect: pending.expect, pins: bench.corpus.pins)
@@ -949,19 +980,17 @@ end 'runCompiledProgram'
 
 function runSpecPending(bench frozen with Bench, consumes pending SpecPending)
 	let started = Clock.nowNanos() as Count
-	var result = checkSpecRun(pending.test, text: (try bench.files.get(pending.file) otherwise panic("files: index out of range")).text, exe: pending.exe, serial: pending.index, options: bench.corpus)
+	let file = try bench.files.get(pending.file) otherwise panic("files: index out of range")
+	var result = checkSpecRun(pending.test, text: file.text, exe: pending.exe, serial: pending.index, options: bench.corpus)
 	if result.outcome == TestOutcome.testPassed 'timed'
 		result.runNanos = elapsedSince(started)
 		result.runs = 1
 	end 'timed'
+	if result.outcome == TestOutcome.testPassed and bench.corpus.sanitizes 'sanitized'
+		let sanitized = sanitizedSpecRun(bench.runtimes, test: pending.test, text: file.text, exe: bench.scratch.sanitizedExecutableAt(pending.index), serial: pending.index, options: bench.corpus)
+		result = keepingTimes(sanitized, earlier: result)
+	end 'sanitized'
 	releaseExecutable(bench)
-	if result.outcome != TestOutcome.testFailed and pending.interprets 'interpreted'
-		let started = Clock.nowNanos() as Count
-		let pins = bench.corpus.pins.under(environmentOf(pending.test))
-		result = keepingTimes(interpretedViolations(pending.compiled, directory: bench.corpus.interpretingDirectory, pins: pins), earlier: result)
-		if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {pins.interpreted().reportLine()}"
-		result.interpretedNanos = elapsedSince(started)
-	end 'interpreted'
 	_ = project.deleteFile(pending.exe)
 	settleJob(bench, index: pending.index, result: result)
 end 'runSpecPending'
@@ -971,7 +1000,7 @@ end 'runSpecPending'
 function interpretedAfter(native TestResult, compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
 	let started = Clock.nowNanos() as Count
 	var result = keepingTimes(runInterpreted(compiled, expect: expect, pins: pins), earlier: native)
-	result.interpreted = result.outcome == TestOutcome.testFailed
+	if result.outcome == TestOutcome.testFailed then result.failedRun = FailedRun.interpreted
 	result.interpretedNanos = elapsedSince(started)
 	return result
 end 'interpretedAfter'

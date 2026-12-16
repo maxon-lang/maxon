@@ -1,0 +1,116 @@
+// Plant is a defect that a test of --sanitize writes into the program's entry function as lowered (Options.plant), before the
+// optimizer and the interpreter's copy of the IR see it, so that a sanitized build and the interpreter meet the same access.
+// Every plant but emptySlot and emptyPop moves the index of the first access of its kind to the collection's count and marks a
+// call of it proven, as a wrong proof of the checker would leave it: a test's collection keeps room past its count, so a plain
+// build reads or writes memory the collection owns, but the entries of elementRemove and emptyPop test the index and the size
+// themselves, so a plain build stops there. emptyPop reads the count that the test before the first pop compares as 1, and
+// marks the pop proven. emptySlot drops the String that the first read taking its slot to be filled reads, right before that
+// read, which leaves the slot empty.
+enum Plant
+	elementRead
+	byteRead
+	wordRead
+	wordWrite
+	elementRemove
+	emptyPop
+	emptySlot
+end 'Plant'
+
+// plantIn writes plant into the function of fns, the module of p that ms holds, whose symbol is entry, the program's entry.
+function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionList, entry String, plant Plant)
+	for i in 0 upto fns.count() 'functions'
+		if ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fns.get(i)) != entry then continue 'functions'
+		let k = plantSite(p, ms: ms, f: fns.get(i), entry: entry, plant: plant)
+		let x = fns.get(i).instrAt(k).clone()
+		var edit = opt.Editor.new()
+		edit.begin(fns.get(i))
+		match plant 'plant'
+			elementRead or
+			byteRead or
+			wordWrite or
+			elementRemove then provenPastEnd(fns.get(i), edit: edit, k: k, call: x)
+			emptyPop then poppedEmpty(fns.get(i), edit: edit, k: k, call: x)
+			wordRead then wordPastEnd(fns.get(i), edit: edit, k: k, load: x)
+			emptySlot then emptied(p, f: fns.get(i), edit: edit, k: k, read: x)
+		end 'plant'
+		edit.finishKeeping(fns.get(i))
+	end 'functions'
+end 'plantIn'
+
+// plantSite is the first instruction of f, the entry, that plant changes.
+function plantSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, plant Plant) returns Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if plants(plant, f: f, x: f.instrAt(k)) then return k
+	end 'instrs'
+	panic("driver: {entry} has no access that the plant {plant.name} changes:\n{ir.irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)}")
+end 'plantSite'
+
+// wordPastEnd puts in place of the word read k of f, which is load, the read of its collection's count and the word read at it.
+function wordPastEnd(mutates f ir.IrFunction, mutates edit opt.Editor, k Count, load ir.Instr)
+	let length = f.newReg(ir.IrKind.kindScalar)
+	edit.replace(k, x: ir.newLength(length, src: ir.loadWordSrc(load), of: ir.loadWordOf(load)))
+	edit.replace(k, x: ir.newLoadWord(load.dst, src: ir.loadWordSrc(load), index: length, width: ir.loadWordWidth(load), of: ir.loadWordOf(load)))
+end 'wordPastEnd'
+
+// emptied puts before the read k of f, which is read, a String read from a slot it takes to be filled, the drop of what the
+// slot holds, which leaves it empty.
+function emptied(p ast.Project, mutates f ir.IrFunction, mutates edit opt.Editor, k Count, read ir.Instr)
+	let ty = ir.indexOf(f.types.count())
+	f.types.push(p.builtins.stringTy)
+	edit.replace(k, x: ir.newDropAt(ir.loadAtAddr(read), ty: ty))
+	edit.replace(k, x: read.clone())
+end 'emptied'
+
+// provenPastEnd puts in place of the call k of f, which is call, the read of its collection's count and the call made proven at
+// that count, in edit. The call keeps its arguments, which are rewritten in place.
+function provenPastEnd(mutates f ir.IrFunction, mutates edit opt.Editor, k Count, call ir.Instr)
+	let proof = ir.provenAccessOf(call)
+	let index = match proof.requirement 'requirement'
+		indexBelow(at) gives at
+		room(at, _) gives at
+		nonEmpty gives panic("driver: a plant at a call of {ir.rtText(ir.callRuntimeSymbol(call))}, which takes no index")
+	end 'requirement'
+	let length = f.newReg(ir.IrKind.kindScalar)
+	edit.replace(k, x: ir.newLength(length, src: ir.callRuntimeArg(f, x: call, i: proof.collection), of: ir.Collection.collectionArray))
+	try f.args.set(ir.callRuntimeArgPlace(call, i: index), value: length) otherwise panic("driver: a call's argument past its function's")
+	edit.replace(k, x: provenCall(call))
+end 'provenPastEnd'
+
+// poppedEmpty puts a count of 1 in place of the last read of the count of the collection that the pop k of f, which is call,
+// takes from, which the test of the pop compares, and makes the pop proven, in edit.
+function poppedEmpty(mutates f ir.IrFunction, mutates edit opt.Editor, k Count, call ir.Instr)
+	let collection = ir.callRuntimeArg(f, x: call, i: ir.provenAccessOf(call).collection)
+	var at = k
+	while at > 0 'reads'
+		at = table.predecessor(at)
+		let x = f.instrAt(at)
+		if not calls(x, symbol: ir.Rt.rtArrayLen) or ir.callRuntimeArg(f, x: x, i: 0) != collection then continue 'reads'
+		edit.replace(at, x: ir.newConst(x.dst, value: 1))
+		edit.replace(k, x: provenCall(call))
+		return
+	end 'reads'
+	panic("driver: the pop {k} has no read of its collection's count before it")
+end 'poppedEmpty'
+
+// provenCall is call, marked proven.
+function provenCall(call ir.Instr) returns ir.Instr
+	var proven = call.clone()
+	proven.flags = proven.flags or ir.flagProven
+	return proven
+end 'provenCall'
+
+function plants(plant Plant, f ir.IrFunction, x ir.Instr) returns bool
+	return match plant 'plant'
+		elementRead gives calls(x, symbol: ir.Rt.rtArrayElem)
+		byteRead gives calls(x, symbol: ir.Rt.rtBytesElem)
+		wordRead gives x.op == ir.Opcode.opLoadWord
+		wordWrite gives calls(x, symbol: ir.Rt.rtBytesWriteWord)
+		elementRemove gives calls(x, symbol: ir.Rt.rtArrayRemove)
+		emptyPop gives calls(x, symbol: ir.Rt.rtArrayPop)
+		emptySlot gives x.op == ir.Opcode.opLoadAt and ir.loadAtFilled(x) and f.regAt(ir.regIndex(x.dst)) == ir.IrKind.kindString
+	end 'plant'
+end 'plants'
+
+function calls(x ir.Instr, symbol ir.Rt) returns bool
+	return x.op == ir.Opcode.opCallRuntime and ir.callRuntimeSymbol(x) == symbol
+end 'calls'

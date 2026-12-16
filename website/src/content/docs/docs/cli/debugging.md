@@ -1,13 +1,13 @@
 ---
 title: Debugging and Profiling
-description: The debugger on x64 Windows and arm64 macOS, debug info on every target, coverage, the memory monitor and the sampler; the rest returns in a later release.
+description: The debugger on x64 Windows and arm64 macOS, debug info on every target, coverage, the memory monitor, the sampler and the sanitizer; the rest returns in a later release.
 sidebar:
   order: 8
 ---
 
 :::caution[Part of this returns in a later release]
 The interactive debugger runs on x64 Windows and arm64 macOS in this release; on Linux it returns later. The `maxon profile`
-command and the sanitizer are also not in this release.
+command is also not in this release.
 :::
 
 ## What works
@@ -37,6 +37,12 @@ command and the sanitizer are also not in this release.
   any mismatch is refused.
 - **The memory monitor.** A program built with `--debugstream` is run under `maxon monitor <exe>`, which prints the log events and the
   allocator's.
+- **The sanitizer.** `maxon build --sanitize` (also `execute` and `run`) builds an executable that tests, as the interpreter does, each access at
+  an index that the checker proved in range and the code does not test, and each read that takes its slot to be filled. The first test that fails
+  writes `sanitizer: <kind> at <function>[ (<file>:<line>:<col>)]: <detail>` on standard error, then the stack of every green thread, and exits
+  with 66. A build without the flag carries none of it, and the flag adds no debug info; the place of the access has a file, line and column
+  where the build has it. `maxon spec-test --sanitize` and `maxon corpus --sanitize` build each program that passes again with it and fail one only for a
+  report or a timeout.
 - **Sampling.** `--emit-map` writes the map of a build's code, `<out>.map`, one line for each function with its address, size and symbol, so
   that a profiler of the executable (valgrind's callgrind on Linux, a system profiler elsewhere) can name the code an address is in. The
   library's `Sampler` holds a thread of another process, reads its registers and memory, and lets it run on.
@@ -48,6 +54,6 @@ See [the CLI reference](/docs/cli/) for every flag.
 - **The debugger on Linux.** Debug info is written and read there, and `--symbolize` works, but `maxon debug` and
   `maxon dap` do not yet run a program under the debugger.
 - **`maxon profile run <exe>`**. The library's `Sampler` it is built on is in this release.
-- **The sanitizer, and `--async-trace`, `--census-by-tag` and `--allocations-by-tag`** among the
+- **`--async-trace`, `--census-by-tag` and `--allocations-by-tag`** among the
   diagnostic options of `build`. `--timings`, `--metrics=<file>` and `--trace=<file>` show where a compile spends its time.
 - **Debug info for a record whose box the optimizer split into slots**, which reads as optimized out.

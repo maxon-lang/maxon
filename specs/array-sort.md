@@ -1328,7 +1328,6 @@ sorted within the bound
 ```
 
 <!-- test: sort-by-agrees-with-a-plain-insertion-sort-on-thousands-of-arrays -->
-<!-- native: its interpreted run takes over 10 s, over the 2 s the gate may spend on one test -->
 `sortBy` against a plain stable insertion sort, the one reference simple enough to trust, written out
 in the case. Every length from 0 to 300, then 700 and 4097 (past the `n > 4096` switch to
 `floor(sqrt(n))` runs), in four shapes (random keys, rising and falling saws, nearly sorted) and four
@@ -1689,7 +1688,6 @@ error E3210: <fragment>:67:15: function value for 'Array.SortComparator' writes 
 ```
 
 <!-- test: sort-duplicate-heavy-arrays-come-out-sorted -->
-<!-- native: its interpreted run takes 51.9 s, over the 2 s the gate may spend on one test -->
 `sort()` on arrays of 100 to 400 elements drawn from 2 to 40 distinct values. The
 stable quicksort that builds driftsort's runs keeps hitting a partition whose pivot
 is the smallest value of its range, so nothing lands in the `< pivot` class; every
@@ -1762,7 +1760,6 @@ unsorted arrays: 0
 ```
 
 <!-- test: sort-duplicate-heavy-arrays-keep-equal-keys-in-arrival-order -->
-<!-- native: its interpreted run takes 88.4 s, over the 2 s the gate may spend on one test -->
 The same duplicate-heavy shapes as records sorted by key with `sortBy(cmp)`. Each
 record carries its arrival position, so a stable sort leaves every run of equal
 keys in ascending arrival order; the arrivals must also all survive the sort.
@@ -1856,7 +1853,6 @@ unstable arrays: 0
 ```
 
 <!-- test: sort-small-arrays-keep-equal-keys-in-arrival-order -->
-<!-- native: its interpreted run takes 12.9 s, over the 2 s the gate may spend on one test -->
 Stability on the short slices the stable sort handles without partitioning:
 records of 2 to 64 elements over three keys, forty arrays of each length, every
 one checked for order and for equal keys left in arrival order.

@@ -52,6 +52,8 @@ export enum OptPhase
 	// it calls for.
 	elements
 	copies
+	// sanitize is the checks of --sanitize (sanitize.maxon).
+	sanitize
 	// carries is the pass that puts carry pairs and their chains in the backend's order (carries.maxon).
 	carries
 	// frameBoxes is the frame boxes that the instructions name laid out again (frameboxes.maxon).
@@ -87,6 +89,7 @@ export type Optimizer
 	export var elements as ElementSlots
 	export var copies as Copies
 	export var carries as CarryPairs
+	export var sanitizer as Sanitizer
 	var layout as FrameLayout
 	export var threader as Threader
 	export var converter as Converter
@@ -101,7 +104,7 @@ export type Optimizer
 
 	// new is the passes of a build.
 	export static function new() returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), layout: FrameLayout.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), clock: table.PhaseClock.off()}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), clock: table.PhaseClock.off()}
 	end 'new'
 
 	// lap charges the time since the clock's last lap to phase.
@@ -233,9 +236,39 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 	if o.lone.any(f) then threadAndFold(o, f: f, raises: true)
 	_ = o.copies.elide(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 	o.lap(OptPhase.copies)
+	backendOrder(o, f: f)
+end 'refine'
+
+// backendOrder puts the carry pairs of f in the backend's order and lays out its frame boxes again. It ends refine, and runs
+// again on refine's output once sanitizedCode wrote checks into it, which may stand between the two of a pair: each of its
+// passes leaves its own output as it is.
+function backendOrder(mutates o Optimizer, mutates f ir.IrFunction)
 	_ = o.carries.arrange(f, analysis: o.analysis)
 	o.lap(OptPhase.carries)
 	// Last, since every pass before may delete an instruction that names a frame box.
 	o.layout.lay(f)
 	o.lap(OptPhase.frameBoxes)
-end 'refine'
+end 'backendOrder'
+
+// sanitizedCode is the code that the emit of a module sanitizesModule accepts compiles: a copy of fns, the module's functions
+// as refine left them, with the checks of --sanitize in each function refine refined. fns stays what the inline of every
+// module reads and the build cache keeps, so no optimizer, the module's own or a caller's, sees a check, and a sanitized
+// build inlines what a plain one does.
+export function sanitizedCode(mutates o Optimizer, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList) returns ir.IrFunctionList
+	var code = fns.clone()
+	for i in 0 upto code.count() 'functions'
+		sanitizeFunction(o, p: p, ms: ms, f: code.get(i))
+	end 'functions'
+	return code
+end 'sanitizedCode'
+
+// sanitizeFunction writes the checks of f and of the bodies of its closures and behaviours, those refine refined.
+function sanitizeFunction(mutates o Optimizer, p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction)
+	if f.refusals.count() > 0 then return
+	for i in 0 upto f.bodies.count() 'bodies'
+		sanitizeFunction(o, p: p, ms: ms, f: f.bodies.get(i))
+	end 'bodies'
+	let tested = o.sanitizer.sanitize(f, p: p, ms: ms)
+	o.lap(OptPhase.sanitize)
+	if tested then backendOrder(o, f: f)
+end 'sanitizeFunction'

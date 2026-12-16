@@ -337,7 +337,6 @@ inserted into and removed from in turn rehashes to clear them instead of spendin
 every miss probes the whole capacity. `specs/map.md`'s churn case states it in full.
 
 <!-- test: churn.insert-and-remove-stays-flat -->
-<!-- native: its interpreted run takes some 105 s (52 ms for each of its 2000 rounds), over the 2 s the gate may spend on one test -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 

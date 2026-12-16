@@ -1,7 +1,7 @@
 // The split of a native build's element accesses: an element read, the address of an element and a byte of a byte array
 // each read the address of the array's elements from its box before they reach the element, and each becomes that read
-// (Buffer) and the access at the index of the address it gives (ElemAt, ElemAddrAt, ByteAt, and a word's LoadRaw at the
-// address plus the index). The address is then a value
+// (Buffer, or StrBytes for a String's bytes) and the access at the index of the address it gives (ElemAt, ElemAddrAt,
+// ByteAt, WordAt). The address is then a value
 // as any read gives: common subexpression elimination reads it once for the accesses of the array that no write outside
 // the elements of arrays separates (motion.maxon), as in `a[i] = a[i] + x`, and loop-invariant code motion moves it out
 // of a loop that changes no array's box. The interpreter runs the accesses whole, as the expansion makes them.
@@ -12,11 +12,7 @@
 // once the flow of the split function says where each index is defined.
 
 export type BufferSplit
-	// held is, between functions, an empty list that keeps the room of the instructions of the last function split, which
-	// the next function's are written into, so that no list grows anew. spans are the spans of a function that keeps them.
-	var held as ir.InstrList
-	var spans as ir.SpanList
-	var moves as ir.AnchorMoves
+	var rw as Rewriting
 	// accesses are the places in the function split of the accesses it made that have a displacement (ElemAt, ElemAddrAt,
 	// ByteAt), and rewrite is what a rule of generic.rules rewrites one to.
 	var accesses as Array with Count
@@ -30,7 +26,7 @@ export type BufferSplit
 	var paramOfReg as Array with Count
 
 	export static function new() returns BufferSplit
-		return BufferSplit{held: ir.InstrList.create(0), spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), accesses: Array.create(0), rewrite: Rewrite.new(), stringBox: Array.create(0), paramBox: Array.create(0), paramOfReg: Array.create(0)}
+		return BufferSplit{rw: Rewriting.new(), accesses: Array.create(0), rewrite: Rewrite.new(), stringBox: Array.create(0), paramBox: Array.create(0), paramOfReg: Array.create(0)}
 	end 'new'
 
 	// split splits the element accesses of f, and says whether it had one. Its instructions are held while the walk writes
@@ -39,23 +35,17 @@ export type BufferSplit
 		accesses.clear()
 		if not accessesElement(f) then return false
 		self.findParamReads(f)
-		var old = takeInstrs(f, held: held)
-		spans.clear()
-		var walk = ir.BlockWalk.start(f, moves: moves)
-		var k = 0 as Count
+		var old = rw.begin(f)
 		for x in old.drain() 'instrs'
-			walk.reach(f, moves: moves, k: k, written: f.instrs.count())
+			rw.reach(f)
 			if self.splitInto(f, x: x) 'made'
 				self.noteAccess(f)
 			end 'made' else 'kept'
 				f.instrs.push(x)
 			end 'kept'
-			spanWritten(spans, f: f, k: k)
-			k = table.successor(k)
+			rw.next(f)
 		end 'instrs'
-		walk.finish(f, moves: moves, k: k, written: f.instrs.count())
-		held = old
-		ir.takeSpans(f, laid: spans)
+		rw.finish(f, old: old)
 		return true
 	end 'split'
 
@@ -91,7 +81,7 @@ export type BufferSplit
 		if op == ir.Opcode.opElemLoad 'read'
 			let shift = ir.elemLoadShift(x)
 			let data = buffer(f, src: src)
-			f.instrs.push(ir.newElemAt(dst, data: data, index: index, shift: shift, disp: ir.noDisplacement))
+			f.instrs.push(ir.newElemAt(dst, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: ir.elemLoadFilled(x)))
 		end 'read' else if op == ir.Opcode.opElemAddr 'address'
 			let shift = ir.elemAddrShift(x)
 			let data = buffer(f, src: src)
@@ -101,9 +91,7 @@ export type BufferSplit
 			f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
 		end 'byte' else if op == ir.Opcode.opLoadWord 'word'
 			let data = self.bytesOf(f, src: src, of: ir.loadWordOf(x))
-			let at = f.newReg(ir.IrKind.kindScalar)
-			f.instrs.push(ir.newBin(at, op: ir.BinOp.binAdd, left: data, right: index, unsigned: true, fail: ir.noBlock))
-			f.instrs.push(ir.newLoadRaw(dst, addr: at, width: ir.rawWidthOfBits(ir.loadWordWidth(x))))
+			f.instrs.push(ir.newWordAt(dst, data: data, index: index, width: ir.rawWidthOfBits(ir.loadWordWidth(x)), disp: ir.noDisplacement))
 		end 'word' else if splitsStringByte(x) 'string'
 			let data = self.stringBytes(f, src: src)
 			f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))

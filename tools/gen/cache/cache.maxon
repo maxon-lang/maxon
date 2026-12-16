@@ -68,13 +68,15 @@ let keyFieldMark = "."
 
 // OptionClass is what an option of a build changes: the key of every module (a field of the compile's key inputs); the link,
 // what is written beside the output or which files the build reads (a field of the build's key inputs); none, neither the output
-// nor which files the build reads; or, observe, neither while it asks for what only a compile produces, a report, a file or a
-// check, so that a delivered build with it compiles (observesCompile).
+// nor which files the build reads; observe, neither while it asks for what only a compile produces, a report, a file or a
+// check, so that a delivered build with it compiles (observesCompile); or, uncached, the program, as only a test asks, while no
+// key holds it, so that a compile with it set refuses the build cache (refusesCache).
 enum OptionClass
 	key
 	link
 	none
 	observe
+	uncached
 
 	// feeds is whether a row of the class names the field of a record it feeds.
 	function feeds() returns bool
@@ -82,9 +84,40 @@ enum OptionClass
 			key or
 			link gives true
 			none or
-			observe gives false
+			observe or
+			uncached gives false
 		end 'class'
 	end 'feeds'
+
+	// setPredicate is the predicate of the options' module that tests whether the field of any row of the class is set.
+	function setPredicate() returns Option with String
+		return match self 'class'
+			observe gives Option.some(observesFunction)
+			uncached gives Option.some(refusesFunction)
+			key or
+			link or
+			none gives Option.none
+		end 'class'
+	end 'setPredicate'
+
+	// holdsOption is whether a row of the class may name an `Option with` field, which its predicate tests for a value: only an
+	// uncached row does, the plant a test gives a compile.
+	function holdsOption() returns bool
+		return match self 'class'
+			uncached gives true
+			observe gives false
+			key or
+			link or
+			none gives panic("cache: whether a {self.name} row holds an Option, a class with no predicate")
+		end 'class'
+	end 'holdsOption'
+
+	// settable is the types of field that a row of the class names, each with what its predicate tests.
+	function settable() returns String
+		let kinds = "bool (set), String (not empty)"
+		if self.holdsOption() then return "{kinds}, an `Array with` alias (not empty) or `Option with` (holding a value)"
+		return "{kinds} or an `Array with` alias (not empty)"
+	end 'settable'
 end 'OptionClass'
 
 // KeyScope is which compiles a key option is made with: the runtime's own and every program's, or only the program's.
@@ -103,8 +136,12 @@ let compileKeyRecord = "CompileKeyInputs"
 
 let buildKeyRecord = "BuildKeyInputs"
 
-// observesFunction is the predicate of the options' module that tests the field of each observe row.
 let observesFunction = "observesCompile"
+
+let refusesFunction = "refusesCache"
+
+// optionType starts the type of a field that holds a value or none, which is set where it holds one.
+let optionType = "Option with "
 
 // carryFunction is the function of the options' module that copies the field of each runtime row into the runtime's options.
 let carryFunction = "carryRuntimeKeys"
@@ -159,7 +196,7 @@ export union Problem implements Error
 	unclassified(field String)
 	badTarget(line Count, field String, class String)
 	noTarget(line Count, field String, record String, target String)
-	unobservable(line Count, field String, ty String)
+	unsettable(line Count, field String, ty String, class String, predicate String, kinds String)
 	noScope(line Count, field String)
 	badScope(line Count, field String, class String)
 	keeperNotDerived(line Count, field String, keeper String)
@@ -196,10 +233,10 @@ export union Problem implements Error
 			unnamable(from, ty, host) gives "module {from} needs the functions of {ty}, which only {host} may name"
 			basisRecord(ty) gives "{tablePath}: the basis {ty} is no record, the one kind of type a basis row names"
 			notOption(line, field) gives "{tablePath}:{line}: {field} is no field of {optionsModule}.{optionsRecord}, which an option row classifies"
-			unclassified(field) gives "{tablePath}: the field {optionsModule}.{optionsRecord}.{field} has no option row: add one saying whether it changes the key of every module (key, with the field of {optionsModule}.{compileKeyRecord} it feeds and its scope, {KeyScope.runtime.name} or {KeyScope.program.name}; every other row's scope is -), the link, what is written beside the output or which files the build reads (link, with the field of {optionsModule}.{buildKeyRecord} it feeds), neither the output nor which files the build reads (none, with -) or neither while it asks for what only a compile produces, a report, a file or a check (observe, with -)"
-			badTarget(line, field, class) gives "{tablePath}:{line}: the option {field} is of class {class}: a key or link row names the field it feeds, and a none or observe row names none (-)"
+			unclassified(field) gives "{tablePath}: the field {optionsModule}.{optionsRecord}.{field} has no option row: add one saying whether it changes the key of every module (key, with the field of {optionsModule}.{compileKeyRecord} it feeds and its scope, {KeyScope.runtime.name} or {KeyScope.program.name}; every other row's scope is -), the link, what is written beside the output or which files the build reads (link, with the field of {optionsModule}.{buildKeyRecord} it feeds), neither the output nor which files the build reads (none, with -) or neither while it asks for what only a compile produces, a report, a file or a check (observe, with -), or the program, as only a test asks, while no key holds it (uncached, with -)"
+			badTarget(line, field, class) gives "{tablePath}:{line}: the option {field} is of class {class}: a key or link row names the field it feeds, and a none, observe or uncached row names none (-)"
 			noTarget(line, field, record, target) gives "{tablePath}:{line}: the option {field} feeds {optionsModule}.{record}.{target}, which is no field of {optionsModule}.{record}"
-			unobservable(line, field, ty) gives "{tablePath}:{line}: the option {field} is of class observe, and its type {ty} is none that {observesFunction} tests: an observe row names a field of bool (set), String (not empty) or an `Array with` alias (not empty)"
+			unsettable(line, field, ty, class, predicate, kinds) gives "{tablePath}:{line}: the option {field} is of class {class}, and its type {ty} is none that {predicate} tests: the {class} rows name a field of {kinds}"
 			noScope(line, field) gives "{tablePath}:{line}: the key option {field} has no scope: write {KeyScope.runtime.name}, where the runtime's own compile is made with the option, or {KeyScope.program.name}, where only the program's is"
 			badScope(line, field, class) gives "{tablePath}:{line}: the option {field} is of class {class}: only a key row has a scope ({KeyScope.runtime.name} or {KeyScope.program.name}): write -"
 			keeperNotDerived(line, field, keeper) gives "{tablePath}:{line}: {field} is held in part by the field {keeper} of its record, which no derived row leaves out of what is stored"
@@ -571,7 +608,8 @@ extension Gen
 				key gives compileKeyRecord
 				link gives buildKeyRecord
 				none or
-				observe panic("cache: a {row.class.name} row with a target, which optionOf refuses")
+				observe or
+				uncached panic("cache: a {row.class.name} row with a target, which optionOf refuses")
 			end 'class'
 			if not recordFieldNames(record).contains(target) then throw Problem.noTarget(row.line, field: row.field.clone(), record: record, target: target.clone())
 		end 'rows'
@@ -580,29 +618,44 @@ extension Gen
 		end 'fields'
 	end 'classifyOptions'
 
-	// optionFunctions are the code of observesFunction, which tests the field of each observe row in the order of the table (a bool
-	// set, a String or an array not empty), and of carryFunction, which copies the field of each runtime row in that order. They
-	// are none where the source declares no options.
+	// optionFunctions are the code of the predicate of each class that has one (OptionClass.setPredicate), which tests the field
+	// of each of its rows in the order of the table, and of carryFunction, which copies the field of each runtime row in that
+	// order. They are none where the source declares no options.
 	function optionFunctions(mutates self) returns Option with String throws Problem
 		let found = w.find(optionsModule, name: optionsRecord)
 		if not found.isSome() then return Option.none
 		let decl = w.at(found.unwrap())
-		var tests = StringArray.create(0)
+		var code = ""
+		for class in OptionClass.allCases 'classes'
+			match class.setPredicate() 'predicate'
+				some(name) then code = "{code}{try predicateCode(class, name: name, decl: decl)}\n"
+				none then continue 'classes'
+			end 'predicate'
+		end 'classes'
 		var copies = ""
 		let rows = table.options.clone()
 		for row in rows 'rows'
-			if row.class == OptionClass.observe then tests.push(try observeTest(row, decl: decl))
 			if carriesToRuntime(row) then copies = "{copies}\truntime.{row.field} = {try carriedValue(row, decl: decl)}\n"
 		end 'rows'
-		let body = "false" if tests.count() == 0 else output.joined(tests, separator: " or ")
-		let observes = "function {observesFunction}(options {optionsRecord}) returns bool\n\treturn {body}\nend '{observesFunction}'\n"
-		return Option.some("{observes}\nfunction {carryFunction}(mutates runtime {optionsRecord}, from {optionsRecord})\n{copies}end '{carryFunction}'\n")
+		return Option.some("{code}function {carryFunction}(mutates runtime {optionsRecord}, from {optionsRecord})\n{copies}end '{carryFunction}'\n")
 	end 'optionFunctions'
 
-	// observeTest is the test of the field of the observe row row of the options decl.
-	function observeTest(mutates self, row OptionRow, decl Decl) returns String throws Problem
+	// predicateCode is the code of the predicate name of the options decl, which tests whether the field of any row of class is set.
+	function predicateCode(mutates self, class OptionClass, name String, decl Decl) returns String throws Problem
+		var tests = StringArray.create(0)
+		let rows = table.options.clone()
+		for row in rows 'rows'
+			if row.class == class then tests.push(try setTest(row, decl: decl, predicate: name))
+		end 'rows'
+		let body = "false" if tests.count() == 0 else output.joined(tests, separator: " or ")
+		return "function {name}(options {optionsRecord}) returns bool\n\treturn {body}\nend '{name}'\n"
+	end 'predicateCode'
+
+	// setTest is the test of whether the field of row of the options decl is set, which the predicate predicate makes.
+	function setTest(mutates self, row OptionRow, decl Decl, predicate String) returns String throws Problem
 		let f = optionField(row, decl: decl)
-		let t = try resolve(optionsModule, text: f.ty, subst: Subst.create(), place: fieldWhere(decl, f: f)) otherwise throw Problem.unobservable(row.line, field: row.field.clone(), ty: f.ty.clone())
+		if f.ty.startsWith(optionType) and row.class.holdsOption() then return "options.{row.field}.isSome()"
+		let t = try resolve(optionsModule, text: f.ty, subst: Subst.create(), place: fieldWhere(decl, f: f)) otherwise throw Problem.unsettable(row.line, field: row.field.clone(), ty: f.ty.clone(), class: row.class.name, predicate: predicate.clone(), kinds: row.class.settable())
 		return match ty(t) 'kind'
 			flag gives "options.{row.field}"
 			text gives "options.{row.field} != \"\""
@@ -614,9 +667,9 @@ extension Gen
 			union or
 			enum or
 			intMap or
-			stringMap throws Problem.unobservable(row.line, field: row.field.clone(), ty: f.ty.clone())
+			stringMap throws Problem.unsettable(row.line, field: row.field.clone(), ty: f.ty.clone(), class: row.class.name, predicate: predicate.clone(), kinds: row.class.settable())
 		end 'kind'
-	end 'observeTest'
+	end 'setTest'
 
 	// carriedValue is the copy of the field of the runtime row row of the options decl that the runtime's options take.
 	function carriedValue(mutates self, row OptionRow, decl Decl) returns String throws Problem

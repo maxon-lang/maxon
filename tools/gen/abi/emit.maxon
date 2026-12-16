@@ -79,8 +79,8 @@ function layoutText(table Table, dest Dest) returns String
 	end 'rows'
 	let w = table.wordBytes()
 	return match dest 'dest'
-		runtime gives runtimeText(table, rows: rows)
-		ir or
+		runtime gives "{runtimeText(table, rows: rows)}{violationTexts(table)}{violationTails(table, exported: false)}{detailTexts(table, exported: false)}"
+		ir gives "{layoutFile(rows, wordBytes: w, exported: true, count: true)}{violationKinds(table)}{violationTails(table, exported: true)}{accessKinds(table)}{detailTexts(table, exported: true)}"
 		ast gives layoutFile(rows, wordBytes: w, exported: true, count: true)
 		backend gives backendText(table, rows: rows)
 		target gives "{layoutFile(rows, wordBytes: w, exported: true, count: false)}{withoutHeader(layoutFile(signalNumbers(table), wordBytes: w, exported: true, count: false))}{signalsText(table)}"
@@ -89,6 +89,65 @@ function layoutText(table Table, dest Dest) returns String
 		sampler gives layoutFile(rows, wordBytes: w, exported: false, count: false)
 	end 'dest'
 end 'layoutText'
+
+// violationTexts is the name of each kind of violation as the runtime's sanitizer writes it.
+function violationTexts(table Table) returns String
+	var b = ""
+	for v in table.violations 'kinds'
+		b = "{b}\n// {v.textName()} names {v.doc}\nlet {v.textName()} = {output.quoted(v.text)}\n"
+	end 'kinds'
+	return b
+end 'violationTexts'
+
+// violationKinds is the number of each kind of violation, its place among the rows, and violationName, the name of each,
+// as the interpreter and the sanitizer report them.
+function violationKinds(table Table) returns String
+	var b = ""
+	var cases = ""
+	var n = 0 as Count
+	for v in table.violations 'kinds'
+		b = "{b}\n// {v.numberName()} is {v.doc}\nexport let {v.numberName()} = {n} as Count\n"
+		cases = "{cases}\t\t{n} gives {output.quoted(v.text)}\n"
+		n = try n + 1 otherwise panic("abi: more kinds of violation than a word counts")
+	end 'kinds'
+	return "{b}\n// violationName is the name of a kind of violation, as a report gives it.\nexport function violationName(kind Count) returns String\n\treturn match kind 'kind'\n{cases}\t\tdefault gives panic(\"ir: \{kind\} is no kind of violation\")\n\tend 'kind'\nend 'violationName'\n"
+end 'violationKinds'
+
+// violationTails is the tail of each kind of violation that has one, the text its report's detail ends with, exported for
+// another module where exported.
+function violationTails(table Table, exported bool) returns String
+	let prefix = "export " if exported else ""
+	var b = ""
+	for v in table.violations 'kinds'
+		match v.tail 'tail'
+			some(tail) then b = "{b}\n// {v.tailName()} ends the detail of a report of {v.doc}\n{prefix}let {v.tailName()} = {output.quoted(tail)}\n"
+			none then continue 'kinds'
+		end 'tail'
+	end 'kinds'
+	return b
+end 'violationTails'
+
+// accessKinds is AccessKind, a case for each access a report of a violation names, and accessName, its text in a report.
+function accessKinds(table Table) returns String
+	var cases = ""
+	var names = ""
+	for a in table.accesses 'accesses'
+		cases = "{cases}\t// {a.name} is {a.doc}\n\t{a.name}\n"
+		names = "{names}\t\t{a.name} gives {output.quoted(a.text)}\n"
+	end 'accesses'
+	return "\n// AccessKind is an access that a report of a violation names.\nexport enum AccessKind\n{cases}end 'AccessKind'\n\n// accessName is the access's name, as a report gives it.\nexport function accessName(kind AccessKind) returns String\n\treturn match kind 'kind'\n{names}\tend 'kind'\nend 'accessName'\n"
+end 'accessKinds'
+
+// detailTexts is each piece of a report's detail that the interpreter and the sanitizer write alike, exported for another
+// module where exported.
+function detailTexts(table Table, exported bool) returns String
+	let prefix = "export " if exported else ""
+	var b = ""
+	for d in table.details 'details'
+		b = "{b}\n// {d.name} is {d.doc}\n{prefix}let {d.name} = {output.quoted(d.text)}\n"
+	end 'details'
+	return b
+end 'detailTexts'
 
 function runtimeText(table Table, rows Consts) returns String
 	let w = table.wordBytes()

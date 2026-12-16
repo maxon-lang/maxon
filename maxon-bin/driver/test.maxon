@@ -226,23 +226,36 @@ type TestResult
 	var runNanos as Count
 	var runs as Count
 	var interpretedNanos as Count
-	// interpreted is whether the failure is the interpreter's run's, which ran under the run's interpreted pins and is run
-	// again by `interp` (hashPinNote).
-	var interpreted as bool
+	// failedRun is the run of the program whose failure this is, which says the pins it ran under and the command that runs it
+	// again (hashPinNote).
+	var failedRun as FailedRun
 
 	// of is a result with nothing to say: one that passed, was left out or is run by hand.
 	static function of(outcome TestOutcome) returns TestResult
-		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0, interpreted: false}
+		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native}
 	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
-		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, interpreted: false}
+		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native}
 	end 'failed'
 
+	static function failedIn(run FailedRun, consumes detail String) returns TestResult
+		var result = TestResult.failed(detail)
+		result.failedRun = run
+		return result
+	end 'failedIn'
+
 	static function unsupported(consumes reason String) returns TestResult
-		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0, interpreted: false}
+		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native}
 	end 'unsupported'
 end 'TestResult'
+
+// FailedRun is which run of a program failed: its executable's, the sanitized build's (--sanitize) or the interpreter's.
+enum FailedRun
+	native
+	sanitized
+	interpreted
+end 'FailedRun'
 
 // withoutSuffix is text without suffix, which it ends with.
 function withoutSuffix(text String, suffix String) returns borrowed String
@@ -607,8 +620,9 @@ type CorpusOptions
 	var runtimeSwitches as ast.RuntimeSwitches
 	// compilesOnly makes every program one that is only compiled.
 	var compilesOnly as bool
-	// interprets has each spec test that passes run under the interpreter too, as the corpus's programs always are.
-	var interprets as bool
+	// sanitizes has each program that passes compiled again on the runtime prepared with ast.RuntimeSwitches.sanitizes and run
+	// again, which fails it only for a report of the sanitizer (sanitizerReportOf) or a timeout.
+	var sanitizes as bool
 	// workerCounts are the worker counts each executable runs under, each set for it alone (MAXON_MAX_PROCS).
 	var workerCounts as project.CountList
 	// pins are the hash seed and tier drawn once for the run, which every program it starts is given.
@@ -616,9 +630,9 @@ type CorpusOptions
 	// workingDirectory is where the spec tests' programs run (specRunDirectory); the corpus's run in the runner's own
 	// (inheritedDirectory).
 	var workingDirectory as String
-	// interpretingDirectory is where the interpreter runs the spec tests (specInterpretedPrefix), and the corpus's programs in
+	// sanitizedDirectory is where the sanitized builds of the spec tests run (specSanitizedPrefix), and the corpus's programs' in
 	// the runner's own (inheritedDirectory).
-	var interpretingDirectory as String
+	var sanitizedDirectory as String
 	// honours is what the run can honour of what its cases ask for: the cases that reach a real external
 	// host (commandline.networkFlag), which a run leaves out by default, and the capabilities of the host that the run found.
 	var honours as RunHonours
@@ -630,21 +644,21 @@ type CorpusOptions
 	var compiler as Option with String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, interpretingDirectory: inheritedDirectory, honours: RunHonours.nothing()}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, honours: RunHonours.nothing()}
 	end 'new'
 end 'CorpusOptions'
 
 // testCommand is `corpus [path...]` or `spec-test [dir|file.md]`, with [--verbose] [--update-positions] [--behaviours] [--repeat=N] [--executables=N]
-// [--compile-only] [--manual] [--slowest=N] [--interpret] [--skip-passed] [--require-passed] [--record-passed] [--only=file.md] [--only-scoped-elsewhere] [--no-shared-library] [--only-errors] [--save-results=file] [--replay-results=file]: the corpus is the programs and projects of the given paths, or the spec files at the given path, or
+// [--compile-only] [--manual] [--slowest=N] [--sanitize] [--skip-passed] [--require-passed] [--record-passed] [--only=file.md] [--only-scoped-elsewhere] [--no-shared-library] [--only-errors] [--save-results=file] [--replay-results=file]: the corpus is the programs and projects of the given paths, or the spec files at the given path, or
 // else the nearest tests directory from the executable's upward. With --update-positions a test whose expect-error got its
 // code at another place has the directive rewritten to that place (the next error of its code that no directive holds), as after a
 // change that only moves code, such as renaming a keyword. --behaviours runs only the programs that schedule behaviours, natively, and --repeat makes N jobs of each program, which
 // share its one compile and run its executable side by side. --executables lets at most N test executables run at once. The last three flags are for the spec
 // files: one leaves out the tests that the list of the tests that pass has, one fails the run when one of them does not
 // pass, and one writes the list, which `--only-scoped-elsewhere` narrows to a run of the tests of the rows that a scope leaves the run's target out of (a target that the host runs through a runner, `--target=x64-linux` on Windows, then records itself in the scope of each that passes). The last two keep the result of each selected test in a file, and take the tests that passed from such a
-// file instead of running them, while every other test runs (maxon-bin/driver/specresults.maxon): both may name the same file. --interpret, also for the spec files, runs each test that passes under the interpreter
-// as well, and fails it for an access left unchecked whose check fails: a proven access out of range, which the checker
-// proved in range and is not, or a read of an empty slot of an array, which has none.
+// file instead of running them, while every other test runs (maxon-bin/driver/specresults.maxon): both may name the same file. --sanitize compiles each program that passes again with the
+// sanitizer's checks and runs it again, and fails it only for a report of the sanitizer or a timeout: the plain run's output and
+// exit code are the ones judged.
 function testCommand(rest StringArray, given Options, mode TestMode) returns ExitCode
 	if mode == TestMode.projectTests then return projectTestCommand(rest, given: given)
 	if mode == TestMode.corpus and rest.contains(commandline.testListFlag) then return corpusListCommand(rest, given: given)
@@ -700,9 +714,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			end 'malformed'
 		end 'slowest' else if rest.get(i) == commandline.compileOnlyFlag 'compileOnly'
 			corpus.compilesOnly = true
-		end 'compileOnly' else if rest.get(i) == commandline.interpretFlag 'interpret'
-			corpus.interprets = true
-		end 'interpret' else if rest.get(i) == commandline.networkFlag 'network'
+		end 'compileOnly' else if rest.get(i) == commandline.networkFlag 'network'
 			corpus.honours.includesNetwork = true
 		end 'network' else if rest.get(i).startsWith(commandline.repeatFlag) 'repeat'
 			let runs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.repeatFlag)) 'runs'
@@ -808,6 +820,16 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'noRunner'
 		corpus.runner = found.unwrap()
 	end 'runner'
+	corpus.sanitizes = given.runtimeSwitches.sanitizes
+	if corpus.sanitizes and corpus.compilesOnly 'compileOnlySanitize'
+		printError("test: {commandline.sanitizeFlag} runs what {commandline.compileOnlyFlag} does not run: give one\n")
+		return refused
+	end 'compileOnlySanitize'
+	corpus.target = given.target.clone()
+	corpus.verifiesIr = given.verifyIr
+	corpus.runtimeSwitches = given.runtimeSwitches.clone()
+	// The plain build is the run that is judged: the sanitized one is compiled again from it (CorpusOptions.sanitizes).
+	corpus.runtimeSwitches.sanitizes = false
 	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
 			printError("test: {commandline.behavioursFlag}, {commandline.repeatFlag}N, and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
@@ -817,26 +839,11 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			printError("test: {commandline.compileOnlyFlag} holds each spec test to the host's compile of it, not to {passedListName} or kept results\n")
 			return refused
 		end 'compileOnlyList'
-		// The spec tests' executables run only on the host, so a run for another target only compiles them.
-		if corpus.interprets and corpus.compilesOnly 'compileOnlyInterpret'
-			printError("test: {commandline.interpretFlag} runs what {commandline.compileOnlyFlag} does not run: give one\n")
-			return refused
-		end 'compileOnlyInterpret'
-		corpus.target = given.target.clone()
-		corpus.verifiesIr = given.verifyIr
-		corpus.runtimeSwitches = given.runtimeSwitches.clone()
 		// maxon's spec runner builds every case with --poison-freed, which the spec files' cases of a use after a free expect.
 		corpus.runtimeSwitches.poisonsFreed = true
 		return runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: options, compiling: corpus, width: width)
 	end 'specs'
-	if corpus.interprets 'interpretCorpus'
-		printError("test: {commandline.interpretFlag} is for the spec files, and the corpus always runs under the interpreter: name the specs directory\n")
-		return refused
-	end 'interpretCorpus'
 	corpus.verbose = options.verbose
-	corpus.target = given.target.clone()
-	corpus.verifiesIr = given.verifyIr
-	corpus.runtimeSwitches = given.runtimeSwitches.clone()
 	if paths.count() == 0 'nearest'
 		let nearest = given.home.tests.clone()
 		if not nearest.isSome() 'none'
@@ -1046,7 +1053,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		end 'copies'
 	end 'tests'
 	let tests = jobs.count()
-	let shared = prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: options.runtimeSwitches, given: options.base)
+	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
 	var corpus = options.clone()
 	corpus.honours = probedHonours(options, jobs: jobs, shared: shared)
 	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone(), pins: options.pins.clone())
@@ -1058,7 +1065,10 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		end 'uncopied'
 		corpus.compiler = Option.some(compiler.path.clone())
 	end 'commands'
-	return runJobs(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.corpus(tally))
+	var sanitized = SharedRuntime.none(options.base.scratches)
+	if options.sanitizes then sanitized = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: true)
+	let runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
+	return runJobs(runtimes, jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.corpus(tally))
 end 'runTests'
 
 function refusedCorpus(reason String) returns ExitCode
@@ -1074,22 +1084,21 @@ end 'tierPrefix'
 // prepareSharedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
 // once. It panics when the runtime does not compile, since no test could then say anything about the program it compiles.
 function prepareSharedRuntime(target ast.Target, given Options) returns SharedRuntime
-	return prepareCachedRuntime(target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: given)
+	return prepareCachedRuntime(target, cacheDir: "", sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: given)
 end 'prepareSharedRuntime'
 
 // prepareCachedRuntime is prepareSharedRuntime for programs compiled with the build cache at cacheDir, or with none when it is
 // empty: the compiler's digest, which every key holds, is read once for the run. With sharesLibrary the standard library is
-// compiled once too, for the programs whose options ask for it, with its IR as the interpreter runs it where keepsLowered.
+// compiled once too, for the programs whose options ask for it.
 // With verifies the runtime's and the library's functions are verified as they are compiled (--verify-ir). The library is
 // compiled for the programs checked to tier, whose lint reads its effect facts, and again for each module of staging that has
 // files of tests, for the programs staged there (SharedRuntime.staged).
-function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, keepsLowered bool, verifies bool, tier diag.CodeTier, staging ast.StringList, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
+function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, staging ast.StringList, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
 	var errs = diag.ErrorList.create(0)
 	var options = testOptions(given)
 	options.target = target.clone()
 	options.runtimeSwitches = switches.clone()
 	options.sharesLibrary = sharesLibrary
-	options.keepsLowered = keepsLowered
 	options.verifyIr = verifies
 	options.checkedTier = tier
 	if cacheDir != "" then takeCache(options, dir: cacheDir, compiler: compilerIdentity())
@@ -1097,6 +1106,16 @@ function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary 
 	if errs.count() > 0 then panic("test: the runtime does not compile: {joinErrors(errs)}")
 	return shared
 end 'prepareCachedRuntime'
+
+// runtimeSwitched is a runtime of the run's target prepared as prepareCachedRuntime prepares one, on the run's switches with
+// the trace of --async-trace where traces says and the sanitizer's checks where sanitizes does: the run's shared runtime and
+// its twins (RunRuntimes).
+function runtimeSwitched(corpus CorpusOptions, cacheDir String, sharesLibrary bool, tier diag.CodeTier, staging ast.StringList, traces bool, sanitizes bool) returns SharedRuntime
+	var switches = corpus.runtimeSwitches.clone()
+	switches.tracesAsync = switches.tracesAsync or traces
+	switches.sanitizes = sanitizes
+	return prepareCachedRuntime(corpus.target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, verifies: corpus.verifiesIr, tier: tier, staging: staging, switches: switches, given: corpus.base)
+end 'runtimeSwitched'
 
 // testOptions are the options every program a runner builds and runs itself is compiled with (Options.buildsToRun): the
 // executables count their live heap boxes too, so that a program that leaks fails.
@@ -1224,7 +1243,8 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	var runs = 1 as Count
 	if scheduling then runs = options.repeats
 	let interprets = not (expect.nativeOnly or options.behavioursOnly)
-	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expect.clone(), compiled: compiled, runs: runs, interprets: interprets, shared: options.copies > 1)))
+	let sanitizes = options.sanitizes and not (expect.runtimeTier or options.behavioursOnly)
+	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expect.clone(), compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
 end 'checkTest'
 
 // runNativeRuns runs the executable runs times, and each run must give what the program expects; a failure says which run
@@ -1294,20 +1314,6 @@ function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashP
 	end 'schedules'
 	return TestResult.of(TestOutcome.testPassed)
 end 'runInterpreted'
-
-// interpretedViolations runs a program under the interpreter once, for the accesses left unchecked alone: a read the checker
-// proved in range that is not, or a read of an array's element with no test for an empty slot that finds one, fails the test. The output and the exit code are the executable's to give, which the run of it has checked
-// already; a run that ends in a trap of the program or at what the interpreter does not model found no wrong proof, and the
-// rules of the memory model are the corpus's to hold the programs to, which the spec tests, written for maxon, are not. A run
-// that runs past its step limit fails as timed out: the test is too slow for the interpreter, and its row of skips.tsv says `native`.
-function interpretedViolations(compiled CompiledProgram, directory String, pins HashPins) returns TestResult
-	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: directory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: pins.forInterpreter())
-	if out.uncheckedAccess 'wrong'
-		return TestResult.failed("the interpreter found an access left unchecked whose check fails:\n{out.violations.joined(separator: newlineText)}")
-	end 'wrong'
-	if out.timedOut then return interpretedTimeout("")
-	return TestResult.of(TestOutcome.testPassed)
-end 'interpretedViolations'
 
 // interpretedTimeout is the failure of a run under the interpreter that used its steps, a count that the program alone decides, where
 // the executable's "timed out" is its run deadline.
@@ -1415,6 +1421,56 @@ function runNative(exe String, expect Expectation, runner TargetRunner, workers 
 		timedOut(report) then return TestResult.failed(report)
 	end 'run'
 end 'runNative'
+
+// sanitizerReportStart opens the report of a failed check of a build with --sanitize (runtime/sanitize.maxon), as
+// docs/CLI_REFERENCE.md gives it.
+let sanitizerReportStart = "sanitizer: "
+
+// sanitizerReportOf is the report of the sanitizer that out ended with, or none. A report exits with backend.sanitizerExitCode,
+// which a program may exit with by itself, and its line starts with sanitizerReportStart after whatever the program wrote to
+// its standard error before it.
+function sanitizerReportOf(out ProgramOutput) returns Option with String
+	if programExitCode(out) != backend.sanitizerExitCode then return Option.none
+	let lines = out.stderr.split(newlineText)
+	for line in lines 'lines'
+		if line.startsWith(sanitizerReportStart) then return Option.some(line.clone())
+	end 'lines'
+	return Option.none
+end 'sanitizerReportOf'
+
+// sanitizedRun is the result of the run of a sanitized build, which fails only for a report of the sanitizer or a run that
+// did not end or start: what else it gives is the plain build's run's to judge.
+function sanitizedRun(consumes run ExecutableRun) returns TestResult
+	match consumes run 'run'
+		ran(out) then return sanitizedOutput(out)
+		leftRunning(out, _) then return sanitizedOutput(out)
+		cannotStart(reason) then return TestResult.failedIn(FailedRun.sanitized, detail: "cannot run the build with {commandline.sanitizeFlag}: {reason}")
+		timedOut(report) then return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag}: {report}")
+	end 'run'
+end 'sanitizedRun'
+
+function sanitizedOutput(out ProgramOutput) returns TestResult
+	return match consumes sanitizerReportOf(out) 'report'
+		some(report) gives TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} reports {report}")
+		none gives TestResult.of(TestOutcome.testPassed)
+	end 'report'
+end 'sanitizedOutput'
+
+// sanitizedUnbuilt is the failure of a program whose plain build compiled and whose sanitized build did not, with errs.
+function sanitizedUnbuilt(errs diag.ErrorList) returns TestResult
+	return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} does not compile: {joinErrors(errs)}")
+end 'sanitizedUnbuilt'
+
+// sanitizedProgramRun compiles the program of file again on sanitized, the runtime prepared with the sanitizer, to exe, and runs
+// it once as runNative runs the plain build, under the run's own worker count.
+function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, expect Expectation, options CorpusOptions, serial Count) returns TestResult
+	var errs = diag.ErrorList.create(0)
+	_ = compileProjectWith(sanitized, path: file, output: exe, options: testOptions(sanitized.blankOptions()), errs: errs)
+	if errs.count() > 0 then return sanitizedUnbuilt(errs)
+	let run = runExecutable(exe, runner: options.runner, directory: options.sanitizedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
+	_ = project.deleteFile(exe)
+	return sanitizedRun(run)
+end 'sanitizedProgramRun'
 
 function checkProgramRun(out ProgramOutput, running ast.StringList, exe String, expect Expectation) returns TestResult
 	let left = checkLeftRunning(running, expect: expect, subject: programReportSubject)

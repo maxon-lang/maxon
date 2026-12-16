@@ -27,9 +27,7 @@ enum CodeSkipKind
 	byCause
 	// manualTest is one test, by its spec file and its name, that is run by hand: it is fixed as any, and gets the line that says so.
 	manualTest
-	// nativeTest is one test, by its spec file and its name, or every test of the file (nativeEvery), that runs natively only.
-	nativeTest
-	// deadlineTest is one test, by its spec file and its name, or every test of the file (nativeEvery), that starts a tool of the host
+	// deadlineTest is one test, by its spec file and its name, or every test of the file (everyTestOfFile), that starts a tool of the host
 	// that takes most of a test's ten seconds to start, and has thirty on Windows.
 	deadlineTest
 	// targetTest is one test, by its spec file and its name, that is skipped on the targets its line names (skip-on) and runs on
@@ -73,10 +71,6 @@ type CodeSkip
 		return CodeSkip{kind: CodeSkipKind.manualTest, expected: "", reported: "", file: file, test: test, cause: diag.ErrorCause.none, line: line}
 	end 'byHand'
 
-	static function nativeOnly(consumes file String, consumes test String, consumes line String) returns CodeSkip
-		return CodeSkip{kind: CodeSkipKind.nativeTest, expected: "", reported: "", file: file, test: test, cause: diag.ErrorCause.none, line: line}
-	end 'nativeOnly'
-
 	static function slowTool(consumes file String, consumes test String, consumes line String) returns CodeSkip
 		return CodeSkip{kind: CodeSkipKind.deadlineTest, expected: "", reported: "", file: file, test: test, cause: diag.ErrorCause.none, line: line}
 	end 'slowTool'
@@ -89,8 +83,8 @@ type CodeSkip
 		return CodeSkip{kind: CodeSkipKind.byCause, expected: "", reported: "", file: "", test: "", cause: cause, line: line}
 	end 'causing'
 
-	// matches is whether this row skips what probe holds, by the fields of its kind. A native or deadline row also matches every
-	// test of its spec file by nativeEvery.
+	// matches is whether this row skips what probe holds, by the fields of its kind. A deadline row also matches every
+	// test of its spec file by everyTestOfFile.
 	function matches(probe CodeSkip) returns bool
 		if kind != probe.kind then return false
 		return match kind 'by'
@@ -102,8 +96,7 @@ type CodeSkip
 			namedTest or
 			manualTest or
 			targetTest gives file == probe.file and test == probe.test
-			nativeTest or
-			deadlineTest gives file == probe.file and (test == probe.test or test == nativeEvery)
+			deadlineTest gives file == probe.file and (test == probe.test or test == everyTestOfFile)
 		end 'by'
 	end 'matches'
 end 'CodeSkip'
@@ -158,8 +151,8 @@ function pairAfterFixes(skips CodeSkips, expected Option with String, left Strin
 	end 'expects'
 end 'pairAfterFixes'
 
-// nativeEvery is the test that a native or deadline row names in place of one's name: every test of the spec file.
-let nativeEvery = "*"
+// everyTestOfFile is the test that a deadline row names in place of one's name: every test of the spec file.
+let everyTestOfFile = "*"
 
 typealias Flags = Array with bool
 
@@ -1300,7 +1293,7 @@ function prepareSharedRuntimes(needed Flags, given Options) returns SharedRuntim
 	var shared = SharedRuntimes.create(0)
 	for i in 0 upto known.count() 'targets'
 		if (try needed.get(i) otherwise panic("needed: index out of range")) 'needed'
-			shared.push(prepareCachedRuntime(known.get(i), cacheDir: "", sharesLibrary: true, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: given))
+			shared.push(prepareCachedRuntime(known.get(i), cacheDir: "", sharesLibrary: true, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: given))
 		end 'needed' else 'unneeded'
 			shared.push(SharedRuntime.none(given.scratches))
 		end 'unneeded'
@@ -1346,7 +1339,7 @@ end 'codeMismatchOf'
 
 // compileAsRun compiles the source of a test as the runner does, for the test's fix target, to the executable at exe.
 function compileAsRun(shared SharedRuntimes, exe String, test SpecTest, source String, sections SourceSections, mutates errs diag.ErrorList)
-	_ = compileSpecSource(try shared.get(fixTargetOf(test)) otherwise panic("shared: index out of range"), exe: exe, test: test, source: source, sections: sections, verifies: false, keepsLowered: false, errs: errs)
+	compileSpecSource(try shared.get(fixTargetOf(test)) otherwise panic("shared: index out of range"), exe: exe, test: test, source: source, sections: sections, verifies: false, errs: errs)
 end 'compileAsRun'
 
 // expectedRuleSkip is the skip line of a test that the runner would run and that the skip table names, or one of whose
@@ -1443,8 +1436,6 @@ function fixSpecTestPass(shared SharedRuntimes, libraries FixLibraries, given Op
 	var marks = ""
 	let byHand = skipLineOf(skips, probe: CodeSkip.byHand(display.clone(), test: test.name.clone(), line: ""))
 	if byHand.isSome() and not test.manual then marks = "{marks}{byHand.unwrap()}"
-	let nativeOnly = skipLineOf(skips, probe: CodeSkip.nativeOnly(display.clone(), test: test.name.clone(), line: ""))
-	if nativeOnly.isSome() and not test.native then marks = "{marks}{nativeOnly.unwrap()}"
 	let slowTool = skipLineOf(skips, probe: CodeSkip.slowTool(display.clone(), test: test.name.clone(), line: ""))
 	if slowTool.isSome() and not test.longDeadline then marks = "{marks}{slowTool.unwrap()}"
 	let onTargets = skipLineOf(skips, probe: CodeSkip.onTargets(display.clone(), test: test.name.clone(), line: ""))

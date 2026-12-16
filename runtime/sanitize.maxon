@@ -1,0 +1,64 @@
+// The sanitizer's report door, which only the checks of a build given --sanitize call (opt.sanitize): the first failed check
+// writes `sanitizer: <kind> at <site>: <detail>` and ends the process through the fatal door's claim and listing with
+// sanitizerExitCode, Go's race report's exit. The kinds' names and the details are the interpreter's, so a sanitized run and
+// an interpreted one report a defect alike.
+
+let sanitizerPrefix = "sanitizer: "
+
+let sanitizerSiteStart = " at "
+
+let sanitizerDetailStart = ": "
+
+let sanitizerLineEnd = "\n"
+
+// sanitizeOutside reports an access at an index that the checker proved inside a collection of count and is not: site is
+// the function and its place, what the access.
+function sanitizeOutside(site String, what String, index Count, count Count)
+	let slot = sanitizerOpen(provenAccessViolationName, site: site, what: what)
+	sanitizerIndex(slot, index: index)
+	writeText(slot, text: reportCountText)
+	writeText(slot, text: itoa(count, unsigned: true))
+	sanitizerClose(slot, tail: provenAccessViolationTail)
+end 'sanitizeOutside'
+
+// sanitizeEmpty reports a read that takes the slot at an index to be filled and finds it empty.
+function sanitizeEmpty(site String, what String, index Count)
+	let slot = sanitizerOpen(emptySlotReadViolationName, site: site, what: what)
+	sanitizerIndex(slot, index: index)
+	sanitizerClose(slot, tail: emptySlotReadViolationTail)
+end 'sanitizeEmpty'
+
+// sanitizeEmptyAddress reports a read through the address of an element that takes its slot to be filled and finds it empty:
+// an address names no index, and the interpreter's report of it names none.
+function sanitizeEmptyAddress(site String, what String)
+	let slot = sanitizerOpen(emptySlotReadViolationName, site: site, what: what)
+	sanitizerClose(slot, tail: emptySlotReadViolationTail)
+end 'sanitizeEmptyAddress'
+
+// sanitizerOpen takes the fatal door's claim and writes a report of kind up to the access what, and gives the slot it
+// writes to.
+function sanitizerOpen(kind String, site String, what String) returns Count
+	fatalClaim()
+	let slot = standardError()
+	writeText(slot, text: sanitizerPrefix)
+	writeText(slot, text: kind)
+	writeText(slot, text: sanitizerSiteStart)
+	writeText(slot, text: site)
+	writeText(slot, text: sanitizerDetailStart)
+	writeText(slot, text: what)
+	return slot
+end 'sanitizerOpen'
+
+// sanitizerIndex writes the index of the access a report names.
+function sanitizerIndex(slot Count, index Count)
+	writeText(slot, text: reportIndexText)
+	writeText(slot, text: itoa(index, unsigned: true))
+end 'sanitizerIndex'
+
+// sanitizerClose ends a report with its tail and the process with the fatal door's listing and sanitizerExitCode.
+function sanitizerClose(slot Count, tail String)
+	writeText(slot, text: tail)
+	writeText(slot, text: sanitizerLineEnd)
+	fatalListing(noRegisters)
+	exitProgram(sanitizerExitCode, ending: ProgramEnd.aborted)
+end 'sanitizerClose'

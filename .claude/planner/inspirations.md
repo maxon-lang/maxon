@@ -44,6 +44,7 @@ reading. Cite them as references, never as decisions already made.
 | MCP server | the MCP specification; gopls `mcp`; the Go MCP SDK | the protocol and its transports; tools as a table over the compiler's own commands | #407 |
 | Context parameters (proposed) | Dagger | compile-time wiring as the comparison point | wiki `Design-context-parameters`; #33 |
 | Box slots (scalar replacement) | LLVM SROA; LLVM StackColoring; HotSpot C2 reduce-allocation-merges; Boissinot et al. 2009 (value-based interference) with Sreedhar's phi-congruence classes | adopted: StackColoring's merge of allocations whose lifetimes are disjoint, then mem2reg (SROA) of the merged slots; phi-congruence classes over block arguments with value-based SSA interference. Rejected: C2's per-predecessor code at an allocation merge | `docs/COMPILER.md`, "Boxes made slots"; #603 |
+| Sanitizer (`--sanitize`, #424) | Go `-race`/`-asan` (ssagen `instrument` per compiled function; inline bodies from export data, never instrumented); LLVM ASan/TSan run late | each emitted module's final code is instrumented on a copy taken after its inline source, so no optimizer, its own or a caller's, sees a check; exit code 66 as Go's `-race` | wiki `Design-sanitizer`; `docs/COMPILER.md`, "The sanitizer"; #424 |
 
 The website's slogans ("the safety of Rust, the concurrency of Go, the ease of C#, Swift's errors") are
 marketing, not design evidence; where they disagree with a design page, the design page wins.

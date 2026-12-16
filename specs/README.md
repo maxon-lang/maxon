@@ -3,7 +3,7 @@
 The spec tests, edited by hand as any test is. They were maxon's spec tests, converted and then fixed up to the cutover,
 from the maxon specs that `SOURCE` pins (`tree <hash> commit <commit>`: the git tree hash of maxon's `specs/` and the commit it
 was taken at); since then no step of the gate converts or rewrites them. A test is added, changed or skipped in its file (a
-`<!-- skip: reason -->`, `<!-- manual: reason -->` or `<!-- native: reason -->` line after its marker), and a language change
+`<!-- skip: reason -->` or `<!-- manual: reason -->` line after its marker), and a language change
 that makes a listed test wrong edits that test. The runner alone writes `passed.txt`: `.\tools\gate.ps1 specs --record`
 writes it again from a run of every test, and a record that `--only=<file.md>`, `--filter=` or `--shard=` narrows rewrites the
 rows of the tests it ran, drops those of its tests that their files no longer hold (a deleted file's, named by `--only=`), and

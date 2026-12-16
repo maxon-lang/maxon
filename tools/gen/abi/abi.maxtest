@@ -34,8 +34,15 @@ function tableProblem(src String) returns String
 	panic("the table was accepted, where a test expects a refusal")
 end 'tableProblem'
 
+// accepted is every output of the table src, which a test expects accepted: what names the table in the failure.
+function accepted(src String, what String) returns output.Outputs
+	return try generated(src) otherwise (error) 'refused'
+		panic("{what} is refused: {error.text()}")
+	end 'refused'
+end 'accepted'
+
 test 'a small table generates each file of layouts and the imports'
-	let outs = try generated(smallTable()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let outs = accepted(smallTable(), what: "the small table")
 	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
 	Expect.contains(runtimeCode, needle: "let wordBytes = 8 as Count\n", message: "a plain row")
 	Expect.contains(runtimeCode, needle: "\n#if os(Windows)\n\t// entryOverlappedOffset is the OVERLAPPED.\n\tlet entryOverlappedOffset = 8 as Count\n#else\n#endif\n", message: "a field only Windows' entry has")
@@ -62,7 +69,7 @@ end 'a small table generates each file of layouts and the imports'
 
 test 'a row of the target is in the target layout alone'
 	let src = "{smallTable()}const\tpageBytes\t4096\tplain\ttarget\t-\tthe size of a page.\n"
-	let outs = try generated(src) otherwise panic("the table with a target row is refused: {tableProblem(src)}")
+	let outs = accepted(src, what: "the table with a target row")
 	Expect.contains(fixture.outputCode(outs, path: targetOutput), needle: "// pageBytes is the size of a page.\nexport let pageBytes = 4096\n", message: "a target row")
 	if fixture.outputCode(outs, path: backendOutput).contains("pageBytes") then panic("a row of the target alone is in the backend's file")
 	Expect.contains(tableProblem("{smallTable()}const\tpageBytes\t4096\tplain\ttarget\t16384\tthe size of a page.\n"), needle: "the target's layout", message: "an arm64 value of a target row")
@@ -93,7 +100,7 @@ end 'a cell that its column does not hold is refused at its line'
 
 test 'a row may hold any value a word holds, its top bit set'
 	let words = "{smallTable()}const\ttopBit\t0x8000000000000000\tplain\truntime\t-\tthe top bit.\nconst\tallBits\t0xFFFFFFFFFFFFFFFF\tplain\truntime\t-\tevery bit.\nconst\tmostCount\t18446744073709551615\tplain\truntime\t-\tthe most.\n"
-	let outs = try generated(words) otherwise panic("a table of whole words is refused: {tableProblem(words)}")
+	let outs = accepted(words, what: "a table of whole words")
 	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
 	Expect.contains(runtimeCode, needle: "let topBit = 9223372036854775808 as Count\n", message: "the top bit")
 	Expect.contains(runtimeCode, needle: "let allBits = 18446744073709551615 as Count\n", message: "every bit, in hex")
@@ -115,7 +122,7 @@ let debuggerRows = "const\tgreenIdOffset\t3\twords\truntime debugger\t-\twhere i
 // which the generator accepts: the destination's file holds none of the small table's rows, and the runtime's holds runtimeLine.
 function destinationOutputs(rows String, destination String, runtimeLine String) returns output.Outputs
 	let table = "{smallTable()}{rows}"
-	let outs = try generated(table) otherwise panic("the rows of {destination} are refused: {tableProblem(table)}")
+	let outs = accepted(table, what: "the table of the rows of {destination}")
 	if fixture.outputCode(outs, path: destination).contains("wordBytes") then panic("a row that {destination} does not read is in its file")
 	if not fixture.outputCode(outs, path: runtimeOutput).contains(runtimeLine) then panic("a row of the runtime's and {destination}'s is not in the runtime's file")
 	return outs
@@ -157,7 +164,7 @@ end 'a signal row holds flags, and a system has a name and a number of a signal 
 
 test 'an uncatchable signal has that flag alone, and its number is generated as every signal row has its own'
 	let src = "{smallTable()}signal\tSIGKILL\t9\t9\tuncatchable\tkill\nsignal\tSIGEMT\t-\t7\tthrow\temulate instruction executed\n"
-	let outs = try generated(src) otherwise panic("an uncatchable signal row is refused: {tableProblem(src)}")
+	let outs = accepted(src, what: "an uncatchable signal row")
 	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
 	Expect.contains(runtimeCode, needle: "// linuxSigkill is SIGKILL's number on Linux: kill.\nlet linuxSigkill = 9 as Count\n", message: "a signal's number on Linux")
 	Expect.contains(runtimeCode, needle: "// macosSigemt is SIGEMT's number on macOS: emulate instruction executed.\nlet macosSigemt = 7 as Count\n", message: "a signal of macOS alone")
@@ -186,6 +193,37 @@ test 'a malformed import row is refused at its line'
 	end 'rows'
 	_ = try generated("{smallTable()}import\tmacos\tfcntl\t2\n") otherwise panic("a variadic function of macOS is refused")
 end 'a malformed import row is refused at its line'
+
+// violationRows are two kinds of violation, whose second's reports end in a tail, and an access that a report names, after the
+// small table's rows, which end at line 11.
+let violationRows = "violation\tleak\tleak\t-\ta value still live at the end.\nviolation\tprovenAccess\tproven access out of range\t: the proof is wrong\tan access past the end.\naccess\tpop\ta pop\tthe move of the last element.\n"
+
+test 'a kind of violation is numbered by its place, and its tail and the accesses a report names go to the runtime and the IR'
+	let src = "{smallTable()}{violationRows}"
+	let outs = accepted(src, what: "the table of the violation rows")
+	let irCode = fixture.outputCode(outs, path: irOutput)
+	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	if runtimeCode.contains("leakViolationTail") then panic("a kind of no tail has one")
+	if runtimeCode.contains("AccessKind") then panic("the runtime's file names the accesses, which the door is given")
+	Expect.contains(runtimeCode, needle: "\n// provenAccessViolationName names an access past the end.\nlet provenAccessViolationName = \"proven access out of range\"\n", message: "the name of a kind")
+	Expect.contains(runtimeCode, needle: "\n// provenAccessViolationTail ends the detail of a report of an access past the end.\nlet provenAccessViolationTail = \": the proof is wrong\"\n", message: "the runtime's tail of a kind")
+	Expect.contains(irCode, needle: "export let leakViolation = 0 as Count\n", message: "the number of the first kind")
+	Expect.contains(irCode, needle: "export let provenAccessViolation = 1 as Count\n", message: "the number of the second kind")
+	Expect.contains(irCode, needle: "export let provenAccessViolationTail = \": the proof is wrong\"\n", message: "the IR's tail of a kind")
+	Expect.contains(irCode, needle: "export enum AccessKind\n\t// pop is the move of the last element.\n\tpop\nend 'AccessKind'\n", message: "a case of each access")
+	Expect.contains(irCode, needle: "export function accessName(kind AccessKind) returns String\n\treturn match kind 'kind'\n\t\tpop gives \"a pop\"\n\tend 'kind'\n", message: "the name of each access")
+	Expect.contains(tableProblem("{src}access\tleak\tleaking\tx.\n"), needle: ":15: leak is declared twice", message: "an access of a kind's name")
+	Expect.contains(tableProblem("{smallTable()}violation\tleak\tleak\ta value.\n"), needle: ":12: a violation row has 5 tab-separated columns, found 4", message: "a kind without its tail")
+end 'a kind of violation is numbered by its place, and its tail and the accesses a report names go to the runtime and the IR'
+
+test 'a piece of the text of a report detail is written to the runtime and the IR alike'
+	let src = "{smallTable()}detail\tindexText\t at index \tbefore the index.\n"
+	let outs = accepted(src, what: "the table of a detail row")
+	Expect.contains(fixture.outputCode(outs, path: runtimeOutput), needle: "\n// indexText is before the index.\nlet indexText = \" at index \"\n", message: "the runtime's piece")
+	Expect.contains(fixture.outputCode(outs, path: irOutput), needle: "\n// indexText is before the index.\nexport let indexText = \" at index \"\n", message: "the IR's piece")
+	Expect.contains(tableProblem("{src}detail\tindexText\tx\tx.\n"), needle: ":13: indexText is declared twice", message: "a piece's name twice")
+	Expect.contains(tableProblem("{smallTable()}detail\tindexText\t at index \n"), needle: ":12: a detail row has 4 tab-separated columns, found 3", message: "a piece without its doc")
+end 'a piece of the text of a report detail is written to the runtime and the IR alike'
 
 // importCaseOf is the name of the case of ast.HostImport that the import row of a C name makes.
 function importCaseOf(name String) returns String

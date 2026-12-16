@@ -1,0 +1,285 @@
+// The checks of --sanitize (ast.RuntimeSwitches.sanitizes), written into a copy of a module's code once the optimizer is done
+// with it (sanitizedCode), so that no pass, the module's own or a caller's inline, sees a check and a sanitized build's verdict
+// is about the code a plain build runs.
+//
+// Each access that the interpreter tests where the code has no test of its own (interp's elementCell, bufferByte, textByte,
+// execLoadWord and requireFilledCell) gets that test here. A native build's accesses are split by then (buffers.maxon), so
+// the index of an ElemAt, an ElemAddrAt, a ByteAt or a WordAt, plus its displacement and, for a WordAt, the bytes after the
+// first that it reads, is tested against the length of the collection whose Buffer or StrBytes gave its data; the word of a
+// filled ElemAt, and of a filled LoadAt through an element's address, is tested against the empty slot (ir.emptySlotWord).
+// A proven call that no expansion made a load is tested by what the checker proved of it, which its entry's proven column
+// says (ir.provenAccess), as the interpreter's requireProven tests it. A failed test goes to a block of its own after the
+// function's, which calls the report door (runtime/sanitize.maxon), as the expansion's checks fail to theirs
+// (expand.maxon): a test that passes costs a compare and a branch.
+
+// noSource is the source of a register that no Buffer or StrBytes defines.
+let noSource = ir.noReg
+
+// sanitizesModule is whether the functions of the module m of p get the checks: under the switch, outside the runtime's tier,
+// which the checks' door is in and which Go's race detector leaves out (NoInstrument) as well.
+export function sanitizesModule(p ast.Project, m Count) returns bool
+	return p.switches.sanitizes and not p.moduleAt(m).tier.isRuntime
+end 'sanitizesModule'
+
+export type Sanitizer
+	// By register: the collection whose elements the Buffer or StrBytes that defines it addresses, or noSource, and of
+	// which kind.
+	var source as ir.RegList
+	var sourceOf as Array with ir.Collection
+	// By register: whether a Datum defines it, the elements of a switch's table.
+	var tables as Array with bool
+	var made as ir.InstrList
+	var rw as Rewriting
+	// place is where the access being tested is, which its report names (accessPlace).
+	var place as String
+
+	export static function new() returns Sanitizer
+		return Sanitizer{source: ir.RegList.create(0), sourceOf: Array.create(0), tables: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: ""}
+	end 'new'
+
+	// sanitize writes the checks of f, a function of the module of p that ms holds, and says whether it had a place for one.
+	export function sanitize(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState) returns bool
+		if not holdsSite(f) then return false
+		let name = ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+		self.findSources(f)
+		var old = rw.begin(f)
+		for x in old.drain() 'instrs'
+			rw.reach(f)
+			if testsAt(x) then place = accessPlace(p, f: f, name: name, k: rw.k)
+			self.testIndex(f, x: x)
+			self.testProven(f, x: x)
+			let filled = x.op == ir.Opcode.opElemAt and ir.elemAtFilled(x)
+			let dst = x.dst
+			let index = ir.elemAtIndex(x) if filled else ir.noReg
+			let disp = ir.elemAtDisp(x) if filled else 0 as ir.Word
+			let throughAddress = filledThroughAddress(x)
+			f.instrs.push(x)
+			if filled then self.testFilled(f, element: dst, index: index, disp: disp)
+			if throughAddress then self.testNotEmpty(f, element: dst, symbol: ir.Rt.rtSanitizeEmptyAddress, access: ir.AccessKind.elementReadThroughAddress, details: Array.create(0))
+			rw.next(f)
+		end 'instrs'
+		rw.finish(f, old: old)
+		return true
+	end 'sanitize'
+
+	// findSources finds, by register of f, the collection each Buffer and StrBytes addresses, and each Datum.
+	function findSources(mutates self, f ir.IrFunction)
+		let n = f.regs.count()
+		source.clear()
+		sourceOf.clear()
+		tables.clear()
+		for _ in 0 upto n 'regs'
+			source.push(noSource)
+			sourceOf.push(ir.Collection.collectionArray)
+			tables.push(false)
+		end 'regs'
+		for x in f.instrs 'instrs'
+			if x.dst == ir.noReg then continue 'instrs'
+			let r = ir.regIndex(x.dst)
+			if x.op == ir.Opcode.opBuffer 'buffer'
+				try source.set(r, value: ir.bufferSrc(x)) otherwise panic("opt: a register past the function's")
+			end 'buffer' else if x.op == ir.Opcode.opStrBytes 'bytes'
+				try source.set(r, value: ir.strBytesSrc(x)) otherwise panic("opt: a register past the function's")
+				try sourceOf.set(r, value: ir.Collection.collectionString) otherwise panic("opt: a register past the function's")
+			end 'bytes' else if x.op == ir.Opcode.opDatum 'table'
+				try tables.set(r, value: true) otherwise panic("opt: a register past the function's")
+			end 'table'
+		end 'instrs'
+	end 'findSources'
+
+	// testIndex writes the test of the index of x, before it, where x accesses a collection at an index with no test of its
+	// own (isSite): the index plus the displacement, and the bytes after it that a word reads, below the collection's length.
+	function testIndex(mutates self, mutates f ir.IrFunction, x ir.Instr)
+		if x.op == ir.Opcode.opElemAt 'element'
+			self.testAt(f, data: ir.elemAtData(x), index: ir.elemAtIndex(x), disp: ir.elemAtDisp(x), last: 0, access: ir.AccessKind.elementRead)
+		end 'element' else if x.op == ir.Opcode.opElemAddrAt 'address'
+			let access = ir.AccessKind.byteAddress if ir.elemAddrAtShift(x) == ir.byteElementShift else ir.AccessKind.elementAddress
+			self.testAt(f, data: ir.elemAddrAtData(x), index: ir.elemAddrAtIndex(x), disp: ir.elemAddrAtDisp(x), last: 0, access: access)
+		end 'address' else if x.op == ir.Opcode.opByteAt 'byte'
+			self.testAt(f, data: ir.byteAtData(x), index: ir.byteAtIndex(x), disp: ir.byteAtDisp(x), last: 0, access: self.byteRead(ir.byteAtData(x)))
+		end 'byte' else if x.op == ir.Opcode.opWordAt 'word'
+			let last = table.predecessor(rawBytes(ir.wordAtWidth(x)))
+			self.testAt(f, data: ir.wordAtData(x), index: ir.wordAtIndex(x), disp: ir.wordAtDisp(x), last: last, access: self.byteRead(ir.wordAtData(x)))
+		end 'word' else if isSite(x.op) 'unhandled'
+			panic("opt: a check site {ir.opcodeName(x.op)} that the sanitizer does not test")
+		end 'unhandled'
+	end 'testIndex'
+
+	// byteRead is a read of a byte of the elements data addresses, by the kind of its collection.
+	function byteRead(data ir.Reg) returns ir.AccessKind
+		return ir.AccessKind.stringByteRead if table.itemAt(sourceOf, at: ir.regIndex(data)) == ir.Collection.collectionString else ir.AccessKind.byteRead
+	end 'byteRead'
+
+	// testAt writes the test that index plus disp plus last is below the length of the collection whose elements data
+	// addresses, failing to a report of the access, where data is a collection's: the elements of a switch's table (a Datum)
+	// have no length and need no test, since the switch tested its index.
+	function testAt(mutates self, mutates f ir.IrFunction, data ir.Reg, index ir.Reg, disp ir.Word, last Count, access ir.AccessKind)
+		let src = table.itemAt(source, at: ir.regIndex(data))
+		if src == noSource 'noCollection'
+			if table.itemAt(tables, at: ir.regIndex(data)) then return
+			panic("opt: an access in {f.name} of elements that no Buffer, StrBytes or Datum gives")
+		end 'noCollection'
+		let of = table.itemAt(sourceOf, at: ir.regIndex(data))
+		let length = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newLength(length, src: src, of: of))
+		let offset = try disp + (last as ir.Word) otherwise panic("opt: a displacement past a word")
+		let at = indexPlus(f, out: made, index: index, disp: offset)
+		self.writeMade(f)
+		self.testOutside(f, value: at, limit: length, access: access, index: at, length: length)
+	end 'testAt'
+
+	// testProven writes, before x where x is a proven call, the test of what the checker proved of it, which its entry's
+	// proven column says (ir.provenAccess), failing to a report of its access at its index outside the collection.
+	function testProven(mutates self, mutates f ir.IrFunction, x ir.Instr)
+		if not ir.isProvenCall(x) then return
+		let proof = ir.provenAccessOf(x)
+		let length = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newLength(length, src: ir.callRuntimeArg(f, x: x, i: proof.collection), of: ir.Collection.collectionArray))
+		match proof.requirement 'requirement'
+			indexBelow(index) then self.testOutside(f, value: ir.callRuntimeArg(f, x: x, i: index), limit: length, access: proof.access, index: ir.callRuntimeArg(f, x: x, i: index), length: length)
+			nonEmpty then self.testNonEmpty(f, length: length, access: proof.access)
+			room(index, width) then self.testRoom(f, index: ir.callRuntimeArg(f, x: x, i: index), width: ir.callRuntimeArg(f, x: x, i: width), length: length, access: proof.access)
+		end 'requirement'
+	end 'testProven'
+
+	// testNonEmpty writes the test that length is not 0: that 0 is below it, which a report gives as the index.
+	function testNonEmpty(mutates self, mutates f ir.IrFunction, length ir.Reg, access ir.AccessKind)
+		let zero = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newConst(zero, value: 0))
+		self.testOutside(f, value: zero, limit: length, access: access, index: zero, length: length)
+	end 'testNonEmpty'
+
+	// testRoom writes the test that width bytes from index fit in length, as the interpreter's roomInside does: index plus
+	// width not past length. The sum could wrap, so it is tested as width below length plus 1 and then index below what is
+	// left of length past width, plus 1. A failure block has one edge in, so each test has a trap of its own.
+	function testRoom(mutates self, mutates f ir.IrFunction, index ir.Reg, width ir.Reg, length ir.Reg, access ir.AccessKind)
+		let one = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newConst(one, value: 1))
+		self.testAtMost(f, value: width, bound: length, one: one, access: access, index: index, length: length)
+		let rest = wrapping(f, op: ir.BinOp.binSub, left: length, right: width)
+		self.testAtMost(f, value: index, bound: rest, one: one, access: access, index: index, length: length)
+	end 'testRoom'
+
+	// testAtMost writes the test that value is at most bound, as value below bound plus one, which cannot wrap for a bound no
+	// more than a length, failing to a report of the access at index outside length.
+	function testAtMost(mutates self, mutates f ir.IrFunction, value ir.Reg, bound ir.Reg, one ir.Reg, access ir.AccessKind, index ir.Reg, length ir.Reg)
+		let limit = wrapping(f, op: ir.BinOp.binAdd, left: bound, right: one)
+		self.testOutside(f, value: value, limit: limit, access: access, index: index, length: length)
+	end 'testAtMost'
+
+	// testFilled writes, after the filled read of element at index plus disp, the test that it is not the empty slot.
+	function testFilled(mutates self, mutates f ir.IrFunction, element ir.Reg, index ir.Reg, disp ir.Word)
+		let at = indexPlus(f, out: rw.traps, index: index, disp: disp)
+		self.testNotEmpty(f, element: element, symbol: ir.Rt.rtSanitizeEmpty, access: ir.AccessKind.elementRead, details: [at])
+	end 'testFilled'
+
+	// testNotEmpty writes, after a filled read of element, the test that it is not the empty slot, failing to a report of the
+	// access by the door symbol with details.
+	function testNotEmpty(mutates self, mutates f ir.IrFunction, element ir.Reg, symbol ir.Rt, access ir.AccessKind, details Array with ir.Reg)
+		let word = ir.emptySlotWord(f, made: made, element: element, string: f.regAt(ir.regIndex(element)) == ir.IrKind.kindString)
+		self.writeMade(f)
+		let zero = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newConst(zero, value: 0))
+		// The word is 0 exactly at the empty slot, so a word not above 0 fails the test.
+		self.testBelow(f, value: zero, limit: word, symbol: symbol, access: access, details: details)
+	end 'testNotEmpty'
+
+	// testOutside writes the test that value is below limit, failing to a report of the access at index outside a collection of
+	// length.
+	function testOutside(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, access ir.AccessKind, index ir.Reg, length ir.Reg)
+		self.testBelow(f, value: value, limit: limit, symbol: ir.Rt.rtSanitizeOutside, access: access, details: [index, length])
+	end 'testOutside'
+
+	// testBelow writes the test that value is below limit, failing to a trap that calls the report door symbol with the
+	// place of the access, its name and details.
+	function testBelow(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, symbol ir.Rt, access ir.AccessKind, details Array with ir.Reg)
+		let site = textReg(f, out: rw.traps, text: place.clone())
+		let name = textReg(f, out: rw.traps, text: ir.accessName(access))
+		var args = [site, name]
+		for r in details 'details'
+			args.push(r)
+		end 'details'
+		let fail = rw.trapCalling(f, symbol: symbol, args: args)
+		f.instrs.push(ir.newBounds(value, length: limit, fail: fail))
+	end 'testBelow'
+
+	// writeMade moves what made holds to the end of f's instructions.
+	function writeMade(mutates self, mutates f ir.IrFunction)
+		for y in made.drain() 'made'
+			f.instrs.push(y)
+		end 'made'
+	end 'writeMade'
+end 'Sanitizer'
+
+// wrapping is the register of an unsigned op of left and right that f's instructions then end in, which the caller knows
+// cannot wrap.
+function wrapping(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	let r = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newBin(r, op: op, left: left, right: right, unsigned: true, fail: ir.noBlock))
+	return r
+end 'wrapping'
+
+// textReg is a register of a String of text, which out makes.
+function textReg(mutates f ir.IrFunction, mutates out ir.InstrList, consumes text String) returns ir.Reg
+	let r = f.newReg(ir.IrKind.kindString)
+	let n = f.strings.count()
+	f.strings.push(text)
+	out.push(ir.newStr(r, text: ir.indexOf(n), character: false))
+	return r
+end 'textReg'
+
+// indexPlus is index plus disp, the sum written to out where disp is not 0.
+function indexPlus(mutates f ir.IrFunction, mutates out ir.InstrList, index ir.Reg, disp ir.Word) returns ir.Reg
+	if disp == 0 then return index
+	let constant = f.newReg(ir.IrKind.kindScalar)
+	out.push(ir.newConst(constant, value: disp))
+	let sum = f.newReg(ir.IrKind.kindScalar)
+	out.push(ir.newBin(sum, op: ir.BinOp.binAdd, left: index, right: constant, unsigned: true, fail: ir.noBlock))
+	return sum
+end 'indexPlus'
+
+// rawBytes is how many bytes a load of a width reads.
+function rawBytes(width ir.RawWidth) returns Count
+	return match width 'width'
+		width8 gives 1 as Count
+		width16 gives 2 as Count
+		width32 gives 4 as Count
+		width64 gives 8 as Count
+	end 'width'
+end 'rawBytes'
+
+// accessPlace is where the access k of f, a function of p whose symbol is name, is, as its report names it: name, and where f keeps
+// spans and k has one, the file, line and column of the statement k was made for, as panicLocation names a panic's (the build's
+// debug info).
+function accessPlace(p ast.Project, f ir.IrFunction, name String, k Count) returns String
+	let span = ir.spanAt(f, k: k)
+	if span == ir.noSpan then return name.clone()
+	let m = p.moduleAt(ast.modIndex(ir.spanModule(f.origins, s: span)))
+	return "{name} ({ast.columnLocation(m, offset: ir.spanOffset(span))})"
+end 'accessPlace'
+
+// holdsSite is whether f, not counting the bodies it holds, has an access that the pass tests.
+function holdsSite(f ir.IrFunction) returns bool
+	for x in f.instrs 'instrs'
+		if testsAt(x) then return true
+	end 'instrs'
+	return false
+end 'holdsSite'
+
+// testsAt is whether x is an access that the pass tests: a check site, a proven call or a filled read through an address.
+function testsAt(x ir.Instr) returns bool
+	return isSite(x.op) or ir.isProvenCall(x) or filledThroughAddress(x)
+end 'testsAt'
+
+// filledThroughAddress is whether x reads an element through its address and takes its slot to be filled, which the
+// interpreter tests (exec's requireFilledCell) and the expansion did not make one read of the element.
+function filledThroughAddress(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opLoadAt and ir.loadAtFilled(x)
+end 'filledThroughAddress'
+
+// isSite is whether op is an access of the elements that a Buffer, a StrBytes or a Datum gave, at an index that only the
+// pass tests: the check sites, the only accesses of a native build's code at an index of the program's collections. A
+// LoadRaw reads what the runtime's own code addresses, and nothing of the program's.
+function isSite(op ir.Opcode) returns bool
+	return op == ir.Opcode.opElemAt or op == ir.Opcode.opElemAddrAt or op == ir.Opcode.opByteAt or op == ir.Opcode.opWordAt
+end 'isSite'

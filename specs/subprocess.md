@@ -4991,7 +4991,6 @@ feed settled, child exit 7
 
 <!-- test: subprocess-streaming-a-megabyte-stdin-feed-to-a-child-that-has-exited-settles -->
 <!-- tier: stdlib/system/subprocess -->
-<!-- native: it builds its megabyte feed a byte at a time before it starts the child, which the interpreter runs for longer than the gate may spend on one test where the executable takes a fraction of a second -->
 The same feed with a line larger than a pipe holds: the first push meets the broken pipe and the feed is spent.
 ```maxon
 function main() returns ExitCode

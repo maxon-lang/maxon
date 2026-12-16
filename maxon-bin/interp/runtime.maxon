@@ -6,17 +6,12 @@ let indexOutOfRangeMessage = "index out of range"
 
 let missingKeyMessage = "map has no such key"
 
-// argAt is the register of an entry's i-th argument.
-function argAt(f ir.IrFunction, x ir.Instr, i Count) returns ir.Reg
-	return f.argAt(try ir.callRuntimeArgsStart(x) + i otherwise panic("interp: an argument past the pool"))
-end 'argAt'
-
 function argNum(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns ir.Word
-	return vm.num(argAt(f, x: x, i: i))
+	return vm.num(ir.callRuntimeArg(f, x: x, i: i))
 end 'argNum'
 
 function argRef(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
-	return vm.ref(argAt(f, x: x, i: i))
+	return vm.ref(ir.callRuntimeArg(f, x: x, i: i))
 end 'argRef'
 
 // result is the register that gets what an entry gives, which must be one that the call receives.
@@ -91,10 +86,12 @@ enum IndexRoom
 	insertion
 end 'IndexRoom'
 
-// checkedIndex is collectionWord whose word is an index inside the collection for room. An element index past the end is
-// outsideAccess; an insertion index past the end traps, as no proven entry inserts.
+// checkedIndex is collectionWord whose word is an index inside the collection for room. A proven call is held to what the
+// checker proved of it first (requireProven); an element index past the end is outsideAccess, and an insertion index past
+// the end traps, as no proven entry inserts.
 function checkedIndex(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, room IndexRoom, what String) returns (Count, Count) throws Halt
 	let (a, i) = try collectionWord(vm, f: f, x: x, kind: kind, what: what)
+	if ir.isProvenCall(x) then try requireProven(vm, f: f, x: x)
 	let n = collectionCount(vm, o: a)
 	let inside = match room 'room'
 		element gives i < n
@@ -107,6 +104,13 @@ function checkedIndex(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, ro
 	end 'failure'
 	throw failure
 end 'checkedIndex'
+
+// changedElement is checkedIndex of an element that the entry, an access, takes out or writes, which changes its collection.
+function changedElement(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, access ir.AccessKind) returns (Count, Count) throws Halt
+	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kind, room: IndexRoom.element, what: ir.accessName(access))
+	try restructure(vm, o: a)
+	return (a, i)
+end 'changedElement'
 
 function entryWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a write")
@@ -254,7 +258,7 @@ end 'entryStrView'
 function newShared(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, what String) returns Count throws Halt
 	vm.tracking = true
 	let box = newSharedBox(vm, kind: kind)
-	try store(vm, f: f, c: vm.h.field(box, i: 0), src: argAt(f, x: x, i: 0), what: what)
+	try store(vm, f: f, c: vm.h.field(box, i: 0), src: ir.callRuntimeArg(f, x: x, i: 0), what: what)
 	return box
 end 'newShared'
 
@@ -374,14 +378,39 @@ end 'execBounds'
 // provenOutside is the violation of an access that no check guards, because the checker proved its index in range, at an
 // index that is not: so the proof is wrong.
 function provenOutside(mutates vm Vm, what String, index Count, count Count) returns Halt
-	return violation(vm, kind: provenAccess, message: "{what} at index {index}, count {count}: the access has no check, and the checker's proof that the index is in range is wrong")
+	return violation(vm, kind: provenAccess, message: "{what}{ir.reportIndexText}{index}{ir.reportCountText}{count}{ir.provenAccessViolationTail}")
 end 'provenOutside'
 
-// outsideAccess is what an entry that reads, writes or moves out an element does at an index past the end: the violation
-// of a proof that is wrong, for a call the checker proved (ir.callRuntimeProven), the panic of the try that the call
-// carries (ir.callFailure), and the entry's trap otherwise.
+// requireProven goes on when the proven call x holds to what the checker proved of it, which its entry's proven column says
+// (ir.provenAccess), as --sanitize tests it (opt.Sanitizer.testProven): a call that does not is the proof wrong. A count
+// that is not empty reports index 0.
+function requireProven(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let proof = ir.provenAccessOf(x)
+	let n = collectionCount(vm, o: argRef(vm, f: f, x: x, i: proof.collection))
+	let index = match proof.requirement 'index'
+		indexBelow(at) gives ir.bitsOfWord(argNum(vm, f: f, x: x, i: at))
+		nonEmpty gives 0 as Count
+		room(at, _) gives ir.bitsOfWord(argNum(vm, f: f, x: x, i: at))
+	end 'index'
+	let inside = match proof.requirement 'inside'
+		indexBelow(_) gives index < n
+		nonEmpty gives n > 0
+		room(_, width) gives roomInside(index, width: ir.bitsOfWord(argNum(vm, f: f, x: x, i: width)), n: n)
+	end 'inside'
+	if not inside then throw provenOutside(vm, what: ir.accessName(proof.access), index: index, count: n)
+end 'requireProven'
+
+// roomInside is whether width bytes from at are inside a collection of n.
+function roomInside(at Count, width Count, n Count) returns bool
+	let past = try at + width otherwise return false
+	return past <= n
+end 'roomInside'
+
+// outsideAccess is what an entry that reads, writes or moves out an element does at an index past the end, of a call that
+// the checker did not prove, which requireProven holds: the panic of the try that the call carries (ir.callFailure), and the
+// entry's trap otherwise.
 function outsideAccess(mutates vm Vm, f ir.IrFunction, x ir.Instr, what String, index Count, count Count) returns Halt
-	if ir.callRuntimeProven(x) then return provenOutside(vm, what: what, index: index, count: count)
+	if ir.isProvenCall(x) then panic("interp: a proven call of {ir.rtText(ir.callRuntimeSymbol(x))} outside its collection that requireProven let through")
 	let failure = ir.callFailure(f, x: x)
 	if failure != ir.noFailure then return trapAt(vm, location: f.stringAt(failure), message: f.stringAt(ir.failureMessage(failure)))
 	return trap(vm, message: indexOutOfRangeMessage)
@@ -392,7 +421,7 @@ end 'outsideAccess'
 // invariant broken.
 function requireFilledCell(mutates vm Vm, c Count, what String) throws Halt
 	if vm.h.cellRAt(c) == 0 'empty'
-		throw violation(vm, kind: emptySlotRead, message: "{what} finds its slot empty: the read has no test, since no slot below an array's count is empty, and something emptied this one")
+		throw violation(vm, kind: emptySlotRead, message: "{what}{ir.emptySlotReadViolationTail}")
 	end 'empty'
 end 'requireFilledCell'
 
@@ -414,7 +443,7 @@ end 'elementCell'
 function execElemAddr(mutates vm Vm, x ir.Instr) throws Halt
 	let o = vm.ref(ir.elemAddrArr(x))
 	if vm.h.oKindAt(o) == kindBytes 'byte'
-		let b = try collection(vm, o: o, kind: kindBytes, what: "a byte address")
+		let b = try collection(vm, o: o, kind: kindBytes, what: ir.accessName(ir.AccessKind.byteAddress))
 		let i = ir.bitsOfWord(vm.num(ir.elemAddrIndex(x)))
 		if i >= vm.h.bufferAt(vm.h.oDataAt(b)).count() 'outside'
 			panic("interp: a byte address at an index that no check let through")
@@ -423,7 +452,7 @@ function execElemAddr(mutates vm Vm, x ir.Instr) throws Halt
 		giveAddress(vm, x: x, c: c)
 		return
 	end 'byte'
-	let c = try elementCell(vm, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), what: "an element address")
+	let c = try elementCell(vm, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), what: ir.accessName(ir.AccessKind.elementAddress))
 	giveAddress(vm, x: x, c: c)
 end 'execElemAddr'
 
@@ -446,10 +475,10 @@ end 'byteCell'
 
 // execElemLoad reads an element, as a LoadAt reads through the address that ElemAddr gives.
 function execElemLoad(mutates vm Vm, x ir.Instr) throws Halt
-	let what = "a read of an element"
+	let what = ir.accessName(ir.AccessKind.elementRead)
 	let c = try elementCell(vm, arr: ir.elemLoadArr(x), index: ir.elemLoadIndex(x), what: what)
 	if ir.elemLoadFilled(x) 'filled'
-		try requireFilledCell(vm, c: c, what: "{what} at index {ir.bitsOfWord(vm.num(ir.elemLoadIndex(x)))}")
+		try requireFilledCell(vm, c: c, what: "{what}{ir.reportIndexText}{ir.bitsOfWord(vm.num(ir.elemLoadIndex(x)))}")
 	end 'filled'
 	if vm.tracking then try requireReachableCell(vm, c: c, what: what)
 	raceCell(vm, c: c, write: false)
@@ -493,10 +522,10 @@ function execLoadWord(mutates vm Vm, x ir.Instr) throws Halt
 end 'execLoadWord'
 
 function bufferByte(mutates vm Vm, o Count, i Count) returns Byte throws Halt
-	let b = try collection(vm, o: o, kind: kindBytes, what: "a byte read")
+	let b = try collection(vm, o: o, kind: kindBytes, what: ir.accessName(ir.AccessKind.byteRead))
 	let data = vm.h.oDataAt(b)
 	if i >= vm.h.bufferAt(data).count() 'outside'
-		throw provenOutside(vm, what: "a byte read", index: i, count: vm.h.bufferAt(data).count())
+		throw provenOutside(vm, what: ir.accessName(ir.AccessKind.byteRead), index: i, count: vm.h.bufferAt(data).count())
 	end 'outside'
 	return try vm.h.bufferAt(data).get(i) otherwise panic("bufferAt: index out of range")
 end 'bufferByte'
@@ -504,7 +533,7 @@ end 'bufferByte'
 function textByte(mutates vm Vm, o Count, i Count) returns Byte throws Halt
 	let at = try textIndex(vm, o: o, what: "a string byteAt")
 	if i >= vm.h.textAt(at).byteLength() 'outside'
-		throw provenOutside(vm, what: "a string byte read", index: i, count: vm.h.textAt(at).byteLength())
+		throw provenOutside(vm, what: ir.accessName(ir.AccessKind.stringByteRead), index: i, count: vm.h.textAt(at).byteLength())
 	end 'outside'
 	return vm.h.textAt(at).byteAt(i)
 end 'textByte'
@@ -512,7 +541,7 @@ end 'textByte'
 // indexedElement is the place of the element of the array at argument 0 at the index at argument 1, which must be below its
 // count.
 function indexedElement(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Halt
-	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.element, what: "an element address")
+	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.elementAddress))
 	raceStructure(vm, o: a, write: false)
 	return try vm.h.elementAt(vm.h.oDataAt(a)).get(i) otherwise panic("elementAt: index out of range")
 end 'indexedElement'
@@ -536,8 +565,7 @@ end 'Removal'
 // removeCell takes the place at the index at argument 1 out of the array at argument 0, empties it as removal says, and
 // keeps it for the array's next element.
 function removeCell(mutates vm Vm, f ir.IrFunction, x ir.Instr, removal Removal) throws Halt
-	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.element, what: "a remove")
-	try restructure(vm, o: a)
+	let (a, i) = try changedElement(vm, f: f, x: x, kind: kindArray, access: ir.AccessKind.remove)
 	let e = try vm.h.elementAt(vm.h.oDataAt(a)).remove(i) otherwise panic("interp: an element that was there is gone")
 	match removal 'removal'
 		movedOut then try moveOutOfCollection(vm, x: x, c: e, what: "the remove")
@@ -561,16 +589,17 @@ end 'entryArrayElem'
 
 function entryArrayInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
-	let e = try moveIn(vm, f: f, holder: a, src: argAt(f, x: x, i: 2), what: "the insert")
+	let e = try moveIn(vm, f: f, holder: a, src: ir.callRuntimeArg(f, x: x, i: 2), what: "the insert")
 	try restructure(vm, o: a)
 	vm.h.elementAt(vm.h.oDataAt(a)).insert(i, value: e)
 end 'entryArrayInsert'
 
 // entryArrayPop moves the last element out, which the code checked there is, or the checker proved.
 function entryArrayPop(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a pop")
+	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: ir.accessName(ir.AccessKind.pop))
+	if ir.isProvenCall(x) then try requireProven(vm, f: f, x: x)
 	let data = vm.h.oDataAt(a)
-	if vm.h.elementAt(data).count() == 0 then throw outsideAccess(vm, f: f, x: x, what: "a pop", index: 0, count: 0)
+	if vm.h.elementAt(data).count() == 0 then throw outsideAccess(vm, f: f, x: x, what: ir.accessName(ir.AccessKind.pop), index: 0, count: 0)
 	try restructure(vm, o: a)
 	let e = try vm.h.elementAt(data).pop() otherwise panic("interp: an element that was there is gone")
 	try moveOutOfCollection(vm, x: x, c: e, what: "the pop")
@@ -648,7 +677,7 @@ function entryArrayFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, count) = try collectionWord(vm, f: f, x: x, kind: kindArray, what: "a fill")
 	try restructure(vm, o: a)
 	for _ in 0 upto count 'words'
-		let e = try moveIn(vm, f: f, holder: a, src: argAt(f, x: x, i: 2), what: "the fill")
+		let e = try moveIn(vm, f: f, holder: a, src: ir.callRuntimeArg(f, x: x, i: 2), what: "the fill")
 		pushCell(vm, a: a, c: e)
 	end 'words'
 end 'entryArrayFill'
@@ -734,12 +763,12 @@ function entryBytesLen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'entryBytesLen'
 
 function entryBytesGet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: "a byte read")
+	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.byteRead))
 	giveNum(vm, x: x, n: (try vm.h.bufferAt(vm.h.oDataAt(b)).get(i) otherwise panic("bufferAt: index out of range")) as ir.Word)
 end 'entryBytesGet'
 
 function entryBytesElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: "a byte address")
+	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.byteAddress))
 	let c = byteCell(vm, b: b, i: i)
 	giveAddress(vm, x: x, c: c)
 end 'entryBytesElem'
@@ -750,8 +779,7 @@ function lowByte(n ir.Word) returns Byte
 end 'lowByte'
 
 function entryBytesSet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: "a byte write")
-	try restructure(vm, o: b)
+	let (b, i) = try changedElement(vm, f: f, x: x, kind: kindBytes, access: ir.AccessKind.byteWrite)
 	storeBufferByte(vm, data: vm.h.oDataAt(b), at: i, value: lowByte(argNum(vm, f: f, x: x, i: 2)))
 end 'entryBytesSet'
 
@@ -763,13 +791,13 @@ end 'storeBufferByte'
 // entryBytesWriteWord writes the low width bytes of a word over those of a byte array from at on, the least significant
 // first, which the lowering checked are inside it or the checker proved are, as the native entry and the in-place write do.
 function entryBytesWriteWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let what = "a word write"
+	let what = ir.accessName(ir.AccessKind.wordWrite)
 	let (b, at) = try collectionWord(vm, f: f, x: x, kind: kindBytes, what: what)
+	if ir.isProvenCall(x) then try requireProven(vm, f: f, x: x)
 	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
 	let width = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 3))
 	let n = collectionCount(vm, o: b)
-	let room = try at + width otherwise throw outsideAccess(vm, f: f, x: x, what: what, index: at, count: n)
-	if room > n then throw outsideAccess(vm, f: f, x: x, what: what, index: at, count: n)
+	if not roomInside(at, width: width, n: n) then throw outsideAccess(vm, f: f, x: x, what: what, index: at, count: n)
 	try restructure(vm, o: b)
 	let data = vm.h.oDataAt(b)
 	for i in 0 upto width 'bytes'
@@ -785,8 +813,7 @@ function entryBytesInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 end 'entryBytesInsert'
 
 function entryBytesRemove(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: "a byte remove")
-	try restructure(vm, o: b)
+	let (b, i) = try changedElement(vm, f: f, x: x, kind: kindBytes, access: ir.AccessKind.byteRemove)
 	let removed = try vm.h.bufferAt(vm.h.oDataAt(b)).remove(i) otherwise panic("interp: a byte that was there is gone")
 	giveNum(vm, x: x, n: removed as ir.Word)
 end 'entryBytesRemove'

@@ -3,7 +3,7 @@
 // tests of the rows scoped without x64-linux for x64-linux (recordOnLinux).
 
 // hashSeedPin is the hash seed of every program a test runner starts, as maxon's harness hands the programs of a run its own:
-// a program whose output follows a hash, such as a map's order, then prints the same natively, under the interpreter and on
+// a program whose output follows a hash, such as a map's order, then prints the same natively, sanitized and on
 // every run, and the spec results are kept under a stamp that holds the seed, so a run under another one is not the run that
 // the gate replays.
 let hashSeedPin = "1111111111111111"
@@ -21,7 +21,7 @@ let wslVariable = "WSLENV"
 // stampEnvironment is the environment that a test inherits and a result can follow.
 let stampEnvironment = ["MAXON_MAX_PROCS", "MAXON_HASH_SEED", "MAXON_HASH_TIER", selftouch.cacheVariable]
 
-let interpretFlag = "--interpret"
+let sanitizeFlag = "--sanitize"
 
 let requireFlag = "--require-passed"
 
@@ -113,7 +113,7 @@ function onlyFlags(files StringArray) returns StringArray
 	return out
 end 'onlyFlags'
 
-let stepUsage = "usage: gate specstep [--record] [--interpret] [--names-scoped] <compiler>"
+let stepUsage = "usage: gate specstep [--record] [--sanitize] [--names-scoped] <compiler>"
 
 function resultsPath() returns String
 	return binPath("spec-results.txt")
@@ -156,15 +156,15 @@ end 'specsCommand'
 // runStep is `gate specstep`.
 export function runStep(args StringArray) returns ExitCode
 	var recording = false
-	var interpret = false
+	var sanitize = false
 	var namesScoped = false
 	var compilers = StringArray.create(0)
 	for arg in args 'args'
 		if arg == recordFlag 'record'
 			recording = true
-		end 'record' else if arg == interpretFlag 'interpret'
-			interpret = true
-		end 'interpret' else if arg == namesScopedFlag 'names'
+		end 'record' else if arg == sanitizeFlag 'sanitize'
+			sanitize = true
+		end 'sanitize' else if arg == namesScopedFlag 'names'
 			namesScoped = true
 		end 'names' else 'compiler'
 			compilers.push(arg.clone())
@@ -174,7 +174,7 @@ export function runStep(args StringArray) returns ExitCode
 		printError("{stepUsage}\n")
 		return 2
 	end 'usage'
-	try required(compilers.get(0), recording: recording, interpret: interpret, namesScoped: namesScoped) otherwise (error) 'failed'
+	try required(compilers.get(0), recording: recording, sanitize: sanitize, namesScoped: namesScoped) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
@@ -255,7 +255,7 @@ export function removeTestOutputs()
 	end 'entries'
 end 'removeTestOutputs'
 
-// inScratch runs the compiler with the arguments in a directory of its own, which it removes after: the interpreter acts in the
+// inScratch runs the compiler with the arguments in a directory of its own, which it removes after: a run acts in the
 // directory it is started in, where the spec tests that write files would leave them, and the tests write beside the compiler,
 // in bin/, what is removed too.
 export function inScratch(compiler String, args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
@@ -270,17 +270,17 @@ export function inScratch(compiler String, args StringArray, env EnvMap) returns
 	return out
 end 'inScratch'
 
-// specRun runs the spec tests, under the interpreter too when interpret, with the flags that say what the run makes of the
+// specRun runs the spec tests, each also on the sanitized twin of its runtime when sanitize, with the flags that say what the run makes of the
 // results (--require-passed, --record-passed or both). When the kept results are of the current stamp the run takes the tests
 // that passed from them and runs again every test of specs/passed.txt that did not (--replay-results=), whatever became of it
 // before: a loss is never replayed, so a failure by chance (a test of a deadline that a loaded machine ended) is not the next
 // run's, and the verdict on every test that can fail the run is a fresh one. A test that is not on the list is replayed as it
 // was, which fails nothing (the tests that are not supported yet are over a tenth of the run, and would otherwise be compiled
 // again by every gate). The run keeps the results of every test again (--save-results=).
-function specRun(compiler String, interpret bool, classifying StringArray) returns SpecRun throws sys.Failure
+function specRun(compiler String, sanitize bool, classifying StringArray) returns SpecRun throws sys.Failure
 	let env = environment()
 	var runFlags = StringArray.create(0)
-	if interpret then runFlags.push(interpretFlag.clone())
+	if sanitize then runFlags.push(sanitizeFlag.clone())
 	let stampText = try stampOf(compiler, runFlags: runFlags, env: env)
 	let results = try sys.absolute(resultsPath())
 	var args = StringArray.create(0)
@@ -438,11 +438,11 @@ end 'scopedCount'
 // not listed are counted (the line "NEW file.md: test"), so that the list can be extended. A run that records also writes the
 // list again in the same run, as `gate specs --record` does: the new passes are added, a listed test that its spec file now skips is
 // dropped (the line "DROPPED"), and a listed test that fails stays, so the gate fails on it until it is fixed.
-export function required(compiler String, recording bool, interpret bool, namesScoped bool) throws sys.Failure
+export function required(compiler String, recording bool, sanitize bool, namesScoped bool) throws sys.Failure
 	var flags = StringArray.create(0)
 	flags.push(requireFlag.clone())
 	if recording then flags.push(recordPassedFlag.clone())
-	let run = try specRun(compiler, interpret: interpret, classifying: flags)
+	let run = try specRun(compiler, sanitize: sanitize, classifying: flags)
 	try requiredOf(run, compiler: compiler, set: SpecSet.every, recording: recording, namesScoped: namesScoped) otherwise (error) 'failed'
 		if run.replayed != "" then print("{run.replayed}\n")
 		throw error
@@ -486,38 +486,38 @@ export function selected(compiler String, files StringArray) throws sys.Failure
 	let set = SpecSet.only(files.clone())
 	var flags = StringArray.create(0)
 	flags.append([requireFlag, recordPassedFlag, noSharedLibraryFlag])
-	let run = try setRun(compiler, set: set, interpret: true, classifying: flags)
+	let run = try setRun(compiler, set: set, sanitize: true, classifying: flags)
 	try requiredOf(run, compiler: compiler, set: set, recording: true, namesScoped: false)
 end 'selected'
 
 // setRun runs the tests of the set: every test, replayed when it can be (specRun), or the named files' alone, run afresh.
-function setRun(compiler String, set SpecSet, interpret bool, classifying StringArray) returns SpecRun throws sys.Failure
+function setRun(compiler String, set SpecSet, sanitize bool, classifying StringArray) returns SpecRun throws sys.Failure
 	match set 'set'
-		every then return try specRun(compiler, interpret: interpret, classifying: classifying)
-		only then return SpecRun.make(try selectedRun(compiler, set: set, interpret: interpret, classifying: classifying), replayed: "")
+		every then return try specRun(compiler, sanitize: sanitize, classifying: classifying)
+		only then return SpecRun.make(try selectedRun(compiler, set: set, sanitize: sanitize, classifying: classifying), replayed: "")
 	end 'set'
 end 'setRun'
 
-function selectedRun(compiler String, set SpecSet, interpret bool, classifying StringArray) returns sys.Ran throws sys.Failure
+function selectedRun(compiler String, set SpecSet, sanitize bool, classifying StringArray) returns sys.Ran throws sys.Failure
 	let env = environment()
 	var args = StringArray.create(0)
 	args.push("spec-test")
 	args.push(try sys.absolute(specsDirectory))
-	if interpret then args.push(interpretFlag.clone())
+	if sanitize then args.push(sanitizeFlag.clone())
 	args.append(classifying.clone())
 	args.append(set.flags())
 	return try inScratch(compiler, args: args, env: env)
 end 'selectedRun'
 
 // record writes specs/passed.txt again from a run of the spec tests of the set as specs/ are (`gate specs --record [<file.md>...]`),
-// under the pins of the hash's seed and tier and with the interpreter, so that what it records is what the gate's spec step
+// under the pins of the hash's seed and tier and sanitized, so that what it records is what the gate's spec step
 // requires. A run of `maxon spec-test specs --record-passed` by hand has none of the pins, and records what passes under the
 // processor's own hash tier.
 function record(set SpecSet) throws sys.Failure
 	let compiler = try compilers.Builder.make().current()
 	var flags = StringArray.create(0)
 	flags.push(recordPassedFlag.clone())
-	let run = try setRun(compiler, set: set, interpret: true, classifying: flags)
+	let run = try setRun(compiler, set: set, sanitize: true, classifying: flags)
 	if run.replayed != "" then print("{run.replayed}\n")
 	if not run.ran.succeeded 'failed'
 		print(run.ran.output)

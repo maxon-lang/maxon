@@ -1,6 +1,6 @@
 ---
 name: land
-description: How an agent lands a change on main in minimaxon — `gate land`, the landing rounds that serialise on main's fast-forward push, the focused landing gate and which steps a change needs, the rules about red CI, slow tests, tests that are slow only under the interpreter, gate time and what the landing report must carry. Use it before landing or pushing anything to main, when writing a brief that ends in a landing, and when a landing gate or CI fails.
+description: How an agent lands a change on main in minimaxon — `gate land`, the landing rounds that serialise on main's fast-forward push, the focused landing gate and which steps a change needs, the rules about red CI, slow tests, a report of the sanitizer, gate time and what the landing report must carry. Use it before landing or pushing anything to main, when writing a brief that ends in a landing, and when a landing gate or CI fails.
 ---
 
 # Landing a change on main
@@ -170,7 +170,7 @@ one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those 
 `// unsupported-targets:` is left to `other targets`, which runs it, as `corpus cases` runs the host's, on each other target whose
 executables the host runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step); a host that runs no other
 target's executables names it as CI's. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
---interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows of its files
+--sanitize --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows of its files
 that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted file; every other row is
 written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory that holds a case, with `--manual`
 for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `maxon test <file>` does not compile, and a file of a
@@ -203,7 +203,7 @@ of the repository that git lists, at `bin/driver-tasks`; a change of `maxon-bin/
 none for a disjoint rebase, so the steps that always run and no other.
 
 **Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the changed cases, both spec steps (the
-whole run under the interpreter, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks
+whole run with `--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks
 compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module the
 change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner), `generators' tests` but for a
 generator change, the converter, `driver tasks` for a change of the compiler, its runtime or its library, the fuzz, bench and nightly runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`,
@@ -242,9 +242,10 @@ green: a Mac change to the Windows timed wait is the example.
 - **No long test in the gate.** A test over about 2 s a run on a quiet machine is `// runs: manual` (corpus and
   behaviours), `<name>.manual.maxtest` (module tests) or a `<!-- manual: reason -->` line after the test's marker in its spec file (specs), run by name
   when its area is touched. A test that is slow only because it sleeps or polls too long is shortened instead.
-- **Slow only under the interpreter is not manual.** Compute-heavy library code (big numbers, field arithmetic) runs
-  40 to 300 times slower there: give the named tests a `<!-- native: reason -->` line in their spec file.
-  Time a new spec both ways before landing it.
+- **A report of `--sanitize` is a defect, never a skip.** The spec step and `corpus --sanitize` build each program that passes
+  again with the sanitizer's checks and run it once more, whatever its directives, and fail it for a `sanitizer:` line (exit 66)
+  or a timeout. A report is a defect of the compiler or of the program, or a false positive of the pass, and the change that
+  meets it fixes it. The run is native, so compute-heavy library code needs no marker for it.
 - **`// runs: alone` is for a short test that needs a quiet machine**, not for a slow one, and not for a test that
   holds nothing a late wake can break. Each alone run costs its lane a drain.
 - **A gate test holds what does not depend on the machine's load.** Bounds on a wake's lateness belong in a manual

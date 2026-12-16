@@ -80,9 +80,10 @@
 #               block it goes to; moreEdgeArgs are those of a later edge, right after the edgeArgs before it, as many as
 #               the field says. An edge that a terminator's plain constructor makes passes none.
 #     moreEdgeArgs
-#   The scale and the displacement of an access at an index of the address that a buffer gave (ElemAt, ElemAddrAt, ByteAt)
-#   are Shift, an int in sub, which common subexpression elimination compares and hashes as it does imm, and Disp, a word in
-#   imm, in elements and negative for an index less a constant.
+#   The scale and the displacement of an access at an index of the address that a buffer gave (ElemAt, ElemAddrAt, ByteAt,
+#   WordAt) are Shift, an int in sub, which common subexpression elimination compares and hashes as it does imm (a WordAt's
+#   sub is its Width), and Disp, a word in imm, in elements (a ByteAt's and a WordAt's are bytes) and negative for an index
+#   less a constant.
 
 effect	Reads
 effect	Writes
@@ -131,7 +132,7 @@ case	GuardKind	NonZero	NonZero	range zero signed less greater
 enum	ReceiverConv	Receiver	ReceiverConv is how a CallWitness gives the method the value the box holds: lent, as a receiver that is let\nor mutates takes a value, or moved out of the box, which is freed.
 case	ReceiverConv	Lent	lent	-
 case	ReceiverConv	Moved	moved	-
-enum	RawWidth	Width	RawWidth is how many bits a LoadRaw or a StoreRaw moves.
+enum	RawWidth	Width	RawWidth is how many bits a LoadRaw, a StoreRaw or a WordAt moves.
 case	RawWidth	8	8	-
 case	RawWidth	16	16	-
 case	RawWidth	32	32	-
@@ -195,7 +196,7 @@ flag	Checked	Checked is on a Bin or a Neg whose result may not fit the word: whe
 flag	Throws	Throws is on a Call of a function that throws: its error register receives 0 when it returned and the\nerror's case plus 1 when it failed.
 flag	Proven	Proven is on a CallRuntime of an entry that reads, writes, addresses or moves out an element at an index that the\nchecker or a check before it has proved inside the collection: its expansion, where it has one, is the access alone,\nwith no bounds check.
 flag	FloatResult	FloatResult is on a call whose result is a float, which native code returns in an xmm register.
-flag	Filled	Filled is on a LoadAt or an ElemLoad of an element of an array that is read with no test for an empty slot, since\nno slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
+flag	Filled	Filled is on a LoadAt or an ElemLoad, and the ElemAt a native build splits it into, of an element of an array that is read with no test for an empty slot, since\nno slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
 flag	Character	Character is on a Str of a character literal, which native code holds in its two words when it has few enough bytes\n(runtime/characters.maxon).
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 
@@ -480,11 +481,12 @@ operand	Xgetbv	Index	reg	a	-	-	-	-
 # at the index; the interpreter never sees them.
 instr	Buffer	value	Reads	none	buffer {Src}	Buffer reads the address of the elements of Src, an array or a byte array, which a push that grows it moves.
 operand	Buffer	Src	reg	a	-	-	-	-
-instr	ElemAt	value	Reads	none	elemat {Data}, {Index} shl {Shift} disp {Disp}	ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift\nbytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
+instr	ElemAt	value	Reads	none	elemat {Data}, {Index} shl {Shift} disp {Disp}{Filled}	ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift\nbytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
 operand	ElemAt	Data	reg	a	-	-	-	-
 operand	ElemAt	Index	reg	b	-	-	-	-
 operand	ElemAt	Shift	int	sub	-	-	-	-
 operand	ElemAt	Disp	word	imm	-	-	-	-
+operand	ElemAt	Filled	flag	flags	-	-	Filled	" filled"
 instr	ElemAddrAt	value	-	none	elemaddrat {Data}, {Index} shl {Shift} disp {Disp}	ElemAddrAt gives the address of the element at Index plus Disp of Data, the elements of an array that Buffer gave, of\n1 shl Shift bytes, where a Bounds has checked the sum: Data plus the sum shifted, which reads no memory.
 operand	ElemAddrAt	Data	reg	a	-	-	-	-
 operand	ElemAddrAt	Index	reg	b	-	-	-	-
@@ -494,6 +496,11 @@ instr	ByteAt	value	Reads	none	byteat {Data}, {Index} disp {Disp}	ByteAt reads th
 operand	ByteAt	Data	reg	a	-	-	-	-
 operand	ByteAt	Index	reg	b	-	-	-	-
 operand	ByteAt	Disp	word	imm	-	-	-	-
+instr	WordAt	value	Reads	none	wordat.{Width} {Data}, {Index} disp {Disp}	WordAt reads Width bits from byte Index plus Disp of Data, the bytes of a byte array or a string that Buffer or StrBytes\ngave, on, as the LoadWord it is split from reads them, where a Bounds has checked the last of them.
+operand	WordAt	Data	reg	a	-	-	-	-
+operand	WordAt	Index	reg	b	-	-	-	-
+operand	WordAt	Width	enum	sub	-	RawWidth	-	-
+operand	WordAt	Disp	word	imm	-	-	-	-
 
 # A String is two words in one register (docs/COMPILER.md, "The IR"): the address of its bytes and its word, which these give
 # and make, so they move no memory; the runtime's String intrinsics are made of them.

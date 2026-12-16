@@ -67,6 +67,32 @@ function accessEntry(mutates l Lowerer, p ast.Project, site diag.Site, symbol Rt
 	return d
 end 'accessEntry'
 
+// isProvenCall is whether x is a proven call, which the interpreter and --sanitize test by what its entry's proven column
+// says the checker proved (provenAccess).
+export function isProvenCall(x Instr) returns bool
+	return x.op == Opcode.opCallRuntime and callRuntimeProven(x)
+end 'isProvenCall'
+
+// callRuntimeArgPlace is where in its function's arguments the argument i of the runtime call x is.
+export function callRuntimeArgPlace(x Instr, i Count) returns Count
+	return try callRuntimeArgsStart(x) + i otherwise panic("ir: an argument of a call past memory")
+end 'callRuntimeArgPlace'
+
+// callRuntimeArg is the argument i of the runtime call x of f.
+export function callRuntimeArg(f IrFunction, x Instr, i Count) returns Reg
+	return f.argAt(callRuntimeArgPlace(x, i: i))
+end 'callRuntimeArg'
+
+// provenAccessOf is what the proven call x has proved, which its entry's proven column says: the verifier refuses a proven
+// call of an entry that has none.
+export function provenAccessOf(x Instr) returns ProvenAccess
+	let symbol = callRuntimeSymbol(x)
+	return match provenAccess(symbol) 'proof'
+		some(found) gives found.clone()
+		none gives panic("ir: a proven call of {rtText(symbol)}, an entry with no proven requirement")
+	end 'proof'
+end 'provenAccessOf'
+
 // emitAccess is accessEntry's call, with its result in dst, or noReg for an entry that writes and gives nothing.
 function emitAccess(mutates l Lowerer, p ast.Project, site diag.Site, dst Reg, symbol Rt, args RegList, checked bool)
 	if checked then countBoundsTest(l, p: p)

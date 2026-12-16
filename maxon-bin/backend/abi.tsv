@@ -46,6 +46,20 @@
 #   maxon-bin/target's signalTable; each signal's number on a system, by the system and its name (linuxSigsegv, macosSigbus),
 #   to the runtime and the target; and the runtime's set of the signals no watch may take (linuxUnwatchableSignals and
 #   macosUnwatchableSignals) and the highest number of a signal of each system (linuxLastSignal and macosLastSignal).
+# violation	name	text	tail	doc
+#   a kind of a rule of the memory model that a program broke, which the interpreter (maxon-bin/interp) and the sanitizer
+#   (--sanitize, runtime/sanitize.maxon) report under one name: its number is its place among these rows. tail is the text
+#   that the detail of every report of the kind ends with, after the access and its index, - for a kind whose reports end each
+#   in their own way. tools/gen/abi writes the runtime the text of each (provenAccessViolationName), and maxon-bin/ir its number
+#   (provenAccessViolation) and violationName, the text of a number; and both the tail (provenAccessViolationTail).
+# access	name	text	doc
+#   an access that the detail of a report of a violation names, before its index: tools/gen/abi writes maxon-bin/ir the case
+#   of AccessKind of each and accessName, its text, which the interpreter, the sanitizer's checks and the proven column of
+#   maxon-bin/ir/runtime_entries.tsv (access=name) name it by.
+# detail	name	text	doc
+#   a piece of the text of a report's detail that the interpreter and the sanitizer write alike, between the parts a report
+#   gives by value (the access, an index, a count): tools/gen/abi writes it as `let name = text` to the runtime's file and as
+#   `export let name = text` to maxon-bin/ir's, so that no report spells it twice.
 
 # The boxes: what a box of each kind holds and at which offset.
 
@@ -65,6 +79,7 @@ const	stringAsciiBit	2	plain	runtime ir backend	-	the bit of a String's word tha
 const	stringLengthShift	3	plain	runtime ir backend	-	how far a String's length is shifted up in its word, past its flags: the length is the word shifted right by it.
 const	fatalExitCode	2	plain	runtime backend	-	what a panic, a fatal error, a runtime abort and a fault end the process with, Go's exit(2) at the end of fatalpanic, fatalthrow and sighandler's throw.
 const	leakExitCode	99	plain	runtime backend	-	what an executable built to count its allocations exits with when main returned and a box, a behaviour or a green thread is still live; it differs from every code a program or a trap gives, and `maxon test` reads it as a leak.
+const	sanitizerExitCode	66	plain	runtime backend	-	what a program built with --sanitize exits with when a check of the sanitizer fails, Go's exit code of a race report; it differs from every code a program, a trap or a leak gives, and the runners read it, with the report's first line, as a report.
 
 # A String of 1 to stringInlineBytes bytes holds them in its two words (runtime/inline.maxon), and so does a Character,
 # which is laid out as a String is: the first eight in the first word, the rest in the second between stringLengthShift
@@ -1877,3 +1892,37 @@ signal	SIG61	61	-	notify	signal 61
 signal	SIG62	62	-	notify	signal 62
 signal	SIG63	63	-	notify	signal 63
 signal	SIG64	64	-	notify	signal 64
+
+# The kinds of violation, in the order of their numbers.
+
+violation	useAfterFree	use after free	-	a read, a write or a borrow of a value that was freed.
+violation	doubleFree	double free	-	freeing a value that was freed already.
+violation	leak	leak	-	a value that is still live when the program ends, or that its owner lost without freeing.
+violation	movedUse	use of a moved value	-	using a value through an owner that gave it away, or never had one.
+violation	exclusivity	exclusivity	-	overlapping access: two arguments that reach one place, or a change to a place that a borrow still holds.
+violation	staleBorrow	stale borrow	-	using the address of an element after the structure that holds it changed.
+violation	ownership	ownership	-	a value with two owners, or one that is freed or returned while another owner holds it.
+violation	race	data race	-	a thread that touches a value another thread owns, or the state of a service while no behaviour of its own holds the service.
+violation	immutability	change to a frozen value	-	a change to a value that is part of a frozen value.
+violation	countWrong	reference count	-	a frozen value or a service whose count of owners is wrong: freed while a place still holds it, or lowered past 0.
+violation	provenAccess	proven access out of range	: the access has no check, and the checker's proof that the index is in range is wrong	an access lowered with no check because the checker proved its index in range, at an index that is not.
+violation	emptySlotRead	read of an empty slot	 finds its slot empty: the read has no test, since no slot below an array's count is empty, and something emptied this one	a read lowered with no test for an empty slot, because no slot below the count of an array of its type is empty (ir.slotsMayBeEmpty), that finds its slot empty.
+
+# The accesses a report names.
+
+access	elementRead	a read of an element	a read of an element of an array at an index.
+access	elementReadThroughAddress	a read of an element through its address	a read through the address of an element, which takes its slot to be filled.
+access	elementAddress	an element address	the address of an element of an array at an index.
+access	byteRead	a byte read	a read of a byte of a byte array at an index.
+access	byteAddress	a byte address	the address of a byte of a byte array at an index.
+access	stringByteRead	a string byte read	a read of a byte of a String at an index.
+access	byteWrite	a byte write	a write of a byte of a byte array at an index.
+access	wordWrite	a word write	a write of a word over the bytes of a byte array from an index on.
+access	remove	a remove	a move of an element out of an array at an index, or the close of its place.
+access	byteRemove	a byte remove	a removal of a byte of a byte array at an index.
+access	pop	a pop	a move of the last element out of an array.
+
+# The pieces of a report's detail.
+
+detail	reportIndexText	 at index 	the text between the access a report names and its index.
+detail	reportCountText	, count 	the text between the index of a report and the count of the collection it names.

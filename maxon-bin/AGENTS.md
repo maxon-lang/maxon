@@ -139,7 +139,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   may only go up. The full gate runs every spec test (`spec-test specs --require-passed`) and fails when a test that
   `specs/passed.txt` lists does not pass; a test that passes and is not listed is counted as new. A landing runs the tests of
   the spec files its change touches, or whose rows of the list it changes (`spec-test specs --only=<file.md>... --require-passed
-  --record-passed --interpret`), and records them; every other spec file is CI's. `gate specs --record [<file.md>...]` writes the list again (`--record-passed`), of every
+  --record-passed --sanitize`), and records them; every other spec file is CI's. `gate specs --record [<file.md>...]` writes the list again (`--record-passed`), of every
   file or of the named ones, every other row as it was: it adds the new passes, each scoped
   to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; docs/COMPILER.md, "Tests"),
   drops a listed test only where its spec file now skips it, and keeps one that fails. A host is held only to the rows that

@@ -608,6 +608,27 @@ function emitArm64DisplacedByteAt(mutates sel Selector, fn ir.IrFunction, ins ir
 	emitArm64Displaced(sel, form: Arm64Form.ldrbIdx, load: true, value: ins.dst, data: ir.byteAtData(ins), index: ir.byteAtIndex(ins), disp: ir.byteAtDisp(ins))
 end 'emitArm64DisplacedByteAt'
 
+function emitArm64DisplacedWordAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let data = ir.wordAtData(ins)
+	let index = ir.wordAtIndex(ins)
+	let disp = ir.wordAtDisp(ins)
+	match ir.wordAtWidth(ins) 'width'
+		width8 then emitArm64Displaced(sel, form: Arm64Form.ldrbIdx, load: true, value: ins.dst, data: data, index: index, disp: disp)
+		width16 then emitArm64DisplacedSum(sel, form: Arm64Form.ldrhOff, value: ins.dst, data: data, index: index, disp: disp)
+		width32 then emitArm64DisplacedSum(sel, form: Arm64Form.ldr32Off, value: ins.dst, data: data, index: index, disp: disp)
+		width64 then emitArm64Displaced(sel, form: Arm64Form.ldr64Idx1, load: true, value: ins.dst, data: data, index: index, disp: disp)
+	end 'width'
+end 'emitArm64DisplacedWordAt'
+
+// emitArm64DisplacedSum is the load by form, of an offset, into value's register of the bytes disp past index in data, for a
+// width that no register-offset load reads at an index it does not scale: the sum of data and the displaced index first.
+function emitArm64DisplacedSum(mutates sel Selector, form Arm64Form, value ir.Reg, data ir.Reg, index ir.Reg, disp ir.Word)
+	let at = sel.arm64DisplacedIndex(vregOf(index), disp: disp)
+	let sum = sel.arm64Define(Arm64Form.addRegReg, b: vregOf(data), c: at, aux: 0, imm: 0)
+	let r = sel.resultOf(value)
+	sel.arm64Instr(form, a: r, b: sum, c: noMReg, aux: 0, imm: 0)
+end 'emitArm64DisplacedSum'
+
 function emitArm64DisplacedLoadAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let form = Arm64Form.ldrDIdx if sel.inXmm(ins.dst) else Arm64Form.ldr64Idx
 	emitArm64DisplacedAt(sel, fn: fn, form: form, load: true, value: ins.dst, addr: ir.loadAtAddr(ins))

@@ -343,7 +343,6 @@ Stack trace:
 ```
 
 <!-- test: sha2.the-hardware-and-software-compressions-agree -->
-<!-- native: its interpreted run takes over 10 s, over the 2 s the gate may spend on one test: a million letters hashed twice in software -->
 <!-- skip: minimaxon compresses SHA-384 and SHA-512 on arm64's SHA-512 instructions where the processor has them (the README's Where it differs from Maxon), where the test asserts that they have no hardware compression -->
 <!-- tier: stdlib -->
 SHA-256 has two compressions: the SHA instructions (SHA-NI on x64, the ARMv8 SHA2 extension on arm64) where

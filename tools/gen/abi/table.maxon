@@ -20,6 +20,9 @@ enum RowKind
 	entry = tsv.Shape.of(5)
 	import = tsv.Shape.of(4)
 	signal = tsv.Shape.of(6)
+	violation = tsv.Shape.of(5)
+	access = tsv.Shape.of(4)
+	detail = tsv.Shape.of(4)
 end 'RowKind'
 
 // Dests are the files a row is written to.
@@ -324,6 +327,64 @@ function signalFlagBit(word String) returns Option with Count
 	return Option.none
 end 'signalFlagBit'
 
+// ViolationRow is a kind of a rule of the memory model that a program broke, as the interpreter and the sanitizer report it:
+// its number is its place among the violation rows.
+type ViolationRow
+	var name as String
+	var text as String
+	// tail is the text a report's detail ends with, none for a kind whose reports end each in its own way.
+	var tail as Option with String
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns ViolationRow
+		return ViolationRow{name: row.column(1), text: row.column(2), tail: row.optional(3), doc: row.column(4)}
+	end 'fromRow'
+
+	// numberName is the name of the kind's number, provenAccessViolation for provenAccess.
+	function numberName() returns String
+		return "{name}Violation"
+	end 'numberName'
+
+	// textName is the name of the kind's text, provenAccessViolationName for provenAccess.
+	function textName() returns String
+		return "{name}ViolationName"
+	end 'textName'
+
+	// tailName is the name of the kind's tail, provenAccessViolationTail for provenAccess.
+	function tailName() returns String
+		return "{name}ViolationTail"
+	end 'tailName'
+end 'ViolationRow'
+
+typealias ViolationRows = Array with ViolationRow
+
+// AccessRow is an access that a report of a violation names, as the interpreter and the sanitizer write it.
+type AccessRow
+	var name as String
+	var text as String
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns AccessRow
+		return AccessRow{name: row.column(1), text: row.column(2), doc: row.column(3)}
+	end 'fromRow'
+end 'AccessRow'
+
+typealias AccessRows = Array with AccessRow
+
+// DetailRow is a piece of the text of a report's detail that the interpreter and the sanitizer write alike, between the
+// parts a report gives by value.
+type DetailRow
+	var name as String
+	var text as String
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns DetailRow
+		return DetailRow{name: row.column(1), text: row.column(2), doc: row.column(3)}
+	end 'fromRow'
+end 'DetailRow'
+
+typealias DetailRows = Array with DetailRow
+
 // Table is the whole table, each kind of row in its order.
 type Table
 	var consts as Consts
@@ -331,9 +392,12 @@ type Table
 	var entry as EntryRows
 	var imports as Imports
 	var signals as SignalRows
+	var violations as ViolationRows
+	var accesses as AccessRows
+	var details as DetailRows
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0)}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0)}
 	end 'empty'
 
 	// wordBytes is the size of a word, which parseTable has found.
@@ -349,6 +413,9 @@ type Table
 			entry then self.entry.push(try EntryRow.fromRow(row))
 			import then imports.push(try Import.fromRow(row))
 			signal then signals.push(try SignalRow.fromRow(row))
+			violation then violations.push(ViolationRow.fromRow(row))
+			access then accesses.push(AccessRow.fromRow(row))
+			detail then details.push(DetailRow.fromRow(row))
 		end 'kind'
 	end 'add'
 end 'Table'
@@ -370,8 +437,8 @@ export union TableError implements Error
 	end 'text'
 end 'TableError'
 
-// parseTable reads the table's text. A name is declared once among the const, arm64 and entry rows, which are all
-// constants of the runtime's file, and once among the import rows. A signal's name may have two rows, one for each system
+// parseTable reads the table's text. A name is declared once among the const, arm64, entry, violation, access and detail rows, whose
+// names the generated files' constants and cases are made of, and once among the import rows. A signal's name may have two rows, one for each system
 // whose flags differ, which checkTable holds to one number of a system each.
 function parseTable(src String) returns Table throws TableError
 	var table = Table.empty()

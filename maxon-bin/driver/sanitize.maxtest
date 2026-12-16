@@ -1,0 +1,394 @@
+// The programs a plant goes into. Each keeps room past its collection's count that holds what its elements held, so a
+// plain build that reads or writes at the count prints what the program prints unplanted.
+let elementReadSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(16)\n\tcounts.truncate(8)\n\tif 1 < counts.count() then print(\"\{counts.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let byteReadSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(16)\n\tbytes.truncate(8)\n\tif 1 < bytes.count() then print(\"\{bytes.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let wordReadSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(16)\n\tbytes.truncate(8)\n\tlet word = try bytes.readWord32(1) otherwise 9 as Word32\n\tprint(\"\{word\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let wordWriteSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(16)\n\tbytes.truncate(8)\n\ttry bytes.writeWord32(1, value: 0) otherwise panic(\"inside\")\n\tif 1 < bytes.count() then print(\"\{bytes.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let elementRemoveSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(16)\n\tcounts.truncate(8)\n\tlet removed = try counts.remove(1) otherwise 9\n\tprint(\"\{removed\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// emptyPopSource pops from an array made empty, which a pop that runs past the test of its count wraps to the largest count.
+let emptyPopSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(2)\n\tcounts.truncate(0)\n\tlet popped = try counts.pop() otherwise 9\n\tprint(\"\{popped\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// indexPanic and sizePanic are what the runtime's own tests of an index and of a size panic with (runtime/output.maxon's
+// indexOutOfRange, runtime/arrays.maxon's collectionBytes).
+let indexPanic = "index out of range"
+
+let sizePanic = "array size overflows"
+
+// emptySlotSource reads each element, which a loop takes to be filled, only to compare its length, which an emptied slot, the empty
+// String's words, gives as 0.
+let emptySlotSource = "typealias Names = Array with String\n\nfunction main() returns ExitCode\n\tvar names = Names.create(0)\n\tfor _ in 0 upto 4 'fill'\n\t\tnames.push(\"ab\")\n\tend 'fill'\n\tfor name in names 'each'\n\t\tif name.byteLength() > 100 then print(\"long\\n\")\n\tend 'each'\n\tprint(\"\{names.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let sanitizerSiteStart = " at "
+
+// interpretedViolationStart opens the interpreter's report of a violation in main (interp.violationText).
+let interpretedViolationStart = "memory-model violation: "
+
+let plantedFunction = "main"
+
+// plantedSource is the program that plant goes into.
+function plantedSource(plant Plant) returns String
+	return match plant 'plant'
+		elementRead gives elementReadSource
+		byteRead gives byteReadSource
+		wordRead gives wordReadSource
+		wordWrite gives wordWriteSource
+		elementRemove gives elementRemoveSource
+		emptyPop gives emptyPopSource
+		emptySlot gives emptySlotSource
+	end 'plant'
+end 'plantedSource'
+
+// plantedViolation is the kind of violation that plant is.
+function plantedViolation(plant Plant) returns Count
+	return match plant 'plant'
+		elementRead or
+		byteRead or
+		wordRead or
+		wordWrite or
+		elementRemove or
+		emptyPop gives ir.provenAccessViolation
+		emptySlot gives ir.emptySlotReadViolation
+	end 'plant'
+end 'plantedViolation'
+
+// plantedAccess is the access that a sanitized build reports of plant: a word read is a read of the bytes it reads.
+function plantedAccess(plant Plant) returns ir.AccessKind
+	return match plant 'plant'
+		elementRead gives ir.AccessKind.elementRead
+		byteRead or
+		wordRead gives ir.AccessKind.byteRead
+		wordWrite gives ir.AccessKind.wordWrite
+		elementRemove gives ir.AccessKind.remove
+		emptyPop gives ir.AccessKind.pop
+		emptySlot gives ir.AccessKind.elementReadThroughAddress
+	end 'plant'
+end 'plantedAccess'
+
+// runtimeSanitizing is the host's runtime prepared for made's process, with --sanitize where sanitizes says.
+function runtimeSanitizing(made TestDirectory, sanitizes bool) returns SharedRuntime
+	var switches = ast.RuntimeSwitches.none()
+	switches.sanitizes = sanitizes
+	return runtimePreparedWith(made, switches: switches)
+end 'runtimeSanitizing'
+
+// plantedBuild compiles source as the program name in made on shared, with plant in its main and debug info where debugInfo
+// says, keeping its IR as lowered for the interpreter.
+function plantedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant Option with Plant, debugInfo bool) returns CompiledProgram
+	var options = interpretedTestOptions(shared.blankOptions())
+	options.plant = plant.clone()
+	options.debugInfo = debugInfo
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileSourceWith(shared, path: "{name}{sourceExtension}", text: source, output: stagedExecutable(made.path, name: name, target: hostTarget()), options: options, errs: errs)
+	if errs.count() > 0 then panic("sanitize: {name} does not compile: {joinErrors(errs)}")
+	return compiled
+end 'plantedBuild'
+
+// builtRun is the run of the program name that made holds.
+function builtRun(made TestDirectory, name String) returns ProgramOutput
+	return ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: StringArray.create(0), what: "sanitize: {name}")
+end 'builtRun'
+
+// cleanRun is what the program name in made prints, which must end with exit 0 and write no report of --sanitize.
+function cleanRun(made TestDirectory, name String) returns String
+	let out = builtRun(made, name: name)
+	if programExitCode(out) != 0 or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	return out.stdout.clone()
+end 'cleanRun'
+
+// sanitizerReport is the report that the program name in made ends with, which must exit with sanitizerExitCode.
+function sanitizerReport(made TestDirectory, name String) returns String
+	let out = builtRun(made, name: name)
+	if programExitCode(out) != backend.sanitizerExitCode then panic("sanitize: {name} ends with exit {programExitCode(out)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
+	return (try out.stderr.split(newlineText).get(0) otherwise panic("sanitize: {name} writes no line")).clone()
+end 'sanitizerReport'
+
+// plainPlanted holds the plain build of plant, the program name in made, to what it does: it runs past the plant and prints
+// printed, what it prints unplanted, but where the entry the plant proves tests its index or its size itself, a plain build s
+// only test.
+function plainPlanted(made TestDirectory, name String, plant Plant, printed String)
+	match plant 'plant'
+		elementRead or
+		byteRead or
+		wordRead or
+		wordWrite or
+		emptySlot then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
+		elementRemove then entryStopped(made, name: name, panicking: indexPanic)
+		emptyPop then entryStopped(made, name: name, panicking: sizePanic)
+	end 'plant'
+end 'plainPlanted'
+
+// entryStopped holds the program name in made to panicking, the panic of a test of the runtime s own, with no report of
+// --sanitize.
+function entryStopped(made TestDirectory, name String, panicking String)
+	let out = builtRun(made, name: name)
+	if programExitCode(out) != backend.fatalExitCode or not out.stderr.contains(panicking) or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {programExitCode(out)}, not the entry's panic `{panicking}`: {out.stdout}{out.stderr}")
+end 'entryStopped'
+
+// interpretedViolation is the first violation the interpreter finds in the IR of compiled as lowered, which must be an access
+// left unchecked.
+function interpretedViolation(compiled CompiledProgram, name String) returns String
+	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: inheritedDirectory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: HashPins.forRun().forInterpreter())
+	if not out.uncheckedAccess or out.violations.count() == 0 then panic("sanitize: the interpreter finds no access left unchecked in {name}: {out.violations.joined(separator: newlineText)}{out.stderr}")
+	return out.violations.get(0).clone()
+end 'interpretedViolation'
+
+test 'a plant is run past, or stopped by the test of its entry, in a plain build and reported as one kind by a sanitized build and by the interpreter, and its program is clean under --sanitize without it'
+	var made = TestDirectory.make("sanitize", of: "plants")
+	let plain = runtimeSanitizing(made, sanitizes: false)
+	let sanitized = runtimeSanitizing(made, sanitizes: true)
+	for plant in Plant.allCases 'plants'
+		let source = plantedSource(plant)
+		let kind = ir.violationName(plantedViolation(plant))
+		_ = plantedBuild(plain, made: made, name: "{plant.name}-plain", source: source, plant: Option.none, debugInfo: false)
+		let planted = plantedBuild(plain, made: made, name: "{plant.name}-planted", source: source, plant: Option.some(plant), debugInfo: false)
+		_ = plantedBuild(sanitized, made: made, name: "{plant.name}-checked", source: source, plant: Option.none, debugInfo: false)
+		_ = plantedBuild(sanitized, made: made, name: "{plant.name}-caught", source: source, plant: Option.some(plant), debugInfo: false)
+		let printed = cleanRun(made, name: "{plant.name}-plain")
+		plainPlanted(made, name: "{plant.name}-planted", plant: plant, printed: printed)
+		table.assertEqStr(cleanRun(made, name: "{plant.name}-checked"), expected: printed, label: "what a sanitized build of {plant.name} prints unplanted")
+		let report = sanitizerReport(made, name: "{plant.name}-caught")
+		let expected = "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}: {ir.accessName(plantedAccess(plant))}"
+		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
+		let violation = interpretedViolation(planted, name: "{plant.name}-planted")
+		let found = "{interpretedViolationStart}{kind} in function {plantedFunction}"
+		if not violation.startsWith(found) then panic("sanitize: the interpreter reports `{violation}` of {plant.name}, not one that starts `{found}`")
+	end 'plants'
+	made.ended()
+end 'a plant is run past, or stopped by the test of its entry, in a plain build and reported as one kind by a sanitized build and by the interpreter, and its program is clean under --sanitize without it'
+
+function exitedWith(code ExitInt, stderr String) returns ProgramOutput
+	return ProgramOutput.make(TerminationStatus.exited(code), stdout: "", stderr: stderr.clone())
+end 'exitedWith'
+
+function reportOfRun(code ExitInt, stderr String) returns Option with String
+	return sanitizerReportOf(exitedWith(code, stderr: stderr))
+end 'reportOfRun'
+
+test 'a report of the sanitizer is its exit code and a line that starts as one after what the program wrote to standard error, and neither alone'
+	let report = "{sanitizerReportStart}proven access out of range{sanitizerSiteStart}main: index 8, count 8"
+	let after = "the program's own line\n{report}\n"
+	let read = reportOfRun(backend.sanitizerExitCode as ExitInt, stderr: after)
+	let found = match read 'found'
+		some(line) gives line.clone()
+		none gives panic("sanitize: a report after the program's own line on standard error is not read")
+	end 'found'
+	table.assertEqStr(found, expected: report, label: "the report read")
+	if reportOfRun(0, stderr: after).isSome() then panic("sanitize: a program that prints a report and exits 0 reads as reported")
+	if reportOfRun(1, stderr: after).isSome() then panic("sanitize: a program that prints a report and exits 1 reads as reported")
+	if reportOfRun(backend.sanitizerExitCode as ExitInt, stderr: "exits as a report and says {sanitizerReportStart}late\n").isSome() then panic("sanitize: a line that holds the start of a report past its own start reads as reported")
+end 'a report of the sanitizer is its exit code and a line that starts as one after what the program wrote to standard error, and neither alone'
+
+// reportingSource is a program that ends as a report of the sanitizer does, whatever it is built with.
+let reportingSource = "function main() returns ExitCode\n\tprintError(\"sanitizer: read of an empty slot at main: slot 3\\n\")\n\treturn 66\nend 'main'\n"
+
+// rerunCommandStart opens the command of a failure's note, after the variables it sets.
+let rerunCommandStart = " maxon "
+
+// rerunArguments are the compiler's arguments in the rerun command of a failure's note, which ends the note before its `)`.
+function rerunArguments(note String) returns StringArray
+	let start = try (findText(note, needle: rerunCommandStart).unwrap() + rerunCommandStart.byteLength()) otherwise panic("sanitize: a note past a word")
+	let finish = try note.byteLength() - 1 otherwise panic("sanitize: an empty note")
+	var arguments = StringArray.create(0)
+	for word in note.sliceBytes(start, endPos: finish).split(" ") 'words'
+		arguments.push(word.clone())
+	end 'words'
+	return arguments
+end 'rerunArguments'
+
+test 'a report of a sanitized build fails as that build, and the rerun command of its line builds with --sanitize and ends in the report'
+	let report = "{sanitizerReportStart}read of an empty slot{sanitizerSiteStart}main: slot 3"
+	let failed = sanitizedRun(ExecutableRun.ran(exitedWith(backend.sanitizerExitCode as ExitInt, stderr: "{report}\n")))
+	if failed.outcome != TestOutcome.testFailed or failed.failedRun != FailedRun.sanitized then panic("sanitize: a report fails as another run than the sanitized build's: {failed.detail}")
+	var made = TestDirectory.make("sanitize", of: "rerun")
+	let file = FilePath.joinedSpelling(made.path, name: "reported.maxon")
+	try File.writeText(FilePath.init(file), content: reportingSource) otherwise panic("sanitize: {file} cannot be written")
+	let note = hashPinNote(file, pins: HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: hashTierAes), run: failed.failedRun)
+	if not findText(note, needle: " maxon --hash-env --sanitize execute {file})").isSome() then panic("sanitize: the rerun of a sanitized build's failure is{note}")
+	let compiler = try TestCompiler.path() otherwise panic("sanitize: the test runs under no maxon test")
+	let rerun = runExecutable(compiler.path, runner: TargetRunner.native, directory: inheritedDirectory, environment: rerunAssignments(note), arguments: rerunArguments(note), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
+	made.ended()
+	let again = match consumes rerun 'rerun'
+		ran(out) gives sanitizedOutput(out)
+		leftRunning(_, running) gives panic("sanitize: the rerun left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("sanitize: the rerun did not start: {reason}")
+		timedOut(timeout) gives panic("sanitize: the rerun timed out: {timeout}")
+	end 'rerun'
+	table.assertEqStr(again.detail, expected: failed.detail, label: "the rerun of the sanitized build's failure")
+end 'a report of a sanitized build fails as that build, and the rerun command of its line builds with --sanitize and ends in the report'
+
+// locatedSite is where the plant of elementRead is in elementReadSource, as a report of a build with debug info names it.
+let locatedSite = "6:29"
+
+test 'a report of --sanitize names the file, line and column of its access where the build has debug info, and its function alone where it has none'
+	var made = TestDirectory.make("sanitize", of: "located")
+	let sanitized = runtimeSanitizing(made, sanitizes: true)
+	let plant = Plant.elementRead
+	let kind = ir.violationName(plantedViolation(plant))
+	_ = plantedBuild(sanitized, made: made, name: "located", source: elementReadSource, plant: Option.some(plant), debugInfo: true)
+	_ = plantedBuild(sanitized, made: made, name: "unlocated", source: elementReadSource, plant: Option.some(plant), debugInfo: false)
+	let located = sanitizerReport(made, name: "located")
+	let unlocated = sanitizerReport(made, name: "unlocated")
+	made.ended()
+	let access = ir.accessName(ir.AccessKind.elementRead)
+	table.assertEqStr(located, expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction} (located{sourceExtension}:{locatedSite}): {access} at index 8, count 8{ir.provenAccessViolationTail}", label: "the report of a build with debug info")
+	table.assertEqStr(unlocated, expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}: {access} at index 8, count 8{ir.provenAccessViolationTail}", label: "the report of a build without debug info")
+end 'a report of --sanitize names the file, line and column of its access where the build has debug info, and its function alone where it has none'
+
+// The program of two modules whose callee, a leaf, reads an element that its caller's inline copies.
+let callerSource = "function main() returns ExitCode\n\tvar counts = lib.Counts.create(0)\n\tfor i in 0 upto 4 'fill'\n\t\tcounts.push(i)\n\tend 'fill'\n\tprint(\"\{lib.second(counts)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let calleeSource = "export typealias Counts = Array with Count\n\nexport function second(counts Counts) returns Count\n\treturn try counts.get(1) otherwise panic(\"short\")\nend 'second'\n"
+
+let calleeModule = "lib"
+
+let calleeFunction = "second"
+
+// reportDoors are the entries of the runtime that a failed check of --sanitize calls.
+let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress]
+
+// StagedProgram is the program of callerSource and calleeSource compiled through the stages of a compile, whose run keeps
+// what each module's inline and emit made, and the text of its IR.
+type StagedProgram
+	var p as ast.Project
+	var run as Run
+	var irText as String
+	var exe as String
+
+	static function make(consumes p ast.Project, consumes run Run, consumes irText String, consumes exe String) returns StagedProgram
+		return StagedProgram{p: p, run: run, irText: irText, exe: exe}
+	end 'make'
+end 'StagedProgram'
+
+// stagedProgram compiles the program of two modules in made, named name, on shared, as a test's program is with --emit-ir,
+// through the stages of a compile that keeps what each module made.
+function stagedProgram(shared SharedRuntime, made TestDirectory, name String) returns StagedProgram
+	let root = FilePath.joinedSpelling(made.path, name: name)
+	let lib = FilePath.joinedSpelling(root, name: calleeModule)
+	try Directory.createAll(try FilePath.from(lib) otherwise panic("sanitize: {lib} is not a path")) otherwise panic("sanitize: cannot make {lib}")
+	writeSource(FilePath.joinedSpelling(root, name: "main{sourceExtension}"), text: callerSource)
+	writeSource(FilePath.joinedSpelling(lib, name: "{calleeModule}{sourceExtension}"), text: calleeSource)
+	var options = testOptions(shared.blankOptions())
+	options.keepsIrText = true
+	options.emitIr = true
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	var errs = diag.ErrorList.create(0)
+	var p = shared.projectForProgram(options)
+	let first = p.moduleCount()
+	var walk = project.Walk.new()
+	var memory = match consumes project.discoverProjectInto(p, rootPath: root, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
+		some(files) gives files
+		none gives panic("sanitize: no program at {root}: {joinErrors(errs)}")
+	end 'found'
+	let goal = goalOf(exe, options: options)
+	stageDiscovered(p, first: first, goal: goal, options: options, memory: memory, walk: walk, errs: errs)
+	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goal, makesProgram: true, output: exe, options: options, ready: shared.readyFor(options), errs: errs)
+	if errs.count() > 0 then panic("sanitize: {name} does not compile: {joinErrors(errs)}")
+	let irText = run.generated().irText.clone()
+	return StagedProgram.make(p, run: run, irText: irText, exe: exe)
+end 'stagedProgram'
+
+// workOf is the work of the module of staged that holds the function whose symbol is name.
+function workOf(staged StagedProgram, name String) returns borrowed ModuleWork
+	for slot in 0 upto staged.run.work.count() 'modules'
+		for f in staged.run.work.get(slot).inlineSource 'functions'
+			if symbolOf(staged, f: f) == name then return staged.run.work.get(slot)
+		end 'functions'
+	end 'modules'
+	panic("sanitize: no module of the program has a function {name}")
+end 'workOf'
+
+// functionIn is the function of fns, functions of staged, whose symbol is name.
+function functionIn(staged StagedProgram, fns ir.IrFunctionList, name String) returns ir.IrFunction
+	for f in fns 'functions'
+		if symbolOf(staged, f: f) == name then return f.clone()
+	end 'functions'
+	panic("sanitize: no function {name}")
+end 'functionIn'
+
+function symbolOf(staged StagedProgram, f ir.IrFunction) returns String
+	return ir.irSymbol(staged.p, tt: ast.TypeSlot.none(), reads: staged.p.types, ft: ast.FuncSlot.none(), funcReads: staged.p.funcs, f: f)
+end 'symbolOf'
+
+// moduleText is the text of fns, a module's functions in staged.
+function moduleText(staged StagedProgram, fns ir.IrFunctionList) returns String
+	return ir.moduleIrText(staged.p, tt: ast.TypeSlot.none(), reads: staged.p.types, ft: ast.FuncSlot.none(), funcReads: staged.p.funcs, functions: fns)
+end 'moduleText'
+
+// calleeLeafDigest is the leaf digest of the callee's module in staged, as the build cache's summary of it reads it.
+function calleeLeafDigest(staged StagedProgram, work ModuleWork) returns table.Digest
+	return leafDigest(staged.p, ms: ast.ModuleState.idle(work.home.module), fns: work.inlineSource, leaves: work.leaves)
+end 'calleeLeafDigest'
+
+// stagedPrograms are the program of two modules staged in made without --sanitize and with it.
+function stagedPrograms(made TestDirectory) returns (StagedProgram, StagedProgram)
+	return (stagedProgram(runtimeSanitizing(made, sanitizes: false), made: made, name: "plain"), stagedProgram(runtimeSanitizing(made, sanitizes: true), made: made, name: "sanitized"))
+end 'stagedPrograms'
+
+// boundsTests are how many Bounds of f fail to a block that calls a report door of --sanitize, and how many to any other.
+function boundsTests(f ir.IrFunction) returns (Count, Count)
+	var checks = 0 as Count
+	var own = 0 as Count
+	for x in f.instrs 'instrs'
+		if x.op != ir.Opcode.opBounds then continue 'instrs'
+		if failsToDoor(f, fail: ir.boundsFail(x)) 'check'
+			checks = table.successor(checks)
+		end 'check' else 'own'
+			own = table.successor(own)
+		end 'own'
+	end 'instrs'
+	return (checks, own)
+end 'boundsTests'
+
+function failsToDoor(f ir.IrFunction, fail ir.BlockID) returns bool
+	let block = f.blockAt(ir.blockIndex(fail))
+	for k in block.first upto block.endAt 'trap'
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opCallRuntime and reportDoors.contains(ir.callRuntimeSymbol(x)) then return true
+	end 'trap'
+	return false
+end 'failsToDoor'
+
+// doorCallsIn is how many calls of a report door of --sanitize the functions of irText make.
+function doorCallsIn(irText String) returns Count
+	var calls = 0 as Count
+	for f in irFunctionTexts(irText) 'functions'
+		for door in reportDoors 'doors'
+			calls = try calls + countCalls(f.lines, symbol: ir.rtText(door)) otherwise panic("sanitize: more calls than memory")
+		end 'doors'
+	end 'functions'
+	return calls
+end 'doorCallsIn'
+
+test 'a leaf that a caller of another module inlines is the same inline source and leaf digest under --sanitize, and the caller keeps every Bounds of a plain build and adds the checks'
+	var made = TestDirectory.make("sanitize", of: "modules")
+	let (plain, sanitized) = stagedPrograms(made)
+	made.ended()
+	let plainCallee = workOf(plain, name: calleeFunction)
+	let sanitizedCallee = workOf(sanitized, name: calleeFunction)
+	let leaf = functionIn(sanitized, fns: sanitizedCallee.inlineSource, name: calleeFunction)
+	if not sanitizedCallee.leaves.holds(leaf.decl) then panic("sanitize: {calleeFunction} is no leaf, so no caller inlines its read")
+	if moduleText(sanitized, fns: sanitizedCallee.code) == moduleText(sanitized, fns: sanitizedCallee.inlineSource) then panic("sanitize: the code of {calleeModule} has no check under --sanitize")
+	table.assertEqStr(moduleText(sanitized, fns: sanitizedCallee.inlineSource), expected: moduleText(plain, fns: plainCallee.inlineSource), label: "the inline source of {calleeModule} under --sanitize")
+	if not calleeLeafDigest(sanitized, work: sanitizedCallee).equals(calleeLeafDigest(plain, work: plainCallee)) then panic("sanitize: the leaf digest of {calleeModule} differs under --sanitize")
+	let (plainChecks, plainBounds) = boundsTests(functionIn(plain, fns: workOf(plain, name: plantedFunction).code, name: plantedFunction))
+	let (checks, bounds) = boundsTests(functionIn(sanitized, fns: workOf(sanitized, name: plantedFunction).code, name: plantedFunction))
+	if plainChecks != 0 or plainBounds == 0 then panic("sanitize: a plain build's {plantedFunction} has {plainBounds} Bounds of its own and {plainChecks} checks, not the inlined read's Bounds alone")
+	if bounds != plainBounds then panic("sanitize: {plantedFunction} has {bounds} Bounds of its own under --sanitize, and {plainBounds} in a plain build")
+	if checks == 0 then panic("sanitize: {plantedFunction} has no check under --sanitize")
+end 'a leaf that a caller of another module inlines is the same inline source and leaf digest under --sanitize, and the caller keeps every Bounds of a plain build and adds the checks'
+
+test 'a build without --sanitize carries no call of a report door of the sanitizer, and --emit-ir of a build with it shows the checks'
+	var made = TestDirectory.make("sanitize", of: "doors")
+	let (plain, sanitized) = stagedPrograms(made)
+	let emitted = "{sanitized.exe}{irExtension}"
+	let written = try File.readText(try FilePath.from(emitted) otherwise panic("sanitize: {emitted} is not a path")) otherwise panic("sanitize: --emit-ir wrote no {emitted}")
+	made.ended()
+	if doorCallsIn(plain.irText) > 0 then panic("sanitize: a build without --sanitize calls a report door of the sanitizer")
+	if doorCallsIn(sanitized.irText) == 0 then panic("sanitize: a build with --sanitize calls no report door of the sanitizer")
+	if doorCallsIn(written) == 0 then panic("sanitize: --emit-ir of a build with --sanitize shows no check")
+end 'a build without --sanitize carries no call of a report door of the sanitizer, and --emit-ir of a build with it shows the checks'

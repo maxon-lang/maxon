@@ -42,13 +42,21 @@ end 'switchedProbe'
 
 // probePrinted is what the probe built in made prints, which must end with exit 0.
 function probePrinted(made TestDirectory) returns String
-	return match consumes runExecutable(stagedExecutable(made.path, name: poisonProbeName, target: hostTarget()), runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
-		ran(out) gives out.stdout.clone() if programExitCode(out) == 0 else panic("poison: the probe ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
-		leftRunning(out, _) gives panic("poison: the probe left a process running: {out.stdout}")
-		cannotStart(reason) gives panic("poison: the probe did not start: {reason}")
-		timedOut(report) gives panic("poison: the probe timed out: {report}")
-	end 'run'
+	let out = ranProgram(stagedExecutable(made.path, name: poisonProbeName, target: hostTarget()), environment: StringArray.create(0), what: "poison: the probe")
+	if programExitCode(out) != 0 then panic("poison: the probe ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	return out.stdout.clone()
 end 'probePrinted'
+
+// ranProgram is the run of the executable exe with environment, no arguments and no input, which must end by itself and leave
+// nothing running; what names it in the panic of a run that does not.
+function ranProgram(exe String, environment StringArray, what String) returns ProgramOutput
+	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
+		ran(out) gives out
+		leftRunning(out, _) gives panic("{what} left a process running: {out.stdout}{out.stderr}")
+		cannotStart(reason) gives panic("{what} did not start: {reason}")
+		timedOut(report) gives panic("{what} timed out: {report}")
+	end 'run'
+end 'ranProgram'
 
 // doorCalls is how many calls of symbol the IR of the runtime's function named door makes.
 function doorCalls(irText String, door String, symbol String) returns Count

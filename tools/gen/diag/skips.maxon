@@ -17,7 +17,6 @@ enum SkipKind
 	first = tsv.Shape.of(3)
 	test = tsv.Shape.of(4)
 	manual = tsv.Shape.of(4)
-	native = tsv.Shape.of(4)
 	deadline = tsv.Shape.of(4)
 	target = tsv.Shape.of(4)
 	cause = tsv.Shape.of(3)
@@ -51,9 +50,9 @@ end 'holdsForbidden'
 
 // SkipRow is a row of the skip table: its kind, the codes maxon expects and the codes minimaxon reports for a test that is
 // skipped for the reason, each as the Maxon expression of the code, the spec file and the name of the one test a test,
-// manual, native or deadline row skips, or the case of diag.ErrorCause that a cause row skips by. An expect row has no
-// reported codes, a run or first row no expected ones, and a test, manual, native, deadline or cause row neither. A native
-// or deadline row names everyTest in place of a test for every test of the file.
+// manual or deadline row skips, or the case of diag.ErrorCause that a cause row skips by. An expect row has no
+// reported codes, a run or first row no expected ones, and a test, manual, deadline or cause row neither. A deadline
+// row names everyTest in place of a test for every test of the file.
 type SkipRow
 	var kind as SkipKind
 	var expected as StringArray
@@ -122,7 +121,7 @@ type SkipReader
 		try push(s, line: row.line)
 	end 'addReporting'
 
-	// addTest reads a test, manual, native, deadline or target row, which names a spec file and a test of it.
+	// addTest reads a test, manual, deadline or target row, which names a spec file and a test of it.
 	function addTest(mutates self, row tsv.Row, kind SkipKind) throws SkipError
 		let at = row.line
 		var s = SkipRow.of(kind, reason: row.column(3))
@@ -130,7 +129,7 @@ type SkipReader
 		let test = row.column(2)
 		let key = "{kind.name}\t{file}\t{test}"
 		if not file.endsWith(specSuffix) or file.contains("/") or file.contains("\\") or holdsForbidden(file) then throw SkipError.notSpecFile(at, file: file.clone())
-		if test == everyTest and kind != SkipKind.native and kind != SkipKind.deadline then throw SkipError.everyTest(at)
+		if test == everyTest and kind != SkipKind.deadline then throw SkipError.everyTest(at)
 		if test == "" or holdsForbidden(test) then throw SkipError.testName(at)
 		if named.contains(key) then throw SkipError.namedTwice(at, file: file.clone(), test: test.clone())
 		named.insert(key)
@@ -182,7 +181,7 @@ export union SkipError implements Error
 			noMeaning(line, code) gives "{skipsPath}:{line}: {code} has no meaning"
 			unknownCode(line, name) gives "{skipsPath}:{line}: {output.quoted(name)} is neither a constant of {codesPath} nor a code that a {SkipKind.code.name} row declares above"
 			notSpecFile(line, file) gives "{skipsPath}:{line}: {output.quoted(file)} is not the name of a spec file: write the file's name, which ends in {specSuffix}"
-			everyTest(line) gives "{skipsPath}:{line}: only a {SkipKind.native.name} or {SkipKind.deadline.name} row may name every test of the file with {everyTest}"
+			everyTest(line) gives "{skipsPath}:{line}: only a {SkipKind.deadline.name} row may name every test of the file with {everyTest}"
 			testName(line) gives "{skipsPath}:{line}: the test's name is empty or holds a quote, a backslash or a brace"
 			namedTwice(line, file, test) gives "{skipsPath}:{line}: {file}: {test} is named twice"
 			cause(line, cause) gives "{skipsPath}:{line}: {output.quoted(cause)} is not the name of a case of diag.ErrorCause"
@@ -211,7 +210,6 @@ function parseSkips(src String, codes CodeRows) returns SkipRows throws SkipErro
 			first then try reader.addReporting(row, kind: kind)
 			test or
 			manual or
-			native or
 			deadline or
 			target then try reader.addTest(row, kind: kind)
 			cause then try reader.addCause(row)
@@ -273,7 +271,6 @@ function skipPushes(rows SkipRows) returns StringArray
 	for r in rows 'rows'
 		let marker = match r.kind 'marker'
 			manual or
-			native or
 			deadline gives r.kind.name
 			target gives skipOnMarker.clone()
 			code or
@@ -292,7 +289,6 @@ function skipPushes(rows SkipRows) returns StringArray
 			first then pushes.append(codePushes(r.reported, constructor: "reportingFirst", line: line))
 			test then pushes.push(testPush(r, constructor: "naming", line: line))
 			manual then pushes.push(testPush(r, constructor: "byHand", line: line))
-			native then pushes.push(testPush(r, constructor: "nativeOnly", line: line))
 			deadline then pushes.push(testPush(r, constructor: "slowTool", line: line))
 			target then pushes.push(testPush(r, constructor: "onTargets", line: line))
 			cause then pushes.push("\tskips.push(CodeSkip.causing(diag.ErrorCause.{tsv.held(r.cause, what: "cause")}, line: {line}))\n")

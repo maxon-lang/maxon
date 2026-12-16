@@ -1117,7 +1117,6 @@ aes-gcm-err-124 invalidNonceLength
 ```
 
 <!-- test: aes-gcm.seal-into-writes-at-an-offset -->
-<!-- native: a seal-into test runs AES-GCM's bitsliced software cipher over long messages, which the interpreter runs in some 14 seconds where the executable takes a tenth of one -->
 `sealInto` writes what `seal` answers into an array the caller owns, from an offset, and makes the array end there: the bytes
 before the offset stay, the bytes after the sealed message are dropped, and an array that ends before the offset is
 zero-filled up to it. For plaintexts of 0 to 1024 bytes, the written bytes equal `seal`'s and `open` takes them back; a
@@ -1199,7 +1198,6 @@ end 'main'
 ```
 
 <!-- test: aes-gcm.seal-into-the-plaintext-array-itself -->
-<!-- native: a seal-into test runs AES-GCM's bitsliced software cipher over long messages, which the interpreter runs in some 14 seconds where the executable takes a tenth of one -->
 `sealInto` reads its plaintext, nonce and additional data as they were when the call began even when `output` is one of
 those arrays: the array ends up holding that input's first `at` bytes followed by what `seal` answers for the whole
 inputs, for plaintexts of 0 to 300 bytes at offsets 0, 5 and 40, and `open` takes the sealed bytes back.

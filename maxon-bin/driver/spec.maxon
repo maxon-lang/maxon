@@ -10,11 +10,6 @@ let skipKey = "skip"
 // run leaves it out for unless it is given --manual, and names in its summary.
 let manualKey = "manual"
 
-// A test that the conversion's rows name as run natively only has a `<!-- native: reason -->` line (skips.tsv, the native rows),
-// which keeps it from the run under the interpreter (interpretsAsWritten): a compute-heavy library's test, which the
-// interpreter runs for longer than the gate may spend on one.
-let nativeKey = "native"
-
 // A test that the conversion's rows name as starting a slow tool has a `<!-- deadline: reason -->` line (skips.tsv, the deadline rows),
 // which gives its executable slowToolDeadlineMs on every host: the row describes the test, whatever tool its reason names.
 let deadlineKey = "deadline"
@@ -298,8 +293,6 @@ type SpecTest
 	var positionsMoved as bool
 	// manual is whether the test is run by hand (manualKey).
 	var manual as bool
-	// native is whether the test runs natively only (nativeKey).
-	var native as bool
 	// longDeadline is whether the test starts a tool that takes most of ten seconds to start (deadlineKey).
 	var longDeadline as bool
 	var hasSource as bool
@@ -310,7 +303,7 @@ type SpecTest
 	var facilities as ast.StringList
 
 	static function make(consumes name String) returns SpecTest
-		return SpecTest{name: name, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), positionsMoved: false, manual: false, native: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
+		return SpecTest{name: name, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), positionsMoved: false, manual: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
 	end 'make'
 
 	function setSource(mutates self, text String, start Count, finish Count)
@@ -1312,26 +1305,29 @@ end 'finishSpecs'
 // written against that depth (`../stdlib` is the checkout's library), whether the run is of the directory or of one file
 // of it. It is the run's own, named for its process, so two runs never share one, it holds what its cases make and nothing
 // of the run's (the build cache is in the run's Scratch), and it is made empty at the start of the run and removed at its end.
-// The prefix is specRunPrefix for the executables' directory and specInterpretedPrefix for the interpreter's.
+// The prefix is specRunPrefix for the executables' directory and specSanitizedPrefix for the sanitized builds'.
 function specRunDirectory(root String, prefix String) returns String
 	return FilePath.joinedSpelling(specRunsParent(root), name: ast.PidSpace.own().entryName(prefix))
 end 'specRunDirectory'
 
 // RunDirectories are the directories a run of the spec tests made (madeRunDirectory), by the physical paths scratches holds them
-// by.
+// by. The sanitized builds' directory is made only for a run given --sanitize.
 type RunDirectories
 	var scratches as scratch.Registry.handle
 	var executables as String
-	var interpreted as String
+	var sanitized as Option with String
 
-	static function make(consumes scratches scratch.Registry.handle, consumes executables String, consumes interpreted String) returns RunDirectories
-		return RunDirectories{scratches: scratches, executables: executables, interpreted: interpreted}
+	static function make(consumes scratches scratch.Registry.handle, consumes executables String, consumes sanitized Option with String) returns RunDirectories
+		return RunDirectories{scratches: scratches, executables: executables, sanitized: sanitized}
 	end 'make'
 
-	// removed removes both, adding what the executables' directory held to left, and is the entries that stayed.
+	// removed removes what was made, adding what the executables' directory held to left, and is the entries that stayed.
 	function removed(mutates left ast.StringList) returns FilePathArray
 		var stuck = discardScratchDirectory(scratches, directory: FilePath.init(executables), label: specRunLabel, command: commandline.specTestCommandName, left: left)
-		stuck.append(removeNamingStuck(scratches, directory: FilePath.init(interpreted), command: commandline.specTestCommandName, where: specInterpretedWhere))
+		match sanitized 'sanitized'
+			some(directory) then stuck.append(removeNamingStuck(scratches, directory: FilePath.init(directory), command: commandline.specTestCommandName, where: specSanitizedWhere))
+			none then break
+		end 'sanitized'
 		return stuck
 	end 'removed'
 end 'RunDirectories'
@@ -1361,12 +1357,12 @@ let specRunLabel = ".spec-run"
 
 let specRunPrefix = ".spec-run-"
 
-// specInterpretedPrefix names the directory the interpreter runs the tests in, apart from the executables': the interpreter
-// ends a run at what it does not model, before the program removes what it made, so what that directory holds at the end
+// specSanitizedPrefix names the directory the sanitized builds run the tests in, apart from the plain builds': a sanitized
+// build ends at a report of the sanitizer, before the program removes what it made, so what that directory holds at the end
 // is no case's fault and is removed unnamed.
-let specInterpretedPrefix = ".spec-interpreted-"
+let specSanitizedPrefix = ".spec-sanitized-"
 
-let specInterpretedWhere = "in the directory of the interpreter's runs"
+let specSanitizedWhere = "in the directory of the sanitized builds' runs"
 
 // specCacheDirectory is the build cache of the run's compiles: a directory in the run's scratch, so that it starts empty and
 // goes with it and no case can reach it, and the stdlib's modules, which every test names and which are the most of each
@@ -1574,35 +1570,41 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		printError("{commandline.specTestCommandName}: {unmade.unwrap()}\n")
 		return diagnosticsExitCode
 	end 'unmade'
-	var interpretingDirectory as String
-	let unmadeInterpreting = madeRunDirectory(compiling.base.scratches, root: root, prefix: specInterpretedPrefix, made: interpretingDirectory)
-	if unmadeInterpreting.isSome() 'unmadeInterpreting'
-		printError("{commandline.specTestCommandName}: {unmadeInterpreting.unwrap()}\n")
-		_ = removeNamingStuck(compiling.base.scratches, directory: FilePath.init(runDirectory), command: commandline.specTestCommandName, where: "in the run's directory")
-		return diagnosticsExitCode
-	end 'unmadeInterpreting'
+	var sanitizedDirectory = Option.none as Option with String
+	if compiling.sanitizes 'sanitizing'
+		var made as String
+		let unmadeSanitized = madeRunDirectory(compiling.base.scratches, root: root, prefix: specSanitizedPrefix, made: made)
+		if unmadeSanitized.isSome() 'unmadeSanitized'
+			printError("{commandline.specTestCommandName}: {unmadeSanitized.unwrap()}\n")
+			_ = removeNamingStuck(compiling.base.scratches, directory: FilePath.init(runDirectory), command: commandline.specTestCommandName, where: "in the run's directory")
+			return diagnosticsExitCode
+		end 'unmadeSanitized'
+		sanitizedDirectory = Option.some(made.clone())
+	end 'sanitizing'
 	var corpus = compiling.clone()
 	corpus.workingDirectory = runDirectory.clone()
-	corpus.interpretingDirectory = interpretingDirectory.clone()
-	tally.made = Option.some(RunDirectories.make(compiling.base.scratches.clone(), executables: runDirectory.clone(), interpreted: interpretingDirectory.clone()))
+	match sanitizedDirectory.clone() 'sanitized'
+		some(directory) then corpus.sanitizedDirectory = directory.clone()
+		none then break
+	end 'sanitized'
+	tally.made = Option.some(RunDirectories.make(compiling.base.scratches.clone(), executables: runDirectory.clone(), sanitized: sanitizedDirectory.clone()))
 	let runScratch = Scratch.make(corpus.base.scratches, kind: "spec", suffix: executableExtension(corpus.target))
 	let cacheDir = specCacheDirectory(runScratch)
 	var host = SharedRuntime.none(corpus.base.scratches)
 	if corpus.target.name() != hostTarget().name() 'foreign'
-		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: corpus.runtimeSwitches, given: corpus.base)
+		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: corpus.runtimeSwitches, given: corpus.base)
 	end 'foreign'
-	let target = corpus.target.clone()
 	let sharesLibrary = options.sharesLibraryFor(jobs.count())
-	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), switches: corpus.runtimeSwitches, given: corpus.base)
-	var traced = SharedRuntime.none(corpus.base.scratches)
-	if tracesAsyncIn(jobs) 'traced'
-		var switches = corpus.runtimeSwitches.clone()
-		switches.tracesAsync = true
-		traced = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), switches: switches, given: corpus.base)
-	end 'traced'
-	corpus.honours = probedHonours(compiling, jobs: jobs, shared: shared)
+	let staging = stagedModulesOf(jobs)
+	let traces = tracesAsyncIn(jobs)
+	let shared = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: false)
+	var runtimes = RunRuntimes.make(shared, host: host, traced: SharedRuntime.none(corpus.base.scratches), sanitized: SharedRuntime.none(corpus.base.scratches), sanitizedTraced: SharedRuntime.none(corpus.base.scratches))
+	if traces then runtimes.traced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: false)
+	if corpus.sanitizes then runtimes.sanitized = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: true)
+	if traces and corpus.sanitizes then runtimes.sanitizedTraced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: true)
+	corpus.honours = probedHonours(compiling, jobs: jobs, shared: runtimes.shared)
 	tally.honours = corpus.honours.clone()
-	return runJobs(shared, host: host, traced: traced, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
+	return runJobs(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
 end 'runSpecs'
 
 // onlyNameFault is why the spec files that the run names (SpecOptions.only) are no files of the directory root, whose spec files
@@ -2023,19 +2025,17 @@ end 'fileStem'
 // stageSpecTest stages the test of job, test index of the run, of the spec file file: it is skipped for a reason of the runner,
 // or compiled to the executable at exe and checked against its result blocks as far as it can be before the executable runs.
 // A run that only compiles stops there (compiledOnly).
-function stageSpecTest(shared SharedRuntime, host SharedRuntime, traced SharedRuntime, job SpecJob, file SpecFile, index Count, exe String, options CorpusOptions) returns Staged
+function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index Count, exe String, options CorpusOptions) returns Staged
 	let reason = skipReasonFor(job.test, text: file.text, target: options.target, honours: options.honours)
 	if reason.isSome() then return Staged.done(TestResult.unsupported(reason.unwrap()))
 	if not job.test.hasSource then return Staged.done(TestResult.failed("the test has no maxon block"))
 	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish)
 	let sections = splitSections(source)
 	var errs = diag.ErrorList.create(0)
-	let interprets = options.interprets and interpretsAsWritten(job.test)
-	var compiled as CompiledProgram
 	if carriesDirective(job.test, key: asyncTraceDirective) 'traced'
-		compiled = compileSpecSource(traced, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, keepsLowered: interprets, errs: errs)
+		compileSpecSource(runtimes.traced, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
 	end 'traced' else 'untraced'
-		compiled = compileSpecSource(shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, keepsLowered: interprets, errs: errs)
+		compileSpecSource(runtimes.shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
 	end 'untraced'
 	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, errs: errs, sections: sections)
 	if options.compilesOnly 'compiledOnly'
@@ -2044,7 +2044,7 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, traced SharedRu
 		if not checked.isSome() then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built)
 		let result = checked.unwrap()
 		if result.outcome == TestOutcome.testFailed 'failed'
-			return compiledOnlyFailure(host, test: job.test, file: file, exe: exe, built: built, source: source, sections: sections, failure: result, options: options)
+			return compiledOnlyFailure(runtimes.host, test: job.test, file: file, exe: exe, built: built, source: source, sections: sections, failure: result, options: options)
 		end 'failed'
 		return doneBuilt(result, exe: exe, built: built)
 	end 'compiledOnly'
@@ -2054,16 +2054,8 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, traced SharedRu
 		discardSidecar(exe)
 		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true)
 	end 'sidecar'
-	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, compiled: compiled, interprets: interprets)))
+	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file)))
 end 'stageSpecTest'
-
-// interpretsAsWritten is whether the interpreter runs the test as it is written: the interpreter's scheduler has neither a
-// processor count, a preemption switch nor the trace points of --async-trace, so a test that sets either (environmentOf) or
-// is marked AsyncTrace is about the native scheduler's, and runs natively only, as does a test with a native line
-// (nativeKey), whose work the interpreter runs too slowly.
-function interpretsAsWritten(test SpecTest) returns bool
-	return environmentOf(test).count() == 0 and programArgumentsOf(test).count() == 0 and not stdinAnchorOf(test).isSome() and not test.native and not tracesLog(test) and not carriesDirective(test, key: asyncTraceDirective)
-end 'interpretsAsWritten'
 
 // compiledOnlyFailure is what a spec test that a compile-only run compiled for another target than the host, and that did not
 // compile as its blocks say (failure), comes to: a failure when the host's compile of it does compile as they say, since a
@@ -2075,7 +2067,7 @@ function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, e
 		return doneBuilt(TestResult.unsupported(hostFailsReason), exe: exe, built: built)
 	end 'host'
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, keepsLowered: false, errs: errs)
+	compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, errs: errs)
 	let hostBuilt = errs.count() == 0
 	if carriesDirective(test, key: debugInfoDirective) and hostBuilt then discardSidecar(exe)
 	let checked = checkSpecTest(test, text: file.text, stem: file.stem, errs: errs, sections: sections)
@@ -2092,52 +2084,47 @@ let hostFailsReason = "does not compile as its blocks say for the host either"
 // header line, or the files of a multi-file block. An executable is made at exe when there is no error; verifies checks
 // the IR and the allocation of every function (--verify-ir). A block with library or runtime sections is compiled against a
 // library or runtime of its own, staged beside exe for the length of the compile (StagedTiers).
-function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, keepsLowered bool, mutates errs diag.ErrorList) returns CompiledProgram
+function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList)
 	let staged = stagedSections(source)
-	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, keepsLowered: keepsLowered, errs: errs)
+	if staged.count() == 0 'unstaged'
+		compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
+		return
+	end 'unstaged'
 	let tiers = StagedTiers.stage(shared.scratches, home: shared.p.home, sections: staged, root: tiersRootOf(exe))
 	let onTiers = tiers.runtimeFrom(shared, errs: errs)
-	var compiled = CompiledProgram.nothing()
-	if errs.count() == 0 then compiled = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, keepsLowered: keepsLowered, errs: errs)
+	if errs.count() == 0 then compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
 	tiers.relocateErrors(errs)
 	tiers.remove()
-	return compiled
 end 'compileSpecSource'
 
 // compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
-function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, keepsLowered bool, mutates errs diag.ErrorList) returns CompiledProgram
+function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList)
 	var options = testOptions(shared.blankOptions())
 	options.checkedTier = diag.CodeTier.lint
 	options.verifyIr = verifies
 	options.stagesInLibrary = stagedInLibrary(test)
 	options.stagedModule = stagedModule(test)
 	options.debugInfo = carriesDirective(test, key: debugInfoDirective)
-	options.keepsLowered = keepsLowered
 	options.debugStream = tracesLog(test)
 	options.bootstrap = carriesDirective(test, key: bootstrapDirective)
 	// A program is compiled on the run's library (SharedRuntime) when the library's modules are what every program has: none
 	// that writes debug info, whose spans the library was not compiled with, none given --debugstream or --bootstrap, whose
 	// conditions the library's directives read, and none whose IR is verified unless the library's
-	// was as it was compiled (SharedRuntime.verifiesIr), so that each of its functions is verified once for the run; one that
-	// the interpreter runs needs the library's IR as well (SharedRuntime.keepsLibraryFunctions). A runtime of a test's own tiers
-	// shares no library (StagedTiers.runtimeFrom), and one staged in a library module that has files of tests shares the library
-	// compiled with them, which the run compiles once for that module (SharedRuntime.compilesOnLibrary).
-	let onLibrary = shared.sharesLibrary and not options.debugInfo and not options.debugStream and not options.bootstrap and (shared.verifiesIr or not verifies) and (shared.keepsLibraryFunctions or not keepsLowered) and shared.compilesOnLibrary(options)
+	// was as it was compiled (SharedRuntime.verifiesIr), so that each of its functions is verified once for the run. A runtime
+	// of a test's own tiers shares no library (StagedTiers.runtimeFrom), and one staged in a library module that has files of
+	// tests shares the library compiled with them, which the run compiles once for that module (SharedRuntime.compilesOnLibrary).
+	let onLibrary = shared.sharesLibrary and not options.debugInfo and not options.debugStream and not options.bootstrap and (shared.verifiesIr or not verifies) and shared.compilesOnLibrary(options)
 	if onLibrary 'shared'
 		options.sharesLibrary = true
 	end 'shared' else 'cached'
 		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)
 	end 'cached'
-	var compiled as CompiledProgram
 	if sections.count() == 0 'single'
 		let fragment = fragmentText(test, source: source)
-		compiled = compileSourceWith(shared, path: fragmentToken, text: fragment, output: exe, options: options, errs: errs)
+		_ = compileSourceWith(shared, path: fragmentToken, text: fragment, output: exe, options: options, errs: errs)
 	end 'single' else 'project'
-		compiled = compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(sectionFiles(sections)), output: exe, options: options, errs: errs)
+		_ = compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(sectionFiles(sections)), output: exe, options: options, errs: errs)
 	end 'project'
-	if not keepsLowered then return CompiledProgram.linkedOnly(exchange(compiled.generated, value: Generated.nothing()))
-	if options.sharesLibrary then return shared.withLibraryFunctions(compiled, options: options)
-	return compiled
 end 'compileOnRuntime'
 
 // expectsCompileError is whether the test lists the compile errors it expects (a maxoncstderr block).
@@ -2241,15 +2228,31 @@ let caseReportSubject = "case"
 // or else nothing. A failure ends with the hash pins the program ran under.
 function checkSpecRun(test SpecTest, text String, exe String, serial Count, options CorpusOptions) returns TestResult
 	let environment = environmentOf(test)
-	var result = checkTracedRun(test, text: text, exe: exe, serial: serial, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, options: options, environment: environment), options: options, traced: TestResult.of(TestOutcome.testPassed))
+	var result = checkTracedRun(test, text: text, exe: exe, serial: serial, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, options: options, environment: environment, directory: options.workingDirectory), options: options, traced: TestResult.of(TestOutcome.testPassed))
 	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
 	return result
 end 'checkSpecRun'
 
-// runSpecProgram runs the test's program with the assignments of environment.
-function runSpecProgram(test SpecTest, exe String, serial Count, options CorpusOptions, environment StringArray) returns ExecutableRun
-	return runExecutable(exe, runner: options.runner, directory: options.workingDirectory, environment: environment, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: specRunDeadlineMs(test), pins: options.pins, serial: serial, runEnd: Option.none)
+// runSpecProgram runs the test's program with the assignments of environment, in directory.
+function runSpecProgram(test SpecTest, exe String, serial Count, options CorpusOptions, environment StringArray, directory String) returns ExecutableRun
+	return runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: specRunDeadlineMs(test), pins: options.pins, serial: serial, runEnd: Option.none)
 end 'runSpecProgram'
+
+// sanitizedSpecRun compiles the test's program again, as stageSpecTest compiled its plain build, on the twin of that build's
+// runtime given --sanitize (RunRuntimes.sanitizedOf), to exe, and runs it once in the sanitized builds' directory: it fails
+// only as sanitizedRun says, with the hash pins it ran under.
+function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, exe String, serial Count, options CorpusOptions) returns TestResult
+	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
+	var errs = diag.ErrorList.create(0)
+	compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, source: source, sections: splitSections(source), verifies: false, errs: errs)
+	if carriesDirective(test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
+	if errs.count() > 0 then return sanitizedUnbuilt(errs)
+	let environment = environmentOf(test)
+	var result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, options: options, environment: environment, directory: options.sanitizedDirectory))
+	_ = project.deleteFile(exe)
+	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
+	return result
+end 'sanitizedSpecRun'
 
 // checkedSpecRun is the result of the test whose program ran as run says: a program that ended by itself is held to traced, the
 // result of its trace, and then to the test's blocks.
@@ -2285,7 +2288,7 @@ function checkTracedRun(test SpecTest, text String, exe String, serial Count, op
 	let names = try traceNamesOrNone(exe) otherwise (e) 'noNames'
 		return TestResult.failed(e.text())
 	end 'noNames'
-	let run = runSpecProgram(test, exe: exe, serial: serial, options: options, environment: tracing)
+	let run = runSpecProgram(test, exe: exe, serial: serial, options: options, environment: tracing, directory: options.workingDirectory)
 	return checkedSpecRun(test, text: text, run: run, options: options, traced: tracedResult(test, text: text, segment: segment, names: names, options: options))
 end 'checkTracedRun'
 

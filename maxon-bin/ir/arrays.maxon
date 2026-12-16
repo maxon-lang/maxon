@@ -275,16 +275,28 @@ end 'notZero'
 
 // slotWord is a word that is 0 exactly where an element loaded from a slot of a word or a String is the empty slot.
 function slotWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, elem ast.TypeID, element Reg) returns Reg
-	var word = element
-	if ast.heldAsString(ms.types, reads: p.types, t: elem) 'string'
-		// A String that holds its bytes in its words may have a first word of 0, but never a word of 0 then.
-		let first = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newStrPtr(first, src: element))
-		let second = stringWord(l, text: element)
-		word = wrappingBin(l, op: BinOp.binOr, a: first, b: second, unsigned: true)
-	end 'string'
+	var made = InstrList.create(0)
+	let word = emptySlotWord(l.b.f, made: made, element: element, string: ast.heldAsString(ms.types, reads: p.types, t: elem))
+	for x in made.drain() 'made'
+		emit(l, i: x)
+	end 'made'
 	return word
 end 'slotWord'
+
+// emptySlotWord is a word that is 0 exactly where element, loaded from a slot of a word or, where string, of a String, is the
+// empty slot, and what computes it, written to made: the one test of an empty slot, a lent read's and --sanitize's of a
+// filled read (opt.sanitize).
+export function emptySlotWord(mutates f IrFunction, mutates made InstrList, element Reg, string bool) returns Reg
+	if not string then return element
+	// A String that holds its bytes in its words may have a first word of 0, but never a word of 0 then.
+	let first = f.newReg(IrKind.kindScalar)
+	made.push(newStrPtr(first, src: element))
+	let second = f.newReg(IrKind.kindScalar)
+	made.push(newStrWord(second, src: element))
+	let word = f.newReg(IrKind.kindScalar)
+	made.push(newBin(word, op: BinOp.binOr, left: first, right: second, unsigned: true, fail: noBlock))
+	return word
+end 'emptySlotWord'
 
 // panicUnlessFilled goes on when the slot is filled, and panics with maxon's message of the slot otherwise.
 function panicUnlessFilled(mutates l Lowerer, p ast.Project, site diag.Site, filled Reg, index Reg)

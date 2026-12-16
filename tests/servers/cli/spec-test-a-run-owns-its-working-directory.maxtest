@@ -10,9 +10,11 @@ let LiveRunFileName = "kept.txt"
 
 let EndedRunFileName = "stale.txt"
 
-let HaltedDirName = "made-before-the-halt"
+let SanitizeFlag = "--sanitize"
 
-let InterpretFlag = "--interpret"
+let SanitizedDirectoryPrefix = ".spec-sanitized-"
+
+let SanitizedNameFile = "sanitized-directory-name.txt"
 
 // An entry the case of a nested run reports, apart from the inner run's, so each names its own directory.
 let InnerCaseDirName = "cli-spec-test-a-run-owns-its-working-directory-inner"
@@ -73,12 +75,31 @@ test 'a case that passes but leaves a file in its working directory fails the ru
 	harness.specRunEnds(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [leaving])], arguments: StringArray.create(0), exitCode: 1, stdout: ended)
 end 'a case that passes but leaves a file in its working directory fails the run, naming the file'
 
-// The interpreter ends its run at the removal of the directory, which it does not model, after the directory is made.
-test 'a case whose run under the interpreter ends before it removes what it made leaves nothing in the run'
-	let statements = ["let dir = try FilePath.from(\"{HaltedDirName}\") otherwise return 3", "try Directory.createAll(dir) otherwise return 1", "try Directory.delete(dir) otherwise return 2", "return 0"]
-	let halting = harness.programCase("owned.removes-what-it-made", statements: statements, blocks: [harness.exitCodeBlock(0)])
-	harness.specRunEnds(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [halting])], arguments: [InterpretFlag], exitCode: 0, stdout: harness.passedSummary(1))
-end 'a case whose run under the interpreter ends before it removes what it made leaves nothing in the run'
+// The sanitized build of a case ends at a report of the sanitizer before it removes what it made, so what its directory holds
+// at the end is no case's fault.
+test 'what a sanitized build leaves in its own directory fails nothing and is removed unnamed'
+	let statements = ["let sanitized = Directory.currentPath().filename().startsWith(\"{SanitizedDirectoryPrefix}\")", "if sanitized then try File.writeText(try FilePath.from(\"{StrayFileName}\") otherwise return 3, content: \"left behind\\n\") otherwise return 1", "return 0"]
+	let leaving = harness.programCase("owned.leaves-a-file-only-when-sanitized", statements: statements, blocks: [harness.exitCodeBlock(0)])
+	harness.specRunEnds(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [leaving])], arguments: [SanitizeFlag], exitCode: 0, stdout: harness.passedSummary(1))
+end 'what a sanitized build leaves in its own directory fails nothing and is removed unnamed'
+
+test 'a sanitized build runs in a directory named for the run, apart from the plain builds'
+	let statements = [writtenNameStatement(SanitizedNameFile), "return 0"]
+	let owned = harness.programCase("owned.records-its-directory", statements: statements, blocks: [harness.exitCodeBlock(0)])
+	let staged = harness.StagedSpecs.stage(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [owned])])
+	let ran = harness.ranSpecTest(staged, arguments: [SanitizeFlag])
+	let named = runDirectoryNameRecorded(staged, fileName: SanitizedNameFile)
+	harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "")
+	staged.discard()
+	try Expect.equal(named, expected: "{SanitizedDirectoryPrefix}{harness.processTag(ran.pid)}", message: "the directory of the sanitized builds is named for the process of the run")
+end 'a sanitized build runs in a directory named for the run, apart from the plain builds'
+
+test 'a run without sanitize makes no directory for sanitized builds'
+	let twin = "{SanitizedDirectoryPrefix}\{here.sliceBytes({harness.RunDirectoryPrefix.byteLength()}, endPos: here.byteLength())\}"
+	let statements = ["let here = Directory.currentPath().filename()", "let twin = \"{twin}\"", "let made = Directory.isDirectory(try FilePath.from(\"../\{twin\}\") otherwise return 4)", "print(\"made\\n\" if made else \"none\\n\")", "return 0"]
+	let owned = harness.specCase("owned.looks-for-a-sanitized-directory", directives: StringArray.create(0), source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("none")])
+	harness.specRunEnds(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [owned])], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
+end 'a run without sanitize makes no directory for sanitized builds'
 
 test 'a run removes the working directory of a run that has ended and leaves that of a run still going'
 	let ended = "{harness.RunDirectoryPrefix}{harness.processTag(harness.EndedProcessId)}"

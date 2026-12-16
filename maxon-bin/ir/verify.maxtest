@@ -248,6 +248,28 @@ test 'a datum that a block passes on and a call changes is refused'
 	bpRefused("passed on", p: p, f: b.b.finish(), fragment: "changes %1, a datum, which is frozen")
 end 'a datum that a block passes on and a call changes is refused'
 
+// provenCall is main with one proven call of the entry symbol, on a box at index 0.
+function provenCall(mutates p ast.Project, symbol Rt) returns IrFunction
+	var fb = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
+	let collection = fb.alloc(wordBytes)
+	let index = fb.constant(0)
+	let start = fb.pushArgs(regs2(collection, b: index))
+	fb.emit(newCallRuntime(noReg, symbol: symbol, argsStart: start, argsCount: 2 as Reg, routine: noRoutine, proven: true))
+	fb.finish(newRet(index))
+	return fb.f
+end 'provenCall'
+
+// A proven call is tested by the requirement of its entry, by the interpreter and by --sanitize, so a call of an entry that
+// has none would be tested by nothing.
+test 'a proven call of an entry with no proven requirement is refused'
+	var p = irProject()
+	let insert = provenCall(p, symbol: Rt.rtArrayInsert)
+	bpRefused("insert", p: p, f: insert, fragment: "instruction 2 is a proven call of rt.array.insert, an entry with no proven requirement")
+	let remove = provenCall(p, symbol: Rt.rtArrayRemove)
+	let problems = bpProblems(p, f: remove)
+	if problems.count() != 0 then panic("a proven call of an entry with a proven requirement is refused: {problems.get(0)}")
+end 'a proven call of an entry with no proven requirement is refused'
+
 test 'a datum returned from a function that lends nothing is refused'
 	var p = irProject()
 	var fb = datumMain(p)

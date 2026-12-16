@@ -673,7 +673,6 @@ end 'main'
 ```
 
 <!-- test: aes-hardware.xor-key-stream-matches-the-bitsliced-cipher -->
-<!-- native: its interpreted run takes over 10 s, over the 2 s the gate may spend on one test -->
 <!-- tier: stdlib -->
 Every length from 0 to 300 bytes covers each group size and the partial last block. Under 128-, 192- and
 256-bit keys, from counter zero and from the last counter the length allows, `Aes.xorKeyStream` and
@@ -1045,7 +1044,6 @@ seal-012 [522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e
 ```
 
 <!-- test: aes-hardware.gcm-seal-and-open-match-the-software-backing -->
-<!-- native: its interpreted run takes over 10 s, over the 2 s the gate may spend on one test -->
 <!-- tier: stdlib -->
 `AesGcm` chooses the CPU's instructions once, in `create`. For each key size, associated data of 0, 1, 13, 16, 17, 31, 32,
 33, 127, 128 and 129 bytes and every data length from 0 to 300 bytes (the 8-block loop, the single blocks and the partial last
@@ -1621,7 +1619,6 @@ error E3005: <fragment>:7:20: '__Builtins.aesGcmOpen' requires an argument of ty
 ```
 
 <!-- test: aes-hardware.gcm-large-messages-match-the-software-backing -->
-<!-- native: its interpreted run takes over 10 s, over the 2 s the gate may spend on one test -->
 <!-- tier: stdlib -->
 Messages of 1000, 4096, 16384, 16385 and 65553 bytes under 3000 bytes of associated data, for each key size, cross the
 8-block loop many times: the hardware backing seals what the bitsliced backing seals and opens it.

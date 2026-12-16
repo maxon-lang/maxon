@@ -503,7 +503,7 @@ end 'elementReader'
 function finishedElementRead(consumes b ir.FnBuilder, buffer ir.Reg, index ir.Reg, disp ir.Word) returns ir.IrFunction
 	var done = b
 	let element = done.reg()
-	done.emit(ir.newElemAt(element, data: buffer, index: index, shift: ir.wordElementShift, disp: disp))
+	done.emit(ir.newElemAt(element, data: buffer, index: index, shift: ir.wordElementShift, disp: disp, filled: false))
 	done.finish(ir.newRet(element))
 	return done.f
 end 'finishedElementRead'
@@ -561,6 +561,64 @@ test 'an element read at a displaced index is the read and one add on arm64'
 	let instructionBytes = 4 as Count
 	expectDisplacedGrowth(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), disp: -3, growth: instructionBytes, what: "less 3", more: "one instruction")
 end 'an element read at a displaced index is the read and one add on arm64'
+
+// wordReader reads a word of width bits of the bytes it is given, at the index it is given or, where constant, at index: by a
+// wordat, or where raw by a loadraw at the sum of the bytes and the index, the runtime's own read of memory.
+function wordReader(decl ast.FuncID, width ir.RawWidth, constant bool, index ir.Word, raw bool) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 2)
+	let bytes = loadedParam(b, param: 0)
+	var at = loadedParam(b, param: 1)
+	if constant then at = b.constant(index)
+	let word = b.reg()
+	if raw 'raw'
+		let address = b.bin(ir.BinOp.binAdd, left: bytes, right: at, unsigned: true, fail: ir.noBlock)
+		b.emit(ir.newLoadRaw(word, addr: address, width: width))
+	end 'raw' else 'word'
+		b.emit(ir.newWordAt(word, data: bytes, index: at, width: width, disp: ir.noDisplacement))
+	end 'word'
+	b.finish(ir.newRet(word))
+	return b.f
+end 'wordReader'
+
+// expectWordCode requires the code of wordReader's wordat on target to be that of its loadraw at the sum, but for saved bytes
+// fewer: those of an add of a constant index that the wordat's load takes as its offset, less any the offset takes.
+function expectWordCode(target ast.Target, width ir.RawWidth, constant bool, index ir.Word, saved Count, label String)
+	var p = ir.irProject()
+	p.target = target.clone()
+	let word = addFunction(p, name: "word", errTy: ast.noType)
+	let raw = addFunction(p, name: "raw", errTy: ast.noType)
+	let wordUnit = unitOf(p, f: wordReader(word, width: width, constant: constant, index: index, raw: false))
+	let rawUnit = unitOf(p, f: wordReader(raw, width: width, constant: constant, index: index, raw: true))
+	if saved == 0 'same'
+		if wordUnit.asm.code != rawUnit.asm.code then panic("{label}: the code of the wordat is not that of the loadraw at the sum")
+		return
+	end 'same'
+	let wordBytes = wordUnit.asm.code.count()
+	let rawBytes = rawUnit.asm.code.count()
+	let expected = try wordBytes + saved otherwise panic("{label}: code longer than memory")
+	if expected != rawBytes then panic("{label}: the wordat is {wordBytes} bytes of code and the loadraw at the sum {rawBytes}, not {saved} more")
+end 'expectWordCode'
+
+// A word of the bytes that a buffer or a strbytes gave is selected as a loadraw at the sum of the bytes and the index is,
+// apart from a constant index that a load of 16 or 32 bits takes as its offset where a loadraw adds it first: on x64 where it
+// fits 32 bits, on arm64 where the load's scaled offset holds it.
+test 'a word of bytes is selected as a raw load at the sum of the bytes and the index'
+	let x64 = ast.Target.linuxX64()
+	let arm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	// x64's add of a byte is 4 bytes, and the load's offset of a byte 1 more than the load at the sum.
+	let x64Saved = 3 as Count
+	let arm64Saved = 4 as Count
+	for width in [ir.RawWidth.width8, ir.RawWidth.width16, ir.RawWidth.width32, ir.RawWidth.width64] 'widths'
+		let narrow = width == ir.RawWidth.width16 or width == ir.RawWidth.width32
+		let label = "{ir.rawWidthText(width)} bits"
+		expectWordCode(x64, width: width, constant: false, index: 0, saved: 0, label: "x64, {label} at an index")
+		expectWordCode(arm64, width: width, constant: false, index: 0, saved: 0, label: "arm64, {label} at an index")
+		expectWordCode(x64, width: width, constant: true, index: 4, saved: x64Saved if narrow else 0, label: "x64, {label} at 4")
+		expectWordCode(x64, width: width, constant: true, index: 3, saved: x64Saved if narrow else 0, label: "x64, {label} at 3")
+		expectWordCode(arm64, width: width, constant: true, index: 4, saved: arm64Saved if narrow else 0, label: "arm64, {label} at 4")
+		expectWordCode(arm64, width: width, constant: true, index: 3, saved: 0, label: "arm64, {label} at 3")
+	end 'widths'
+end 'a word of bytes is selected as a raw load at the sum of the bytes and the index'
 
 // swappedReader reads 4 bytes at the address it is given and swaps the bytes of width bits of the word, which is shifted right by
 // down when that is not 0: the four bytes a swap of the whole word moved to the upper half, where down is 32.
