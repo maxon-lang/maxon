@@ -57,12 +57,12 @@ type Layout
 	// (--layout-dir). A caller that converts often names a directory of its own, since some systems take far longer to
 	// read a file that was just written in the directory of temporary files than in another.
 	export var dir as String
-	export var compiler as String
+	export var compiler as FilePath
 	// batches counts the scratch directories this run made, which keeps their names apart.
 	export var batches as Count
 
 	static function create() returns Layout
-		return Layout{results: LayoutResults.create(), collecting: false, pending: StringArray.create(0), cache: LayoutCache.none(), cached: false, dir: "", compiler: "", batches: 0}
+		return Layout{results: LayoutResults.create(), collecting: false, pending: StringArray.create(0), cache: LayoutCache.none(), cached: false, dir: "", compiler: FilePath.empty(), batches: 0}
 	end 'create'
 
 	// format is text in the layout. While collecting it notes the text and gives the text as it is.
@@ -138,11 +138,11 @@ type Layout
 	end 'formatCollected'
 
 	// compilerPath is the compiler that formats, from compilerVariable or else the gate's in the repository.
-	function compilerPath(mutates self) returns String
-		if compiler != "" then return compiler.clone()
+	function compilerPath(mutates self) returns FilePath
+		if compiler.path != "" then return compiler.clone()
 		let named = try Process.environmentVariable(compilerVariable) otherwise ""
 		if named != "" 'named'
-			compiler = named.clone()
+			compiler = try FilePath.from(named) otherwise fail("{compilerVariable}={named} is no path: set it to a compiler")
 			return compiler.clone()
 		end 'named'
 		var here = Directory.currentPath()
@@ -152,8 +152,8 @@ type Layout
 			here = parent
 		end 'up'
 		let found = here.join(compilerDir).join(compilerSlot).join("maxon{executableSuffix()}")
-		compiler = found.path.clone()
-		if not File.exists(found) then fail("{compiler} formats converted source, and there is none: build it with ./tools/gate.ps1 build (./tools/gate.sh build), or set {compilerVariable} to a compiler")
+		compiler = found.clone()
+		if not File.exists(found) then fail("{found.path} formats converted source, and there is none: build it with ./tools/gate.ps1 build (./tools/gate.sh build), or set {compilerVariable} to a compiler")
 		return compiler.clone()
 	end 'compilerPath'
 end 'Layout'
@@ -190,7 +190,7 @@ let layoutScratchPrefix = "convert-layout-"
 // formatTexts formats texts in one run of the compiler, each as a file of its own in a scratch directory, and gives what
 // each became, in their order. The scratch directories that runs which have ended left are removed first; one that cannot be
 // is named on standard error and left for the next run.
-function formatTexts(texts StringArray, compiler String, dir String, batch Count) returns LaidOuts
+function formatTexts(texts StringArray, compiler FilePath, dir String, batch Count) returns LaidOuts
 	let base = (try Directory.temporary() otherwise fail("the system names no directory of temporary files: pass --layout-dir")).path.clone() if dir == "" else dir.clone()
 	let scratch = try FilePath.from(base) otherwise panic("convert: {base} is not a path")
 	var swept = StringArray.create(0)
@@ -206,9 +206,8 @@ function formatTexts(texts StringArray, compiler String, dir String, batch Count
 		try File.writeText(place.join(name), content: text) otherwise panic("convert: cannot write {name} in {place.path}")
 		names.push(name)
 	end 'write'
-	let exe = try FilePath.from(compiler) otherwise panic("convert: {compiler} is not a path")
-	let ran = try Subprocess.runInDirectory(Executable.path(exe), arguments: names, directory: place.clone(), deadline: WaitDeadline.none) otherwise panic("convert: {compiler} fmt: cannot run it")
-	if ran.exitCode() != 0 and ran.exitCode() != fmtRefused then fail("{compiler} fmt: exit status {ran.exitCode()}\n{ran.stderr}")
+	let ran = try Subprocess.runInDirectory(Executable.path(compiler.clone()), arguments: names, directory: place.clone(), deadline: WaitDeadline.none) otherwise fail("{compiler.path} fmt: cannot run it")
+	if ran.exitCode() != 0 and ran.exitCode() != fmtRefused then fail("{compiler.path} fmt: exit status {ran.exitCode()}\n{ran.stderr}")
 	let rejected = refusals(ran.stderr, count: texts.count())
 	var outs = LaidOuts.create(0)
 	for (i, text) in texts.enumerated() 'read'

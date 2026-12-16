@@ -1360,8 +1360,8 @@ let nanosPerFileTimeStep = 100 as Count
 #endif
 
 // osPathFrom is a path, of a file URL its path, with each separator written as a backslash on Windows; on Linux and macOS
-// its bytes are kept, a backslash among them. Windows refuses a character it does not allow in a path; a Linux or macOS
-// path may hold any other byte.
+// its bytes are kept, a backslash among them. Windows refuses a character it does not allow in a path, in the text and in a
+// file URL's decoded path; a Linux or macOS path may hold any other byte.
 function osPathFrom(path String, errorAddress Count) returns String
 	let length = __Raw.stringLength(path)
 	let source = __Raw.stringBytes(path)
@@ -1385,8 +1385,17 @@ function osPathFrom(path String, errorAddress Count) returns String
 			written = copyPathBytes(source, at: __Raw.wrappingAdd(start, right: 1), length: length, dest: dest, decodes: true)
 		end 'drive'
 	#endif
+	let decoded = ownedString(dest, length: written, ascii: asciiBytes(dest, length: written))
+	#if os(Windows)
+		// A file URL's escapes can spell a character the URL's own text does not hold (`%7C` is `|`): every OS entry would
+		// refuse the path, so from refuses it here, where its caller handles the refusal.
+		if start > 0 and not pathBytesAllowed(__Raw.stringBytes(decoded), length: written) 'decodedRefused'
+			failWith(errorAddress, errorCase: pathInvalidCharacter)
+			return noString()
+		end 'decodedRefused'
+	#endif
 	succeed(errorAddress)
-	return ownedString(dest, length: written, ascii: asciiBytes(dest, length: written))
+	return decoded
 end 'osPathFrom'
 
 // writeContent writes a file whole, as osWriteTextMode and osWriteBinaryMode do, and ends the entry.

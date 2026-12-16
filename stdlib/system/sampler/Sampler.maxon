@@ -11,12 +11,29 @@
 		unknownThread
 		outOfWindow
 		moduleListUnavailable
-		accessDenied
+		notAttachable
 		threadNotPinned
 		ownProcess
 		alreadyHeld
 		notHeld
 		cycleCounterStood
+
+		/// What was refused, as a tool prints it: for `notAttachable` the host's refusal as `debuggee.notAttachable()` words it.
+		public function message() returns String
+			return match self 'error'
+				noSuchProcess gives "no process runs with the id"
+				noScratch gives "no pages could be reserved for the sampler's scratch regions"
+				unknownThread gives "the thread is not one that `threads()` handed out and `release` has not let go"
+				outOfWindow gives "a read asked for more than `readLimit()` bytes"
+				moduleListUnavailable gives "the loader never finished listing the process's modules"
+				notAttachable gives debuggee.notAttachable()
+				threadNotPinned gives "the calling green thread could not be pinned to its machine"
+				ownProcess gives "the process is the caller's own"
+				alreadyHeld gives "the thread is held already"
+				notHeld gives "the thread is no longer held"
+				cycleCounterStood gives "the calling thread's cycle counter did not advance while it was calibrated"
+			end 'error'
+		end 'message'
 	end 'SamplerError'
 
 	let SampleProcessScratchBytes = 8192
@@ -478,8 +495,16 @@
 		public static function open(pid Pid) returns SampledProcess throws SamplerError
 			#if os(Windows) and arch(x64)
 				let cyclesPerNano = try SampledProcess.cycleRate()
-				let process = debuggee.__ManagedHandle.adopting(__Builtins.profileOpenTarget(pid))
-				if process.handle() == 0 then throw SamplerError.noSuchProcess
+				var process = debuggee.__ManagedHandle.adopting(__Builtins.profileOpenTarget(pid))
+				if process.handle() == 0 'refused'
+					if SampledProcess.noProcessRuns(pid) then throw SamplerError.noSuchProcess
+					throw SamplerError.notAttachable
+				end 'refused'
+				// A handle to a process that has ended keeps its id and still opens: it is no process to sample.
+				if SampledProcess.noProcessRuns(pid) 'ended'
+					process.release()
+					throw SamplerError.noSuchProcess
+				end 'ended'
 				var sampled = Self{process: process, pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), openThreads: OpenThreadArray.create(0), heldTable: debuggee.__ManagedHeldThreads.open(try pid as debuggee.RegisterWord otherwise panic("out of range"), pin: debuggee.HeldTableUnpinned), cyclesPerNano: cyclesPerNano}
 				if not sampled.scratch.held() or not sampled.window.held() or not sampled.heldTable.opened() 'noPages'
 					sampled.close()
@@ -500,7 +525,7 @@
 					scratch.release()
 					window.release()
 					if SampledProcess.noProcessRuns(pid) then throw SamplerError.noSuchProcess
-					throw SamplerError.accessDenied
+					throw SamplerError.notAttachable
 				end 'refused'
 				var sampled = Self{process: debuggee.__ManagedHandle.adopting(taken.unwrap() as FullRangeInt), pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), heldTable: debuggee.__ManagedHeldThreads.open(try pid as debuggee.RegisterWord otherwise panic("out of range"), pin: debuggee.HeldTableUnpinned), watches: ThreadWatchArray.create(0)}
 				if not sampled.heldTable.opened() 'noTable'
@@ -510,6 +535,8 @@
 				return sampled
 			#endif
 			#if os(Linux)
+				// Linux traces no thread of the tracer's own group, whatever lets it trace another process.
+				if pid == Process.id() then throw SamplerError.ownProcess
 				if SampledProcess.noProcessRuns(pid) then throw SamplerError.noSuchProcess
 				let pin = machinepin.MachinePin.acquire()
 				if not pin.held() 'pinEnded4'
@@ -525,7 +552,7 @@
 				if probe != TraceProbe.traceable 'untraceable'
 					sampled.close()
 					if probe == TraceProbe.killed then throw SamplerError.noSuchProcess
-					throw SamplerError.accessDenied
+					throw SamplerError.notAttachable
 				end 'untraceable'
 				return sampled
 			#endif

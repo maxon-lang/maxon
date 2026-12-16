@@ -66,10 +66,10 @@ end 'unmodelledOpenRow'
 // runs one function of the program at a time, so nothing of the program runs between the check that no file is at the path and
 // the write, and the program cannot tell it from the exclusive open that the compiled entry makes. (A process outside the
 // program that makes the file between the two is not excluded, as it is by the compiled entry.) It gives the error word, or 0.
-function createEmpty(path FilePath) returns ir.Word
-	if File.exists(path) then return caseWord(ast.errorFileAlreadyExists)
+function createEmpty(path String) returns ir.Word
+	if __Builtins.fileExists(path) then return caseWord(ast.errorFileAlreadyExists)
 	try 'create'
-		File.writeText(path, content: "")
+		__Builtins.fileWriteText(path, "", FilePermission.normal)
 	end 'create' otherwise (e) 'failed'
 		match e 'kind'
 			notFound then return caseWord(ast.errorFileNotFound)
@@ -89,7 +89,7 @@ function openCreateNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try bytesPath(vm, f: f, x: x, index: 0)
 	let word = createEmpty(path)
 	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 then giveOpened(vm, x: x, path: path.path)
+	if word == 0 then giveOpened(vm, x: x, path: path)
 end 'openCreateNew'
 
 // giveOpened keeps the path in a new row of the open files and gives the word of the handle that holds it open.
@@ -103,10 +103,10 @@ end 'giveOpened'
 function openAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Option with String throws Halt
 	let path = try bytesPath(vm, f: f, x: x, index: 0)
 	var word = 0 as ir.Word
-	if not File.exists(path) then word = createEmpty(path)
+	if not __Builtins.fileExists(path) then word = createEmpty(path)
 	try errorWord(vm, f: f, x: x, word: word)
 	if word != 0 then return Option.none
-	return Option.some(path.path)
+	return Option.some(path)
 end 'openAppend'
 
 // entryDirectoryResolve is the resolve of a path to its physical spelling, which asks an open handle of the system for the path
@@ -116,7 +116,7 @@ function entryDirectoryResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 end 'entryDirectoryResolve'
 
 // openFilePath is the path of the open file whose handle's word is the call's argument at index.
-function openFilePath(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns FilePath
+function openFilePath(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns String
 	let row = ir.bitsOfWord(argNum(vm, f: f, x: x, i: index))
 	let text = try vm.files.paths.get(row) otherwise panic("interp: a row of an open file that no open gave")
 	return programPath(vm, text: text)
@@ -129,7 +129,7 @@ function entryFileWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let added = try bytesOf(vm, f: f, x: x, index: 1, what: "a file's content")
 	var word = 0 as ir.Word
 	try 'read'
-		var content = File.readBinary(path)
+		var content = __Builtins.fileReadBinary(path)
 		content.append(added.clone())
 		if writeBytes(path, content: content, mode: FilePermission.normal) != 0 'refused'
 			word = caseWord(ast.errorFileWriteFailed)

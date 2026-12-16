@@ -846,8 +846,8 @@ system library listed true
 
 <!-- test: a-process-cannot-sample-its-own-threads-on-linux -->
 <!-- unsupported-targets: x64-windows, arm64-macos -->
-Linux refuses a process the right to trace a thread of its own group, so opening the program's own id throws
-`accessDenied`.
+Linux refuses a process the right to trace a thread of its own group, whatever lets it trace another, so opening the
+program's own id throws `ownProcess`, never the host's refusal to attach.
 
 ```maxon
 function main() returns ExitCode
@@ -859,7 +859,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-accessDenied
+ownProcess
 ```
 ```exitcode
 0

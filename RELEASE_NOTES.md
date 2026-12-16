@@ -15,6 +15,10 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- On Windows, `FilePath.from` throws `FilePathError` for a file URL whose escape spells a character Windows does not allow in
+  a path (`file:///C:/a%7Cb`, `|`), as it throws for the plain text `C:\a|b`, where 0.6.0 gave a path that every file
+  operation then refused.
+  Fix: handle the `FilePathError`, or escape only characters a Windows path may hold.
 - `maxon fix` leaves three more repairs to the author, as it leaves a copy: `mutates` on a `let` parameter whose type does
   not change in place (a number, a `String`), or that the body replaces whole, which 0.6.0 wrote although it makes the change
   reach the caller; the end of a value before an exit where its type has more than one destructor that takes nothing, where
@@ -48,6 +52,13 @@ release's version as its heading when the release is cut.
   run where Linux or macOS reports it running, whose reading those systems leave behind until it leaves its processor.
   Fix: walk a held thread through its memory (`hold`, then `read` from its `registers`, then `resume`), or use `maxon profile run`;
   take a reading's nanoseconds with `leastCycles()`, and read a thread that reads `running` while it is held, which reads `settled`.
+- `SamplerError.accessDenied` is `SamplerError.notAttachable`, and `SamplerError` has `message()`, which for it is the host's
+  refusal as the debuggee library's `notAttachable()` words it (on macOS the `get-task-allow` entitlement and the developer
+  tools, on Linux Yama's `ptrace_scope`). `SampledProcess.open` on Windows throws `notAttachable` for a process the system
+  will not give it a handle to, where it threw `noSuchProcess`, and on Linux throws `ownProcess` for the caller's own process,
+  where it threw `accessDenied`.
+  Fix: match `notAttachable` where a program matched `accessDenied`, print `e.message()` where it printed the case's name,
+  and match `ownProcess` from a Linux `open` of the program's own id.
 - A `DebugPort` holds each thread its `suspend` suspends until `resume`, `close()` or its drop, which resumes every thread it
   still holds, where a suspension outlived the port. A thread is held once: a `suspend` of a thread the port holds keeps it
   held as it is, where each suspend counted and needed its own resume, and `resume` of a thread the port does not hold answers

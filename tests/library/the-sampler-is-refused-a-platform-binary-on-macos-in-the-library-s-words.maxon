@@ -1,0 +1,31 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only
+// macOS gives no process of a user the task of a platform binary, which `/bin/sleep` is, whatever the developer tools allow:
+// `SampledProcess.open` of one throws `notAttachable`, a refusal and not a missing process, whose message is the host's refusal
+// as the debuggee library words it. The child is ended whatever the open answers.
+//> notAttachable
+//> the library's refusal true
+let sleeperPath = "/bin/sleep"
+
+let sleeperSeconds = "30"
+
+function opened(pid Pid) returns ExitCode
+	var sampled = try SampledProcess.open(pid) otherwise (e) 'refused'
+		print("{e.name}\n")
+		print("the library's refusal {e.message() == notAttachable()}\n")
+		return 0
+	end 'refused'
+	sampled.close()
+	return 1
+end 'opened'
+
+function main() returns ExitCode
+	let sleeper = try FilePath.from(sleeperPath) otherwise return 2
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(sleeper), arguments: [sleeperSeconds], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none) otherwise return 3
+	let pid = try child.processId() otherwise 0
+	let code = opened(pid as Pid) if pid != 0 else 4
+	_ = child.endTree()
+	_ = try child.wait() otherwise 0
+	child.release()
+	return code
+end 'main'

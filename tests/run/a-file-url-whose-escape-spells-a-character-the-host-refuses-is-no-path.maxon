@@ -1,0 +1,36 @@
+// A file URL's escape can spell a character its own text does not hold: Windows refuses `|` and `<` in a path, so FilePath.from
+// refuses the URL there, as it refuses the plain text, and Linux and macOS keep the byte. Every path from gives is one that from
+// takes again, which every caller that holds a path as its text relies on.
+// The host's refusal of the plain text picks the outcomes, not os(): the interpreter's from is the host's whatever the target,
+// since every OS entry it hands that path to is the host's.
+//> a URL that spells a character the host refuses: as the host refuses it
+//> each path from gives is a path: true
+
+function decodedOutcome(text String) returns String
+	let path = try FilePath.from(text) otherwise return "refused"
+	return path.path.clone()
+end 'decodedOutcome'
+
+// heldAs is whether from gives url the outcome expected, and clears taken where from refuses the path it gave.
+function heldAs(url String, expected String, mutates taken bool) returns bool
+	let outcome = decodedOutcome(url)
+	if outcome != "refused" and decodedOutcome(outcome) != outcome then taken = false
+	return outcome == expected
+end 'heldAs'
+
+// outcomeOnHost is windows where the host refuses `|` in a path's plain text, as Windows does, and kept where it does not.
+function outcomeOnHost(windows String, kept String) returns String
+	if decodedOutcome("a|b") == "refused" then return windows.clone()
+	return kept.clone()
+end 'outcomeOnHost'
+
+function main() returns ExitCode
+	var taken = true
+	var agrees = heldAs("file:///c:/a%7Cb", expected: outcomeOnHost("refused", kept: "/c:/a|b"), taken: taken)
+	agrees = heldAs("file:///c:/a%3Cb", expected: outcomeOnHost("refused", kept: "/c:/a<b"), taken: taken) and agrees
+	agrees = heldAs("file:///c:/a%20b", expected: outcomeOnHost("c:\\a b", kept: "/c:/a b"), taken: taken) and agrees
+	let refusal = "as the host refuses it" if agrees else "not as the host refuses it"
+	print("a URL that spells a character the host refuses: {refusal}\n")
+	print("each path from gives is a path: {taken}\n")
+	return 0
+end 'main'

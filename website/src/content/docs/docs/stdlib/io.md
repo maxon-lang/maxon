@@ -2278,6 +2278,13 @@ end 'DebuggeeError'
 `unwritable`: a write the debuggee refused, a write past `ProcessTrace`'s window, or a register block of the wrong size.
 `outOfBounds`: a `RegisterBlock` offset off a word boundary or past the end.
 
+A host that will not let this process trace another is refused in one text, which the sampler (`SamplerError.notAttachable`),
+the debugger and `maxon profile` all give:
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `notAttachable()` | `String` | The host's refusal to let this process trace another: what the host asks and how to give it. On macOS the task is given only for an image signed with `com.apple.security.get-task-allow`, to a user the developer tools let debug: run the program through `maxon execute` or `maxon test`, or sign a copy of it with the entitlement, and enable the developer tools (`sudo DevToolsSecurity -enable`). On Linux a process traces only one of its own user that no other tracer holds, unless it has `CAP_SYS_PTRACE`, and where Yama's `ptrace_scope` (`/proc/sys/kernel/yama/ptrace_scope`) is above 0, as it is read at the call, the text names its value and what each value refuses. On Windows a handle is given only to a process of the same user at the same or a higher integrity level, and none for a protected process. |
+
 The built-in `Debuggee` record starts the debuggee the Windows `DebugPort` drives.
 
 | Member | Returns | Throws | Description |
@@ -2490,7 +2497,7 @@ hold. `close()` does the same early.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `MachTask.attach(processId DebuggeeProcessId)` | `MachTask` | `MachError.refused`, `.noScratch` | Take the task of the process. |
+| `MachTask.attach(processId DebuggeeProcessId)` | `MachTask` | `MachError.notAttachable`, `.noScratch` | Take the task of the process. |
 | `name()` | `RegisterWord` | — | The name of the task's port in this process, the same for every right this process holds to it at once. |
 | `suspend()` | `bool` | — | Hold every thread of the task until `resume`, `close()` or the drop; a task held already stays held as it is. False where the task has ended. |
 | `resume()` | `bool` | — | Let the task go: the hold `suspend` made, or where there is none, the suspension a traced child starts in. False where the task has ended. |
@@ -2514,14 +2521,14 @@ hold. `close()` does the same early.
 
 ```maxon
 enum MachError implements Error
-	refused
+	notAttachable
 	noScratch
 	unclaimed
 end 'MachError'
 ```
 
-Why `MachTask.attach` or `claimExceptions()` failed: `refused` (the system refused the task: the program is not signed with
-`get-task-allow`, or this user may not debug, `DevToolsSecurity -enable` and membership of the `_developer` group), `noScratch` (no
+Why `MachTask.attach` or `claimExceptions()` failed: `notAttachable` (the system refused the task, as `notAttachable()` words
+it), `noScratch` (no
 pages for the scratch region or the table of holds could be reserved) or `unclaimed` (the task's exception ports could not be set, because the program
 has ended).
 
@@ -2631,7 +2638,7 @@ port on `arm64-macos`, and `ptrace` on `arm64-linux` and `x64-linux`. A walk of 
 
 | `SampledProcess` member | Returns | Throws | Description |
 |-------------------------|---------|--------|-------------|
-| `SampledProcess.open(pid Pid)` | `SampledProcess` | `SamplerError.noSuchProcess`, `.noScratch`, `.accessDenied`, `.threadNotPinned`, `.cycleCounterStood` | Open process `pid` for sampling and reserve its scratch regions. `accessDenied`: macOS refused the process's task port, or Linux refused to trace it (as it does the caller's own process). `threadNotPinned`: the calling green thread could not be pinned to its machine, which `ptrace` needs on Linux because it answers only the OS thread that attached, and which the cycle counter's calibration needs on Windows. `cycleCounterStood`: on Windows the calling thread's cycle counter did not advance while it was calibrated. On Linux, a main thread in uninterruptible sleep is waited on for up to 10 seconds and then taken as traceable. |
+| `SampledProcess.open(pid Pid)` | `SampledProcess` | `SamplerError.noSuchProcess`, `.noScratch`, `.notAttachable`, `.ownProcess`, `.threadNotPinned`, `.cycleCounterStood` | Open process `pid` for sampling and reserve its scratch regions. `notAttachable`: the host refused the process to the sampler (macOS its task port, Linux the trace, Windows a handle that reads its memory), as `notAttachable()` words it; `noSuchProcess` where no process runs with the id. `ownProcess`: on Linux, the caller's own process, whose threads Linux lets no process of their group trace. `threadNotPinned`: the calling green thread could not be pinned to its machine, which `ptrace` needs on Linux because it answers only the OS thread that attached, and which the cycle counter's calibration needs on Windows. `cycleCounterStood`: on Windows the calling thread's cycle counter did not advance while it was calibrated. On Linux, a main thread in uninterruptible sleep is waited on for up to 10 seconds and then taken as traceable. |
 | `SampledProcess.foreignCodeKeepsTheFrameChain()` | `bool` | — | True on macOS and Linux, where a frame-pointer walk may continue through code outside the sampled program; false on Windows. |
 | `SampledProcess.readLimit()` | `RegisterWord` | — | The most bytes one `read` answers. |
 | `threads()` | `SampledThreadArray` | — | Open every thread the process has now. Each stays open until `release` or `close`. |
@@ -2758,7 +2765,7 @@ enum SamplerError implements Error
 	unknownThread
 	outOfWindow
 	moduleListUnavailable
-	accessDenied
+	notAttachable
 	threadNotPinned
 	ownProcess
 	alreadyHeld
@@ -2769,11 +2776,15 @@ end 'SamplerError'
 
 What the sampler refuses: a process that does not exist (`noSuchProcess`), scratch pages that could not be reserved
 (`noScratch`), a thread that `threads()` did not hand out or `release` let go (`unknownThread`), a `read` of more than
-`readLimit()` bytes (`outOfWindow`), a module list the loader never finished (`moduleListUnavailable`), a process the OS will
-not let the sampler trace (`accessDenied`), a calling green thread that could not be pinned to its machine
-(`threadNotPinned`), a hold of a thread of the caller's own process (`ownProcess`), a hold of a thread held already
-(`alreadyHeld`), a read or resume of a thread that is no longer held (`notHeld`), and a Windows cycle counter that did not
-advance while it was calibrated (`cycleCounterStood`).
+`readLimit()` bytes (`outOfWindow`), a module list the loader never finished (`moduleListUnavailable`), a process the host will
+not let the sampler trace (`notAttachable`), a calling green thread that could not be pinned to its machine
+(`threadNotPinned`), the caller's own process, a hold of one of its threads or on Linux its open (`ownProcess`), a hold of a
+thread held already (`alreadyHeld`), a read or resume of a thread that is no longer held (`notHeld`), and a Windows cycle
+counter that did not advance while it was calibrated (`cycleCounterStood`).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `message()` | `String` | What was refused, as a sentence a tool prints; for `notAttachable` the host's refusal as `notAttachable()` words it. |
 
 | Type | Definition |
 |------|------------|

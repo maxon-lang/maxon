@@ -1,0 +1,123 @@
+// A path that a join made from a name the host refuses (Windows refuses `<`, which FilePath.from will not make) reaches each OS
+// function as its text, which fails there as the host refuses it, also under the interpreter, which hands the text to the host as
+// the executable does. The name is in a directory that is not there, which every host names first, so each line is the same on
+// every host. A name that holds a NUL is the empty name on every host, which names nothing.
+//> read: notFound
+//> write: notFound
+//> rename: notFound
+//> delete: notFound
+//> list: notFound
+//> link: notFound
+//> exists: false
+//> a directory: false
+//> run: executableNotFound
+//> read of a name with a NUL: notFound
+//> exists of a name with a NUL: false
+
+function accessCase(e FileAccessError) returns String
+	return match e 'why'
+		notFound gives "notFound"
+		accessDenied gives "accessDenied"
+		busy gives "busy"
+		failed gives "failed"
+	end 'why'
+end 'accessCase'
+
+function readFailure(path FilePath) returns String
+	_ = try File.readText(path) otherwise (e) 'refused'
+		return accessCase(e)
+	end 'refused'
+	return "read"
+end 'readFailure'
+
+function writeFailure(path FilePath) returns String
+	try File.writeText(path, content: "x") otherwise (e) 'refused'
+		return match e 'why'
+			failed gives "failed"
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			alreadyExists gives "alreadyExists"
+			busy gives "busy"
+			partialFileLeft gives "partialFileLeft"
+		end 'why'
+	end 'refused'
+	return "written"
+end 'writeFailure'
+
+function renameFailure(from FilePath, to FilePath) returns String
+	try File.rename(from, to: to) otherwise (e) 'refused'
+		return match e 'why'
+			failed gives "failed"
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			busy gives "busy"
+			alreadyExists gives "alreadyExists"
+		end 'why'
+	end 'refused'
+	return "renamed"
+end 'renameFailure'
+
+function deleteFailure(path FilePath) returns String
+	try File.delete(path) otherwise (e) 'refused'
+		return accessCase(e)
+	end 'refused'
+	return "deleted"
+end 'deleteFailure'
+
+function listFailure(path FilePath) returns String
+	_ = try Directory.list(path) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			listFailed gives "listFailed"
+		end 'why'
+	end 'refused'
+	return "listed"
+end 'listFailure'
+
+function linkFailure(path FilePath) returns String
+	_ = try File.readLink(path) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			notALink gives "notALink"
+			failed gives "failed"
+		end 'why'
+	end 'refused'
+	return "a link"
+end 'linkFailure'
+
+function runFailure(path FilePath) returns String
+	_ = try Subprocess.runWithDeadline(Executable.path(path.clone()), arguments: StringArray.create(0), deadline: WaitDeadline.none) otherwise (e) 'refused'
+		return match e 'why'
+			executableNotFound gives "executableNotFound"
+			spawnFailed gives "spawnFailed"
+			busy gives "busy"
+			ioFailed gives "ioFailed"
+			timeout gives "timeout"
+			treeNotEnded gives "treeNotEnded"
+			detachRefused gives "detachRefused"
+			inputTooLarge gives "inputTooLarge"
+			statusLost gives "statusLost"
+		end 'why'
+	end 'refused'
+	return "ran"
+end 'runFailure'
+
+function main() returns ExitCode
+	let missing = try FilePath.from("minimaxon_refused_name_{Process.id()}") otherwise panic("not a path")
+	let refused = missing.join("a<b")
+	print("read: {readFailure(refused)}\n")
+	print("write: {writeFailure(refused)}\n")
+	print("rename: {renameFailure(refused, to: missing.join("c<d"))}\n")
+	print("delete: {deleteFailure(refused)}\n")
+	print("list: {listFailure(refused)}\n")
+	print("link: {linkFailure(refused)}\n")
+	print("exists: {File.exists(refused)}\n")
+	print("a directory: {Directory.isDirectory(refused)}\n")
+	print("run: {runFailure(refused)}\n")
+	let nul = missing.join("a\0b")
+	print("read of a name with a NUL: {readFailure(nul)}\n")
+	print("exists of a name with a NUL: {File.exists(nul)}\n")
+	return 0
+end 'main'

@@ -69,10 +69,11 @@ let recordFormatFolder = "v1"
 let recordExtension = ".mxpv"
 
 // CacheRoot is the root of maxon's caches: none where cacheRootVariable turns the cache off, or where no variable of
-// cacheRootRows is set.
+// cacheRootRows is set, and refused where the variable's text names no path.
 union CacheRoot
 	off
 	unnamed
+	notAPath(failure UnmadeFolder)
 	at(dir String, variable String)
 end 'CacheRoot'
 
@@ -83,10 +84,20 @@ function cacheRoot() returns CacheRoot
 	if cacheIsOff() then return CacheRoot.off
 	for row in cacheRootRows() 'rows'
 		let base = try Process.environmentVariable(row.variable) otherwise continue 'rows'
-		if base != "" then return CacheRoot.at(FilePath.joinedSpelling(base, name: row.folder), variable: row.variable.clone())
+		if base != "" then return rootAt(FilePath.joinedSpelling(base, name: row.folder), variable: row.variable.clone())
 	end 'rows'
 	return CacheRoot.unnamed
 end 'cacheRoot'
+
+// rootAt is the root dir that variable named. A dir that is no path is refused here, once, for every directory of the cache,
+// which all lie in it: a read, a write and `cache` would each take it apart.
+function rootAt(consumes dir String, consumes variable String) returns CacheRoot
+	_ = try FilePath.from(dir) otherwise 'notAPath'
+		let reason = project.UnmadeDirectory.notAPath(dir.clone()).reason()
+		return CacheRoot.notAPath(UnmadeFolder.make(dir, variable: variable, reason: reason))
+	end 'notAPath'
+	return CacheRoot.at(dir, variable: variable)
+end 'rootAt'
 
 // UnmadeFolder is a directory of the cache root that a write could not make: the directory, the variable that named the root and
 // why it could not be made.
@@ -125,6 +136,7 @@ end 'CacheRootMode'
 function cacheFolder(name String, mode CacheRootMode) returns CacheFolder
 	return match consumes cacheRoot() 'root'
 		at(root, variable) gives folderInRoot(FilePath.joinedSpelling(root, name: name), variable: variable, mode: mode)
+		notAPath(failure) gives CacheFolder.unmade(failure)
 		off gives CacheFolder.off
 		unnamed gives CacheFolder.absent
 	end 'root'
@@ -1994,6 +2006,7 @@ end 'cacheCommand'
 function foundCacheRoot() returns CacheFolder
 	return match consumes cacheRoot() 'root'
 		at(dir, variable) gives rootUnlessBlocked(dir, variable: variable)
+		notAPath(failure) gives CacheFolder.unmade(failure)
 		off gives CacheFolder.off
 		unnamed gives CacheFolder.absent
 	end 'root'

@@ -1,0 +1,27 @@
+// unsupported-targets: wasm32-wasi
+// native-only
+// `SampledProcess.open` of the id of a process that has ended throws `noSuchProcess`, a missing process and not a refusal to
+// attach, on every host: the program runs itself as a child that returns at once, waits for its end, and opens its id before it
+// releases the child, whose handle keeps the id from another process where the system hands ids out again at once.
+//> noSuchProcess
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return 0
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: arguments) otherwise return 3
+	let pid = try child.processId() otherwise 0
+	_ = try child.wait() otherwise 0
+	var code = 4 as ExitCode
+	if pid != 0 'ended'
+		var sampled = try SampledProcess.open(pid as Pid) otherwise (e) 'refused'
+			print("{e.name}\n")
+			child.release()
+			return 0
+		end 'refused'
+		sampled.close()
+		code = 1
+	end 'ended'
+	child.release()
+	return code
+end 'main'
