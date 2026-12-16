@@ -168,7 +168,7 @@ param
 // A payload of a union case is a parameter that `let` does not name: every payload is a `let` already, as maxon's parser has it.
 /** a payload */
 payload builds Param
-    : convention=('mutates' | 'consumes' | 'sets')? name=(Name | '_' | Keyword | ~'let'){declares} type=typeRef? ('=' default=expr)?
+    : convention=('mutates' | 'consumes' | 'sets')? name=(Name | '_' | Keyword | ~'let'){declares} type=typeRef ('=' default=expr)?
     ;
 
 constDecl
