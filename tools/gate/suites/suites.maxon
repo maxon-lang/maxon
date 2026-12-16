@@ -33,7 +33,7 @@ export let hostOnlyFlag = "--host-only"
 
 export let partFlag = "--part="
 
-let usage = "usage: gate suites <compiler> [--host-only] [--part=<parts>] [corpus args...]"
+let usage = "usage: gate suites <compiler> [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args...]"
 
 // The lanes.
 let preludeLane = "prelude"
@@ -80,6 +80,15 @@ let partFuzz = "fuzz"
 
 let partCross = "cross"
 
+let partRun = "run"
+
+// capFlag gives the minutes that the CI job of the run may take (ci.yml's matrix cap), which the run weighs its wall time against
+// (Times.budgetText).
+export let capFlag = "--cap-minutes="
+
+// budgetPercent is the share of its job's cap that a part may take before the run warns of it.
+let budgetPercent = 75 as sys.Nanos
+
 // partWhy, hostOnlyWhy, crossBuiltOnlyWhy and crossBuiltWhy are what a run says of each step it leaves out.
 let partWhy = "another part of the gate has this step (--part), and CI runs each part as a job of its own"
 
@@ -100,7 +109,7 @@ let coverageTestsSource = "tests/coverage"
 
 // allParts are the parts of the gate, in the order CI's jobs list them.
 function allParts() returns StringArray
-	return [partMain, partFuzz, partCross]
+	return [partMain, partFuzz, partCross, partRun]
 end 'allParts'
 
 // compileOnlyFlags are the corpus runner's flags that compile its cases for a target and run none.
@@ -117,24 +126,37 @@ function partNames(part String) returns StringArray
 	return part.split(partJoiner)
 end 'partNames'
 
-// partRuns is whether a run of the part runs the steps of the lane: none runs every lane, and parts joined by partJoiner
-// run the lanes of each.
-export function partRuns(part Option with String, lane String) returns bool
-	var text = ""
-	match part 'part'
-		none then return true
-		some(p) then text = p.clone()
+// lanePart is the part that runs the lane on the host, none for a lane the table names no part of: the other targets' lanes are the
+// host's own, found from its table.
+function lanePart(lane String, host Host) returns Option with String
+	if lane == fuzzLane then return Option.some(partFuzz.clone())
+	if lane == crossLane or lane == libraryLane then return Option.some(partCross.clone())
+	if lane == checksLane or lane == serversLane or lane == buildsLane or lane == debugInfoLane then return Option.some(partMain.clone())
+	if lane == specsLane or lane == nativeLane or lane == "{nativeLane}{behavioursSuffix}" then return Option.some(partRun.clone())
+	for t in otherRunTargets(host) 'others'
+		if lane == t or lane == "{t}{behavioursSuffix}" then return Option.some(partRun.clone())
+	end 'others'
+	return Option.none
+end 'lanePart'
+
+// partOf is the part that runs the lane on the host. A lane is placed here on purpose: one that is in no part is a panic, never
+// `main` by default, so a lane that grows or is added cannot slip into the job that is already longest.
+function partOf(lane String, host Host) returns String
+	match lanePart(lane, host: host) 'part'
+		some(p) then return p.clone()
+		none then break
 	end 'part'
-	for name in partNames(text) 'names'
-		if name == partFuzz 'fuzz'
-			if lane == fuzzLane then return true
-		end 'fuzz' else if name == partCross 'cross'
-			if lane == crossLane or lane == libraryLane then return true
-		end 'cross' else 'main'
-			if lane != fuzzLane and lane != crossLane and lane != libraryLane then return true
-		end 'main'
-	end 'names'
-	return false
+	panic("the lane {lane} is in no part of the gate: name its part in lanePart")
+end 'partOf'
+
+// partRuns is whether a run of the part runs the steps of the lane: none runs every lane, and parts joined by partJoiner
+// run the lanes of each. Every lane it is asked of has a part.
+export function partRuns(part Option with String, lane String, host Host) returns bool
+	let laneIn = partOf(lane, host: host)
+	return match part 'part'
+		none gives true
+		some(p) gives partNames(p).contains(laneIn)
+	end 'part'
 end 'partRuns'
 
 // partHas is whether the run's part is, or lists, the named part; none has them all.
@@ -153,6 +175,17 @@ export function checkedPart(part String) returns Option with String throws sys.F
 	end 'names'
 	return Option.some(part.clone())
 end 'checkedPart'
+
+// checkedCap is the minutes of the cap that a run is given, failing when it is not a whole number of 1 or more.
+export function checkedCap(text String) returns Count throws sys.Failure
+	let minutes = try Count.fromString(text) otherwise throw capRefused(text)
+	if minutes < 1 then throw capRefused(text)
+	return minutes
+end 'checkedCap'
+
+function capRefused(text String) returns sys.Failure
+	return sys.fail("{capFlag}{text}: the cap is a whole number of minutes, 1 or more")
+end 'capRefused'
 
 // The targets of the systems whose executables only some hosts run: Windows runs x64 Linux's under WSL, and only macOS runs macOS's.
 let windowsTarget = "x64-windows"
@@ -419,7 +452,7 @@ export type Suite
 	function kept(lanes StringArray) returns StringArray
 		var out = StringArray.create(0)
 		for each in lanes 'lanes'
-			if host.runsLane(each) and partRuns(host.part, lane: each) then out.push(each.clone())
+			if host.runsLane(each) and partRuns(host.part, lane: each, host: host) then out.push(each.clone())
 		end 'lanes'
 		return out
 	end 'kept'
@@ -439,7 +472,7 @@ export type Suite
 			nightlyFuzz then _ = try programs.program(compiler, source: programs.fuzzShardsSource)
 			benchRunner then _ = try programs.program(compiler, source: programs.benchRunnerSource)
 			generatorsTests then try self.compile(words("test {programs.generatorsSource}"))
-			gateTests then try self.compile(words("test {programs.gateSource}"))
+			gateTests then try timedTests(compiler, env: env, args: words("test {programs.gateSource}"))
 			serverTests then try self.compile(words("test {serverTestsSource}"))
 			coverageTests then try self.compile(words("test {coverageTestsSource}"))
 			tmpdirUnset then try self.compilesWithoutTmpdir()
@@ -764,19 +797,22 @@ type Options
 	var testArgs as StringArray
 	var hostOnly as bool
 	var part as String
+	var cap as Option with Count
 
 	static function parse(args StringArray) returns Options throws sys.Failure
-		var o = Options{compilers: StringArray.create(0), testArgs: StringArray.create(0), hostOnly: false, part: ""}
+		var o = Options{compilers: StringArray.create(0), testArgs: StringArray.create(0), hostOnly: false, part: "", cap: Option.none}
 		for arg in args 'args'
-			o.take(arg)
+			try o.take(arg)
 		end 'args'
 		return o
 	end 'parse'
 
-	function take(mutates self, arg String)
+	function take(mutates self, arg String) throws sys.Failure
 		if arg.startsWith(partFlag) 'part'
 			part = try arg.cutPrefix(partFlag).clone() otherwise panic("the argument starts with its flag")
-		end 'part' else if arg == hostOnlyFlag 'hostOnly'
+		end 'part' else if arg.startsWith(capFlag) 'cap'
+			cap = Option.some(try checkedCap(try arg.cutPrefix(capFlag) otherwise panic("the argument starts with its flag")))
+		end 'cap' else if arg == hostOnlyFlag 'hostOnly'
 			hostOnly = true
 		end 'hostOnly' else if compilers.count() == 0 'compiler'
 			compilers.push(arg.clone())
@@ -809,7 +845,7 @@ export function run(args StringArray, table hosts.Targets) returns ExitCode
 	suite.testArgs = o.testArgs.clone()
 	var times = Times.create()
 	let verdict = failureOf(suite, times: times)
-	times.printTable(sys.since(started))
+	times.printTable(sys.since(started), budget: budgetOf(checked, cap: o.cap))
 	return match verdict 'verdict'
 		passed gives 0
 		failed(why) gives printSuiteFailure(why)
@@ -850,7 +886,7 @@ end 'failureOf'
 function skipOutsidePart(h Host, partName String, steps Steps)
 	print("{h.target} runs the part {partName} of the gate only: {partWhy}\n")
 	for s in steps 'steps'
-		if s.lane != preludeLane and not s.focusedOnly() and not partRuns(h.part, lane: s.lane) and h.runsLane(s.lane) then skip(s.name, why: partWhy)
+		if s.lane != preludeLane and not s.focusedOnly() and not partRuns(h.part, lane: s.lane, host: h) and h.runsLane(s.lane) then skip(s.name, why: partWhy)
 	end 'steps'
 end 'skipOutsidePart'
 
@@ -926,6 +962,21 @@ typealias Busies = Array with quiet.CpuReading
 
 typealias Indices = Array with Count
 
+// longestFirst are the indices of the spans, the longest first and spans of equal time in the order they came.
+function longestFirst(spans Spans) returns Indices
+	var order = Indices.create(0)
+	for (i, span) in spans.enumerated() 'order'
+		var at = order.count()
+		while at > 0 'place'
+			let before = try order.get(at - 1) otherwise 0
+			if (try spans.get(before) otherwise 0) >= span then break 'place'
+			at = at - 1
+		end 'place'
+		order.insert(at, value: i as Count)
+	end 'order'
+	return order
+end 'longestFirst'
+
 // Mark is the moment a step begins or ends: the clock and the processor time of the whole machine, none where the host does not say.
 export type Mark
 	var at as sys.Nanos
@@ -971,6 +1022,46 @@ function secondsOrNotAvailable(time quiet.CpuReading) returns String
 	if not time.isSome() then return gapped(notAvailable, width: secondsWidth + 2)
 	return secondsText(time.clone().unwrap())
 end 'secondsOrNotAvailable'
+
+// budgetWarning starts the line that GitHub shows as a warning of the run, and budgetFix is what the part's author does about it.
+let budgetWarning = "::warning title=gate budget::"
+
+let budgetFix = "give the longest lane a part of its own: name it in lanePart, add the part to allParts and to the gate-parts cells of tools/scripts/targets/targets.tsv"
+
+let minuteNanos = 60000000000 as sys.Nanos
+
+let percentWhole = 100 as sys.Nanos
+
+// everyPart is how a run of every part is named in its budget line.
+let everyPart = "all"
+
+// Budget is the wall time that a part may take: the cap of the CI job that runs it, and the share of it, budgetPercent, that the run
+// says it passed.
+export type Budget
+	var part as String
+	var capMinutes as Count
+
+	export static function of(part Option with String, cap Count) returns Budget
+		return match part 'part'
+			none gives Budget{part: everyPart.clone(), capMinutes: cap}
+			some(p) gives Budget{part: p.clone(), capMinutes: cap}
+		end 'part'
+	end 'of'
+
+	// limit is the wall time past which the run warns.
+	function limit() returns sys.Nanos
+		let cap = try (try capMinutes as sys.Nanos otherwise panic("gate: a cap past i64.max minutes")) * minuteNanos otherwise panic("gate: a cap past i64.max nanoseconds")
+		return (try cap * budgetPercent otherwise panic("gate: a budget past i64.max nanoseconds")) / percentWhole
+	end 'limit'
+end 'Budget'
+
+// budgetOf is the budget that a run of the part has when it is given a cap, none when it is not.
+export function budgetOf(part Option with String, cap Option with Count) returns Option with Budget
+	return match cap 'cap'
+		none gives Option.none
+		some(minutes) gives Option.some(Budget.of(part, cap: minutes))
+	end 'cap'
+end 'budgetOf'
 
 // Tally is the wall time and the machine's busy time of some steps, whose busy time is none once one of them has none.
 type Tally
@@ -1047,27 +1138,12 @@ export type Times
 	// slowestText names the slowest steps with their minutes.
 	function slowestText(separator String) returns String
 		var slowest = StringArray.create(0)
-		for i in self.longestFirst() 'slowest'
+		for i in longestFirst(spans) 'slowest'
 			if slowest.count() == summarySlowest then break 'slowest'
 			slowest.push("{try names.get(i) otherwise ""} {minutesText(try spans.get(i) otherwise 0)} min")
 		end 'slowest'
 		return slowest.joined(separator: separator)
 	end 'slowestText'
-
-	// longestFirst are the indices of the steps, the longest first and steps of equal time in the order they ran.
-	function longestFirst() returns Indices
-		var order = Indices.create(0)
-		for (i, span) in spans.enumerated() 'order'
-			var at = order.count()
-			while at > 0 'place'
-				let before = try order.get(at - 1) otherwise 0
-				if (try spans.get(before) otherwise 0) >= span then break 'place'
-				at = at - 1
-			end 'place'
-			order.insert(at, value: i as Count)
-		end 'order'
-		return order
-	end 'longestFirst'
 
 	// printSummary ends a focused gate: its total and its two slowest steps in minutes, then the time of each step in seconds in
 	// the order they ran, with the processors that it used of the machine's.
@@ -1083,17 +1159,17 @@ export type Times
 	end 'printSummary'
 
 	// printTable prints the steps, the longest first, and the time since the run began, then the lanes and the phases.
-	export function printTable(total sys.Nanos)
-		print(self.tableText(total, processors: Scheduler.machineCpuCount()))
+	export function printTable(total sys.Nanos, budget Option with Budget)
+		print(self.tableText(total, processors: Scheduler.machineCpuCount(), budget: budget))
 	end 'printTable'
 
 	// tableText is the table of a run: each step's time and processor use, the longest first, then each lane's wall and busy time and
 	// each phase's bound, the least that its lanes take run at once.
-	function tableText(total sys.Nanos, processors Count) returns String
+	function tableText(total sys.Nanos, processors Count, budget Option with Budget) returns String
 		var lines = StringArray.create(0)
 		lines.push("")
 		lines.push("steps by time (the processor use of a step is the machine's busy time across it over its wall time, of {processors} processors):")
-		for i in self.longestFirst() 'rows'
+		for i in longestFirst(spans) 'rows'
 			let span = try spans.get(i) otherwise 0
 			lines.push("  {secondsText(span)}  {useCell(try busies.get(i) otherwise quiet.CpuReading.none, wall: span)}  {try names.get(i) otherwise ""}")
 		end 'rows'
@@ -1119,9 +1195,45 @@ export type Times
 			lines.append(laneLines)
 		end 'phases'
 		lines.push("  the phases' bounds summed: {secondsOrNotAvailable(bounds)}{self.ofTotal(bounds, total: total)}")
+		match budget 'budget'
+			some(b) then lines.push(self.budgetText(b, total: total))
+			none then break
+		end 'budget'
 		lines.push("")
 		return lines.joined(separator: "\n")
 	end 'tableText'
+
+	// budgetText says the part's wall time against its job's cap and its budget, and, when the wall is past the budget, adds the
+	// GitHub warning that names the part, its lanes by wall and the fix. It is a warning and no failure: a wall time is the
+	// runner's as much as the change's.
+	export function budgetText(budget Budget, total sys.Nanos) returns String
+		let limit = budget.limit()
+		var lines = StringArray.create(0)
+		lines.push("budget: the part {budget.part} took {minutesText(total)} min of its job's cap of {budget.capMinutes} min, and its budget is {minutesText(limit)} min ({budgetPercent}% of the cap)")
+		if total > limit then lines.push("{budgetWarning}the part {budget.part} took {minutesText(total)} min of its {budget.capMinutes} min cap, over its budget of {minutesText(limit)} min; its lanes by wall: {self.laneWalls()}; {budgetFix}")
+		return lines.joined(separator: "\n")
+	end 'budgetText'
+
+	// laneWalls are the lanes with their wall time over every phase, the longest first.
+	function laneWalls() returns String
+		var each = StringArray.create(0)
+		for lane in lanes 'lanes'
+			if not each.contains(lane) then each.push(lane.clone())
+		end 'lanes'
+		var walls = Spans.create(0)
+		for lane in each 'each'
+			var wall = 0 as sys.Nanos
+			for (i, name) in lanes.enumerated() 'steps'
+				if name == lane then wall = try wall + (try spans.get(i as Count) otherwise 0) otherwise panic("gate: the steps' times past i64.max nanoseconds")
+			end 'steps'
+			walls.push(wall)
+		end 'each'
+		var named = StringArray.create(0)
+		for i in longestFirst(walls) 'order'
+			named.push("{try each.get(i) otherwise ""} {minutesText(try walls.get(i) otherwise 0)} min")
+		end 'order'
+		return named.joined(separator: ", ")
+	end 'laneWalls'
 
 	// shareText is the busy time over the processors as secondsText writes it, or n/a.
 	function shareText(busy quiet.CpuReading, processors Count) returns String

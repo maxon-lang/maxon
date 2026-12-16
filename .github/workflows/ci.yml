@@ -6,6 +6,9 @@
 # tools/scripts/seed-tag pins from its public URL (tools/scripts/fetch-seed.ps1, tools/scripts/fetch-seed.sh) into .bootstrap/ before
 # it builds anything. The job `fresh-clone` is the one flow a developer follows, with nothing but the latest release installed.
 #
+# Every gate job has one cap, the `cap=` line of the job `lanes`: it is each job's timeout-minutes and the `--cap-minutes` of its gate,
+# which names the part that passes three quarters of it (docs/COMPILER.md, "Continuous integration").
+#
 # A job that is no target's lane runs on the runner of the row with the role `services`, spelled here as the one runner a workflow
 # may spell, since no job can read the table before a runner takes it (the targets table's fact test in tests/servers/cli).
 name: ci
@@ -48,8 +51,9 @@ jobs:
       - name: Read the gate lanes from the table
         id: matrix
         run: |
-          main="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main native roles=gate)"
-          parts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts native roles=gate)"
+          cap=40
+          main="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main --with cap=$cap native roles=gate)"
+          parts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=gate)"
           {
             echo "main=$main"
             echo "parts=$parts"
@@ -77,7 +81,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.lanes.outputs.main) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ fromJSON(matrix.cap) }}
     steps:
       # The runner's git converts line endings (its system config has core.autocrlf=true), and the repository's files are as committed:
       # a layout check rejects a carriage return. Its long paths are already on (LongPathsEnabled), and git is asked for them too.
@@ -118,7 +122,7 @@ jobs:
       - &gate-unix
         name: Gate, the part ${{ matrix.part }}
         if: runner.os != 'Windows'
-        run: ./tools/gate.sh check ${{ contains(format(',{0},', matrix.roles), ',host-only-gate,') && '--host-only' || '' }} --part=${{ matrix.part }}
+        run: ./tools/gate.sh check ${{ contains(format(',{0},', matrix.roles), ',host-only-gate,') && '--host-only' || '' }} --part=${{ matrix.part }} --cap-minutes=${{ matrix.cap }}
       # Windows Error Reporting keeps a minidump of a process that an exception ends past the runtime's handlers, one that writes no
       # line, in the job's directory, which the step after a failed gate uploads. Every program keeps reporting off unless MAXON_WER
       # is on (docs/CLI_REFERENCE.md), which the gate's step sets.
@@ -138,7 +142,7 @@ jobs:
         if: runner.os == 'Windows'
         env:
           MAXON_WER: 'on'
-        run: .\tools\gate.ps1 check ${{ contains(format(',{0},', matrix.roles), ',host-only-gate,') && '--host-only' || '' }} --part=${{ matrix.part }}
+        run: .\tools\gate.ps1 check ${{ contains(format(',{0},', matrix.roles), ',host-only-gate,') && '--host-only' || '' }} --part=${{ matrix.part }} --cap-minutes=${{ matrix.cap }}
       - &windows-crash-dumps-upload
         name: Upload crash dumps (Windows)
         if: ${{ failure() && runner.os == 'Windows' }}
@@ -177,15 +181,15 @@ jobs:
               ;;
           esac
 
-  # The other gate jobs of a lane, one for each item of its `gate-parts` cell: the fuzz steps, and the compiles of the corpus and of
-  # the compiler's own tests for the targets that the lane's host does not run.
+  # The other gate jobs of a lane, one for each item of its `gate-parts` cell: the fuzz steps, the compiles of the corpus and of
+  # the compiler's own tests for the targets that the lane's host does not run, and the programs compiled and run on the host.
   gate-parts:
     needs: lanes
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.lanes.outputs.parts) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ fromJSON(matrix.cap) }}
     steps:
       - *windows-git
       - uses: actions/checkout@v5

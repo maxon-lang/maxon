@@ -133,7 +133,16 @@ if [ $# -eq 0 ]; then
 	expect_refused "a job name that another job's lanes begin with" "does not map to the job named \"build (x64)\" alone" \
 		"$(printf '%s\n' "  build:" "    runs-on: ubuntu-latest" "  pinned:" "    name: build (x64)" "    runs-on: ubuntu-latest")"
 
+	expect_refused "a cap with no line that gives it" "is the matrix cap, and no line of the workflow gives it as cap=<minutes>" \
+		"$(printf '%s\n' "  build:" "    runs-on: ubuntu-latest" "    timeout-minutes: \${{ fromJSON(matrix.cap) }}")"
+
 	ci_lanes="$(workflow_lanes .github/workflows/ci.yml)"
+	gate_cap="$(sed -n 's/^ *cap=\([0-9][0-9]*\)[ ]*$/\1/p' .github/workflows/ci.yml)"
+	[ -n "$gate_cap" ] && [ "$(printf '%s\n' "$gate_cap" | wc -l)" -eq 1 ] \
+		|| fail "ci.yml gives the cap of its gate jobs on one line, cap=<minutes>, in the job lanes: $gate_cap"
+	for gate_job in gate-main gate-parts; do
+		grep -qx "$gate_job"$'\t'"$gate_cap" <<<"$ci_lanes" || fail "the lanes of ci.yml have no '$gate_job' with the cap of $gate_cap minutes that the job lanes gives every gate job: $ci_lanes"
+	done
 	grep -q "^cross-built-compiler / build"$'\t'"[0-9][0-9]*$" <<<"$ci_lanes" \
 		|| fail "the lanes of ci.yml have no 'cross-built-compiler / build', the job of the workflow it calls: $ci_lanes"
 	grep -q "^fresh-clone"$'\t'"[0-9][0-9]*$" <<<"$ci_lanes" \

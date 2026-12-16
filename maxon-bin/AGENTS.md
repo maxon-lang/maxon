@@ -110,7 +110,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   in a script.
 - **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") takes every lane's target, runner and gate jobs from its row of
   `tools/scripts/targets/targets.tsv` (docs/RELEASING.md, "Targets are rows of `tools/scripts/targets/targets.tsv`"): no workflow spells a target or a runner. Each row with the role `gate` runs
-  `./tools/gate.sh check` from its own seed as `--part=main` and as one job for each item of its `gate-parts` cell (`--part=fuzz`, `--part=cross` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once.
+  `./tools/gate.sh check` from its own seed as `--part=main` and as one job for each item of its `gate-parts` cell (`--part=fuzz`, `--part=cross`, `--part=run` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once, each with `--cap-minutes=<n>`, the one cap that every gate job has.
   The row with `host-only-gate`, on GitHub's Windows runner, which has no WSL distribution or Mac, runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`). The row with `cross-built-compiler` has no seed: on every push its lanes
   (`./tools/gate.sh suites <compiler>`) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
 - **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): the focused gate on the branch, then

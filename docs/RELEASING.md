@@ -188,7 +188,7 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | `docker` | its Docker platform architecture |
 | `shell` | the login shell `install-script.yml` runs `install.sh` under |
 | `roles` | the CI work the row's lane hosts, as a comma list of the roles below; a workflow tests one with `contains(format(',{0},', matrix.roles), ',<role>,')`, or selects the rows that hold it with `matrix.sh`'s `roles=<role>` |
-| `gate-parts` | the gate jobs of the lane's CI run other than `main`, as a comma list, each job's parts joined by `+`: `fuzz,cross` is two jobs, `fuzz+cross` is one job that runs both parts, `-` is none. `ci.yml` makes one `gate-parts` job per item (`matrix.sh json --each part=gate-parts native roles=gate`) and passes it to `gate check --part=` |
+| `gate-parts` | the gate jobs of the lane's CI run other than `main`, as a comma list, each job's parts joined by `+`: `fuzz,cross,run` is three jobs, `fuzz+cross,run` is two (one that runs both parts and one that runs `run`), `-` is none. `ci.yml` makes one `gate-parts` job per item (`matrix.sh json --each part=gate-parts native roles=gate`) and passes it to `gate check --part=` |
 
 The roles a row can hold:
 

@@ -180,13 +180,24 @@ A job that is no target's lane (`lanes`, `scripts`, `cross-built-compiler`, `ver
 
 The gate of each `gate` row is split in jobs that run at once, each a part of the gate (`--part=` of `gate check`, `partFlag` in `tools/gate/suites`). A command that runs several parts
 joins them with `+`, as `--part=fuzz+cross`, and a comma is refused. The parts together are the whole gate, each lane in exactly one, and a test of `tools/gate/suites` holds that, for every row with the role `gate`, `main` and the items of its `gate-parts` cell cover every part once.
-The job `gate-main` runs `gate check --part=main` on each lane (`./tools/gate.sh`, or `.\tools\gate.ps1` on Windows): the generators and every
-lane the other parts do not run, and, as on every host with a seed, the proof that the host's seed reproduces itself. The job `gate-parts` runs `gate check --part=<item>` for each item of each lane's `gate-parts` cell, one job each:
-`x64-linux` (`fuzz,cross`) has two, `fuzz` (the four `fuzz` steps, the `fuzz` lane) and `cross` (the compiles of the corpus and of every unit of the table of every target ("Tests") for
-`x64-windows`, `arm64-linux` and `arm64-macos`, the `cross` lane); `arm64-macos` and `x64-windows` (`fuzz+cross`) have one that runs both. A part other than `main` leaves out the steps before the suites (the generators and the library's
-regeneration), names each step it leaves out, and builds the compiler through C1. The jobs of `gate-main` have a timeout of 40 minutes and those of `gate-parts` of 30. On the slowest
-class of GitHub's macOS runners, which differ up to 2.5x per step, the part `main` is about 23 minutes, and the parts `fuzz` and `cross` about 20 (the cross part, its compiles for `x64-windows` with every spec test, `x64-linux` and `arm64-linux`, is about 12 of them).
-On `x64-windows` (two cores, and a runner whose WSL has no distribution) the jobs are expected to take about 21 and 14 minutes, the spec tests a fifth of the first.
+The parts, and the lanes of the suites that each holds (`lanePart` in `tools/gate/suites` is the one table that places every lane; a lane it does not name is a panic, never `main` by default, so a lane that is added is placed on purpose):
+
+| part | lanes | what they run |
+|---|---|---|
+| `main` | `checks`, `servers`, `builds`, `debug-info` | the generators, the compiler's own suites and tests, what is compiled and not run, the debug info, and, as on every host with a seed, the proof that the host's seed reproduces itself |
+| `fuzz` | `fuzz` | the four `fuzz` steps |
+| `cross` | `cross`, `library` | the compiles of the corpus and of every unit of the table of every target ("Tests") for the targets the host does not run, and the library carried through code generation for every target |
+| `run` | `specs`, `native`, `native-behaviours`, and `<t>` and `<t>-behaviours` for each other target `<t>` whose executables the host runs | the spec tests, the corpus and the behaviours reruns on the host, and on the other targets under WSL or on the Mac |
+
+The job `gate-main` runs `gate check --part=main` on each lane (`./tools/gate.sh`, or `.\tools\gate.ps1` on Windows). The job `gate-parts` runs `gate check --part=<item>` for each item of each lane's `gate-parts` cell, one job each:
+`x64-linux` (`fuzz,cross,run`) has three, `fuzz`, `cross` and `run`; `arm64-macos` and `x64-windows` (`fuzz+cross,run`) have two, one that runs `fuzz` and `cross` and one that runs `run`. A part other than `main` leaves out the steps before the suites (the generators and the library's
+regeneration), names each step it leaves out, and builds the compiler through C1. In `run` the behaviours begin when the other lanes of the part have ended, as in the whole gate.
+
+**One cap for every gate job.** The job `lanes` writes the cap once (`cap=` in its step) into both matrices as `matrix.cap`; each gate job's `timeout-minutes` is `${{ fromJSON(matrix.cap) }}` and its `gate check` gets `--cap-minutes=${{ matrix.cap }}`. The cap is 40 minutes.
+A run that is given `--cap-minutes=<n>` (a positive whole number, or it is refused) prints, after the table's "lanes and phases", one line: the part's wall time against its job's cap and its budget, three quarters of the cap. A run without the flag prints no such line.
+When the wall time passes the budget the run adds `::warning title=gate budget::`, which GitHub shows on the run, naming the part, its wall time and cap, its lanes by wall time, and the fix: give the longest lane a part of its own, by `lanePart`, `allParts` and the `gate-parts` cells of `targets.tsv`.
+It is a warning and no failure, since a wall time belongs to the runner as much as to the change. The escalation, in order: move a lane to a part of its own; when one lane alone passes half the budget, run it in shards by index; run the lanes of a job at once only where the measured bounds of its lanes sum to at most three quarters of the job's wall time.
+The wall time of a part on CI, as the gate prints it, is about: `main` 14 minutes on `x64-linux`, 16 on `x64-windows` and 20 on `arm64-macos`; `run` 12, 19 and 24; `fuzz+cross` 16 on `x64-windows` and 19 on `arm64-macos`; and on `x64-linux` `fuzz` 3 and `cross` 10. A job takes about a minute more for its checkout and its build of the compiler.
 
 A row with the role `host-only-gate` (`x64-windows`) makes its gate jobs pass `--host-only`, since its runner has no WSL distribution or Mac: the gate then runs the lanes of x64 Windows alone. `--host-only` is a flag of the gate, not a second list of steps: the lanes of the other
 targets' executables (`x64-linux`'s corpus and behaviours under WSL, `arm64-macos`'s on the Mac) are left out, and the run

@@ -22,12 +22,12 @@ function reached(suite Suite) returns StringArray
 	return lanes
 end 'reached'
 
-// inPart are the steps of the suite's phases that the part runs, the prelude left out.
+// inPart are the steps of the suite's phases that the part runs, the prelude and the focused gate's own steps left out.
 function inPart(suite Suite, part String) returns StringArray
 	let lanes = reached(suite)
 	var names = StringArray.create(0)
 	for s in suite.steps() 'steps'
-		if s.lane != preludeLane and partRuns(Option.some(part.clone()), lane: s.lane) and lanes.contains(s.lane) then names.push(s.name.clone())
+		if s.lane != preludeLane and not s.focusedOnly() and partRuns(Option.some(part.clone()), lane: s.lane, host: suite.host) and lanes.contains(s.lane) then names.push(s.name.clone())
 	end 'steps'
 	return names
 end 'inPart'
@@ -110,14 +110,15 @@ test 'a cross-built host reaches what only it runs'
 end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one, and the steps that make CI's jobs long are where
-// the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, everything else in `main`.
+// the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, the steps that compile and run test
+// programs on the host in `run`, everything else in `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(targetsTable()) 'hosts'
 		let suite = Suite.make(h.clone(), compiler: "maxon")
 		for lane in reached(suite) 'lanes'
 			var runBy = 0 as Count
 			for part in allParts() 'parts'
-				if partRuns(Option.some(part.clone()), lane: lane) then runBy = runBy + 1
+				if partRuns(Option.some(part.clone()), lane: lane, host: h) then runBy = runBy + 1
 			end 'parts'
 			if runBy != 1 then panic("{h.target}: the lane {lane} is run by {runBy} parts")
 		end 'lanes'
@@ -131,27 +132,166 @@ test 'the parts of the gate are the whole of it'
 			wantCross.push("{stdlibCompilesStep}{t}")
 		end 'library'
 		if inPart(suite, part: partCross) != wantCross then panic("{h.target}: the cross part is {inPart(suite, part: partCross).joined(separator: ",")}")
+		var wantRun = words("specs")
+		wantRun.push(specsUnsharedStep.clone())
+		wantRun.append(words("corpus behaviours"))
+		for t in otherRunTargets(h) 'others'
+			if not reached(suite).contains(t) then continue 'others'
+			wantRun.append(["selftest on {t}", "corpus on {t}", "behaviours on {t}"])
+		end 'others'
+		let run = inPart(suite, part: partRun)
+		if run.count() != wantRun.count() then panic("{h.target}: the run part is {run.joined(separator: ",")}")
+		for want in wantRun 'wantRun'
+			if not run.contains(want) then panic("{h.target}: the run part has no step {want}")
+		end 'wantRun'
 		let rest = inPart(suite, part: partMain)
-		for want in ["selftest", serverTestsStep, "self compiles for arm64", "benchmarks compile", "specs", "corpus", "behaviours"] 'wanted'
+		for want in ["selftest", serverTestsStep, "self compiles for arm64", "benchmarks compile", "debug info", "cache"] 'wanted'
 			if not rest.contains(want) then panic("{h.target}: the main part has no step {want}")
 		end 'wanted'
 		for name in rest 'names'
-			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) then panic("{h.target}: the main part has the step {name}")
+			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantRun.contains(name) then panic("{h.target}: the main part has the step {name}")
 		end 'names'
 	end 'hosts'
 end 'the parts of the gate are the whole of it'
 
+// A lane no table names has no part, and partOf, which every run asks of every lane it reaches, panics on it where it would have
+// sent it to `main` by default.
+test 'a lane that the table of parts does not name has no part'
+	for h in hostsOf(targetsTable()) 'hosts'
+		for lane in ["nonesuch", "specs-behaviours", "{wslTarget}x", "", preludeLane, focusedLane] 'lanes'
+			if lanePart(lane, host: h).isSome() then panic("{h.target}: the lane {lane} has the part {lanePart(lane, host: h).unwrap()}")
+		end 'lanes'
+		let suite = Suite.make(h.clone(), compiler: "maxon")
+		for lane in reached(suite) 'reached'
+			if not lanePart(lane, host: h).isSome() then panic("{h.target}: the lane {lane} has no part")
+			if partOf(lane, host: h) != lanePart(lane, host: h).unwrap() then panic("{h.target}: partOf and the table differ on the lane {lane}")
+		end 'reached'
+		for step in suite.steps() 'steps'
+			if step.lane != preludeLane and not step.focusedOnly() and not lanePart(step.lane, host: h).isSome() then panic("{h.target}: the step {step.name} is in the lane {step.lane}, which has no part")
+		end 'steps'
+	end 'hosts'
+end 'a lane that the table of parts does not name has no part'
+
+function expectPart(h Host, lane String, part String)
+	if partOf(lane, host: h) != part then panic("{h.target}: the lane {lane} is in the part {partOf(lane, host: h)}, want {part}")
+end 'expectPart'
+
+test 'a lane is in the part the table names'
+	for h in hostsOf(targetsTable()) 'hosts'
+		expectPart(h, lane: fuzzLane, part: partFuzz)
+		expectPart(h, lane: crossLane, part: partCross)
+		expectPart(h, lane: libraryLane, part: partCross)
+		for lane in [checksLane, serversLane, buildsLane, debugInfoLane] 'main'
+			expectPart(h, lane: lane, part: partMain)
+		end 'main'
+		for lane in [specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"] 'run'
+			expectPart(h, lane: lane, part: partRun)
+		end 'run'
+		for t in otherRunTargets(h) 'others'
+			expectPart(h, lane: t, part: partRun)
+			expectPart(h, lane: "{t}{behavioursSuffix}", part: partRun)
+		end 'others'
+	end 'hosts'
+end 'a lane is in the part the table names'
+
 test 'a part that is no part fails'
 	if not (try checkedPart("main+fuzz") otherwise Option.none).holds("main+fuzz") then panic("main+fuzz is refused")
+	if not (try checkedPart("fuzz+cross") otherwise Option.none).holds("fuzz+cross") or not (try checkedPart("run") otherwise Option.none).holds("run") then panic("a part is refused")
 	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
 	for refused in ["main+fast", "fuzz,cross"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
-			if not error.text().contains("the parts are main, fuzz, cross, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			if not error.text().contains("the parts are main, fuzz, cross, run, which a list of them joins with +") then panic("the refusal says {error.text()}")
 			continue 'refused'
 		end 'refusal'
 		panic("{refused} was accepted")
 	end 'refused'
 end 'a part that is no part fails'
+
+test 'a cap is a whole number of minutes of 1 or more'
+	if (try checkedCap("40") otherwise 0) != 40 or (try checkedCap("1") otherwise 0) != 1 then panic("a cap is refused")
+	for refused in ["", "0", "-5", "x", "1.5", "40m"] 'refused'
+		_ = try checkedCap(refused) otherwise (error) 'refusal'
+			if not error.text().contains("{capFlag}{refused}: the cap is a whole number of minutes, 1 or more") then panic("the refusal says {error.text()}")
+			continue 'refused'
+		end 'refusal'
+		panic("the cap \"{refused}\" was accepted")
+	end 'refused'
+end 'a cap is a whole number of minutes of 1 or more'
+
+test 'the command line of the suites refuses a cap that is no cap'
+	var args = words("maxon")
+	args.push("{capFlag}0")
+	_ = try Options.parse(args) otherwise (error) 'refusal'
+		if not error.text().contains("{capFlag}0: the cap is a whole number of minutes, 1 or more") then panic("the refusal says {error.text()}")
+		return
+	end 'refusal'
+	panic("a cap of 0 was accepted")
+end 'the command line of the suites refuses a cap that is no cap'
+
+test 'the command line of the suites takes a cap as its own and no argument of the steps'
+	var args = words("maxon")
+	args.push("{capFlag}40")
+	let o = try Options.parse(args) otherwise panic("a cap of 40 is refused")
+	if o.testArgs.count() != 0 or not o.cap.holds(40) then panic("the cap is an argument of the steps, or is not read")
+end 'the command line of the suites takes a cap as its own and no argument of the steps'
+
+// A part is held to a budget of three quarters of its job's cap: a run under it says its wall against the cap and the budget, and
+// one over it adds the warning that names the part, its wall and cap, its lanes by wall and the fix.
+function budgetTimes() returns Times
+	var times = Times.create()
+	times.add("one", lane: "specs", phase: "phase 1", elapsed: seconds(600), busy: busyOf(600))
+	times.add("two", lane: "native", phase: "phase 1", elapsed: seconds(300), busy: busyOf(300))
+	times.add("three", lane: "specs", phase: "phase 1", elapsed: seconds(300), busy: busyOf(300))
+	times.add("four", lane: "native-behaviours", phase: "phase 2", elapsed: seconds(120), busy: busyOf(120))
+	return times
+end 'budgetTimes'
+
+test 'a part under its budget says its wall against the cap and its budget and warns of nothing'
+	let text = budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1500))
+	requireLines(text, wanted: ["budget: the part run took 25.0 min of its job's cap of 40 min, and its budget is 30.0 min (75% of the cap)"])
+	if text.contains("::warning") then panic("a part under its budget is warned of:\n{text}")
+end 'a part under its budget says its wall against the cap and its budget and warns of nothing'
+
+test 'a part over its budget is warned of with its lanes by wall and the fix'
+	let text = budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1860))
+	requireLines(text, wanted: ["budget: the part run took 31.0 min of its job's cap of 40 min, and its budget is 30.0 min (75% of the cap)", "::warning title=gate budget::the part run took 31.0 min of its 40 min cap, over its budget of 30.0 min; its lanes by wall: specs 15.0 min, native 5.0 min, native-behaviours 2.0 min; give the longest lane a part of its own: name it in lanePart, add the part to allParts and to the gate-parts cells of tools/scripts/targets/targets.tsv"])
+	var lines = 0 as Count
+	for line in text.split("\n") 'lines'
+		if line.startsWith("::warning") then lines = lines + 1
+	end 'lines'
+	if lines != 1 then panic("{lines} warnings:\n{text}")
+	if budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1800)).contains("::warning") then panic("a part at its budget is warned of")
+end 'a part over its budget is warned of with its lanes by wall and the fix'
+
+// The gate's tests name their slowest tests from the report of `maxon test --json`, and name each test that did not pass.
+test 'a report of tests gives the slowest first and the tests that did not pass'
+	let report = "\{\"root\":\"r\",\"total\":4,\"passed\":3,\"failed\":1,\"files\":1,\"compiled\":true,\"compileMs\":1200,\"runMs\":34000,\"results\":[\{\"file\":\"a.maxtest\",\"name\":\"quick\",\"state\":\"passed\",\"nanos\":1000000\},\{\"file\":\"a.maxtest\",\"name\":\"slow\",\"state\":\"passed\",\"nanos\":86000000000\},\{\"file\":\"b.maxtest\",\"name\":\"middle\",\"state\":\"passed\",\"nanos\":5500000000\},\{\"file\":\"b.maxtest\",\"name\":\"broken\",\"state\":\"failed\",\"output\":\"boom\"\}]\}"
+	let times = try TestTimes.read(report, command: "maxon test") otherwise panic("the report is refused")
+	if times.compileMs != 1200 or times.runMs != 34000 then panic("the times are {times.compileMs} and {times.runMs}")
+	let slowest = times.slowest()
+	if slowest.count() != 3 then panic("{slowest.count()} tests are named")
+	if not slowest.get(0).contains("86.0 s  a.maxtest: slow") or not slowest.get(2).contains("0.0 s  a.maxtest: quick") then panic("the slowest tests are {slowest.joined(separator: "|")}")
+	if times.failed.count() != 1 or not times.failed.get(0).contains("b.maxtest: broken: failed\nboom") then panic("the failed tests are {times.failed.joined(separator: "|")}")
+	_ = try TestTimes.read("not json", command: "maxon test") otherwise (error) 'refused'
+		return
+	end 'refused'
+	panic("a report that is no JSON was read")
+end 'a report of tests gives the slowest first and the tests that did not pass'
+
+test 'a run of every part is named all in its budget line'
+	let text = budgetTimes().budgetText(Budget.of(Option.none, cap: 40), total: seconds(60))
+	requireLines(text, wanted: ["budget: the part all took 1.0 min of its job's cap of 40 min"])
+end 'a run of every part is named all in its budget line'
+
+test 'a table prints no budget line without a cap, and one after the lanes with it'
+	let times = budgetTimes()
+	if times.tableText(seconds(1500), processors: 4, budget: Option.none).contains("budget:") then panic("a run with no cap prints a budget")
+	let table = times.tableText(seconds(1500), processors: 4, budget: Option.some(Budget.of(Option.some("run"), cap: 40)))
+	let around = table.split("budget: the part run")
+	if around.count() != 2 then panic("the table has {around.count() - 1} budget lines:\n{table}")
+	let before = around.get(0)
+	if not before.contains("lanes and phases") or not before.contains("the phases' bounds summed") then panic("the budget line is not after the lanes and phases:\n{table}")
+end 'a table prints no budget line without a cap, and one after the lanes with it'
 
 test 'the matchers read the lines of a dump'
 	let dump = "        a  [0x10, 0x20)  rbx  : Count\r\n        h  [0x10, 0x20)  [rbp-0x18]  : Count\n    [12] Point  Struct  size=16 align=8  fields=2\n        +0x0000  x : Count\n"
@@ -213,13 +353,18 @@ function requireLines(table String, wanted Array with String)
 	end 'wanted'
 end 'requireLines'
 
+// plainTable is the table of the times on a machine of 4 processors, in a run that has no cap.
+function plainTable(times Times, total sys.Nanos) returns String
+	return times.tableText(total, processors: 4, budget: Option.none)
+end 'plainTable'
+
 test 'the table gives each lane its wall and busy time and each phase its bound'
 	var times = Times.create()
 	times.add("one", lane: "a", phase: "phase 1", elapsed: seconds(10), busy: busyOf(20))
 	times.add("two", lane: "a", phase: "phase 1", elapsed: seconds(5), busy: busyOf(10))
 	times.add("three", lane: "b", phase: "phase 1", elapsed: seconds(12), busy: busyOf(60))
 	times.add("four", lane: "c", phase: "phase 2", elapsed: seconds(20), busy: busyOf(8))
-	let table = times.tableText(seconds(50), processors: 4)
+	let table = plainTable(times, total: seconds(50))
 	let wanted = ["   10.0 s   2.0 cpu  one", "    a  wall    15.0 s  busy    30.0 s", "    b  wall    12.0 s  busy    60.0 s", "  phase 1: bound    22.5 s (longest lane 15.0 s, busy time over the processors 22.5 s)", "    c  wall    20.0 s  busy     8.0 s", "  phase 2: bound    20.0 s (longest lane 20.0 s, busy time over the processors 2.0 s)", "  the phases' bounds summed:    42.5 s (85.0% of the 50.0 s of the run)", "of 4 processors"]
 	requireLines(table, wanted: wanted)
 end 'the table gives each lane its wall and busy time and each phase its bound'
@@ -228,7 +373,7 @@ test 'a table of a host without the machine processor time says n/a and sums no 
 	var times = Times.create()
 	times.add("one", lane: "a", phase: "phase 1", elapsed: seconds(10), busy: quiet.CpuReading.none)
 	times.add("two", lane: "a", phase: "phase 1", elapsed: seconds(5), busy: busyOf(10))
-	let table = times.tableText(seconds(20), processors: 4)
+	let table = plainTable(times, total: seconds(20))
 	let wanted = ["   10.0 s   n/a cpu  one", "    a  wall    15.0 s  busy       n/a", "  phase 1: bound       n/a (longest lane 15.0 s, busy time over the processors n/a)", "  the phases' bounds summed:       n/a"]
 	requireLines(table, wanted: wanted)
 	if table.contains("% of the") then panic("a share of an unknown bound is written:\n{table}")

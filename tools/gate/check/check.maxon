@@ -4,7 +4,7 @@
 // the suites hold that compiler to what it must pass (tools/gate/suites), and a run whose parts include main ends with the proof that
 // the host's seed reproduces itself, which is what holds a renewed seed on its own platform.
 
-let usage = "usage: gate check [--host-only] [--part=<parts>] [corpus args...] | gate check --focused [--since=<rev>]"
+let usage = "usage: gate check [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args...] | gate check --focused [--since=<rev>]"
 
 // compilerThroughC1Step is the step that builds maxon-bin/.maxon/maxon, which every part of the gate needs.
 export let compilerThroughC1Step = "compiler through C1"
@@ -146,16 +146,19 @@ end 'generatedUnchanged'
 type Options
 	var hostOnly as bool
 	var part as String
+	var cap as Option with Count
 	var testArgs as StringArray
 
 	static function parse(args StringArray) returns Options throws sys.Failure
-		var o = Options{hostOnly: false, part: "", testArgs: StringArray.create(0)}
+		var o = Options{hostOnly: false, part: "", cap: Option.none, testArgs: StringArray.create(0)}
 		for arg in args 'args'
 			if arg == suites.hostOnlyFlag 'hostOnly'
 				o.hostOnly = true
 			end 'hostOnly' else if arg.startsWith(suites.partFlag) 'part'
 				o.part = try arg.cutPrefix(suites.partFlag).clone() otherwise panic("the argument starts with its flag")
-			end 'part' else 'test'
+			end 'part' else if arg.startsWith(suites.capFlag) 'cap'
+				o.cap = Option.some(try suites.checkedCap(try arg.cutPrefix(suites.capFlag) otherwise panic("the argument starts with its flag")))
+			end 'cap' else 'test'
 				o.testArgs.push(arg.clone())
 			end 'test'
 		end 'args'
@@ -184,7 +187,7 @@ export function run(args StringArray, table hosts.Targets) returns ExitCode
 	suite.testArgs = o.testArgs.clone()
 	var times = suites.Times.create()
 	let verdict = gate.failure(suite, times: times)
-	times.printTable(sys.since(started))
+	times.printTable(sys.since(started), budget: suites.budgetOf(part, cap: o.cap))
 	return match verdict 'verdict'
 		passed gives printAllChecksPassed()
 		failed(why) gives printCheckFailure(why)

@@ -1,0 +1,66 @@
+// A run of a directory's tests that names the slowest of them: a step whose time moves between runners names the test that moved it,
+// where the quiet run of `maxon test` says only that the whole took long.
+
+let passedState = "passed"
+
+// slowestTests is how many of the slowest tests a run names.
+let slowestTests = 5
+
+// TestTimes are the tests that a run of `maxon test --json` passed, each by its file and name with its time, and the text of the
+// tests that did not pass.
+type TestTimes
+	var names as StringArray
+	var spans as Spans
+	var failed as StringArray
+	var compileMs as Count
+	var runMs as Count
+
+	static function read(report String, command String) returns TestTimes throws sys.Failure
+		let doc = try Json.parse(report) otherwise throw notReport(command)
+		var times = TestTimes{names: StringArray.create(0), spans: Spans.create(0), failed: StringArray.create(0), compileMs: 0, runMs: 0}
+		let compileMs = try doc.getInt(doc.root, key: "compileMs") otherwise throw notReport(command)
+		let runMs = try doc.getInt(doc.root, key: "runMs") otherwise throw notReport(command)
+		times.compileMs = try compileMs as Count otherwise panic("gate: a compile time below zero")
+		times.runMs = try runMs as Count otherwise panic("gate: a run time below zero")
+		let results = try doc.getChild(doc.root, key: "results") otherwise throw notReport(command)
+		for i in 0 upto try doc.arrayLength(results) otherwise throw notReport(command) 'results'
+			let row = try doc.arrayAt(results, index: i) otherwise throw notReport(command)
+			let label = "{try doc.getString(row, key: "file") otherwise throw notReport(command)}: {try doc.getString(row, key: "name") otherwise throw notReport(command)}"
+			let state = try doc.getString(row, key: "state") otherwise throw notReport(command)
+			if state != passedState 'failed'
+				times.failed.push("{label}: {state}\n{(try doc.getString(row, key: "output") otherwise "")}")
+				continue 'results'
+			end 'failed'
+			let nanos = try doc.getInt(row, key: "nanos") otherwise throw notReport(command)
+			times.names.push(label)
+			times.spans.push(try nanos as sys.Nanos otherwise panic("gate: a test's time past i64.max nanoseconds"))
+		end 'results'
+		return times
+	end 'read'
+
+	// slowest are the lines that name the slowest tests with their times.
+	function slowest() returns StringArray
+		var lines = StringArray.create(0)
+		for i in longestFirst(spans) 'order'
+			if lines.count() == slowestTests then break 'order'
+			lines.push("  {secondsText(try spans.get(i) otherwise 0)}  {try names.get(i) otherwise ""}")
+		end 'order'
+		return lines
+	end 'slowest'
+end 'TestTimes'
+
+function notReport(command String) returns sys.Failure
+	return sys.fail("{command}: its report is not the JSON that `maxon test --json` writes")
+end 'notReport'
+
+// timedTests runs `maxon test` with the arguments as the quiet run does, failing with each test that did not pass; where it passes
+// it prints how long the compile and the run took and which tests took longest.
+export function timedTests(compiler String, env EnvMap, args StringArray) throws sys.Failure
+	var all = args.clone()
+	all.push(jsonFlag.clone())
+	let command = sys.commandText(compiler, args: all)
+	let out = try sys.ran("", env: env, name: compiler, args: all)
+	let times = try TestTimes.read(out.standardOutput, command: command) otherwise throw sys.fail("{command}: {out.ending}\n{out.output}")
+	if not out.succeeded or times.failed.count() > 0 then throw sys.fail("{command}: {out.ending}\n{times.failed.joined(separator: "\n")}\n{out.output}")
+	print("maxon {args.joined(separator: " ")}: compile {times.compileMs} ms, run {times.runMs} ms; its slowest tests:\n{times.slowest().joined(separator: "\n")}\n")
+end 'timedTests'

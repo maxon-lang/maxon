@@ -8,12 +8,12 @@
 DefaultTimeoutMinutes=360
 
 # A file's facts, one a line: `name <name>`, `trigger <event>`, `job <id>`, `display <job> <name>` (the job's `name:`),
-# `timeout <job> <minutes>`, `calls <job> <path>` (a job that runs a workflow of this repository), `list <names>` (a
+# `timeout <job> <minutes>` (a `${{ fromJSON(matrix.cap) }}` is the one `cap=<minutes>` line of the workflow), `calls <job> <path>` (a job that runs a workflow of this repository), `list <names>` (a
 # workflow_run's `workflows:`), `uses <action> <version>`, `upload <line> <yes|no>` (whether an upload-artifact step overwrites)
 # and `layout <problem>` for what it cannot read.
 workflow_facts() {
 	awk '
-		BEGIN { apostrophe = sprintf("%c", 39) }
+		BEGIN { apostrophe = sprintf("%c", 39); matrix_cap = "${{ fromJSON(matrix.cap) }}" }
 		{ sub(/\r$/, "") }
 		function indent(line) { match(line, /^ */); return RLENGTH }
 		function close_step() {
@@ -46,8 +46,10 @@ workflow_facts() {
 		section == "jobs" && job != "" && /^    timeout-minutes:/ {
 			value = scalar($0)
 			if (value ~ /^[0-9]+$/) print "timeout", job, value
+			else if (value == matrix_cap) capped[++capped_count] = job
 			else print "layout the timeout-minutes: of the job " job " is not a number of minutes"
 		}
+		/^ +cap=[0-9]+[ ]*$/ { cap = $0; sub(/^ +cap=/, "", cap); sub(/[ ]+$/, "", cap) }
 		section == "jobs" && job != "" && /^    uses:/ {
 			value = scalar($0)
 			if (value ~ /^\.\//) print "calls", job, substr(value, 3)
@@ -64,7 +66,13 @@ workflow_facts() {
 			}
 		}
 		/^ +overwrite: true[ ]*$/ { overwrite = 1 }
-		END { close_step() }
+		END {
+			close_step()
+			for (i = 1; i <= capped_count; i++) {
+				if (cap == "") print "layout the timeout-minutes: of the job " capped[i] " is the matrix cap, and no line of the workflow gives it as cap=<minutes>"
+				else print "timeout", capped[i], cap
+			}
+		}
 	' "$1"
 }
 
