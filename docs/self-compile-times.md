@@ -961,6 +961,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 26a962e6 | A build writes the same bytes and diagnostics at every worker count, seed, install and spelling, and --trace lays each task on its processor's lane | 272183 | 4373 | 4365 | 4282 | 12303204 | 1118.5 | 1165.1 | desky x64-windows |  | 2507 | 79187 | 2.0 | 2.5 | 1.1 |
 | 2026-12-15 | 28f22a04 | The driver tasks step runs every task and target in one copy that git lists, kept at bin/driver-tasks, and project records follow the cache's keeping rule | 272183 | 4177 | 4212 | 4265 | 12303204 | 1120.7 | 1168.7 | desky x64-windows |  | 2480 | 79187 | 5.2 | 7.7 | 2.0 |
 | 2026-12-15 | 9b5be529 | A build whose output path names a directory is refused before it compiles, and delivery.maxtest builds into a directory of its own | 272191 | 4256 | 4272 | 4248 | 12303396 | 1121.1 | 1165.7 | desky x64-windows |  | 2515 | 79187 | 3.5 | 7.5 | 2.0 |
+| 2026-12-15 | e6e17bc7 | --sanitize checks proven accesses and empty-slot reads in the native code a module emits, and the spec lane runs sanitized native code in place of the interpreter | 273290 | 4759 | 4817 | 4763 | 12363172 | 1105.4 | 1152.5 | eric-pc x64-windows |  | 2953 | 79280 | 1.6 | 18.1 | 1.3 |
 
 ## Growth with the size of a program
 
@@ -1079,6 +1080,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 26a962e6 | desky x64-windows | 6 | 63895768 | 10287.2 | 9031 | 1116.8 | 1.999 | 2.43 | 1.91 | — | 167494978 | 2.015 |
 | 2026-12-15 | 28f22a04 | desky x64-windows | 6 | 63895768 | 10287.2 | 8890 | 1119.8 | 1.999 | 2.19 | 1.85 | — | 167494978 | 2.015 |
 | 2026-12-15 | 9b5be529 | desky x64-windows | 6 | 63895768 | 10287.2 | 8703 | 1116.8 | 1.999 | 1.76 | 1.76 | — | 167494978 | 2.015 |
+| 2026-12-15 | e6e17bc7 | eric-pc x64-windows | 6 | 63927844 | 10286.9 | 10390 | 1115.9 | 1.999 | 2.01 | 1.83 | — | 167493689 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
