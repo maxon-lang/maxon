@@ -972,6 +972,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | af2598f1 | The gate's lanes that compile and run test programs are a part of their own, every gate job has one 40-minute cap, and a part past three quarters of it is named on the run | 273895 | 5053 | 5087 | 5007 | 12380260 | 1113.5 | 1162.8 | eric-pc x64-windows | unsettled | 3018 | 79309 | 3.9 | 18.0 | 1.5 |
 | 2026-12-15 | c48f3b79 | Programs that declare the library's names, built in either order on one cache, write what each writes cold, and a var refused for a range no alias names says so | 273912 | 4125 | 4084 | 4201 | 12380964 | 1118.1 | 1165.9 | desky x64-windows |  | 2417 | 79309 | 2.2 | 3.4 | 0.7 |
 | 2026-12-16 | 98426fce | A union case's payload names its type: an untyped payload is the parser's E2010, never a panic | 273910 | 4252 | 4238 | 4149 | 12380836 | 1119.3 | 1167.4 | desky x64-windows |  | 2345 | 79309 | 2.8 | 10.3 | 1.5 |
+| 2026-12-16 | 8e198a46 | A program built with --sanitize checks its heap: a record for every box, double free, use after free, a wrong count of owners, a free of no allocation and every leak, each reported with the stacks that freed and allocated it; the runtime's environment variables are one table | 274691 | 4754 | 4888 | 4842 | 12405540 | 1124.5 | 1171.6 | eric-pc x64-windows |  | 2969 | 80639 | 1.1 | 21.5 | 1.9 |
 
 ## Growth with the size of a program
 
@@ -1101,6 +1102,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | af2598f1 | eric-pc x64-windows | 6 | 63932196 | 10287.4 | 10640 | 1121.6 | 1.999 | 2.11 | 1.85 | — | 167517119 | 2.015 |
 | 2026-12-15 | c48f3b79 | desky x64-windows | 6 | 63934112 | 10288.9 | 8562 | 1115.1 | 1.999 | 2.04 | 1.85 | — | 167519115 | 2.015 |
 | 2026-12-16 | 98426fce | desky x64-windows | 6 | 63934112 | 10288.9 | 8812 | 1119.9 | 1.999 | 2.40 | 1.97 | — | 167519115 | 2.015 |
+| 2026-12-16 | 8e198a46 | eric-pc x64-windows | 6 | 64234043 | 10316.9 | 10515 | 1123.4 | 1.999 | 2.07 | 1.84 | — | 167518420 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
