@@ -428,4 +428,7 @@ are, to move into place by hand. A file the line names lies in the staging direc
 which no build removes: the compiler never deletes a file that `E6002` names for recovery, and it is yours to move or delete.
 Any other file the compiler cannot write is `error: cannot write <path>: <reason>`, with no code. The compiler makes no directory
 of the output's path but the staging directory, so a build into a directory that is not there is refused before it compiles with
-`error: cannot write <output>: a directory of the path does not exist`, exit 1.
+`error: cannot write <output>: a directory of the path does not exist`, exit 1, and a build into a directory below one the
+system will not let it search with `error: cannot write <output>: the system denies access to a directory of the path`. An
+`--output=` that names no path the system can make (a URL) is refused before anything is read with
+`error: cannot write <output>: it is not a path the system can name`, `<output>` as it was given.

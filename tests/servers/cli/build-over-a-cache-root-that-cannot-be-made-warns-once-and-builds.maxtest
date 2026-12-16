@@ -6,23 +6,35 @@ let BelowPlainFileName = "below"
 
 let UnmadeCacheWarning = "warning: the build cache is off: cannot make "
 
-test 'a build whose cache root cannot be made warns once on standard error, naming the root, its variable and why, and builds'
-	let caseDir = harness.freshOutsideCheckoutDir(UnmadeRootCaseDirName)
-	let project = harness.RecordedProject.stagedIn(caseDir)
+// expectBuildsOverUnmadeRoot runs builds runs of `maxon build` with arguments in dir, one after another, with the cache root
+// below a plain file of caseDir, and holds each to compiling, saying so, and warning once.
+function expectBuildsOverUnmadeRoot(caseDir FilePath, dir FilePath, arguments StringArray, builds Count) throws TestFailure
 	let plain = caseDir.join(PlainFileName)
 	harness.writeStagedFile(plain, content: "")
 	let unmadeRoot = plain.join(BelowPlainFileName)
 	let environment = Environment.inheritUpdating([harness.CacheRootVariable: "{unmadeRoot.path}"])
-	let what = "`maxon {harness.BuildCommandName}` with {harness.CacheRootVariable} naming {unmadeRoot.path}, below the file {plain.path}"
-	let built = harness.spawnCompiler([harness.BuildCommandName], staged: project.dir, what: what, environment: environment)
-	let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
-	try Expect.equal(built.exitCode(), expected: 0, message: "{what} exited {built.exitCode()}: a cache that cannot be made leaves a build without it. {said}")
-	let stderr = harness.withoutCarriageReturns(built.stderr)
-	let lines = harness.outputLines(stderr)
-	let warning = try lines.get(0) otherwise panic("{what}: the lines of its standard error have a first")
-	try Expect.equal(stderr, expected: "{warning}{harness.LineFeed}", message: "{what} did not write exactly one line on standard error, though its runner's build, its own build and its record each take the cache. {said}")
-	let root = unmadeRoot.join(harness.CacheVendorDirName)
-	try Expect.isTrue(warning.startsWith("{UnmadeCacheWarning}{root.path}"), message: "{what} did not warn `{UnmadeCacheWarning}{root.path}`. {said}")
-	try Expect.contains(warning, needle: "(from {harness.CacheRootVariable}): {plain.path} ", message: "{what} did not name the variable the root came from and the file that keeps it from being made. {said}")
+	let named = "`maxon {harness.joined(arguments, separator: harness.Space)}` with {harness.CacheRootVariable} naming {unmadeRoot.path}, below the file {plain.path}"
+	for which in 0 upto builds 'builds'
+		let what = "build {which + 1} of {builds}, {named}"
+		let built = harness.spawnCompiler(arguments, staged: dir, what: what, environment: environment)
+		let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+		try Expect.equal(built.exitCode(), expected: 0, message: "{what} exited {built.exitCode()}: a cache that cannot be made leaves a build without it. {said}")
+		try Expect.isTrue(built.stdout.contains(harness.CompiledReportPrefix) and not built.stdout.contains(UpToDateReportPrefix), message: "{what} did not say it compiled: with no cache it keeps no record, so no build finds its output up to date. {said}")
+		let stderr = harness.withoutCarriageReturns(built.stderr)
+		let lines = harness.outputLines(stderr)
+		let warning = try lines.get(0) otherwise panic("{what}: the lines of its standard error have a first")
+		try Expect.equal(stderr, expected: "{warning}{harness.LineFeed}", message: "{what} did not write exactly one line on standard error, though every part of the build that takes the cache, its record among them, met the root. {said}")
+		let root = unmadeRoot.join(harness.CacheVendorDirName)
+		try Expect.isTrue(warning.startsWith("{UnmadeCacheWarning}{root.path}"), message: "{what} did not warn `{UnmadeCacheWarning}{root.path}`. {said}")
+		try Expect.contains(warning, needle: "(from {harness.CacheRootVariable}): {plain.path} ", message: "{what} did not name the variable the root came from and the file that keeps it from being made. {said}")
+	end 'builds'
 	harness.discardStagedDir(caseDir)
+end 'expectBuildsOverUnmadeRoot'
+
+// The build of a named source compiles the runtime and the library it reaches with no cache to give them, the least a build
+// over an unmade root can do; the build of a project, whose runner is a second such compile, is the manual case.
+test 'a build whose cache root cannot be made warns once on standard error, naming the root, its variable and why, and builds'
+	let caseDir = harness.freshOutsideCheckoutDir(UnmadeRootCaseDirName)
+	harness.writeStagedFile(caseDir.join(harness.StagedProgramFileName), content: harness.WellFormedMainSource)
+	try expectBuildsOverUnmadeRoot(caseDir, dir: caseDir, arguments: [harness.BuildCommandName, harness.StagedProgramFileName], builds: 1)
 end 'a build whose cache root cannot be made warns once on standard error, naming the root, its variable and why, and builds'

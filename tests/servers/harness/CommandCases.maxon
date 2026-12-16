@@ -11,6 +11,10 @@ end 'helloProgram'
 // ArgumentsProgram prints each argument it was given after its own path, one to a line.
 public let ArgumentsProgram = "function main() returns ExitCode\n\tlet arguments = CommandLine.args()\n\tfor position in 1 upto arguments.count() 'eachArgument'\n\t\tprint(\"\{arguments.get(position)\}\\n\")\n\tend 'eachArgument'\n\treturn 0\nend 'main'\n"
 
+let OutsideTreeDirName = "out"
+
+let OutsideTreeOutput = "../out/program"
+
 // CommandCase is the tree one `maxon` command runs in, with the build cache and the temporary area it is given kept beside the
 // tree, so that the tree after the run is the tree before it and what the run leaves in the temporary area is the run's alone.
 public type CommandCase
@@ -77,6 +81,34 @@ public type CommandCase
 		harness.expectRun(ran, staged: self.tree, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: self.files, what: what)
 		try self.expectTemporaryAreaEmpty(what)
 	end 'expectRun'
+
+	// expectBuilt holds ran to a build that wrote the executable at output, a path from the tree written with `/` and without the
+	// executable's extension, and said so in the one line `Compiled -> <output>`, which spells it as the host spells paths, with its
+	// separators and the extension, before any normalizing. It then removes what the build placed beside the sources (the
+	// executable, its debug info and the output's staging directory) and holds the tree to the files it was staged with and the
+	// temporary area to no file.
+	public function expectBuilt(ran MxCollectedOutput, output String, what String) throws TestFailure
+		let spelled = "{FilePath.fromSlash(output)}{executableSuffix()}"
+		let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+		try Expect.equal("{ran.exitCode()}", expected: "0", message: "{what} exited {ran.exitCode()}. {said}")
+		try Expect.equal(withoutCarriageReturns(ran.stdout), expected: "{CompiledReportPrefix}{spelled}{LineFeed}", message: "{what} did not write `{CompiledReportPrefix}{spelled}` alone on standard output, with the host's separators. {said}")
+		try Expect.equal(withoutCarriageReturns(ran.stderr), expected: "", message: "{what} wrote on standard error. {said}")
+		let executable = self.tree.join(spelled)
+		try Expect.isTrue(File.exists(executable), message: "{what} said it wrote {spelled} and wrote no {executable.path}. {said}")
+		for placed in [executable.clone(), debugInfoBeside(executable)] 'placed'
+			if File.exists(placed) then try File.delete(placed) otherwise panic("the gate could not run — could not remove {placed.path}.")
+		end 'placed'
+		discardStagedDir(stagingDirectoryOf(executable))
+		expectTree(self.tree, tree: self.files, what: what)
+		try self.expectTemporaryAreaEmpty(what)
+	end 'expectBuilt'
+
+	// outsideTreeOutput makes the directory beside the tree that the output it gives, a path from the tree, goes in: the lock a build
+	// of it takes is then no file of the tree, which expectRun holds to the files it was staged with.
+	public function outsideTreeOutput() returns String
+		_ = stagingDir("{self.root.join(OutsideTreeDirName).path}")
+		return OutsideTreeOutput
+	end 'outsideTreeOutput'
 
 	public function discard()
 		discardStagedDir(self.root)

@@ -1,0 +1,24 @@
+// A project reaches each file once, so a link to one of its own source files is refused naming the link and the file it names.
+// The case plants a symbolic link to a file, which Windows makes only with a privilege a test does not hold, so it is POSIX-only.
+#if not os(Windows)
+	let FileLinkCaseDirName = "cli-build-of-a-project-with-a-link-to-one-of-its-source-files"
+
+	let FileLinkMainSource = "function main() returns ExitCode\n\treturn answer()\nend 'main'\n"
+
+	let FileLinkAnswerSource = "function answer() returns ExitCode\n\treturn 0\nend 'answer'\n"
+
+	let FileLinkTargetName = "Answer.maxon"
+
+	let FileLinkName = "Alias.maxon"
+
+	test 'a build of a project holding a link to one of its source files refuses the link'
+		let staged = harness.CommandCase.stagedIn(FileLinkCaseDirName, files: [harness.TreeFile.make(harness.StagedProgramFileName, content: FileLinkMainSource), harness.TreeFile.make(FileLinkTargetName, content: FileLinkAnswerSource)])
+		let output = staged.outsideTreeOutput()
+		let link = staged.tree.join(FileLinkName)
+		_ = harness.runSystemTool("ln", arguments: ["-s", FileLinkTargetName, "{link.path}"], what: "linking {link.path} to {FileLinkTargetName}")
+		let ran = staged.run([harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{output}"])
+		try File.delete(link) otherwise panic("the gate could not run — could not remove the link {link.path}.")
+		try staged.expectRun(ran, exitCode: 1, stdout: "", stderr: "error E1907: ./{FileLinkName}:1:1: './{FileLinkName}' reaches through a link the place that './{FileLinkTargetName}' names, and a project reaches each directory and file once: remove the link\n", what: "`maxon build .` of a project holding the link {FileLinkName}")
+		staged.discard()
+	end 'a build of a project holding a link to one of its source files refuses the link'
+#endif

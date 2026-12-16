@@ -1314,7 +1314,11 @@ export function buildOf(described DescribedBuild, requested String, target ast.T
 	let settings = try Settings.of(described.description, target: target) otherwise (fault) 'malformed'
 		return Build.refused(malformedField(fault, manifest: described.description.manifest))
 	end 'malformed'
-	let executable = executableOutput(output, target: target)
+	var executable as String
+	match consumes executableOutput(output, target: target, naming: OutputNaming.given) 'spelled'
+		named(exe) then executable = exe
+		refused(refusal) then return Build.refused(refusal)
+	end 'spelled'
 	try project.makeDirectories(project.parentDir(executable)) otherwise (refusal) 'unmade'
 		return Build.refused(Refusal.saying("error: the directory of the output {executable} cannot be made: {refusal.reason()}\n"))
 	end 'unmade'
@@ -1329,15 +1333,31 @@ function statedOrDefaultOutput(stated String, manifest String) returns String
 	return FilePath.joinedSpelling(projectProductsDir, name: stem)
 end 'statedOrDefaultOutput'
 
-// executableOutput is the executable a build writes for output: output itself where it already ends in the target's extension,
-// so that `app.exe` and `app` name one file rather than `app.exe.exe`, and output with it otherwise.
-function executableOutput(output String, target ast.Target) returns String
+// OutputNaming is where an output's name comes from: given, by --output= or a project file, whose name may already end in the
+// target's extension, or derived from the path built, whose name never does.
+enum OutputNaming
+	given
+	derived
+end 'OutputNaming'
+
+// executableOutput is the executable a build writes for output, the one spelling of every build's output: with the host's
+// separators (Go's filepath.FromSlash), so that `v/deep` built on Windows writes and reports `v\deep\deep.exe`, and with the
+// target's extension, which a given output that already ends in it keeps as its own, so that `app.exe` and `app` name one file
+// rather than `app.exe.exe`. A spelling that is no path is refused naming it as it was given.
+function executableOutput(output String, target ast.Target, naming OutputNaming) returns PathOutput
+	let path = try FilePath.from(output) otherwise return PathOutput.refused(Refusal.saying(ast.unwritableText(output, reason: ast.notAPathReason)))
+	let spelled = FilePath.fromSlash(path.path)
 	let suffix = ast.executableSuffix(target.system)
-	if output.endsWith(suffix) then return output.clone()
-	return "{output}{suffix}"
+	let kept = match naming 'naming'
+		given gives spelled.endsWith(suffix)
+		derived gives false
+	end 'naming'
+	if kept then return PathOutput.named(spelled)
+	return PathOutput.named("{spelled}{suffix}")
 end 'executableOutput'
 
-// PathOutput is the executable that a build of a path writes, or the refusal of a directory with no name for it to take.
+// PathOutput is the executable that a build of a path writes, or the refusal of a directory with no name for it to take or of a
+// spelling that is no path.
 export union PathOutput
 	named(output String)
 	refused(refusal Refusal)
@@ -1348,10 +1368,9 @@ end 'PathOutput'
 // and a directory into itself under its own name (`app` gives `app/app.exe`), the name of `.`, `..` or a trailing separator being
 // that of the directory it leads to. A file system's root has no name, and is refused naming the fix.
 export function pathOutput(path String, requested String, target ast.Target) returns PathOutput
-	if requested != "" then return PathOutput.named(executableOutput(requested, target: target))
-	let suffix = ast.executableSuffix(target.system)
-	if not project.isDirectoryPath(path) then return PathOutput.named("{project.withoutExtension(path)}{suffix}")
+	if requested != "" then return executableOutput(requested, target: target, naming: OutputNaming.given)
+	if not project.isDirectoryPath(path) then return executableOutput(project.withoutExtension(path), target: target, naming: OutputNaming.derived)
 	let absolute = project.absolutePath(path)
 	if FilePath.rootLengthOf(absolute) == absolute.byteLength() then return PathOutput.refused(Refusal.saying("error: {path} has no name for its executable to take. Name the output with {commandline.outputFlag}<path>\n"))
-	return PathOutput.named(FilePath.joinedSpelling(path, name: "{ast.lastComponent(absolute)}{suffix}"))
+	return executableOutput(FilePath.joinedSpelling(path, name: ast.lastComponent(absolute)), target: target, naming: OutputNaming.derived)
 end 'pathOutput'

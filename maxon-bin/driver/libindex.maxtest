@@ -281,3 +281,45 @@ test 'a library names index with an old magic is refused and rebuilt'
 		panic("the rebuilt library names index was not read back")
 	end 'rebuilt'
 end 'a library names index with an old magic is refused and rebuilt'
+
+// recordedFixtureFile writes text to the file called name in the directory called group below dir, and is its path.
+function recordedFixtureFile(made TestDirectory, group String, name String, text String) returns String
+	let file = FilePath.joinedSpelling(made.madeBelow(group), name: name)
+	try File.writeText(FilePath.init(file), content: text) otherwise panic("the fixture file {file} cannot be written")
+	return file
+end 'recordedFixtureFile'
+
+function freshnessWord(f Freshness) returns String
+	return match f 'freshness'
+		fresh gives "fresh"
+		stale(reason) gives reason.name()
+	end 'freshness'
+end 'freshnessWord'
+
+test 'a build record holds the words of the library that decide its reach, and a module that gains a member stales it'
+	var made = TestDirectory.make("buildrecord-reach", of: "test")
+	let loud = recordedFixtureFile(made, group: "loud", name: "Loud.maxon", text: "public function loud() returns ExitCode\n\treturn 1\nend 'loud'\n")
+	let quiet = recordedFixtureFile(made, group: "quiet", name: "Quiet.maxon", text: "public function quiet() returns ExitCode\n\treturn 2\nend 'quiet'\n")
+	var files = LibraryFiles.create(0)
+	files.push(LibraryModuleFiles.make(1, files: [loud.clone()]))
+	files.push(LibraryModuleFiles.make(2, files: [quiet.clone()]))
+	let compiler = table.Hasher.new().digest()
+	let key = table.Hasher.new().digest()
+	let before = match consumes reachNow(files, compiler: compiler, cacheDir: made.path) 'read'
+		some(digest) gives digest
+		none gives table.Digest.none()
+	end 'read'
+	let plan = BuildPlan.make(FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}"), key: key.clone(), compiler: compiler.clone())
+	keepBuildRecord(plan, written: ast.StringList.create(0), inputs: [RecordedInput.libraryWords(files.clone(), digest: before.clone())])
+	let kept = freshnessWord(freshness(plan.record, key: key, compiler: compiler, cacheDir: made.path))
+	let quietText = "public function quiet() returns ExitCode\n\treturn 2\nend 'quiet'\n"
+	try File.writeText(FilePath.init(quiet), content: "{quietText}\n// a comment is no word\n") otherwise panic("the fixture file {quiet} cannot be written")
+	let commented = freshnessWord(freshness(plan.record, key: key, compiler: compiler, cacheDir: made.path))
+	try File.writeText(FilePath.init(quiet), content: "{quietText}\nextension String\n\tpublic function loudly() returns String\n\t\treturn self\n\tend 'loudly'\nend 'String'\n") otherwise panic("the fixture file {quiet} cannot be written")
+	let gained = freshnessWord(freshness(plan.record, key: key, compiler: compiler, cacheDir: made.path))
+	made.ended()
+	if before.equals(table.Digest.none()) then panic("the fixture library's words could not be read")
+	if kept != "fresh" then panic("a record of the library's words as they are found its output {kept}")
+	if commented != "fresh" then panic("a comment added to an unreached module, which adds no word, found the output {commented}")
+	if gained != "libraryWordsChanged" then panic("a member added to an unreached module found the output {gained}, not libraryWordsChanged")
+end 'a build record holds the words of the library that decide its reach, and a module that gains a member stales it'

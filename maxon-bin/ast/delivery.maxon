@@ -471,12 +471,13 @@ function strandedOutOf(path FilePath, staging FilePath) returns FilePath
 end 'strandedOutOf'
 
 // makeStaging makes staging, the staging directory of the builds of output, and no directory above it: the door makes nothing of
-// the user's but its staging directory. An output whose directory is not there ends the compiler as an output it cannot write
-// (unwritableOutput), before anything is staged.
+// the user's but its staging directory. An output whose directory is not there, or is one the system will not let it reach, ends
+// the compiler as an output it cannot write (unwritableOutput), before anything is staged.
 export function makeStaging(output String, staging FilePath) throws DirectoryCreateError
 	match consumes makeOne(staging) 'staging'
 		made then return
 		parentless then unwritableOutput(output, reason: missingDirectory)
+		parentDenied then unwritableOutput(output, reason: deniedDirectory)
 		refused(error) then throw error
 	end 'staging'
 	panic("ast: the build of {output} went on past an output whose directory is not there")
@@ -488,16 +489,18 @@ function makeEntry(output String, staging FilePath, entry FilePath) throws Direc
 	try makeStaging(output, staging: staging)
 	match consumes makeOne(entry) 'entry'
 		made then return
-		parentless then throw DirectoryCreateError.createFailed(entry.clone())
+		parentless or
+		parentDenied then throw DirectoryCreateError.createFailed(entry.clone())
 		refused(error) then throw error
 	end 'entry'
 end 'makeEntry'
 
-// DirectoryMaking is what makeOne found: the directory there (made), the directory it goes in not there (parentless), or the
-// system's refusal.
+// DirectoryMaking is what makeOne found: the directory there (made), the directory it goes in not there (parentless) or not one
+// the system lets it reach (parentDenied), or the system's refusal.
 union DirectoryMaking
 	made
 	parentless
+	parentDenied
 	refused(error DirectoryCreateError)
 end 'DirectoryMaking'
 
@@ -507,9 +510,23 @@ function makeOne(path FilePath) returns DirectoryMaking
 	if __Builtins.directoryCreate(path.path) or Directory.isDirectory(path) then return DirectoryMaking.made
 	if File.exists(path) then return DirectoryMaking.refused(DirectoryCreateError.notADirectory(path.clone()))
 	let parent = try path.parent() otherwise return DirectoryMaking.refused(DirectoryCreateError.createFailed(path.clone()))
-	if not Directory.isDirectory(parent) then return DirectoryMaking.parentless
+	if not Directory.isDirectory(parent) then return missingParent(parent)
 	return DirectoryMaking.refused(DirectoryCreateError.createFailed(path.clone()))
 end 'makeOne'
+
+// missingParent is what makeOne found of parent, a directory to make a directory in that is no directory it sees: one the
+// system will not let it reach, as below a directory it may not search, or one that is not there.
+function missingParent(parent FilePath) returns DirectoryMaking
+	_ = try File.info(parent) otherwise (e) 'unseen'
+		return match e 'why'
+			accessDenied gives DirectoryMaking.parentDenied
+			notFound or
+			busy or
+			failed gives DirectoryMaking.parentless
+		end 'why'
+	end 'unseen'
+	return DirectoryMaking.parentless
+end 'missingParent'
 
 // createRefusal is the reason the system gave for making no directory, in words.
 export function createRefusal(e DirectoryCreateError) returns String

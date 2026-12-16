@@ -1,0 +1,23 @@
+let RootLinkCaseDirName = "cli-build-of-a-project-with-a-link-back-to-its-root"
+
+let RootLinkMainSource = "function main() returns ExitCode\n\treturn lib.answer()\nend 'main'\n"
+
+let RootLinkAnswerSource = "export function answer() returns ExitCode\n\treturn 0\nend 'answer'\n"
+
+let RootLinkLibraryDirName = "lib"
+
+let RootLinkName = "back"
+
+// A walk that follows a link back to its root would never end, so the case holds the compiler to a deadline.
+let RootLinkWalkDeadlineMs = 60000
+
+test 'a build of a project holding a link back to its own root ends, refusing the link'
+	let staged = harness.CommandCase.stagedIn(RootLinkCaseDirName, files: [harness.TreeFile.make(harness.StagedProgramFileName, content: RootLinkMainSource), harness.TreeFile.make("{RootLinkLibraryDirName}/Answer.maxon", content: RootLinkAnswerSource)])
+	let output = staged.outsideTreeOutput()
+	let link = staged.tree.join(RootLinkLibraryDirName).join(RootLinkName)
+	harness.plantedDirectoryLink(link, target: "{staged.tree.path}")
+	let ran = harness.spawnCompiler([harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{output}"], staged: staged.tree, deadline: MxWaitDeadline.within(RootLinkWalkDeadlineMs as WaitDeadlineMs))
+	harness.removedDirectoryLink(link)
+	try staged.expectRun(ran, exitCode: 1, stdout: "", stderr: "error E1907: ./{RootLinkLibraryDirName}/{RootLinkName}:1:1: './{RootLinkLibraryDirName}/{RootLinkName}' reaches through a link the place that '.' names, and a project reaches each directory and file once: remove the link\n", what: "`maxon build .` of a project holding the link {RootLinkLibraryDirName}/{RootLinkName} to its root")
+	staged.discard()
+end 'a build of a project holding a link back to its own root ends, refusing the link'

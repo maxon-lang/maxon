@@ -1,0 +1,55 @@
+// A source that the system will not let the walk read, or whose directory it may list but not search, is refused by name: the
+// walk never compiles less than the project holds. Windows has no mode bits for either, so the cases are POSIX-only.
+#if not os(Windows)
+	let UnreadableSourceCaseDirName = "cli-build-of-a-project-holding-an-unreadable-source"
+
+	let UnsearchableDirectoryCaseDirName = "cli-build-of-a-project-holding-an-unsearchable-directory"
+
+	let MainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+	let LockedSource = "function locked() returns ExitCode\n\treturn 1\nend 'locked'\n"
+
+	let LockedFileName = "locked.maxon"
+
+	let SealedLockedFileName = "sealed/locked.maxon"
+
+	let UnreadableFileMode = "000"
+
+	let ListOnlyMode = "444"
+
+	let FileRestoredMode = "644"
+
+	let DirectoryRestoredMode = "755"
+
+	function changedMode(path FilePath, mode String)
+		_ = harness.runSystemTool("chmod", arguments: [mode.clone(), "{path.path}"], what: "`chmod {mode}` of {path.path}")
+	end 'changedMode'
+
+	function stagedCase(caseDirName String, lockedFile String) returns harness.CommandCase
+		return harness.CommandCase.stagedIn(caseDirName, files: [harness.TreeFile.make(harness.StagedProgramFileName, content: MainSource), harness.TreeFile.make(lockedFile, content: LockedSource)])
+	end 'stagedCase'
+
+	function builtOver(staged harness.CommandCase) returns MxCollectedOutput
+		return staged.run([harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{staged.outsideTreeOutput()}"])
+	end 'builtOver'
+
+	test 'a build of a project holding a source the system will not let it read is refused naming the source'
+		let staged = stagedCase(UnreadableSourceCaseDirName, lockedFile: LockedFileName)
+		let locked = staged.tree.join(LockedFileName)
+		changedMode(locked, mode: UnreadableFileMode)
+		let ran = builtOver(staged)
+		changedMode(locked, mode: FileRestoredMode)
+		try staged.expectRun(ran, exitCode: 1, stdout: "", stderr: "error E1904: ./{LockedFileName}:1:1: cannot read './{LockedFileName}': the file must exist and be readable\n", what: "`maxon build .` over an unreadable {LockedFileName}")
+		staged.discard()
+	end 'a build of a project holding a source the system will not let it read is refused naming the source'
+
+	test 'a build of a project holding a source in a directory it may list but not search is refused naming the source'
+		let staged = stagedCase(UnsearchableDirectoryCaseDirName, lockedFile: SealedLockedFileName)
+		let sealed = staged.tree.join("sealed")
+		changedMode(sealed, mode: ListOnlyMode)
+		let ran = builtOver(staged)
+		changedMode(sealed, mode: DirectoryRestoredMode)
+		try staged.expectRun(ran, exitCode: 1, stdout: "", stderr: "error E1908: ./{SealedLockedFileName}:1:1: './{SealedLockedFileName}' cannot be listed: the system denies access to it\n", what: "`maxon build .` over {SealedLockedFileName} in a directory it may not search")
+		staged.discard()
+	end 'a build of a project holding a source in a directory it may list but not search is refused naming the source'
+#endif

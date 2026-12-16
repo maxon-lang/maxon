@@ -2315,10 +2315,13 @@ named (`maxon-bin/driver/buildrecord.maxon`). The record holds the digest of the
 module's key, the options that change the link or what is written beside the output, and the roots of what the build reads: the
 absolute path of the program it compiles, and the absolute path of the compiler's runtime directory and of its library directory,
 `KeyedHome`, built by `keyedPlace`, so that the same compiler in another place, or another program built to the same output,
-finds a key that differs), the compiler's identity, each file the
+finds a key that differs), the compiler's identity, one list of every input the compile read (`RecordedInput`): each file the
 build read (the runtime's, the program's and the library modules' it parsed) with the digest of the bytes it read, each directory
-its discovery listed with the digest of the entries it admitted, and the digest of each file it wrote (the executable, and its
-sidecar and map where it writes them). Every path the record holds is absolute (`writeRecordedPath`), so a build from another
+its discovery listed with the digest of the entries it admitted, and the files of the library's modules the program did not
+name with the digest of the words they declare, which decided which of them it reached (`reachDigest`); and the digest of each
+file it wrote (the executable, and its sidecar and map where it writes them). The words are checked through the library's names
+index where it holds every module's files as they are, and by reading those files where it does not, so an edit of a library
+module the build did not parse that gives it a word the program names compiles again. Every path the record holds is absolute (`writeRecordedPath`), so a build from another
 working directory finds the files the earlier one read. Every field of the driver's `Options` has an `option` row in
 `maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input, changes neither the output nor which files the
 build reads, or changes nothing of the output while it asks for what only the compile produces, a report, a file or a check (`observe`: `--emit-ir`, `--emit-ir-function=`,

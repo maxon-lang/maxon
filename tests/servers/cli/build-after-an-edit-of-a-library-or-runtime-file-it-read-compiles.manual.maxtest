@@ -1,0 +1,75 @@
+let LibraryEditCaseDirName = "cli-build-after-an-edit-of-a-library-or-runtime-file"
+
+let ReachCaseDirName = "cli-build-after-an-unreached-library-module-gains-a-member"
+
+// ReadLibraryFile and ReadRuntimeFile are files of the core and the runtime, which every build reads; UnreachedLibraryFile is a
+// module that no word of ShoutingProgram reaches.
+let ReadLibraryFile = "stdlib/core/Option.maxon"
+
+let ReadRuntimeFile = "runtime/arrays.maxon"
+
+let UnreachedLibraryFile = "stdlib/text/hex/Hex.maxon"
+
+let AppendedComment = "\n// appended by the case\n"
+
+let OutputSpelling = "../out/prog"
+
+let OutputDirName = "out"
+
+let ShoutingProgram = "extension String\n\tfunction shouted() returns String\n\t\treturn \"\{self\}!\"\n\tend 'shouted'\nend 'String'\n\nfunction main() returns ExitCode\n\tprint(\"\{\"hello\".shouted()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// LibraryShout adds to String the member that ShoutingProgram adds, public, so that a module that declares it is reached by the
+// program's call and sees both.
+let LibraryShout = "\nextension String\n\tpublic function shouted() returns String\n\t\treturn self.clone()\n\tend 'shouted'\nend 'String'\n"
+
+let AmbiguousShout = "error E3942: ./main.maxon:8:18: 'String.shouted' is ambiguous here: an extension in the project root and an extension in module stdlib.text.hex both add 'shouted' to 'String', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two\n"
+
+function shoutingInstall(caseDirName String) returns harness.InstalledCompiler
+	let installed = harness.installedWithLibrary(caseDirName, layout: harness.InstallLayout.scriptInstall, files: [harness.TreeFile.make(harness.StagedProgramFileName, content: ShoutingProgram)])
+	_ = harness.stagingDir("{installed.commands.root.join(OutputDirName).path}")
+	return installed
+end 'shoutingInstall'
+
+function buildOf(installed harness.InstalledCompiler) returns MxCollectedOutput
+	return installed.run([harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{OutputSpelling}"])
+end 'buildOf'
+
+function expectBuildSays(installed harness.InstalledCompiler, prefix String, what String) throws TestFailure
+	try installed.commands.expectRun(buildOf(installed), exitCode: 0, stdout: "{prefix}{OutputSpelling}{harness.executableSuffix()}{harness.LineFeed}", stderr: "", what: what)
+end 'expectBuildSays'
+
+function installFile(installed harness.InstalledCompiler, relative String) returns FilePath
+	return installed.root.join(FilePath.fromSlash(relative))
+end 'installFile'
+
+function appendTo(file FilePath, text String)
+	harness.writeStagedFile(file, content: "{harness.fileText(file)}{text}")
+end 'appendTo'
+
+function rewriteWithItsOwnBytes(file FilePath)
+	try File.writeBinary(file, content: harness.fileBytes(file)) otherwise panic("the gate could not run — could not write {file.path}.")
+end 'rewriteWithItsOwnBytes'
+
+test 'a build compiles again after an edit of a library or runtime file it read, and a file rewritten with its own bytes leaves it up to date'
+	let installed = shoutingInstall(LibraryEditCaseDirName)
+	try expectBuildSays(installed, prefix: harness.CompiledReportPrefix, what: "the first build")
+	try expectBuildSays(installed, prefix: UpToDateReportPrefix, what: "the build after it")
+	for relative in [ReadLibraryFile, ReadRuntimeFile] 'edits'
+		appendTo(installFile(installed, relative: relative), text: AppendedComment)
+		try expectBuildSays(installed, prefix: harness.CompiledReportPrefix, what: "the build after an edit of {relative}")
+		try expectBuildSays(installed, prefix: UpToDateReportPrefix, what: "the second build after an edit of {relative}")
+	end 'edits'
+	for relative in [ReadLibraryFile, ReadRuntimeFile] 'rewrites'
+		rewriteWithItsOwnBytes(installFile(installed, relative: relative))
+		try expectBuildSays(installed, prefix: UpToDateReportPrefix, what: "the build after {relative} was rewritten with its own bytes")
+	end 'rewrites'
+	installed.discard()
+end 'a build compiles again after an edit of a library or runtime file it read, and a file rewritten with its own bytes leaves it up to date'
+
+test 'a build after a library module it did not reach gains a member the program declares compiles and reports the ambiguity'
+	let installed = shoutingInstall(ReachCaseDirName)
+	try expectBuildSays(installed, prefix: harness.CompiledReportPrefix, what: "the first build")
+	appendTo(installFile(installed, relative: UnreachedLibraryFile), text: LibraryShout)
+	try installed.commands.expectRun(buildOf(installed), exitCode: 1, stdout: "", stderr: AmbiguousShout, what: "the build after {UnreachedLibraryFile} gained `String.shouted`")
+	installed.discard()
+end 'a build after a library module it did not reach gains a member the program declares compiles and reports the ambiguity'

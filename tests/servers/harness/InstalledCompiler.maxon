@@ -32,12 +32,17 @@ public type InstalledCompiler
 	public let commands as CommandCase
 	public let filesBefore as String
 
-	public static function staged(caseDirName String, layout InstallLayout) returns InstalledCompiler
-		let commands = CommandCase.stagedIn(caseDirName, files: TreeFileArray.create(0))
+	public static function staged(caseDirName String, layout InstallLayout, files TreeFileArray = TreeFileArray.create(0)) returns InstalledCompiler
+		let commands = CommandCase.stagedIn(caseDirName, files: files)
 		let root = installRootIn(commands.root, layout: layout)
 		let executable = stagedInstall(commands.root, root: root, layout: layout)
-		return Self{root: root.clone(), executable: executable.clone(), commands: commands.clone(), filesBefore: spacedPaths(filesUnder(root))}
+		return holding(root, executable: executable, commands: commands)
 	end 'staged'
+
+	// holding is the install at root as it is now, which its expectations hold it to.
+	static function holding(root FilePath, executable FilePath, commands CommandCase) returns InstalledCompiler
+		return Self{root: root.clone(), executable: executable.clone(), commands: commands.clone(), filesBefore: spacedPaths(filesUnder(root))}
+	end 'holding'
 
 	public function run(arguments StringArray, overrides EnvMap = EnvMap.create()) returns MxCollectedOutput
 		return self.commands.runWithEnvironment(arguments, overrides: overrides, binary: self.executable)
@@ -58,6 +63,15 @@ public type InstalledCompiler
 		self.commands.discard()
 	end 'discard'
 end 'InstalledCompiler'
+
+// installedWithLibrary is the compiler under test installed in layout with a copy of the checkout's library and runtime beside
+// it, which it compiles every program with.
+public function installedWithLibrary(caseDirName String, layout InstallLayout, files TreeFileArray = TreeFileArray.create(0)) returns InstalledCompiler
+	let bare = InstalledCompiler.staged(caseDirName, layout: layout, files: files)
+	stageStoredTree(stdlibTierIn(checkoutRoot()), into: stdlibTierIn(bare.root))
+	stageStoredTree(runtimeTierIn(checkoutRoot()), into: stagingDir("{runtimeTierIn(bare.root).path}"))
+	return InstalledCompiler.holding(bare.root, executable: bare.executable, commands: bare.commands)
+end 'installedWithLibrary'
 
 function installRootIn(caseRoot FilePath, layout InstallLayout) returns FilePath
 	return match layout 'layout'

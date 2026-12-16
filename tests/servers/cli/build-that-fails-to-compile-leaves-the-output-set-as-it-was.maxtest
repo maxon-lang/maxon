@@ -1,0 +1,21 @@
+let FailedCompileCaseDirName = "cli-build-that-fails-to-compile"
+
+// CLI_REFERENCE ("How a build places its output"): a build that fails places nothing, so the executable and the debug info that
+// the last build that succeeded placed stay whole, and the build leaves no entry in the output's staging directory.
+test 'a build that fails to compile leaves the executable and the debug info that the build before it placed as they were'
+	let program = BuildCase.stagedIn(FailedCompileCaseDirName)
+	try program.expectReport(program.build(), prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir.path}")
+	let debugInfo = harness.debugInfoBeside(program.output)
+	let executableBytes = harness.fileBytes(program.output)
+	let debugInfoBytes = harness.fileBytes(debugInfo)
+	harness.writeStagedFile(program.sourceFile(), content: harness.UndeclaredNameMainSource)
+	let failed = program.build()
+	let said = "It wrote to stdout: {failed.stdout} and to stderr: {failed.stderr}"
+	try Expect.equal(failed.exitCode(), expected: 1, message: "the build of a program that names an undeclared value did not exit 1. {said}")
+	try Expect.equal(failed.stdout, expected: "", message: "the build that failed wrote on standard output. {said}")
+	try Expect.isTrue(harness.fileBytes(program.output) == executableBytes, message: "the build that failed changed {program.output.path}. {said}")
+	try Expect.isTrue(harness.fileBytes(debugInfo) == debugInfoBytes, message: "the build that failed changed {debugInfo.path}. {said}")
+	let leftovers = harness.stagingLeftoversOf(program.output)
+	try Expect.equal(leftovers.count(), expected: 0, message: "the build that failed left entries in its staging directory: {harness.spacedPaths(leftovers)}")
+	program.discard()
+end 'a build that fails to compile leaves the executable and the debug info that the build before it placed as they were'

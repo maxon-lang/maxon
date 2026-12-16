@@ -86,53 +86,132 @@ type IndexSetup
 	end 'enabled'
 end 'IndexSetup'
 
-// indexSetupOf is the index's setup for a compile of the modules of p compiled: off unless the compile is a program's
-// whose library resolves after it (libraryLater), uses the build cache and has a library whose place the cache keeps
-// (cachePlaceOf), since its key holds the paths of the library's files; otherwise keyed by the compiler and the path, size
-// and time of last write of every file of the library, as the file system gives them, and off where it gives none or the
-// cache has no time of the file system's now (cache.now) to hold the files' times to.
-function indexSetupOf(p ast.Project, libraryLater Placed, compiled ast.CompiledSet, options Options, cache CacheSetup) returns IndexSetup
-	if not usesBuildCache(options) then return IndexSetup.off()
+// LibraryModuleFiles are the files of one module of the library that a program's compile takes, with the module's place among the
+// project's modules: what the index is kept under, and what a build's record reads the library's words again from.
+type LibraryModuleFiles
+	var place as Count
+	var files as ast.StringList
+
+	static function make(place Count, consumes files ast.StringList) returns LibraryModuleFiles
+		return LibraryModuleFiles{place: place, files: files}
+	end 'make'
+end 'LibraryModuleFiles'
+
+typealias LibraryFiles = Array with LibraryModuleFiles
+
+// libraryFilesOf are the files of each module of p whose library resolves after the program's (libraryLater), in the project's
+// order, which is the index's.
+function libraryFilesOf(p ast.Project, libraryLater Placed) returns LibraryFiles
+	var files = LibraryFiles.create(0)
+	for m in 0 upto libraryLater.count() 'modules'
+		if libraryLater.get(m) then files.push(LibraryModuleFiles.make(m, files: p.moduleAt(m).filePaths.clone()))
+	end 'modules'
+	return files
+end 'libraryFilesOf'
+
+// indexSetupOf is the index's setup for a compile of p whose library is files: off unless the compile is a program's whose
+// library resolves after it, uses the build cache and has a library whose place the cache keeps (cachePlaceOf), since its key
+// holds the paths of the library's files, or where the cache has no time of the file system's now (cache.now) to hold the
+// files' times to; otherwise as indexSetupOver makes it.
+function indexSetupOf(p ast.Project, files LibraryFiles, options Options, cache CacheSetup) returns IndexSetup
+	if not usesBuildCache(options) or files.isEmpty() then return IndexSetup.off()
 	var stamp = 0 as Count
 	match cache.now 'now'
 		some(t) then stamp = t
 		none then return IndexSetup.off()
 	end 'now'
-	var any = false
-	for i in 0 upto libraryLater.count() 'later'
-		if libraryLater.get(i) then any = true
-	end 'later'
-	if not any then return IndexSetup.off()
 	let kept = match p.home.library 'library'
 		some(dir) gives cachePlaceOf(p, dir: dir, keeping: cache.keeping).isKept()
 		none gives true
 	end 'library'
 	if not kept then return IndexSetup.off()
+	return indexSetupOver(files, compiler: options.compiler, dir: options.cacheDir, stamp: stamp)
+end 'indexSetupOf'
+
+// indexSetupOver is the setup of the index of the library whose modules are files, kept in the cache's directory dir, for a
+// compile that began at stamp: keyed by the compiler and the path, size and time of last write of every file, as the file system
+// gives them, and off where it gives none.
+function indexSetupOver(files LibraryFiles, compiler table.Digest, dir String, stamp Count) returns IndexSetup
 	var h = table.Hasher.new()
 	h.addText(indexMagic)
 	h.addCount(indexFormat)
-	h.addDigest(options.compiler)
+	h.addDigest(compiler)
 	var newest = 0 as Count
-	var m = 0 as Count
-	for modulePlace in 0 upto p.moduleCount() 'modules'
-		let module = p.moduleAt(modulePlace)
-		if compiled.compiles(m) and module.tier.isLibrary 'library'
-			h.addCount(m)
-			h.addCount(module.filePaths.count())
-			for file in module.filePaths 'files'
-				let path = try FilePath.from(file) otherwise return IndexSetup.off()
-				let info = try File.info(path) otherwise return IndexSetup.off()
-				let written = try info.modifiedTime.seconds as Count otherwise return IndexSetup.off()
-				h.addText(file)
-				h.addCount(info.size as Count)
-				h.addCount(written)
-				if written > newest then newest = written
-			end 'files'
-		end 'library'
-		m = table.successor(m)
+	for module in files 'modules'
+		h.addCount(module.place)
+		h.addCount(module.files.count())
+		for file in module.files 'files'
+			let path = try FilePath.from(file) otherwise return IndexSetup.off()
+			let info = try File.info(path) otherwise return IndexSetup.off()
+			let written = try info.modifiedTime.seconds as Count otherwise return IndexSetup.off()
+			h.addText(file)
+			h.addCount(info.size as Count)
+			h.addCount(written)
+			if written > newest then newest = written
+		end 'files'
 	end 'modules'
-	return IndexSetup.make(options.cacheDir.clone(), key: h.digest(), stamp: stamp, newest: newest)
-end 'indexSetupOf'
+	return IndexSetup.make(dir.clone(), key: h.digest(), stamp: stamp, newest: newest)
+end 'indexSetupOver'
+
+let wordsMagic = "maxon library words"
+
+// wordsDigest is the digest of the words of a module of the library (ModuleDigests.words).
+function wordsDigest(words ast.StringList) returns table.Digest
+	var h = table.Hasher.new()
+	h.addText(wordsMagic)
+	h.addCount(words.count())
+	for word in words 'words'
+		h.addText(word)
+	end 'words'
+	return h.digest()
+end 'wordsDigest'
+
+// reachDigest is the digest of the words of each module of the library, by the digest of each (wordsDigest), in the index's
+// order: with the program's own text and the files of the modules it reaches, they decide which modules a program reaches
+// (reachedLibrary), so a build's record holds it.
+function reachDigest(modules project.Digests) returns table.Digest
+	var h = table.Hasher.new()
+	h.addCount(modules.count())
+	for module in modules 'modules'
+		h.addDigest(module)
+	end 'modules'
+	return h.digest()
+end 'reachDigest'
+
+// compiledReach is reachDigest of the library that the compile c took, whose scans, or its index, gave each module's words.
+function compiledReach(c Compile, known Known) returns table.Digest
+	var modules = project.Digests.create(0)
+	for slot in 0 upto known.count() 'slots'
+		if c.laterAt(slot) then modules.push(known.at(slot).digests.words.clone())
+	end 'slots'
+	return reachDigest(modules)
+end 'compiledReach'
+
+// reachNow is reachDigest of the library whose modules are files, by their words as a compile by compiler with its cache's
+// directory at cacheDir reads them: from the index kept under the files, and where it keeps none, from a scan of the files, which
+// writes no index (only a compile has what the index holds besides the words); none where a file cannot be read.
+function reachNow(files LibraryFiles, compiler table.Digest, cacheDir String) returns Option with table.Digest
+	let now = fileSystemNow(cacheDir)
+	if now.isSome() 'indexed'
+		let index = readIndex(indexSetupOver(files, compiler: compiler, dir: cacheDir, stamp: now.unwrap()))
+		if index.present then return Option.some(indexedReach(index))
+	end 'indexed'
+	var modules = project.Digests.create(0)
+	for module in files 'modules'
+		let scan = project.scanModule(module.files, heads: project.LibraryHeads.none(), memory: project.SourceFiles.disk())
+		if not scan.readable then return Option.none
+		modules.push(wordsDigest(scan.words()))
+	end 'modules'
+	return Option.some(reachDigest(modules))
+end 'reachNow'
+
+function indexedReach(index LibraryIndex) returns table.Digest
+	var modules = project.Digests.create(0)
+	for module in index.modules 'modules'
+		modules.push(wordsDigest(module.words))
+	end 'modules'
+	return reachDigest(modules)
+end 'indexedReach'
 
 // indexSettled is whether the files of the library, the latest of which was last written at newest, were all written at least
 // indexMarginSeconds before an index that was begun at stamp, so that none of them could have been written after it, which
