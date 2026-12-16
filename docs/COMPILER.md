@@ -1296,7 +1296,9 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   records), and keeps the text it read for the module's parse. The
   library's names index (`libindex.maxon`) is a cache of these scans, kept under the digest of the compiler and the path, size and time of last write of every file of
   the library (a stat, not a read; the index holds the file system's time when its compile began and is taken only when every file was last written two seconds before it, since a file system's time has a coarse resolution): a compile that finds it takes each module's words and names from it in place of reading the files, and one that
-  scanned them all writes it. A program's parse gives the names its code writes, its interpolations' included and its comments
+  scanned them all writes it. It is read and written through the build cache's one door (see "Build cache"), its stamp the one
+  count of its head that no digest covers, so an index whose words changed on disk is a miss: the compile scans the library and
+  writes the index whole. A program's parse gives the names its code writes, its interpolations' included and its comments
   and the text of its strings not (`ast.ParsedModule.nameUses`, from the tokens it parsed), and the module's words of the
   library are read from those (`programWords`, with the name of the type that a map literal or a range value makes), for which
   its parse waits on the scans. A library module's parse
@@ -2062,7 +2064,7 @@ replaces by one of the graph it extended. The compile's caller owns the services
 holds), sends the first arrivals and waits. The last task of the graph, a task of the project, ends the compile
 (`finishCompile`): every task reported before it, so it keeps the errors in task order and prints them; where nothing is left
 to do it exits the process there, and else it keeps what the caller does next (`CompileEnd`: the exit code and the count of
-tests to run, or, where a module mispredicted its summary, to compile again) and ends a service that runs nothing
+tests to run, or, where a module mispredicted its summary or its entry failed its digest, to compile again) and ends a service that runs nothing
 (`CompileSignal`), which is what the caller waits for, since the compiler's own source names no library module and so no
 `ReplyStopped` for a deferred reply to name. The caller then asks the project for that result, shuts every service down and
 waits for each. Which tasks run depends only on their inputs, and every product only on the inputs of the task that made it, so
@@ -2513,20 +2515,32 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   as it is with the zeros, before Mach-O signs it (`backend.stampBuildId`), so the compiler reads its identity from a constant
   instead of hashing its executable, a tenth of a warm build. It is the same for the same image on every machine, so C2 == C3
   holds. A compiler whose link wrote none, as the seeds', hashes its executable whole.
-- **An entry** (`<slot>.entry`) holds a magic text, the layout's version, the key, the module's summary, the digest of the unit's
-  bytes and the unit (`backend.writeUnit`: its code, fixups, data, pieces, pointers, symbols and sections, and its rows, their
-  origins and inline sites, its frames, its locals and their types, each array written straight). A unit carries its drop and
+- **An entry** (`<slot>.entry`) holds the module's summary, its unit (`backend.writeUnit`: its code, fixups, data, pieces,
+  pointers, symbols and sections, and its rows, their origins and inline sites, its frames, its locals and their types, each
+  array written straight) and its lint facts. A unit carries its drop and
   copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their debug keys
   (`backend.closeUnitTypes`), and names the module of each origin of its spans by its path (`backend.UnitModules`), so it holds
   no handle and nothing is relocated when it is read back (`backend.readUnit`). Every file of the cache is written to a file of its own and renamed to its name,
-  so a reader never meets half of one. An entry and a checked state are named by their slot, and a write replaces the slot's file
-  unless its head holds the same key already (`replaceSlot`): a compile after an edit replaces the module's entry and state, so
+  so a reader never meets half of one.
+- **One door** writes and reads every file whose contents a compile loads: entries, checked states, summaries and the library's
+  names index (`writeSealed` and `openSealed`, over `SealedKind`). Such a file is its head (a magic text, the version of its
+  kind's layout and the key), the counts of its kind that no digest covers (the names index's stamp alone), the digest of its
+  contents, and its contents. The reader gives the contents only where the head is of its kind's layout and holds the key, the
+  file is whole and the digest holds; any other file is a miss, deleted where its head holds the key, and the module of a miss is
+  compiled as though the cache held nothing of it, so a file changed on disk costs a compile and never a wrong executable, a false
+  diagnostic or a stopped compile. Contents that hold their digest and do not load are a fault of the compiler, which stops. The
+  order reads the entries it finds on its serial path, so a compile that speculates (below) takes an entry's summary as it reads
+  the file and holds the contents to their digest at their first use, by the module's emit or by the reader of its lint facts:
+  an entry that fails then is deleted and has the compile done again (`doneAgain`), as a summary it took wrongly does, and the
+  compile done again holds every entry to its digest as it reads it. The runtime's entry (`loadedRuntime`) is held to its digest
+  as it is read, and a miss compiles the runtime. An entry and a checked state are named by their slot, and a write replaces the
+  slot's file unless it is a whole file of its kind under the same key whose digest holds (`writeSealed`): a compile after an edit
+  replaces the module's entry and state, so
   the cache holds one of each per module, directory and set of compile inputs however many edits it has seen, and builds with
   other targets or options have other slots and never replace each other's files. A file whose head is of another layout or holds
-  another key is a miss and is left for the write to replace; one whose head holds the key and that is no whole entry is
-  deleted, and one whose unit's bytes differ from their digest stops the compile, naming the file to delete. Superseded entries
+  another key is a miss and is left for the write to replace. Superseded entries
   are not kept: a revert of an edit compiles the module once, as the edit did. A summary and the library's names index are
-  named by their key and written only where nothing is there yet (`writeWhole`).
+  named by their key and written only where no whole file of theirs whose digest holds is there yet.
 - **Eviction** is Go's: a file's time on the file system says when a compile last used it. A compile that reads an entry, a
   checked state, a summary, the library's names index or a build record whose time is more than an hour old writes it again whole (`markUsed`), so a use costs one `File.info` and, at
   most once an hour, a write; the end of a compile that used the cache, when `trim.txt` is a day old, writes `trim.txt`
@@ -2573,13 +2587,13 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   state belongs to its key, so its key leaves out something the module's declarations are made from. The order only finds the
   file and reads its head, so that it restores no state of another key (`findChecked`, which writes again one that `markUsed` would,
   so that no trim takes it first), and a restored module's bodies read and load it on the module's own core (`restoreChecked`:
-  its head, sizes and digest before any value, a file that fails them being a miss, and each value against its type), its verify gives what its check
+  through the door, a file that fails it being a miss, and each value against its type), its verify gives what its check
   ended with and its lower its leaves, and none of them, nor its inline, checks or lowers anything. Every module a compile
   lowers keeps it beside its entry (`keepsChecked`), one compiled anew included, a compile with an empty cache keeping every
   module's, so the next compile in which a module that names it changes restores it rather than checking and lowering it again.
   Its inline takes the parts (`CheckedParts`: what it shares of its home, and a copy of its tree), and its `keep` task, once its
   emit gave its home to the link, makes the state of them, hashes and writes it, off the link's path: the compile joins every
-  keep before it trims, delivers, exits or answers (the task `kept`). A compile that mispredicted a summary (below) keeps none,
+  keep before it trims, delivers, exits or answers (the task `kept`). A compile that is done again (below) keeps none that it knows of,
   since a module whose entry the order found has a key made of the summaries it took; the compile done again keeps them. Its values are stored by the functions `tools/gen/cache` generates from
   the types' own declarations (`cache_gen.maxon`, over `table.CacheWriter` and `CacheReader`: each integer in the bytes its
   range takes, a string as its place in the entry's table of strings, a map as its slots' states, its counts and its occupied
@@ -2603,7 +2617,8 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   lower. The order takes for its summary the one it made the last time its shown text and the summaries of the modules it names
   were what they are (`unitNameOf` of `UnitKeyKind.speculation`, a `<key>.summary` file each lower writes), so they find their entries at once; if its
   lower then makes another summary (the IR of a leaf or a fact changed), the compile links nothing and is done again without
-  speculating (`finishCompile`, and `compileFrom` for the compiles of the test and spec runners),
+  speculating (`doneAgain`, which `finishCompile` reads, and `compileFrom` for the compiles of the test and spec runners), as it
+  is when an entry fails its digest at its first use (above),
   and its output is that second compile's.
 - **Correctness.** A unit is a function of its key, and the link lays the units out in module order whatever made them, so a
   cached build's executable and diagnostics are byte for byte an uncached build's, at any number of workers and with

@@ -10,12 +10,10 @@ let PhaseRowKind = "phase"
 
 let ModuleRowKind = "module"
 
-let CountRowKind = "count"
-
 let ReportRowColumns = 3 as Count
 
 // CountRowNames are the counts a block ends with, in the order its rows come.
-let CountRowNames = ["modulesLowered", "linesCompiled", "inlinedCalls", "spilledLoops"]
+let CountRowNames = [harness.ModulesLoweredCount, "linesCompiled", "inlinedCalls", "spilledLoops"]
 
 function isDigits(text String) returns bool
 	if text.isEmpty() then return false
@@ -27,7 +25,7 @@ end 'isDigits'
 
 function columnsOf(kind String, what String) returns Count
 	if kind == harness.CompileRowKind then return harness.CompileRowColumns
-	if kind == StageRowKind or kind == PhaseRowKind or kind == ModuleRowKind or kind == CountRowKind then return ReportRowColumns
+	if kind == StageRowKind or kind == PhaseRowKind or kind == ModuleRowKind or kind == harness.CountRowKind then return ReportRowColumns
 	panic("{what} wrote a metrics row of kind `{kind}`, which the format has none of")
 end 'columnsOf'
 
@@ -84,7 +82,7 @@ function expectRows(path FilePath, what String) throws TestFailure
 		try Expect.isTrue(isDigits(columnAt(columns, at: 2)), message: "{what} wrote a `{kind}` row whose number is not a whole one: {line}")
 		if kind == StageRowKind then block.stages = try block.stages + 1 otherwise panic("a block holds more rows than memory")
 		if kind == ModuleRowKind then block.modules = try block.modules + 1 otherwise panic("a block holds more rows than memory")
-		if kind == CountRowKind then block.counts.push(columnAt(columns, at: 1))
+		if kind == harness.CountRowKind then block.counts.push(columnAt(columns, at: 1))
 	end 'lines'
 	try Expect.isTrue(started, message: "{what} wrote no rows: {text}")
 	try expectBlock(block, what: what)
@@ -102,6 +100,8 @@ test 'a build with --metrics= writes the rows of each compile to the file, compi
 	let second = program.build(extraArguments: [flag.clone()])
 	try program.expectReport(second, prefix: harness.CompiledReportPrefix, what: "the second build of {program.programDir.path} with {flag}, over a tree nothing changed in")
 	try expectRows(metrics, what: "the second build of {program.programDir.path} with {flag}, over a tree nothing changed in")
+	let lowered = try harness.countOf(metrics, name: harness.ModulesLoweredCount, what: "the second build of {program.programDir.path} with {flag}")
+	try Expect.equal(lowered, expected: 0, message: "the second build of {program.programDir.path} with {flag}, over a tree and a cache nothing changed in, lowered {lowered} modules, where every one is in the cache")
 	let third = program.build()
 	try program.expectReport(third, prefix: UpToDateReportPrefix, what: "the build of {program.programDir.path} without {flag} after the ones with it")
 	program.discard()

@@ -123,9 +123,11 @@ type ModuleWork
 	var entryName as CacheName
 	var found as Option with CachedEntry
 	// speculated is whether the order took the module's summary to be the one it made the last time (CacheSetup.speculates),
-	// and mispredicted whether its lower then made another.
+	// and mispredicted whether its lower then made another. entryFailed is whether the contents of the entry the order found
+	// failed their digest at their first use (ContentsCheck.onUse).
 	var speculated as bool
 	var mispredicted as bool
+	var entryFailed as bool
 	// checkedParts are what the module's stages after its constants made, as its lower left them, which its keep keeps under
 	// checkedName; checkedFound is the state the order found there for a module it restores, and restored what that state gives
 	// the module's verify and lower once its bodies loaded it. basis is the digest of the basis that state is made on or held
@@ -165,7 +167,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), lines: 0}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, speculated: false, mispredicted: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), lines: 0}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -197,9 +199,22 @@ type ModuleWork
 		return typing
 	end 'endCheck'
 
+	// doneAgain is whether the module has the compile be done again, taking no summary before it is made: the units the compile
+	// linked of the modules that name a module whose summary it mispredicted may not be those their keys name, and the unit or
+	// the facts of a module whose entry failed its digest are not those it was written with.
+	function doneAgain() returns bool
+		return mispredicted or entryFailed
+	end 'doneAgain'
+
+	function holdFacts(mutates self, consumes facts LintFacts)
+		var held = facts
+		effects = freeze(exchange(held.effects, value: opt.ModuleEffects.empty(home.module)))
+		references = freeze(exchange(held.references, value: check.ModuleReferences.empty(home.module)))
+	end 'holdFacts'
+
 	// product is what the module's stages made, up to the first segments, which a task that waits on the last of them reads.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), mispredicted: mispredicted, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone()))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone()))
 	end 'product'
 end 'ModuleWork'
 
@@ -317,7 +332,8 @@ type Product
 	// tests are the module's tests in a compile of tests, once its check ended.
 	var tests as ast.FuncIDList
 	var digests as ModuleDigests
-	var mispredicted as bool
+	// doneAgain is ModuleWork's, as the stage that gave the product left it.
+	var doneAgain as bool
 	var named as project.CountList
 	var namesRead as bool
 	var words as ast.StringList
@@ -325,8 +341,8 @@ type Product
 	var statics as ast.StringList
 	var claims as DefineClaims
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, mispredicted bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims) returns Product
-		return Product{model: model, inlineSource: inlineSource, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, entry: entry, tests: tests, digests: digests, mispredicted: mispredicted, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims}
+	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims) returns Product
+		return Product{model: model, inlineSource: inlineSource, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, entry: entry, tests: tests, digests: digests, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims}
 	end 'make'
 
 	function segments() returns Count
@@ -925,16 +941,17 @@ end 'lendCheck'
 
 // endLoadedCheck ends the check of a module whose unit the cache holds where its constants ended: what the link reads of its
 // check, the entry function and the tests, is what its declare found, and its effect facts, in a compile that checks the lint
-// tier, are the entry's.
+// tier, are the entry's, or none where the entry's contents failed their digest, which has the compile be done again.
 function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns frozen with Product
 	let module = work.home.module
 	var view as ast.Project
 	lendCheck(c, work: work, stage: Stage.bodies, lent: ast.Lent.tables, known: known, reader: "the end of the check of module {module}", view: view)
 	_ = work.endCheck(view, keepsTests: c.options.runsTests)
 	if c.options.checksTier(diag.CodeTier.lint) 'facts'
-		var facts = loadedFacts(work, setup: c.cache)
-		work.effects = freeze(exchange(facts.effects, value: opt.ModuleEffects.empty(module)))
-		work.references = freeze(exchange(facts.references, value: check.ModuleReferences.empty(module)))
+		match consumes loadedFacts(work) 'loaded'
+			some(facts) then work.holdFacts(facts)
+			none then work.entryFailed = true
+		end 'loaded'
 	end 'facts'
 	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
 	return giveTask(work, ms: ended, stage: Stage.bodies)
@@ -1272,12 +1289,14 @@ end 'preemptibleFunctions'
 // emitModule compiles the module's code to its unit, which carries the routines it asks for, or links the unit that the cache
 // holds under the module's key: the one the order found, or, for a module whose key the order could not know, the one found
 // now that every module it names has its summary. A unit made without an error is kept under its key; one made where the
-// compile verifies the cache is held to the entry found.
+// compile verifies the cache is held to the entry found. An entry whose contents fail their digest has the compile be done
+// again (entryFailed): the product known holds of the module is given again with that mark, which the link reads (doneAgain).
 function emitModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns Option with frozen with Product
 	let m = ast.modIndex(work.home.module)
 	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
-		work.unit = unitOf(work.found, setup: c.cache, name: work.entryName)
-		return Option.none
+		takeFoundUnit(c, work: work)
+		if not work.entryFailed then return Option.none
+		return Option.some(work.product(known.at(c.compiled.slotOf(m)).segments()))
 	end 'kept'
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader, view: view)
@@ -1287,7 +1306,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			none then break
 		end 'name'
 		if work.found.isSome() and not c.cache.verifies 'hit'
-			work.unit = unitOf(work.found, setup: c.cache, name: work.entryName)
+			takeFoundUnit(c, work: work)
 			return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 		end 'hit'
 	end 'probe'
@@ -1306,19 +1325,30 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 end 'emitModule'
 
+// takeFoundUnit sets the unit of the module of work to the one the entry found holds, or marks the entry failed where its
+// contents are not those it was written with (unitOf).
+function takeFoundUnit(c Compile, mutates work ModuleWork)
+	match consumes unitOf(work.found, setup: c.cache) 'unit'
+		some(unit) then work.unit = unit
+		none then work.entryFailed = true
+	end 'unit'
+end 'takeFoundUnit'
+
 // probeEntry gives the module of work, m of p, its unit's name, the name of its checked state, and the entry the cache holds
-// under the first.
+// under the first, held to its digest as it is read: the emit links it at once.
 function probeEntry(c Compile, mutates work ModuleWork, p ast.Project, m Count, known Known, consumes name CacheName)
 	work.checkedName = checkedNameOf(checkedKeyBase(c, p: p, known: known), p: p, m: m, unit: name)
-	work.found = readEntry(c.cache, name: name)
+	work.found = readEntry(c.cache, name: name, check: ContentsCheck.onRead)
 	work.entryName = name
 end 'probeEntry'
 
 // keepTask keeps the checked state whose parts the module's inline took (keepChecked), once its emit linked its unit or made one
-// without an error: an emit that found one fails, and its keep is skipped. A compile that mispredicted a summary keeps none,
-// since the key of a module whose entry the order found was made from the summaries it took; the compile done again keeps them.
+// without an error: an emit that found one fails, and its keep is skipped. A compile that it knows is done again keeps none, since
+// the key of a module whose entry the order found was made from the summaries it took; the compile done again keeps them. A
+// keep that runs before the emit that finds an entry failed keeps its state under a key that summary may have changed, which
+// no later compile makes, since the compile done again deletes that entry.
 function keepTask(c Compile, mutates work ModuleWork, known Known) returns Option with frozen with Product
-	if mispredicted(known) then return Option.none
+	if doneAgain(known) then return Option.none
 	match consumes exchange(work.checkedParts, value: TakenParts.none) 'parts'
 		some(parts) then keepChecked(c, name: work.checkedName, parts: parts)
 		none then break
@@ -1709,13 +1739,13 @@ end 'debugStreamNamesOf'
 
 // linkUnits links the modules' units with the ready ones into the executable at the compile's output, with the files its
 // delivery names beside it (ast.Delivery, made here once from the options and the output), sets delivered to that delivery,
-// and gives what the link found of it, with the files to place (backend.LinkFacts, placeLinked). It reads the project whole, which holds the modules' homes. A compile that mispredicted
-// links nothing: it is done again (finishCompile), and only the compile that did not writes the executable, so one that then
-// fails leaves the last one where it was.
+// and gives what the link found of it, with the files to place (backend.LinkFacts, placeLinked). It reads the project whole, which holds the modules' homes. A compile that is done
+// again (doneAgain) links nothing, and only the compile that is not writes the executable, so one that then fails leaves the
+// last one where it was.
 function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known, sets delivered Option with ast.Delivery) returns backend.LinkFacts
 	delivered = Option.none
 	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
-	if mispredicted(known) then return backend.LinkFacts.none()
+	if doneAgain(known) then return backend.LinkFacts.none()
 	_ = try FilePath.from(c.output) otherwise 'unnamed'
 		ast.unwritablePath(c.output)
 		return backend.LinkFacts.none()

@@ -204,7 +204,7 @@ end 'buildWith'
 
 // buildsOf tests hold's stop before each message, and starts the compile prepared, each with its trace begun where it is traced
 // (Trace.start). A compile that failed on names that modules it did not reach hide is done again with them, once
-// (hiddenModules), and one that mispredicted is done again, taking no summary before it is made.
+// (hiddenModules), and one that a module has done again (doneAgain) is done again, taking no summary before it is made.
 function buildsOf(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
 	var at = path.clone()
 	var built = options.clone()
@@ -726,11 +726,14 @@ function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Op
 		unkept then return Option.none
 	end 'place'
 	let name = unitNaming(setup.base, kind: UnitKeyKind.unit, inputs: runtimeProbeInputs(), place: place, text: digest).name()
-	let found = readEntry(setup, name: name)
+	let found = readEntry(setup, name: name, check: ContentsCheck.onRead)
 	if not found.isSome() then return Option.none
-	p.moduleToChange(0).sourceDigest = digest
 	var units = backend.UnitList.create(0)
-	units.push(unitOf(found, setup: setup, name: name))
+	match consumes unitOf(found, setup: setup) 'unit'
+		some(unit) then units.push(unit)
+		none then return Option.none
+	end 'unit'
+	p.moduleToChange(0).sourceDigest = digest
 	var ready = Ready.make(freeze(units), reported: KnownProducts.create(0))
 	ready.reads = sourceReadsOf(p.moduleAt(0).filePaths, digests: fileDigests)
 	return Option.some(ready)
@@ -811,8 +814,8 @@ end 'compileLoaded'
 
 // compileFrom is the compile of compileDiscovered and compileLoaded: with an output, to the executable there, and without one
 // as far as the diagnostics, which it locates. With options.stagesInLibrary the program's modules are in the library tier.
-// A compile that mispredicted a summary linked nothing, and is done again from the project as it was, taking no summary
-// before it is made, as buildPath does a build.
+// A compile that a module has done again (doneAgain) linked nothing, and is done again from the project as it was, taking no
+// summary before it is made, as buildPath does a build.
 function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
 	// A compile from the parse that fails may be compiled once more, from the project as it was (hiddenModules).
 	let retries = from == Stage.parse and options.reachesAlso.isEmpty() and errs.count() == 0
@@ -825,7 +828,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	placeLinked(run.compile, pending: run.pending)
 	reportTimings(ready.timed, own: run.timed)
 	var again = Option.none as Option with Options
-	if redoes and run.mispredicted() 'redo'
+	if redoes and run.doneAgain() 'redo'
 		var redone = options.clone()
 		redone.speculates = false
 		errs = earlier

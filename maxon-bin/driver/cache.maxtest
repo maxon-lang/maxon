@@ -267,7 +267,12 @@ end 'erredIn'
 test 'an error sited in a module whose key found an entry is a fault of the key, and nothing else is'
 	var work = ModuleWork.make(ast.ModuleHome.empty(erringModule))
 	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 0) otherwise panic("an error of a module that found no entry is a fault of its key")
-	work.found = FoundEntry.some(CachedEntry.make(table.Digest.none(), check: table.Digest.none(), payload: "", effects: ""))
+	var empty = table.ByteWriter.new()
+	empty.digest(table.Digest.none())
+	empty.count(0)
+	empty.count(0)
+	work.found = CachedEntry.of(SealedFile.make("", text: String.from(empty.bytes), unchecked: project.CountList.create(0), digest: table.Digest.none(), start: 0), checked: true)
+	if not work.found.isSome() then panic("an entry of a unit and facts of no bytes does not read as one")
 	try holdErrorsToEntry(work, errs: erredIn(erringModule + 1), mark: 0) otherwise panic("an error sited in another module is a fault of the key of the module that reported it")
 	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 1) otherwise panic("an error before the task's mark is the task's")
 	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 0) otherwise (fault) 'fault'
@@ -504,16 +509,16 @@ test 'a touch of one module replaces its entry and its checked state, and the bu
 	var program = LayeredProgram.make(made)
 	_ = program.lowered(options, what: "cold build")
 	let held = cachedNames(options.cacheDir).joined(separator: "\n")
-	var states = headedNames(options.cacheDir, ending: checkedExtension, magic: checkedMagic, format: checkedFormat)
-	var entries = headedNames(options.cacheDir, ending: entryExtension, magic: entryMagic, format: entryFormat)
+	var states = headedNames(options.cacheDir, ending: checkedExtension, kind: SealedKind.checked)
+	var entries = headedNames(options.cacheDir, ending: entryExtension, kind: SealedKind.entry)
 	var faults = ast.StringList.create(0)
 	for mark in 1 upto 3 'touches'
 		program.touch("top", mark: mark)
 		_ = program.lowered(options, what: "build after touch {mark} of top")
 		let holds = cachedNames(options.cacheDir).joined(separator: "\n")
 		if holds != held then faults.push("after touch {mark} of top the build cache holds\n{holds}\nwhere it held\n{held}")
-		let touchedStates = headedNames(options.cacheDir, ending: checkedExtension, magic: checkedMagic, format: checkedFormat)
-		let touchedEntries = headedNames(options.cacheDir, ending: entryExtension, magic: entryMagic, format: entryFormat)
+		let touchedStates = headedNames(options.cacheDir, ending: checkedExtension, kind: SealedKind.checked)
+		let touchedEntries = headedNames(options.cacheDir, ending: entryExtension, kind: SealedKind.entry)
 		let rekeyedStates = changedLines(states, after: touchedStates)
 		let rekeyedEntries = changedLines(entries, after: touchedEntries)
 		if rekeyedStates != 1 or rekeyedEntries != 1 then faults.push("touch {mark} of top gave {rekeyedStates} checked states and {rekeyedEntries} entries another key, not top's one of each")
@@ -589,19 +594,213 @@ test 'a build done again for a summary it took wrongly keeps the checked states 
 	plain.speculates = false
 	var program = LayeredProgram.make(made)
 	program.editedAfterCold(Array from [speculating.clone(), plain.clone()], before: "return 1", after: editedBase, touched: ast.StringList from [layeredMain])
-	let kept = headedNames(speculating.cacheDir, ending: checkedExtension, magic: checkedMagic, format: checkedFormat)
-	let expected = headedNames(plain.cacheDir, ending: checkedExtension, magic: checkedMagic, format: checkedFormat)
+	let kept = headedNames(speculating.cacheDir, ending: checkedExtension, kind: SealedKind.checked)
+	let expected = headedNames(plain.cacheDir, ending: checkedExtension, kind: SealedKind.checked)
 	made.ended()
 	table.assertEqStr(kept, expected: expected, label: "the checked states of the builds that speculate, against those of the builds that do not")
 end 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
 
+// CacheFileBytes are the bytes of each file of a build cache, by its name.
+type CacheFileBytes
+	var names as ast.StringList
+	var bytes as Array with ByteArray
+
+	// of are the files of the build cache at dir whose names end with one of endings, sorted by name.
+	static function of(dir String, endings StringArray) returns CacheFileBytes
+		var held = CacheFileBytes{names: ast.StringList.create(0), bytes: Array.create(0)}
+		for name in cachedNames(dir) 'names'
+			if not endsWithOneOf(name, endings: endings) then continue 'names'
+			held.names.push(name.clone())
+			held.bytes.push(comparableBytes(FilePath.joinedSpelling(dir, name: name)))
+		end 'names'
+		return held
+	end 'of'
+
+	// count is how many of the files end with ending.
+	function count(ending String) returns Count
+		var n = 0 as Count
+		for name in names 'names'
+			if name.endsWith(ending) then n = table.successor(n)
+		end 'names'
+		return n
+	end 'count'
+
+	// unlike are the faults of the files of the build cache at dir that are not these files with these bytes, each named.
+	function unlike(dir String, what String) returns ast.StringList
+		var faults = ast.StringList.create(0)
+		for i in 0 upto names.count() 'files'
+			let name = names.get(i)
+			let path = FilePath.joinedSpelling(dir, name: name)
+			if not File.exists(FilePath.init(path)) 'gone'
+				faults.push("{what} left no {name}")
+				continue 'files'
+			end 'gone'
+			let now = comparableBytes(path)
+			if not now.equals(try bytes.get(i) otherwise panic("the bytes of {name} are not held")) then faults.push("{what} left {name} with other bytes than the cold build wrote")
+		end 'files'
+		return faults
+	end 'unlike'
+end 'CacheFileBytes'
+
+function endsWithOneOf(name String, endings StringArray) returns bool
+	for ending in endings 'endings'
+		if name.endsWith(ending) then return true
+	end 'endings'
+	return false
+end 'endsWithOneOf'
+
+function fileBytes(path String) returns ByteArray
+	return try File.readBinary(FilePath.init(path)) otherwise panic("{path} cannot be read")
+end 'fileBytes'
+
+// comparableBytes are the bytes of the file of the build cache at path, with the stamp of a names index, the file system's time
+// when the compile that wrote it began, cleared.
+function comparableBytes(path String) returns ByteArray
+	var bytes = fileBytes(path)
+	if not path.endsWith(indexExtension) then return bytes
+	var head = headWriter(indexMagic, format: indexFormat, key: table.Digest.none())
+	let at = head.bytes.count()
+	head.count(0)
+	for i in at upto head.bytes.count() 'stamp'
+		try bytes.set(i, value: 0 as Byte) otherwise panic("{path} ends before its stamp")
+	end 'stamp'
+	return bytes
+end 'comparableBytes'
+
+// changeByte changes the byte at place of the file at path.
+function changeByte(path String, place Count)
+	var bytes = fileBytes(path)
+	let held = try bytes.get(place) otherwise panic("{path} ends before {place}")
+	try bytes.set(place, value: (held xor 1) as Byte) otherwise panic("{path} ends before {place}")
+	try File.writeBinary(FilePath.init(path), content: bytes) otherwise panic("{path} cannot be written")
+end 'changeByte'
+
+// changedLastByte changes the last byte of the file called name of the build cache at dir, which lies in the contents of every
+// file of the cache.
+function changedLastByte(dir String, name String)
+	let path = FilePath.joinedSpelling(dir, name: name)
+	changeByte(path, place: table.predecessor(fileBytes(path).count()))
+end 'changedLastByte'
+
+// sealedKindOf is the kind of the file of the build cache called name.
+function sealedKindOf(name String) returns SealedKind
+	if name.endsWith(entryExtension) then return SealedKind.entry
+	if name.endsWith(checkedExtension) then return SealedKind.checked
+	if name.endsWith(speculationExtension) then return SealedKind.summary
+	if name.endsWith(indexExtension) then return SealedKind.index
+	panic("{name} is no file of a kind whose contents a compile loads")
+end 'sealedKindOf'
+
+// withNextFormat writes the file called name of the build cache at dir with the format after its kind's in its head.
+function withNextFormat(dir String, name String)
+	let path = FilePath.joinedSpelling(dir, name: name)
+	let kind = sealedKindOf(name)
+	var bytes = fileBytes(path)
+	var head = table.ByteWriter.new()
+	head.text(kind.magic())
+	let at = head.bytes.count()
+	head.count(table.successor(kind.format()))
+	for i in at upto head.bytes.count() 'format'
+		let byte = head.bytes.get(i)
+		try bytes.set(i, value: byte) otherwise panic("{path} ends before its format")
+	end 'format'
+	try File.writeBinary(FilePath.init(path), content: bytes) otherwise panic("{path} cannot be written")
+end 'withNextFormat'
+
+// CacheChange is what a test changes in each file of a build cache: the last byte, which lies in its contents, or the format
+// its head holds.
+enum CacheChange
+	lastByte
+	nextFormat
+end 'CacheChange'
+
+function changeCacheFile(dir String, name String, change CacheChange)
+	match change 'change'
+		lastByte then changedLastByte(dir, name: name)
+		nextFormat then withNextFormat(dir, name: name)
+	end 'change'
+end 'changeCacheFile'
+
+// ChangedCacheRun is what the builds of the layered program over a build cache whose files a test changed found: the faults of
+// the build over the changed cache (a kind of file the cold build wrote none of, an executable other than the cold build's, a
+// file of the cache unlike the cold build's), and the modules that the warm build before the change, the build over the
+// changed cache and the build after it lowered.
+type ChangedCacheRun
+	var faults as ast.StringList
+	var warm as Count
+	var changed as Count
+	var after as Count
+
+	// of builds the layered program in a directory called dirName cold and then warm, changes as change says each file of its
+	// build cache whose name ends with one of endings, and builds it twice more.
+	static function of(dirName String, endings StringArray, change CacheChange) returns ChangedCacheRun
+		var made = TestDirectory.make(dirName, of: "layered")
+		let options = cachedOptions(made, name: "cache")
+		var program = LayeredProgram.make(made)
+		_ = program.lowered(options, what: "cold build")
+		let cold = fileBytes(program.exe)
+		let warm = program.lowered(options, what: "warm build")
+		let held = CacheFileBytes.of(options.cacheDir, endings: endings)
+		for name in held.names 'changes'
+			changeCacheFile(options.cacheDir, name: name, change: change)
+		end 'changes'
+		let what = "the build over the changed cache"
+		let changed = program.lowered(options, what: what)
+		var faults = held.unlike(options.cacheDir, what: what)
+		for ending in endings 'kinds'
+			if held.count(ending) == 0 then faults.push("the cold build wrote no file ending {ending}")
+		end 'kinds'
+		if not fileBytes(program.exe).equals(cold) then faults.push("{what} wrote another executable than the cold build")
+		let after = program.lowered(options, what: "build after the one over the changed cache")
+		made.ended()
+		return ChangedCacheRun{faults: faults, warm: warm, changed: changed, after: after}
+	end 'of'
+end 'ChangedCacheRun'
+
+test 'a build over a cache whose entries, checked states and summaries changed on disk writes the cold executable and replaces each of them'
+	let run = ChangedCacheRun.of("cache-changed", endings: [entryExtension, checkedExtension, speculationExtension], change: CacheChange.lastByte)
+	if not run.faults.isEmpty() then panic("{run.faults.joined(separator: "\n")}")
+	if run.after != run.warm then panic("the build after the one over the changed cache lowered {run.after} modules, where a warm build lowers {run.warm}")
+end 'a build over a cache whose entries, checked states and summaries changed on disk writes the cold executable and replaces each of them'
+
+test 'a file of each kind of the build cache written under another format is a miss that the next build replaces'
+	let run = ChangedCacheRun.of("cache-format", endings: [entryExtension, checkedExtension, speculationExtension, indexExtension], change: CacheChange.nextFormat)
+	if not run.faults.isEmpty() then panic("{run.faults.joined(separator: "\n")}")
+	if run.changed < 3 then panic("the build over a cache of other formats lowered {run.changed} modules, fewer than the program's three: it took a file of another format")
+end 'a file of each kind of the build cache written under another format is a miss that the next build replaces'
+
+// otherTarget is a target the compiler has that is not the host's.
+function otherTarget() returns ast.Target
+	for target in ast.knownTargets() 'targets'
+		if target.name() != hostTarget().name() then return target.clone()
+	end 'targets'
+	panic("the compiler has no target but the host's")
+end 'otherTarget'
+
+test 'two builds that differ only in their target keep an entry each of every module and the runtime, and one names index'
+	var made = TestDirectory.make("cache-targets", of: "layered")
+	let host = cachedOptions(made, name: "cache")
+	var other = host.clone()
+	other.target = otherTarget()
+	var program = LayeredProgram.make(made)
+	_ = program.lowered(host, what: "build for the host")
+	let hostFiles = CacheFileBytes.of(host.cacheDir, endings: [entryExtension, indexExtension])
+	let lowered = program.lowered(other, what: "build for {other.target.name()}")
+	let bothFiles = CacheFileBytes.of(host.cacheDir, endings: [entryExtension, indexExtension])
+	made.ended()
+	if hostFiles.count(indexExtension) != 1 then panic("the build for the host kept {hostFiles.count(indexExtension)} names indexes, not one")
+	if bothFiles.count(indexExtension) != 1 then panic("the builds for two targets kept {bothFiles.count(indexExtension)} names indexes, not the one they share")
+	if bothFiles.count(entryExtension) != 2 * hostFiles.count(entryExtension) then panic("the builds for two targets kept {bothFiles.count(entryExtension)} entries, where the build for the host kept {hostFiles.count(entryExtension)}: they share an entry")
+	if lowered < 3 then panic("the build for {other.target.name()} lowered {lowered} modules, fewer than the program's three: it took the host's")
+end 'two builds that differ only in their target keep an entry each of every module and the runtime, and one names index'
+
 // headedNames are the names of the files of the build cache at dir whose names end with ending, sorted, a line each, with the
 // key each one's head holds: a file is named by its slot, which a build after an edit keeps.
-function headedNames(dir String, ending String, magic String, format Count) returns String
+function headedNames(dir String, ending String, kind SealedKind) returns String
 	var names = ast.StringList.create(0)
 	for name in cachedNames(dir) 'names'
 		if not name.endsWith(ending) then continue 'names'
-		let key = match headKeyOf(FilePath.joinedSpelling(dir, name: name), magic: magic, format: format) 'head'
+		let key = match headKeyOf(FilePath.joinedSpelling(dir, name: name), kind: kind) 'head'
 			some(found) gives found.hex()
 			none panic("the file {name} of the build cache holds no head of its kind")
 		end 'head'

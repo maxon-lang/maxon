@@ -29,12 +29,15 @@
 
 let indexMagic = "maxon library names index"
 
-let indexFormat = 6 as Count
+let indexFormat = 7 as Count
 
 // indexMarginSeconds is the longest that a file system's time of last write may lag a write, which it rounds down by.
 let indexMarginSeconds = 2 as Count
 
 let indexExtension = ".names"
+
+// indexStampPlace is where the stamp is among the counts of the index's head that no digest covers (SealedKind.uncheckedCounts).
+let indexStampPlace = 0 as Count
 
 // IndexedModule is what the index holds of one module of the library, which its place among the library's modules in the
 // project's order names (libraryOrdinal): the words that reach it, and the places of the library modules it may name.
@@ -224,21 +227,22 @@ function indexPath(setup IndexSetup) returns String
 	return FilePath.joinedSpelling(setup.dir, name: "{setup.key.hex()}{indexExtension}")
 end 'indexPath'
 
-// readIndex is the index the cache holds under the setup's key, or an absent one when it holds none, or a file there that is
-// not a whole index of this layout under that key.
+// readIndex is the index the cache holds under the setup's key, or an absent one, which the compile scans the library for and
+// writes again, where it holds none (readSealed) or one begun too soon after a file of the library was written, which is deleted
+// (indexSettled).
 function readIndex(setup IndexSetup) returns LibraryIndex
 	if not setup.enabled() then return LibraryIndex.absent()
-	var r as table.ByteReader
-	match consumes readUsed(Option.some(setup.stamp), path: indexPath(setup)) 'read'
-		some(read) then r = read
+	let path = indexPath(setup)
+	var file as SealedFile
+	match consumes readSealed(Option.some(setup.stamp), path: path, kind: SealedKind.index, key: setup.key) 'read'
+		some(read) then file = read
 		none then return LibraryIndex.absent()
 	end 'read'
-	let head = readsHead(r, magic: indexMagic, format: indexFormat, key: setup.key)
-	let stamp = r.count()
-	if not head or r.broken or not indexSettled(setup.newest, stamp: stamp) 'missed'
-		dropMissed(indexPath(setup))
+	if not indexSettled(setup.newest, stamp: file.uncheckedAt(indexStampPlace)) 'unsettled'
+		dropMissed(path)
 		return LibraryIndex.absent()
-	end 'missed'
+	end 'unsettled'
+	var r = file.contents()
 	var modules = IndexedModules.create(0)
 	let count = r.items()
 	for _ in 0 upto count 'modules'
@@ -256,18 +260,13 @@ function readIndex(setup IndexSetup) returns LibraryIndex
 		end 'named'
 		modules.push(IndexedModule.make(words, named: named))
 	end 'modules'
-	if r.broken or not r.atEnd() 'damaged'
-		dropMissed(indexPath(setup))
-		return LibraryIndex.absent()
-	end 'damaged'
+	if r.broken or not r.atEnd() then panic("driver: the library's names index {path} holds the bytes it was written with and does not load as an index")
 	return LibraryIndex.of(modules)
 end 'readIndex'
 
-// writeIndex keeps the index of the library modules in the cache under the setup's key, written whole
-// (writeWhole).
+// writeIndex keeps the index of the library modules in the cache under the setup's key.
 function writeIndex(setup IndexSetup, modules IndexedModules)
-	var w = headWriter(indexMagic, format: indexFormat, key: setup.key)
-	w.count(setup.stamp)
+	var w = table.ByteWriter.new()
 	w.count(modules.count())
 	for module in modules 'modules'
 		w.count(module.words.count())
@@ -279,7 +278,7 @@ function writeIndex(setup IndexSetup, modules IndexedModules)
 			w.count(ordinal)
 		end 'named'
 	end 'modules'
-	writeWhole(indexPath(setup), bytes: w.bytes)
+	writeSealed(indexPath(setup), kind: SealedKind.index, key: setup.key, unchecked: project.CountList from [setup.stamp], contents: w.bytes)
 end 'writeIndex'
 
 // writeIndexWhenMissing writes the library's names index once a compile that has none scanned every module of the library:

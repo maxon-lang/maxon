@@ -264,16 +264,12 @@ test 'a library names index with an old magic is refused and rebuilt'
 	var old = headWriter("minimaxon library names index", format: indexFormat, key: setup.key)
 	old.count(setup.stamp)
 	old.count(0)
-	writeWhole(path, bytes: old.bytes)
+	replaceFile(path, bytes: old.bytes)
 	let stale = readIndex(setup)
 	if stale.present 'accepted'
 		made.ended()
 		panic("an index written with the old magic was accepted")
 	end 'accepted'
-	if File.exists(FilePath.init(path)) 'kept'
-		made.ended()
-		panic("readIndex did not remove the index written with the old magic")
-	end 'kept'
 	writeIndex(setup, modules: IndexedModules.create(0))
 	let rebuilt = readIndex(setup)
 	made.ended()
@@ -281,6 +277,66 @@ test 'a library names index with an old magic is refused and rebuilt'
 		panic("the rebuilt library names index was not read back")
 	end 'rebuilt'
 end 'a library names index with an old magic is refused and rebuilt'
+
+// sleepingProgram is a program that calls the library's sleep, which a names index whose word of it changed reaches no module
+// of.
+let sleepingProgram = "function main() returns ExitCode\n\tsleep(0)\n\treturn 0\nend 'main'\n"
+
+let indexedWord = "sleep"
+
+// indexOf is the path of the one names index of the build cache at dir.
+function indexOf(dir String) returns String
+	var found = ast.StringList.create(0)
+	for entry in (try Directory.list(FilePath.init(dir)) otherwise panic("{dir} cannot be listed")) 'entries'
+		if entry.path.endsWith(indexExtension) then found.push(entry.path.clone())
+	end 'entries'
+	if found.count() != 1 then panic("the build cache holds {found.count()} names indexes, not one")
+	return found.get(0).clone()
+end 'indexOf'
+
+// wordRecord is the bytes a names index holds a word as: its count of bytes and its bytes (table.ByteWriter.text).
+function wordRecord(word String) returns ByteArray
+	var w = table.ByteWriter.new()
+	w.text(word)
+	return w.bytes
+end 'wordRecord'
+
+// placeOf is where needle first starts in bytes.
+function placeOf(bytes ByteArray, needle ByteArray) returns Count
+	for at in 0 upto bytes.count() 'starts'
+		if bytes.count() - at < needle.count() then break 'starts'
+		var held = true
+		for i in 0 upto needle.count() 'bytes'
+			if (try bytes.get(at + i) otherwise panic("the run is in the bytes")) != needle.get(i) 'differs'
+				held = false
+				break 'bytes'
+			end 'differs'
+		end 'bytes'
+		if held then return at
+	end 'starts'
+	panic("the bytes hold no {needle.count()}-byte run of the word")
+end 'placeOf'
+
+test 'a names index whose word changed on disk is scanned again, gives the words of the library and is written whole'
+	var made = TestDirectory.make("libindex-changed", of: "test")
+	let program = made.madeBelow("program")
+	try File.writeText(FilePath.init(FilePath.joinedSpelling(program, name: "main.maxon")), content: sleepingProgram) otherwise panic("the program cannot be written")
+	let exe = stagedExecutable(made.path, name: "sleeping", target: hostTarget())
+	var options = made.process.options(checkoutHome())
+	options.answersErrors = true
+	takeCache(options, dir: made.madeBelow("cache"), compiler: compilerIdentity())
+	let errs = buildPath(program, output: exe, options: options, hold: Option.none).unstopped().errors.clone()
+	let index = indexOf(options.cacheDir)
+	let cold = comparableBytes(index)
+	let record = wordRecord(indexedWord)
+	changeByte(index, place: table.predecessor(placeOf(fileBytes(index), needle: record) + record.count()))
+	let again = buildPath(program, output: exe, options: options, hold: Option.none).unstopped().errors.clone()
+	let rewritten = comparableBytes(indexOf(options.cacheDir))
+	made.ended()
+	requireClean(errs, what: "the cold compile of a program that sleeps")
+	requireClean(again, what: "the compile over a names index whose word {indexedWord} changed")
+	if not rewritten.equals(cold) then panic("the compile over a names index whose word {indexedWord} changed left an index other than the one the cold compile wrote")
+end 'a names index whose word changed on disk is scanned again, gives the words of the library and is written whole'
 
 // recordedFixtureFile writes text to the file called name in the directory called group below dir, and is its path.
 function recordedFixtureFile(made TestDirectory, group String, name String, text String) returns String
