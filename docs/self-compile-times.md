@@ -966,6 +966,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 5b6b6bfe | SharedSegment.withdraw removes the name an ended publisher left behind | 273317 | 4180 | 4212 | 4333 | 12364004 | 1119.5 | 1166.1 | desky x64-windows |  | 2396 | 79305 | 2.7 | 5.1 | 1.1 |
 | 2026-12-15 | 7035125d | Every name a process leaves where another may meet it comes from one door that first sweeps what ended processes left, tails and trace segments included | 273388 | 4498 | 4284 | 4294 | 12362020 | 1127.6 | 1177.1 | desky x64-windows |  | 2418 | 79305 | 3.6 | 7.6 | 2.2 |
 | 2026-12-15 | 126535a5 | A path in the compiler's library, runtime or scriptlib is never a program: build, execute and interp refuse it naming the tier, check and its kin take the tier whole, and a program root that holds a tier is E1911 | 273559 | 4283 | 4345 | 4227 | 12367204 | 1128.0 | 1177.3 | desky x64-windows | busy machine | 2449 | 79305 | 9.9 | 2.4 | 1.7 |
+| 2026-12-15 | c477526b | A blocking call's return takes an ask that came during the call, and a spec runner's record keeps the lines that continue it | 273571 | 4821 | 4806 | 4823 | 12366500 | 1115.1 | 1164.7 | eric-pc x64-windows |  | 2973 | 79309 | 4.0 | 18.8 | 1.0 |
 
 ## Growth with the size of a program
 
@@ -1089,6 +1090,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 5b6b6bfe | desky x64-windows | 6 | 63932084 | 10288.7 | 9187 | 1119.4 | 1.999 | 2.48 | 1.93 | — | 167495831 | 2.015 |
 | 2026-12-15 | 7035125d | desky x64-windows | 6 | 63932084 | 10288.7 | 8796 | 1120.0 | 1.999 | 1.69 | 1.77 | — | 167495831 | 2.015 |
 | 2026-12-15 | 126535a5 | desky x64-windows | 6 | 63932908 | 10288.7 | 8984 | 1121.7 | 1.999 | 2.20 | 1.90 | — | 167496657 | 2.015 |
+| 2026-12-15 | c477526b | eric-pc x64-windows | 6 | 63931530 | 10287.4 | 10531 | 1122.9 | 1.999 | 2.09 | 1.85 | — | 167494672 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
