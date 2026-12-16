@@ -1,0 +1,123 @@
+// A child with a launcher route is only the transport to where its program runs, and the route's command is a transport too: each
+// may leave a process of its own in its tree that ends by itself soon after it (wsl.exe leaves wslhost.exe, which ends once the
+// session it served has). A run returns only once that process has ended, with nothing named as left, and so does an end of the tree
+// that runs the route. Here the transport and the route's command are this program run again: each starts a lingerer, which sleeps
+// for lingerMs and exits, says the lingerer's identity and exits at once, so a run that returned at the transport's exit would find
+// the lingerer running. macOS's run holds its child's process group alone, and the lingerer leads a group of its own.
+// unsupported-targets: arm64-macos
+// native-only
+//> the run's transport exited: 0
+//> the lingerer of the transport has ended: true
+//> the exit's end of the tree named nothing: true
+//> the route's end was complete: true
+//> the lingerer of the route has ended: true
+
+// How long a lingerer outlives the transport that started it: far longer than a run takes to return, far shorter than the bound of
+// the wait for the tree.
+let lingerMs = 500 as Milliseconds
+
+// How long the parked child sleeps, which only the end of its tree cuts short.
+let parkMs = 60000 as Milliseconds
+
+let childWord = "child"
+
+function selfCommand(mode String, argument String) returns (Executable, StringArray)
+	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	arguments.push(childWord)
+	arguments.push(mode.clone())
+	arguments.push(argument.clone())
+	return (Executable.path(own.clone()), arguments)
+end 'selfCommand'
+
+// lingererIdentity starts a lingerer in this process's tree and gives its identity: the lingerer is left running.
+function lingererIdentity() returns String throws MxSubprocessError
+	let (executable, arguments) = selfCommand("linger", argument: "")
+	var lingerer = try StreamingSubprocess.spawn(executable, arguments: arguments)
+	let held = try lingerer.openProcess() otherwise throw MxSubprocessError.spawnFailed("the lingerer could not be opened")
+	let identity = "{held.identity()}"
+	held.close()
+	lingerer.release()
+	return identity
+end 'lingererIdentity'
+
+// transport starts a lingerer, says its identity and exits.
+function transport() returns ExitCode
+	let identity = try lingererIdentity() otherwise return 2
+	print("{identity}\n")
+	return 0
+end 'transport'
+
+// route is the route's command, given the verb last: it starts a lingerer, writes its identity to the file at path and exits 0.
+function route(path String) returns ExitCode
+	let identity = try lingererIdentity() otherwise return 2
+	let file = try FilePath.from(path) otherwise return 3
+	try File.writeText(file, content: identity) otherwise return 4
+	return 0
+end 'route'
+
+function child(mode String, argument String) returns ExitCode
+	if mode == "linger" 'linger'
+		sleep(lingerMs)
+		return 0
+	end 'linger'
+	if mode == "park" 'park'
+		sleep(parkMs)
+		return 0
+	end 'park'
+	if mode == "transport" then return transport()
+	if mode == "route" then return route(argument)
+	panic("no child mode {mode}")
+end 'child'
+
+// hasEnded is whether the process of an identity has ended, asked once, with no wait.
+function hasEnded(identity String) returns bool
+	let named = try ProcessIdentity.fromString(identity.trim()) otherwise panic("no identity: {identity}")
+	return try named.hasEnded() otherwise panic("the lingerer {identity} could not be read")
+end 'hasEnded'
+
+function namesNothing(treeEnd ExitTreeEnd) returns bool
+	return match treeEnd 'treeEnd'
+		ended(left) gives left.count() == 0
+		notAsked or
+		notEnded gives false
+	end 'treeEnd'
+end 'namesNothing'
+
+function isEnded(treeEnd TreeEnd) returns bool
+	return match treeEnd 'treeEnd'
+		ended gives true
+		survived or
+		unconfirmed gives false
+	end 'treeEnd'
+end 'isEnded'
+
+function routeTo(path String) returns LauncherRoute
+	let (executable, arguments) = selfCommand("route", argument: path)
+	return LauncherRoute.create(executable, arguments: arguments)
+end 'routeTo'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 then return child(args.get(2), argument: args.get(3))
+	let root = try Directory.createTemporary("launcher-route-transport-*") otherwise panic("no temporary directory")
+	let marker = FilePath.joinedSpelling(root.path, name: "route-lingerer")
+	let (transportExecutable, transportArguments) = selfCommand("transport", argument: "")
+	var config = Configuration.create(transportExecutable)
+	config.arguments = transportArguments
+	config.launcherRoute = Option.some(routeTo(marker))
+	let out = try config.run() otherwise panic("the transport did not run")
+	print("the run's transport exited: {out.exitCode()}\n")
+	print("the lingerer of the transport has ended: {hasEnded(out.stdout)}\n")
+	print("the exit's end of the tree named nothing: {namesNothing(out.exitTreeEnd)}\n")
+	let (parkExecutable, parkArguments) = selfCommand("park", argument: "")
+	var parked = try StreamingSubprocess.spawn(parkExecutable, arguments: parkArguments) otherwise panic("the parked child did not start")
+	try parked.setLauncherRoute(Option.some(routeTo(marker))) otherwise panic("the route was refused")
+	let routeEnd = parked.endTree()
+	parked.release()
+	print("the route's end was complete: {isEnded(routeEnd)}\n")
+	let identity = try File.readText(try FilePath.from(marker) otherwise panic("no marker path")) otherwise panic("the route wrote no identity")
+	print("the lingerer of the route has ended: {hasEnded(identity)}\n")
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'

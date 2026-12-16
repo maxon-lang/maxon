@@ -695,7 +695,9 @@ end 'RunEndBinding'
 /// the run starts with the verb `dump` or `end` as one more argument when its deadline or `endTree` asks the child for its dump
 /// (within `dumpGrace`) or ends its tree. It does the verb where the program runs and exits 0 once it is done, another code where
 /// it could not: no dump is then asked and no end is complete, and the run's `endTree` is `survived`. `Wsl.maxonRun` makes the
-/// route with the arguments of its launch.
+/// route with the arguments of its launch. A run with a route, and each run of the route's command, waits at its child's exit for
+/// the child's own tree to end by itself, up to 5 s, in place of `endsTreeAtExit` (`wsl.exe` starts `wslhost.exe`, which ends once
+/// the session it served has), and ends and names in `exitTreeEnd` what still runs then.
 public type LauncherRoute
 	public let executable as Executable
 	public let arguments as StringArray
@@ -744,8 +746,8 @@ public type Configuration
 	/// The run is still a `timeout`. `none`, the default, asks for no dump.
 	public var dumpGrace as MxWaitDeadline
 	/// The launcher route of the run (`Wsl.maxonRun` makes it with the launch's arguments): the deadline's dump and the end of the
-	/// child's tree run it, where the child is only the transport to the program (`wsl.exe`). `none`, the default, reaches the
-	/// child's own process alone.
+	/// child's tree run it, where the child is only the transport to the program (`wsl.exe`), and the child's exit waits for its own
+	/// tree to end in place of `endsTreeAtExit` (`LauncherRoute`). `none`, the default, reaches the child's own process alone.
 	public var launcherRoute = core.Option.none as core.Option with LauncherRoute
 	/// The handle of the `RunEnd` whose end ends the run as its deadline would. `none`, the default, has none.
 	public var runEnd = core.Option.none as core.Option with RunEnd.handle
@@ -836,7 +838,7 @@ public type MxSubprocess
 		let stderrManaged = __Builtins.subprocessResultStderr(result)
 		let durationMs = __Builtins.subprocessResultDurationMs(result)
 		let usage = usageOfResult(result)
-		let exitTreeEnd = exitTreeEndOf(handle) if config.endsTreeAtExit else ExitTreeEnd.notAsked
+		let exitTreeEnd = exitTreeEndOf(handle)
 		let stdout = String.init(stdoutManaged)
 		let stderr = String.init(stderrManaged)
 		__Builtins.subprocessResultRelease(result)
@@ -1510,8 +1512,9 @@ public type StreamingSubprocess is noncopyable
 		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of an exit code, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer}, {WaitRunEndedAnswer}, {WaitRunEndSurvivedAnswer} and {ReapedElsewhereAnswer}")
 	end 'wait'
 
-	/// What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`), once a `wait` or a `poll` has seen
-	/// the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline or `RunEnd` ended the tree first.
+	/// What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, or the wait for the tree of a child
+	/// with a launcher route, `LauncherRoute`), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that
+	/// did not ask for it, and where a deadline or `RunEnd` ended the tree first.
 	public function exitTreeEnd() returns ExitTreeEnd throws MxSubprocessError
 		try requireLive()
 		return exitTreeEndOf(try handle as FullRangeInt otherwise panic("out of range"))

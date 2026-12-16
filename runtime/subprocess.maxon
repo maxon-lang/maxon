@@ -761,8 +761,9 @@ function endRun(wait Count)
 end 'endRun'
 
 // What the end of a run's tree at the child's exit stands at (waitLeftVerdictOffset): not asked, the run's flag (endsTreeAtExit) not
-// given or another end made first; asked and not made yet; and made, with every member ended, with a listing the host could not
-// give, or with a member still running after the end's bound (its id kept, waitLeftUnendedOffset).
+// given or another end made first; asked and not made yet, as an end at once (armed) or as a wait for the tree to end by itself
+// (awaited, a transport's: transportAwaited); and made, with every member ended, with a listing the host could not give, or with a
+// member still running after the end's bound (its id kept, waitLeftUnendedOffset).
 let leftNotAsked = 0 as Count
 
 let leftArmed = 1 as Count
@@ -773,6 +774,33 @@ let leftUnlisted = 3 as Count
 
 let leftSurvived = 4 as Count
 
+let leftAwaited = 5 as Count
+
+// exitEndAsked is whether a run asks for an end at its child's exit that has not been made yet.
+function exitEndAsked(wait Count) returns bool
+	let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
+	return verdict == leftArmed or verdict == leftAwaited
+end 'exitEndAsked'
+
+// transportAwaited makes the end at the exit of a child whose own process is only a transport (a run with a launcher route, and the
+// route's own runs) a wait for its tree to end by itself, whatever the run asked: wsl.exe starts wslhost.exe in its tree, which
+// outlives it until the session of the distribution that wsl.exe ran has ended, and is no leftover of the program's. A run that
+// returned at the transport's exit would leave it running in this process's tree. An end at the exit already made is kept.
+function transportAwaited(wait Count)
+	if not exitEndMade(wait) then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftAwaited)
+end 'transportAwaited'
+
+// treeAwaited waits, as long as treeEndBoundMs, until no process of the child's tree runs (treeRuns, each system's), ending none,
+// and says whether it came to.
+function treeAwaited(wait Count) returns bool
+	let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
+	while treeRuns(wait) 'running'
+		if osClockMillis() >= bound then return false
+		sleepMs(treePollMs)
+	end 'running'
+	return true
+end 'treeAwaited'
+
 // exitEndMade is whether the end at the child's exit has been made (exitEnd), whatever its verdict.
 function exitEndMade(wait Count) returns bool
 	let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
@@ -782,7 +810,7 @@ end 'exitEndMade'
 // forestallExitEnd is what an end that the deadline or the caller makes leaves of the end at the child's exit, which it takes the
 // place of: nothing. The caller holds the end (endClaim).
 function forestallExitEnd(wait Count)
-	if wordAt(wait, offset: waitLeftVerdictOffset) == leftArmed then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftNotAsked)
+	if exitEndAsked(wait) then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftNotAsked)
 end 'forestallExitEnd'
 
 // exitEnd ends every member of a flagged run's tree (endsTreeAtExit) once the run has seen the child's exit, before its streams have
@@ -791,13 +819,21 @@ end 'forestallExitEnd'
 // child's exit, and then waits for its copying goroutines, bounded by WaitDelay, after which it closes the pipes and abandons
 // whatever still holds them: Go has no tree to end. A run differs: it ends each leftover and names it, with no grace, so that a
 // process that holds a pipe ends the run at once and is reported, never waited for until a deadline (#660 C), and every host ends its
-// exact tree (#660: the Linux reaper's descendants, the Windows job, the macOS groups the run holds), never a group signal by id.
+// exact tree (#660: the Linux reaper's descendants, the Windows job, the macOS groups the run holds), never a group signal by id. A
+// transport's run (transportAwaited) first waits for its tree to end by itself, as Go's Cmd.Wait waits for its own I/O, and ends and
+// names only what is still running at the bound.
 function exitEnd(wait Count)
-	if wordAt(wait, offset: waitLeftVerdictOffset) != leftArmed then return
+	if not exitEndAsked(wait) then return
 	let state = endClaim(wait)
 	if state == endClosed then panic("the end at a child's exit comes after its run's wait has given its result")
-	if state == endNotMade and wordAt(wait, offset: waitLeftVerdictOffset) == leftArmed 'unmade'
-		_ = endTree(wait, names: true)
+	if state == endNotMade and exitEndAsked(wait) 'unmade'
+		if wordAt(wait, offset: waitLeftVerdictOffset) == leftAwaited and treeAwaited(wait) 'ended'
+			let none = foundNew(osProcessId(), record: noMember)
+			noteLeft(wait, found: none, complete: true, unended: 0)
+			freeUncounted(none)
+		end 'ended' else 'ending'
+			_ = endTree(wait, names: true)
+		end 'ending'
 		__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
 		return
 	end 'unmade'
@@ -893,7 +929,8 @@ let routeBoundMs = (treeEndBoundMs * 2) as Count
 // launcher found for the child, or an end that was not complete) has not answered. The route is the one door to a child whose own
 // process is only the transport to where its program runs, as Go's misc/go_android_exec runMain runs a second command over the
 // transport, `adb exec-out killall -QUIT`, when it is sent SIGQUIT. The route names the launcher by a token where Go names the binary
-// by its name, which is inexact. The run is made and waited for on the green thread of the end that asks.
+// by its name, which is inexact. The run is made and waited for on the green thread of the end that asks, and its program is a
+// transport too, whose tree its exit waits for (transportAwaited), so that no process of the route outlives its answer.
 function routeAnswered(wait Count, verb String) returns bool
 	let route = wordAt(wait, offset: waitRouteOffset)
 	let length = wordAt(route, offset: routeLengthOffset)
@@ -906,6 +943,9 @@ function routeAnswered(wait Count, verb String) returns bool
 	let handle = spawnAnswer(request, held: 0, mode: childAttached)
 	freeUncounted(blob)
 	if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return false
+	let child = childHold(handle)
+	transportAwaited(waitOf(wordAt(child, offset: childRunOffset)))
+	childDrop(child)
 	let result = subprocessWaitCollect(handle, ms: routeBoundMs)
 	var answered = false
 	if result != noHandle 'collected'
@@ -1566,17 +1606,15 @@ end 'osRunCommandLine'
 		return active
 	end 'jobActiveProcesses'
 
-	// treeEnded waits, as long as treeEndBoundMs, until the outer job of the child holds no process, which counts a process that the
-	// end could not open, and says whether it came to and the end of the job's members (endTree) found none running after its own
-	// bound.
+	// treeRuns is whether the outer job of the child holds a process, which counts a process that an end could not open.
+	function treeRuns(wait Count) returns bool
+		return jobActiveProcesses(wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)) != 0
+	end 'treeRuns'
+
+	// treeEnded waits until the outer job of the child holds no process (treeAwaited), and says whether it came to and the end of the
+	// job's members (endTree) found none running after its own bound.
 	function treeEnded(wait Count) returns bool
-		let job = wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)
-		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
-		while jobActiveProcesses(job) != 0 'running'
-			if osClockMillis() >= bound then return false
-			sleepMs(treePollMs)
-		end 'running'
-		return wordAt(wait, offset: waitSweptOffset) == 0
+		return treeAwaited(wait) and wordAt(wait, offset: waitSweptOffset) == 0
 	end 'treeEnded'
 
 	// The answer of WaitForSingleObject for a handle that is signalled.

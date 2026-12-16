@@ -3468,6 +3468,12 @@ argument when its deadline or `endTree()` asks the child for its dump (within `d
 verb where the program runs and exits 0 once it is done, another code where it could not: no dump is then asked, no end is
 complete, and the run's `endTree()` is `survived`. `Wsl.maxonRun` makes the route with the arguments of its launch.
 
+A run with a route, and each run of the route's command, waits at its child's exit for the child's own process tree to end by
+itself, up to 5 s, in place of `endsTreeAtExit`: the transport's tree holds the transport's own processes (`wsl.exe` starts
+`wslhost.exe`, which ends once the distribution's session it served has), and a run that returned at the transport's exit would
+leave them running. What still runs at the bound is ended and named in the result's `exitTreeEnd`, which is `ended` with no process
+for a tree that ended by itself.
+
 | `LauncherRoute` member | Type | Description |
 |------------------------|------|-------------|
 | `executable` | `MxExecutable` | The command that does the verb. |
@@ -3584,7 +3590,7 @@ What a run that collected its output gives. It has public fields and a factory.
 | `pid` | `Pid` | The child's process id, for display: the run reaped the child by the time it returned, so the id may name another process and is never opened |
 | `durationMs` | `DurationMs` | Wall time the run took |
 | `usage` | `ProcessUse` | What the child used, as the reap that took it measured it: its processor time and its peak resident memory, each `unsupported` where the system gave none |
-| `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`) |
+| `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`, or the wait for the tree of a run with a `launcherRoute`: [LauncherRoute](#launcherroute)) |
 | `succeeded()` | `bool` | Exited with code 0 |
 | `exitCode()` | `ExitInt` | The raw code |
 
@@ -3805,7 +3811,7 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
 | `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
-| `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, [ExitTreeEnd](#exittreeend)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
+| `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, or the wait for the tree of a child given a launcher route: [LauncherRoute](#launcherroute); [ExitTreeEnd](#exittreeend)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `setDumpGrace(grace MxWaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `setLauncherRoute(route Option with LauncherRoute)` | — | `MxSubprocessError` | Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree()` reach the child's program through it, the dump asked within the grace and the tree below the program's launcher ended before the child's own process. Throws what starting the route's command would. Nothing after `release()`. |
