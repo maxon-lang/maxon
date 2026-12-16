@@ -3685,7 +3685,7 @@ the spec tests that read them (`MmTrace`) stay skipped (see "Where it differs fr
 per-allocation trace).
 `maxon monitor [--filter=log|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
 the debugger's reader of the stream, which `maxon debug --trace` drains too): it
-publishes the segment (`mds.<pid>.<serial>`) and seeds its header, the magic last, before it starts the program with
+publishes the segment (`md<space>-<pid>-<serial>`, `ast.segmentName`: the tag of the process's pid space, its id in ten digits and a serial of at most five, 31 bytes at most) and seeds its header, the magic last, before it starts the program with
 `MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own; while the program runs it drains the ring's committed
 entries in order and gives the read cursor back, and prints each log event as maxon's decoder words it, `[+SSSS.mmm] <event>`
 on standard output (`log_phase_begin <name> gt=0x<green> P<processor> unit=<unit>`, `log_event <name> cat=.. lvl=.. ...
@@ -3754,7 +3754,7 @@ selects or runs, and it counts and names them (`discoverTests`). A file of tests
 diagnostics and exit 2. It copies every source file of the project around the
 directory (its root is the source root of the project it is in, `driver.projectOfPath`) into a staged tree of the run's own,
 `<dir>/.maxon/test/scratch-<space>-<pid>/staged` (`<dir>/.maxon/test/<file>/scratch-<space>-<pid>/staged` for one file of tests), in the run's
-scratch directory in the build directory, named by the runner's pid space and process id (`ast.PidSpace`), so that two runs of one directory at once never
+scratch directory in the build directory, named by the runner's pid space and process id (`scratch.ownAfterSweep`), so that two runs of one directory at once never
 empty each other's (`RunScratch`); it is removed with that directory as the run ends, and a run that was killed leaves it for
 the next run's sweep of the scratch of runs that have ended. It sits under a `.maxonignore` marker that keeps it out of any build;
 appends to the copy of each file of tests a dispatcher, `__maxon_test_file_<n>(selection)`, which runs each selected test

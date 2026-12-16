@@ -21,3 +21,44 @@ test 'an entry that a removal of a made directory cannot remove is named with it
 	if not named then panic("the removal answered {stays.count()} entries, want only {held.path}")
 	process.ended()
 end 'an entry that a removal of a made directory cannot remove is named with its command and where it was'
+
+let sweptUse = "minimaxon-swept"
+
+let otherUse = "minimaxon-swept-other"
+
+// endedPid is an id that no process has: past every Linux and macOS pid_max, and no multiple of four, as every Windows id is.
+let endedPid = 2147483647 as Pid
+
+// plantedEntry is a directory of the temporary files named as name, holding a file, as a killed process leaves its own.
+function plantedEntry(name String) returns FilePath
+	let dir = try FilePath.from(ast.temporaryPath(name)) otherwise panic("{name} is not a path")
+	try Directory.createAll(dir) otherwise panic("{dir.path} cannot be made")
+	try File.writeText(dir.join("left.txt"), content: "left by an ended process\n") otherwise panic("{dir.path} cannot be written in")
+	return dir
+end 'plantedEntry'
+
+// The test spells another owner's entry from this process's own, which the door made: the same name with the ended id's ten
+// digits in place of this process's.
+test 'a directory made for a use removes the directories that ended processes left for that use'
+	var process = TestProcess.start()
+	let probe = emptyTemporaryDirectory(process.scratches(), use: sweptUse, of: "probe")
+	let ownName = probe.filename()
+	removeMadeTree(process.scratches(), directory: probe)
+	let endedName = ownName.replace("-{Process.id():010}-", with: "-{endedPid:010}-")
+	if endedName == ownName then panic("{ownName} does not spell this process's id in ten digits")
+	let ended = plantedEntry(endedName.replace("-probe", with: "-old"))
+	let endedOfOtherUse = plantedEntry(endedName.replace(sweptUse, with: otherUse))
+	let running = plantedEntry(ownName.replace("-probe", with: "-kept"))
+	let made = emptyTemporaryDirectory(process.scratches(), use: sweptUse, of: "new")
+	let sweptEnded = not Directory.isDirectory(ended)
+	let keptOtherUse = Directory.isDirectory(endedOfOtherUse)
+	let keptRunning = Directory.isDirectory(running)
+	removeMadeTree(process.scratches(), directory: made)
+	_ = project.removeAfterRun(ended)
+	_ = project.removeAfterRun(endedOfOtherUse)
+	_ = project.removeAfterRun(running)
+	process.ended()
+	if not sweptEnded then panic("{ended.path}, an ended process's directory of the use, survived the make of another")
+	if not keptOtherUse then panic("{endedOfOtherUse.path}, of another use, was removed by a make of {sweptUse}")
+	if not keptRunning then panic("{running.path}, of this process, which runs, was removed")
+end 'a directory made for a use removes the directories that ended processes left for that use'

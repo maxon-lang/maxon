@@ -1,7 +1,9 @@
 // An id names a process only in the pid space that gave it, and processes of several spaces can share a directory: Windows and
 // WSL in one checkout, containers on one mount. So a name that a process makes where another may meet it (a scratch directory, an
-// entry of a staging directory, a temporary file) carries the tag of the process's pid space beside its id, and a process judges
-// the owner of such a name by its id only when the name's space is its own.
+// entry of a staging directory, a temporary file, a shared-memory segment) carries the tag of the process's pid space beside its
+// id, and a process judges the owner of such a name by its id only when the name's space is its own. Every such name is
+// `<prefix><space>-<pid>`, optionally followed by `-<tail>`, and is made in this module alone (ownEntryAfterSweep, segmentName,
+// Delivery.entry), so no maker spells one that the judge (PidSpace.ownerEnded) cannot read.
 
 // spaceTagDigits is how many leading hexadecimal digits of the SHA-256 of a pid space's name tag the space.
 let spaceTagDigits = 12 as Count
@@ -9,48 +11,57 @@ let spaceTagDigits = 12 as Count
 // spaceNameSeparator joins the host's system and Process.namespace in the text a space's tag is the digest of.
 let spaceNameSeparator = "\n"
 
-// ownerSeparator stands between the tag of a name's space and the id of its process.
+// ownerSeparator stands between the tag of a name's space and the id of its process, and between the id and a tail.
 let ownerSeparator = "-"
 
-// PidSpace is the pid space of this process, by its tag: the leading digits of the SHA-256 of the host's system and
-// Process.namespace, which tells apart two spaces that run at once on one kernel or one machine. A host that names no space
-// gives its process a tag that every such host of its system shares, so that process judges no entry, as its id would say
-// nothing of the entry's owner.
-export type PidSpace
+let ownerSeparatorByte = 45 as Byte
+
+// PidSpace is a pid space, by its tag: the leading digits of the SHA-256 of a system and a Process.namespace, which tells apart
+// two spaces that run at once on one kernel or one machine. A host that names no space gives its process a tag that every such
+// host of its system shares, so that process judges no entry, as its id would say nothing of the entry's owner.
+type PidSpace
 	var tag as String
 	var judges as bool
 
-	export static function own() returns PidSpace
-		return named(Process.namespace())
+	static function own() returns PidSpace
+		return of(hostSystem(), namespace: Process.namespace())
 	end 'own'
 
-	static function named(namespace String) returns PidSpace
-		let digits = Hex.encode(sha256("{Target.host().os()}{spaceNameSeparator}{namespace}".toByteArray()))
+	static function of(system TargetSystem, namespace String) returns PidSpace
+		let digits = Hex.encode(sha256("{systemName(system)}{spaceNameSeparator}{namespace}".toByteArray()))
 		return PidSpace{tag: digits.sliceBytes(0, endPos: spaceTagDigits).clone(), judges: not namespace.isEmpty()}
-	end 'named'
+	end 'of'
 
-	// entryName is the name of this process's entry of prefix, the one name every maker of such an entry gives it.
-	export function entryName(prefix String) returns String
+	// entryName is the name of this process's entry of prefix.
+	function entryName(prefix String) returns String
 		return self.entryNameOf(prefix, pid: Process.id())
 	end 'entryName'
 
-	// entryNameOf is the name of the entry of prefix of the process of this space whose id is pid.
-	export function entryNameOf(prefix String, pid Pid) returns String
+	// entryNameOf is the name of the entry of prefix of the process of this space whose id is pid, without a tail.
+	function entryNameOf(prefix String, pid Pid) returns String
 		return "{prefix}{tag}{ownerSeparator}{pidTag(pid)}"
 	end 'entryNameOf'
 
-	// ownerEnded is whether name, an entry of prefix, is of a process of this space that has ended: the one judgement of every
-	// sweep. An entry of another space, or one named otherwise, is never judged ended here, as its id says nothing in this space:
-	// the sweeps of its own space judge it. The owner is asked through a handle opened for the question and closed before the
-	// answer, so a sweep never waits and holds no process: an id that opens no process has ended, and one that a process the host
-	// refuses, fails to read or finds running holds keeps its entry, a process that reused the id until that one ends.
-	export function ownerEnded(name String, prefix String) returns bool
+	// ownerEnded is whether name, an entry of prefix with or without a tail, is of a process of this space that has ended: the one
+	// judgement of every sweep. The owner is what stands between the space's tag and the end or the tail, and a name is judged only
+	// where entryNameOf gives back its head for that owner, so a spelling no maker makes (a sign, a width other than pidTag's) is
+	// never judged. An entry of another space, or one named otherwise, is never judged ended here, as its id says nothing in this
+	// space: the sweeps of its own space judge it. The owner is asked through a handle opened for the question and closed before
+	// the answer, so a sweep never waits and holds no process: an id that opens no process has ended, and one that a process the
+	// host refuses, fails to read or finds running holds keeps its entry, a process that reused the id until that one ends.
+	function ownerEnded(name String, prefix String) returns bool
 		if not judges then return false
 		let rest = try name.cutPrefix(prefix) otherwise return false
-		let owned = "{tag}{ownerSeparator}"
-		let digits = try rest.cutPrefix(owned) otherwise return false
-		let owner = try int.fromString(digits) otherwise return false
+		let spaceHead = "{tag}{ownerSeparator}"
+		let owned = try rest.cutPrefix(spaceHead) otherwise return false
+		var digits = 0 as Count
+		while digits < owned.byteLength() and owned.byteAt(digits) != ownerSeparatorByte 'digits'
+			digits = digits + 1
+		end 'digits'
+		let ownerText = owned.sliceBytes(0, endPos: digits)
+		let owner = try int.fromString(ownerText) otherwise return false
 		if owner < 1 or owner > i32.max then return false
+		if self.entryNameOf(prefix, pid: owner as Pid) != "{prefix}{tag}{ownerSeparator}{ownerText}" then return false
 		var handle = try Process.open(owner as Pid) otherwise (e) 'unopened'
 			return e == ProcessError.notFound
 		end 'unopened'
@@ -60,27 +71,64 @@ export type PidSpace
 	end 'ownerEnded'
 end 'PidSpace'
 
-// endedEntriesIn are the entries of parent of prefix whose process, of this pid space, has ended (PidSpace.ownerEnded), which
-// scratch.removeEndedIn and the sweep of every delivery (deliver) remove; a sentence is added to problems where parent cannot be
-// listed. It never waits, so a service's message may ask it.
-export function endedEntriesIn(parent FilePath, prefix String, mutates problems StringArray) returns FilePathArray
-	var ended = FilePathArray.create(0)
+// EndedRemoval removes an entry that a process which has ended left, and is the entries of it that stayed.
+export typealias EndedRemoval = function(FilePath) returns FilePathArray
+
+// removedAtOnce removes an entry with no wait for a file a running program holds: a library method is no function value, so the
+// sweeps that take the plain removal name this one.
+function removedAtOnce(entry FilePath) returns FilePathArray
+	return Directory.removeTree(entry)
+end 'removedAtOnce'
+
+// ownEntryAfterSweep is the one door to a name of this process that another process may meet: it removes, with removal, every
+// entry of prefix in parent, with or without a tail, whose process of this pid space has ended (PidSpace.ownerEnded), adding a
+// sentence to problems for each it could not remove and where parent cannot be listed, and is this process's entry of prefix in
+// parent, ended by `-` and tail where there is one. It makes nothing: the caller makes, registers and removes its entry. The sweep
+// never waits on a process, so a service's message may ask it.
+export function ownEntryAfterSweep(parent FilePath, prefix String, mutates problems StringArray, tail Option with String = Option.none, removal EndedRemoval = removedAtOnce) returns FilePath
+	sweptEnded(parent, prefix: prefix, removal: removal, problems: problems)
+	let own = PidSpace.own().entryName(prefix)
+	return match tail 'tail'
+		some(text) gives parent.join("{own}{ownerSeparator}{text}")
+		none gives parent.join(own)
+	end 'tail'
+end 'ownEntryAfterSweep'
+
+// SegmentSerial tells apart the shared-memory segments of one process. Its five digits at most keep every segmentName within the
+// 31 bytes of a segment's name that every system takes.
+export typealias SegmentSerial = int(0 to 99999)
+
+// segmentPrefix starts the name of a shared-memory segment (segmentName), short since a name has 31 bytes at most.
+let segmentPrefix = "md"
+
+// segmentName is the name of this process's shared-memory segment of serial: its entry of segmentPrefix, ended by `-` and the
+// serial. A segment is no entry of a directory, so nothing sweeps it: a publisher that finds its name taken knows that only an
+// ended process of its own id and space can have left it.
+export function segmentName(serial SegmentSerial) returns String
+	return "{PidSpace.own().entryName(segmentPrefix)}{ownerSeparator}{serial}"
+end 'segmentName'
+
+// sweptEnded removes, with removal, the entries of prefix in parent whose process, of this pid space, has ended, adding a sentence
+// to problems for each entry that stayed and where parent cannot be listed.
+function sweptEnded(parent FilePath, prefix String, removal EndedRemoval, mutates problems StringArray)
 	let space = PidSpace.own()
 	let entries = try Directory.list(parent) otherwise (e) 'unlistable'
 		match e 'why'
-			notFound then return ended
+			notFound then return
 			accessDenied or
 			listFailed then problems.push("could not list {parent.path} to find the scratch directories that processes which have ended left there")
 		end 'why'
-		return ended
+		return
 	end 'unlistable'
 	for entry in entries 'entries'
-		if space.ownerEnded(entry.filename(), prefix: prefix) then ended.push(entry.clone())
+		if not space.ownerEnded(entry.filename(), prefix: prefix) then continue 'entries'
+		for stuck in removal(entry) 'stuck'
+			problems.push(leftByEnded(stuck))
+		end 'stuck'
 	end 'entries'
-	return ended
-end 'endedEntriesIn'
+end 'sweptEnded'
 
 // leftByEnded is the sentence that names an entry that a process which has ended left, which could not be removed.
-export function leftByEnded(stuck FilePath) returns String
+function leftByEnded(stuck FilePath) returns String
 	return "could not remove {stuck.path}, which a process that has ended left in its scratch directory"
 end 'leftByEnded'

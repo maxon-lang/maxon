@@ -52,11 +52,66 @@ public function processTag(pid Pid) returns String
 	return processTagIn(ownSpaceTag(), pid: pid)
 end 'processTag'
 
-// processTagIn is `pid` of the pid space tagged space as the compiler spells it (ast.PidSpace): the space's tag, then the id
+// processTagIn is `pid` of the pid space tagged space as the compiler spells it (ast.ownEntryAfterSweep): the space's tag, then the id
 // zero-filled to ten digits, the largest 32-bit id's.
 public function processTagIn(space String, pid Pid) returns String
 	return "{space}-{pid:010}"
 end 'processTagIn'
+
+// temporaryEntryOf is the file a compiler of the temporary area area would make for the process with id pid of this pid space,
+// named for prefix, then pid, then tail: the compiler keeps its temporary files in a folder of its own there.
+public function temporaryEntryOf(area FilePath, prefix String, pid Pid, tail String) returns FilePath
+	return temporaryEntryNamed(area, prefix: prefix, owner: processTag(pid), tail: tail)
+end 'temporaryEntryOf'
+
+// foreignTemporaryEntryOf is temporaryEntryOf for the process with id pid of a pid space that is no host's (ForeignSpaceTag).
+public function foreignTemporaryEntryOf(area FilePath, prefix String, pid Pid, tail String) returns FilePath
+	return temporaryEntryNamed(area, prefix: prefix, owner: processTagIn(ForeignSpaceTag, pid: pid), tail: tail)
+end 'foreignTemporaryEntryOf'
+
+function temporaryEntryNamed(area FilePath, prefix String, owner String, tail String) returns FilePath
+	let folder = stagingDir("{area.join(CompilerTemporaryFolderName).path}")
+	return folder.join("{prefix}{owner}{tail}")
+end 'temporaryEntryNamed'
+
+let PlantedEntryContent = "left by a process that has since ended or runs on"
+
+// PlantedEntries are the files of one name form that a process of each kind left in a temporary area: one that has ended, one
+// that runs (this test's) and one of a pid space that is no host's, whose ids say nothing here.
+public type PlantedEntries
+	let gone as FilePath
+	let running as FilePath
+	let foreign as FilePath
+	let what as String
+
+	// plant makes the three files in area, named for prefix, the process's tag and tail; what names the kind of file.
+	public static function plant(area FilePath, prefix String, tail String, what String) returns PlantedEntries
+		let gone = plantedFile(temporaryEntryOf(area, prefix: prefix, pid: EndedProcessId, tail: tail))
+		let running = plantedFile(temporaryEntryOf(area, prefix: prefix, pid: Process.id(), tail: tail))
+		let foreign = plantedFile(foreignTemporaryEntryOf(area, prefix: prefix, pid: EndedProcessId, tail: tail))
+		return Self{gone: gone, running: running, foreign: foreign, what: what.clone()}
+	end 'plant'
+
+	// expectSweptBy holds the files to what a command that makes such files leaves: the ended process's gone, the others as they were.
+	public function expectSweptBy(command String) throws TestFailure
+		try expectKept(self.running, command: command, whose: "of a process that runs", what: self.what)
+		try expectKept(self.foreign, command: command, whose: "of a process of another pid space", what: self.what)
+		try Expect.isFalse(File.exists(self.gone), message: "{command} left {self.gone.path}, the {self.what} of a process that has ended.")
+	end 'expectSweptBy'
+end 'PlantedEntries'
+
+function plantedFile(entry FilePath) returns FilePath
+	writeStagedFile(entry, content: PlantedEntryContent)
+	return entry.clone()
+end 'plantedFile'
+
+function expectKept(entry FilePath, command String, whose String, what String) throws TestFailure
+	try Expect.isTrue(File.exists(entry), message: "{command} removed {entry.path}, the {what} {whose}.")
+	try Expect.equal(fileText(entry), expected: PlantedEntryContent, message: "{command} changed {entry.path}, the {what} {whose}.")
+end 'expectKept'
+
+// CompilerTemporaryFolderName is the compiler's own folder of the temporary area (ast.temporaryFolderPath).
+let CompilerTemporaryFolderName = "minimaxon"
 
 let SpaceTagDigits = 12 as Count
 

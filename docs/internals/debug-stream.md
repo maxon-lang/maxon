@@ -93,8 +93,12 @@ against each other only.
 
 `maxon monitor` creates and seeds the segment — version, ring size, start timestamp, unclaimed claim, and
 magic written last so a half-written header is never seen — before it spawns the program with
-`MAXON_DEBUGSTREAM` naming it (`mds.<pid>.<serial>` via `traceSegmentName` in
-`maxon-bin/debugger/stream.maxon`). It refuses a producer announcing another schema version. Only the program
+`MAXON_DEBUGSTREAM` naming it (`md<space>-<pid>-<serial>` via `segmentName` in
+`maxon-bin/ast/pidspace.maxon`, which makes every name of this process that another may meet, so the name carries the pid space and fits the 31 bytes every system takes). On Linux and macOS a segment's
+name outlives a publisher that is killed, and only an ended process of this id and pid space can have left one of these names,
+so `publishTraceSegment` meets a name already taken (`createFailed`) by withdrawing it (`SharedSegment.withdraw`) and publishing
+once more; a second refusal refuses the trace. On Windows a section ends with its last handle, so no name is left behind. It
+refuses a producer announcing another schema version. Only the program
 the monitor spawns reports into the ring; the processes that program starts report none.
 
 Each drain (`drainTrace` in `maxon-bin/debugger/stream.maxon`) reads the committed prefix of the ring one

@@ -14,8 +14,8 @@ let traceGt = 42
 
 let tracePid = 3
 
-function ring(serial Count) returns SharedSegment
-	var segment = try publishTraceSegment(traceSegmentName(serial)) otherwise (e) 'noRing'
+function ring(serial ast.SegmentSerial) returns SharedSegment
+	var segment = try publishTraceSegment(ast.segmentName(serial)) otherwise (e) 'noRing'
 		panic("stream test: the segment could not be published ({e})")
 	end 'noRing'
 	return segment
@@ -147,6 +147,74 @@ test 'the summary of a ring is none for a program that never attached and refuse
 	let negative = TraceFault.malformed("a count of events of -1").text()
 	if summaryRefusal(segment) != negative then panic("stream test: a negative count of events is refused with {summaryRefusal(segment)}")
 end 'the summary of a ring is none for a program that never attached and refuses a peak past the ring'
+
+// portableSegmentNameBytes is the longest name of a shared-memory segment that every system takes (macOS's).
+let portableSegmentNameBytes = 31 as Count
+
+let largestSegmentSerial = 99999 as ast.SegmentSerial
+
+test 'the segment of the largest serial is published under a name of 31 bytes that carries the pid space and this process id'
+	let name = ast.segmentName(largestSegmentSerial)
+	if name.byteLength() != portableSegmentNameBytes then panic("stream test: the segment of the largest serial is named {name}, {name.byteLength()} bytes, not {portableSegmentNameBytes}")
+	let owned = "-{Process.id():010}-{largestSegmentSerial}"
+	if not name.endsWith(owned) then panic("stream test: the segment of the largest serial is named {name}, which does not end in {owned}")
+	let segment = ring(largestSegmentSerial)
+	if segment.segmentName() != name then panic("stream test: the segment of the largest serial is published as {segment.segmentName()}, not {name}")
+end 'the segment of the largest serial is published under a name of 31 bytes that carries the pid space and this process id'
+
+#if not os(Windows)
+	let leftSegmentSerial = 11 as ast.SegmentSerial
+
+	let publisherSegmentBytes = 4096 as Count
+
+	// publisherSleepMs outlasts every wait of the test, so the publisher ends only by its kill.
+	let publisherSleepMs = 60000 as Count
+
+	// publisherSource is a program that publishes the segment name, says so on its output and sleeps: killed, it leaves the name
+	// published, as a publisher that ended without withdrawing its segment does.
+	function publisherSource(name String) returns String
+		return "function main() returns ExitCode\n\tlet segment = try SharedSegment.publish(\"{name}\", bytes: {publisherSegmentBytes}) otherwise return 1\n\tprint(\"\{segment.segmentName()\}\\n\")\n\tsleep({publisherSleepMs})\n\treturn 0\nend 'main'\n"
+	end 'publisherSource'
+
+	// leaveSegment builds the publisher of name in dir with the compiler under test, waits for it to publish and kills it.
+	function leaveSegment(dir FilePath, name String)
+		let source = dir.join("publisher.maxon")
+		try File.writeText(source.clone(), content: publisherSource(name)) otherwise panic("stream test: {source.path} cannot be written")
+		let exe = dir.join("publisher")
+		let compiler = try TestCompiler.path() otherwise panic("stream test: the test runs under no maxon test")
+		var arguments = StringArray.create(0)
+		arguments.push("build")
+		arguments.push(source.path.clone())
+		arguments.push("--output={exe.path}")
+		let built = try Subprocess.run(Executable.path(compiler), arguments: arguments) otherwise panic("stream test: the compiler under test cannot be run")
+		if built.exitCode() != 0 then panic("stream test: the publisher does not build: {built.stderr}")
+		var publisher = try StreamingSubprocess.spawn(Executable.path(exe), arguments: StringArray.create(0)) otherwise panic("stream test: the publisher does not start")
+		var output = try publisher.takeStdout() otherwise panic("stream test: the publisher's output cannot be taken")
+		let said = match consumes (try output.readLine() otherwise panic("stream test: the publisher's output cannot be read")) 'line'
+			line(text) gives text.trim().clone()
+			ended gives panic("stream test: the publisher ended without publishing {name}")
+		end 'line'
+		if said != name then panic("stream test: the publisher published {said}, not {name}")
+		try publisher.kill() otherwise panic("stream test: the publisher cannot be killed")
+		match try publisher.waitExit(MxWaitDeadline.within(childWaitMs as WaitDeadlineMs)) otherwise panic("stream test: the killed publisher cannot be waited for") 'waited'
+			ended(_) then break
+			stillRunning then panic("stream test: the killed publisher is still running after {childWaitMs} ms")
+		end 'waited'
+		publisher.release()
+	end 'leaveSegment'
+
+	test 'a segment that an ended process of this id left is withdrawn and published again'
+		let scratch = try TestScratch.outsideCheckout() otherwise panic("stream test: the test runs under no maxon test")
+		let dir = scratch.join("left-segment")
+		try Directory.createAll(dir.clone()) otherwise panic("stream test: {dir.path} cannot be made")
+		let name = ast.segmentName(leftSegmentSerial)
+		leaveSegment(dir, name: name)
+		let segment = ring(leftSegmentSerial)
+		if segment.segmentName() != name then panic("stream test: the segment left behind is published again as {segment.segmentName()}, not {name}")
+		let stuck = Directory.removeTree(dir)
+		if stuck.count() > 0 then panic("stream test: the publisher's directory keeps {stuck.count()} entries")
+	end 'a segment that an ended process of this id left is withdrawn and published again'
+#endif
 
 function listedNames() returns ast.StringList
 	var listed = ast.StringList.create(0)

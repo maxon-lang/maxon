@@ -18,7 +18,7 @@ end 'an entry of this pid space is swept once its process has ended, and kept wh
 
 test 'an entry of another pid space is kept whatever its id'
 	let space = PidSpace.own()
-	let other = PidSpace.named(foreignNamespace)
+	let other = PidSpace.of(hostSystem(), namespace: foreignNamespace)
 	expectJudged(space, name: other.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "the entry of another space with an id no process of this one has")
 	expectJudged(space, name: other.entryNameOf(sweptPrefix, pid: Process.id()), ended: false, what: "the entry of another space with this process's id")
 	expectJudged(space, name: "{sweptPrefix}{pidTag(endedPid)}", ended: false, what: "an entry that names no space")
@@ -26,7 +26,7 @@ test 'an entry of another pid space is kept whatever its id'
 end 'an entry of another pid space is kept whatever its id'
 
 test 'a process whose host names no pid space judges no entry, not even one of its own tag'
-	let unnamed = PidSpace.named("")
+	let unnamed = PidSpace.of(hostSystem(), namespace: "")
 	expectJudged(unnamed, name: unnamed.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "an entry of an unnamed space with an id no process has")
 	let space = PidSpace.own()
 	expectJudged(unnamed, name: space.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "an entry of a named space, judged from an unnamed one")
@@ -37,9 +37,49 @@ test 'a pid space keeps one tag, the same length for every space'
 	let second = PidSpace.own()
 	if first.tag != second.tag then panic("two reads of this process's pid space tag it {first.tag} and {second.tag}")
 	if first.tag.byteLength() != spaceTagDigits then panic("the tag {first.tag} is not {spaceTagDigits} digits long")
-	let unnamed = PidSpace.named("")
+	let unnamed = PidSpace.of(hostSystem(), namespace: "")
 	if unnamed.tag.byteLength() != spaceTagDigits then panic("the tag {unnamed.tag} of an unnamed space is not {spaceTagDigits} digits long")
 end 'a pid space keeps one tag, the same length for every space'
+
+test 'two systems that name one namespace are two pid spaces'
+	let windows = PidSpace.of(TargetSystem.windows, namespace: foreignNamespace)
+	let linux = PidSpace.of(TargetSystem.linux, namespace: foreignNamespace)
+	let macos = PidSpace.of(TargetSystem.macos, namespace: foreignNamespace)
+	if windows.tag == linux.tag or windows.tag == macos.tag or linux.tag == macos.tag then panic("two systems share a tag for the namespace {foreignNamespace}: {windows.tag}, {linux.tag}, {macos.tag}")
+	expectJudged(windows, name: linux.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "an entry of Linux's space, judged from Windows'")
+	if PidSpace.own().tag != PidSpace.of(hostSystem(), namespace: Process.namespace()).tag then panic("this process's space is not its system's and namespace's")
+end 'two systems that name one namespace are two pid spaces'
+
+// portableSegmentNameBytes is the longest name of a shared-memory segment that every system takes (macOS's).
+let portableSegmentNameBytes = 31 as Count
+
+let largestSegmentSerial = 99999 as SegmentSerial
+
+test 'the name of a segment of the largest serial fills the 31 bytes of a portable segment name, and carries the pid space'
+	let longest = segmentName(largestSegmentSerial)
+	if longest.byteLength() != portableSegmentNameBytes then panic("{longest} is {longest.byteLength()} bytes, want {portableSegmentNameBytes}")
+	let space = PidSpace.own()
+	let head = space.entryName(segmentPrefix)
+	if segmentName(0) != "{head}{ownerSeparator}0" then panic("the segment of serial 0 is {segmentName(0)}, want {head}{ownerSeparator}0")
+	if space.ownerEnded(longest, prefix: segmentPrefix) then panic("{longest}, the segment of this process, which runs, is judged ended")
+end 'the name of a segment of the largest serial fills the 31 bytes of a portable segment name, and carries the pid space'
+
+test 'a name of this space is judged only where its owner is spelled as the space spells an id'
+	let space = PidSpace.own()
+	let ended = space.entryNameOf(sweptPrefix, pid: endedPid)
+	let running = space.entryNameOf(sweptPrefix, pid: Process.id())
+	let head = "{sweptPrefix}{space.tag}{ownerSeparator}"
+	expectJudged(space, name: "{head}5", ended: false, what: "an owner of one digit, which no maker spells")
+	expectJudged(space, name: "{head}0{pidTag(5)}", ended: false, what: "an owner of eleven digits")
+	expectJudged(space, name: "{head}{pidTag(5)}x", ended: false, what: "an owner followed by neither the end nor a tail")
+	expectJudged(space, name: "{ended}-", ended: true, what: "an entry of an id no process has with an empty tail")
+	expectJudged(space, name: "{head}+{pidTag(5).sliceBytes(1, endPos: 10)}", ended: false, what: "an owner with a sign")
+	expectJudged(space, name: "{head}{pidTag(0)}", ended: false, what: "the owner 0, which names no process")
+	expectJudged(space, name: "{head}4294967295", ended: false, what: "an owner past the largest 32-bit id")
+	expectJudged(space, name: "{ended}-x.exe", ended: true, what: "a tailed entry of an id no process has")
+	expectJudged(space, name: "{ended}-1-2", ended: true, what: "an entry of an id no process has whose tail holds digits")
+	expectJudged(space, name: "{running}-x.exe", ended: false, what: "a tailed entry of this process, which runs")
+end 'a name of this space is judged only where its owner is spelled as the space spells an id'
 
 // childWaitMs bounds every wait of a test for a child to end.
 let childWaitMs = 10000 as Count

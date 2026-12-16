@@ -1,7 +1,7 @@
 // Scratch is where a run of tests builds the executables of its programs, and whatever else the run makes for them: one
 // directory in the temporary directory, named after the process and its pid space, so that two runs at once never meet and no test waits for the
 // file of the one before it. A run that was killed leaves its directory, and the next run of the kind removes it once its
-// process has ended (removeEndedScratchIn).
+// process has ended (madeAfterSweep).
 type Scratch
 	var kind as String
 	var directory as String
@@ -13,13 +13,11 @@ type Scratch
 	// directory of its own, which scratches holds, made after the directories that runs of the kind which have ended left are
 	// removed.
 	static function make(scratches scratch.Registry.handle, kind String, suffix String) returns Scratch
-		let prefix = "minimaxon-{kind}-"
-		let own = try FilePath.from(ast.temporaryPath(ast.PidSpace.own().entryName(prefix))) otherwise panic("test: the scratch directory of {kind} is no path")
-		removeEndedScratchIn(try FilePath.from(project.parentDir(own.path)) otherwise panic("test: the directory of temporary files is no path"), prefix: prefix, command: kind)
+		let area = ast.temporaryFolderPath()
 		var directory as String
-		let problem = scratch.freshRegistered(scratches, directory: own, made: directory)
+		let problem = madeAfterSweep(scratches, area: area, prefix: "minimaxon-{kind}-", command: kind, made: directory)
 		if problem.isSome() 'unmade'
-			ast.unwritableOutput(own.path, reason: problem.unwrap())
+			ast.unwritableOutput(area.path, reason: problem.unwrap())
 			panic("unwritableOutput ends the compiler")
 		end 'unmade'
 		return Scratch{kind: kind.clone(), directory: directory, suffix: suffix.clone(), made: 0, scratches: scratches.clone()}
@@ -118,12 +116,41 @@ function leftoversIn(directory FilePath, label String) returns ast.StringList
 	return lines
 end 'leftoversIn'
 
-// removeEndedScratchIn removes the scratch directories of prefix in parent that runs which have ended left, saying under
-// command's name what it could not. What an ended run left is no fault of this one, so it never changes the exit code.
-function removeEndedScratchIn(parent FilePath, prefix String, command String)
-	for problem in scratch.removeEndedIn(parent, prefix: prefix) 'problems'
+// madeAfterSweep makes this process's scratch directory of prefix in area, ended by tail where there is one, empty, which
+// scratches holds, once the directories of prefix that processes which have ended left there are removed (scratch.ownAfterSweep),
+// and sets made to its physical path, or is the problem.
+function madeAfterSweep(scratches scratch.Registry.handle, area FilePath, prefix String, command String, sets made String, tail Option with String = Option.none) returns Option with String
+	var swept as StringArray
+	let problem = scratch.ownAfterSweep(scratches, area: area, prefix: prefix, swept: swept, made: made, tail: tail)
+	reportSwept(swept, command: command)
+	return problem
+end 'madeAfterSweep'
+
+// temporaryEntry is this process's file of prefix, ended by tail, in the compiler's directory of temporary files, once the files of
+// prefix that processes which have ended left there are removed, saying under command's name what could not be.
+function temporaryEntry(prefix String, tail String, command String) returns FilePath
+	var swept = StringArray.create(0)
+	let entry = ast.ownEntryAfterSweep(ast.temporaryFolderPath(), prefix: prefix, problems: swept, tail: Option.some(tail.clone()))
+	reportSwept(swept, command: command)
+	return entry
+end 'temporaryEntry'
+
+// reportSwept says under command's name what a sweep of the names that processes which have ended left could not remove. What an
+// ended process left is no fault of this one, so it never changes the exit code.
+function reportSwept(problems StringArray, command String)
+	for problem in problems 'problems'
 		printError("{command}: {problem}\n")
 	end 'problems'
-end 'removeEndedScratchIn'
+end 'reportSwept'
+
+// emptyTemporaryDirectory is a directory of the temporary files, made empty and held by scratches until removeMadeTree removes
+// it, whose name is the use's, the process's and the one a use tells its directories apart by, of: the directories of the use
+// that processes which have ended left are removed first.
+function emptyTemporaryDirectory(scratches scratch.Registry.handle, use String, of String) returns FilePath
+	var made as String
+	let problem = madeAfterSweep(scratches, area: ast.temporaryFolderPath(), prefix: "{use}-", command: commandline.programName, made: made, tail: Option.some(of.clone()))
+	if problem.isSome() then panic("{problem.unwrap()}")
+	return try FilePath.from(made) otherwise panic("the temporary directory {made} is not a path")
+end 'emptyTemporaryDirectory'
 
 let sanitizedExecutableInfix = "-sanitized"

@@ -1300,16 +1300,6 @@ function finishSpecs(tally SpecRun) returns ExitCode
 	return code
 end 'finishSpecs'
 
-// specRunDirectory is the directory every program of a run of the spec tests at root runs in, as maxon's runner runs them:
-// .spec-run-<space>-<pid> (ast.PidSpace) in the directory that holds the specs directory, the checkout's root, since the tests' relative paths are
-// written against that depth (`../stdlib` is the checkout's library), whether the run is of the directory or of one file
-// of it. It is the run's own, named for its process, so two runs never share one, it holds what its cases make and nothing
-// of the run's (the build cache is in the run's Scratch), and it is made empty at the start of the run and removed at its end.
-// The prefix is specRunPrefix for the executables' directory and specSanitizedPrefix for the sanitized builds'.
-function specRunDirectory(root String, prefix String) returns String
-	return FilePath.joinedSpelling(specRunsParent(root), name: ast.PidSpace.own().entryName(prefix))
-end 'specRunDirectory'
-
 // RunDirectories are the directories a run of the spec tests made (madeRunDirectory), by the physical paths scratches holds them
 // by. The sanitized builds' directory is made only for a run given --sanitize.
 type RunDirectories
@@ -1332,12 +1322,17 @@ type RunDirectories
 	end 'removed'
 end 'RunDirectories'
 
-// madeRunDirectory removes the directories of the prefix that ended runs left beside the specs directory at root, makes the
-// run's own empty (specRunDirectory) and sets made to its physical path, or is the problem.
+// madeRunDirectory makes the directory every program of a run of the spec tests at root runs in, as maxon's runner runs them,
+// once the directories of the prefix that ended runs left there are removed, and sets made to its physical path, or is the
+// problem. It is <prefix><space>-<pid> (scratch.ownAfterSweep) in the directory that holds the specs directory, the checkout's
+// root, since the tests' relative paths are written against that depth (`../stdlib` is the checkout's library), whether the run
+// is of the directory or of one file of it. It is the run's own, named for its process, so two runs never share one, it holds
+// what its cases make and nothing of the run's (the build cache is in the run's Scratch), and it is made empty at the start of
+// the run and removed at its end. The prefix is specRunPrefix for the executables' directory and specSanitizedPrefix for the
+// sanitized builds'.
 function madeRunDirectory(scratches scratch.Registry.handle, root String, prefix String, sets made String) returns Option with String
-	removeEndedScratchIn(try FilePath.from(specRunsParent(root)) otherwise panic("test: the directory of the specs {root} is not a path"), prefix: prefix, command: commandline.specTestCommandName)
-	let directory = specRunDirectory(root, prefix: prefix)
-	return scratch.freshRegistered(scratches, directory: try FilePath.from(directory) otherwise panic("test: the run's directory {directory} is not a path"), made: made)
+	let parent = try FilePath.from(specRunsParent(root)) otherwise panic("test: the directory of the specs {root} is not a path")
+	return madeAfterSweep(scratches, area: parent, prefix: prefix, command: commandline.specTestCommandName, made: made)
 end 'madeRunDirectory'
 
 // specRunsParent is the directory that holds the run directories of the spec tests at root, the ended runs' among them.
@@ -1376,17 +1371,6 @@ function specCacheDirectory(run Scratch) returns String
 end 'specCacheDirectory'
 
 let specCacheName = ".build-cache"
-
-// emptyTemporaryDirectory is a directory of the temporary files, made empty and held by scratches until removeMadeTree removes
-// it, whose name is the use's, the process's and the one a use tells its directories apart by: what an earlier process of that
-// id left there is removed.
-function emptyTemporaryDirectory(scratches scratch.Registry.handle, use String, of String) returns FilePath
-	let root = try FilePath.from(ast.temporaryPath("{ast.PidSpace.own().entryName("{use}-")}-{of}")) otherwise panic("the temporary directory of {use} for {of} is not a path")
-	var made as String
-	let problem = scratch.freshRegistered(scratches, directory: root, made: made)
-	if problem.isSome() then panic("{problem.unwrap()}")
-	return try FilePath.from(made) otherwise panic("the temporary directory {made} is not a path")
-end 'emptyTemporaryDirectory'
 
 // passedListText is the list of the next run, sorted by test: the tests this run found passing, the listed ones that it keeps
 // and the rows outside its part, each with the scope it has in the list (passedlist.maxon).
@@ -2222,7 +2206,7 @@ end 'specRunDeadlineMs'
 // caseReportSubject is what a spec test is called in the report of the processes its program left running.
 let caseReportSubject = "case"
 
-// checkSpecRun runs the compiled program through the runner of the run's target, in the run's directory (specRunDirectory), with
+// checkSpecRun runs the compiled program through the runner of the run's target, in the run's directory (madeRunDirectory), with
 // the arguments, the standard input and the environment its directives give it (environmentOf), as the program the run numbers
 // serial, and checks its exit code, when the test gives one, and its output, which must be what the blocks of the run's target say
 // or else nothing. A failure ends with the hash pins the program ran under.
@@ -2279,7 +2263,7 @@ end 'tracesLog'
 // family's events the ring holds once the program has ended, and holds the log-trace block to them, both as maxon's runner
 // normalizes them (normalizedLogTrace); then the program's exit code and output as any run's.
 function checkTracedRun(test SpecTest, text String, exe String, serial Count, options CorpusOptions, environment StringArray) returns TestResult
-	let name = debugger.traceSegmentName(serial)
+	let name = ast.segmentName(try serial as ast.SegmentSerial otherwise panic("checkTracedRun: the serial {serial} of a traced test is past ast.SegmentSerial, int(0 to 99999), the serials a segment's name can spell"))
 	var segment = try debugger.publishTraceSegment(name) otherwise (e) 'noRing'
 		return TestResult.failed("the debug stream's segment {name} could not be published ({e})")
 	end 'noRing'

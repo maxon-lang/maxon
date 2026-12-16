@@ -163,12 +163,6 @@ export type TraceDrain
 	end 'make'
 end 'TraceDrain'
 
-// traceSegmentName is a name for the segment of a run, unique among the runs of this process by serial: maxon's
-// `mds.<...>`, short enough for every system's names (macOS keeps 31 bytes).
-export function traceSegmentName(serial Count) returns String
-	return "mds.{ast.processTag()}.{serial}"
-end 'traceSegmentName'
-
 // streamEnvironment is the program's environment with the debug stream on: the debugger's own, and the variable that names
 // the segment the program writes.
 export function streamEnvironment(segment String) returns Environment
@@ -177,9 +171,10 @@ export function streamEnvironment(segment String) returns Environment
 	return Environment.inheritUpdating(variables)
 end 'streamEnvironment'
 
-// publishTraceSegment publishes the segment of a run under name and seeds its header, or gives why it could not.
+// publishTraceSegment publishes the segment of a run under name, which ast.segmentName made, and seeds its header, or gives why
+// it could not.
 export function publishTraceSegment(name String) returns SharedSegment throws SharedMemoryError
-	var segment = try SharedSegment.publish(name, bytes: traceSegmentBytes)
+	var segment = try freshTraceSegment(name)
 	try segment.writeWord(traceOffVersion, value: traceSchemaVersion)
 	try segment.writeWord(traceOffBufferSize, value: traceRingBytes as SegmentWord)
 	try segment.writeWord(traceOffWriteCursor, value: 0)
@@ -191,6 +186,22 @@ export function publishTraceSegment(name String) returns SharedSegment throws Sh
 	try segment.writeWord(0, value: traceMagic)
 	return segment
 end 'publishTraceSegment'
+
+// freshTraceSegment publishes name. A POSIX system keeps the name of a publisher that was killed, and only an ended process of
+// this id and pid space can have left a name ast.segmentName made, so a name already taken is withdrawn and published once
+// more; a second refusal is the caller's.
+function freshTraceSegment(name String) returns SharedSegment throws SharedMemoryError
+	return try SharedSegment.publish(name, bytes: traceSegmentBytes) otherwise (e) 'taken'
+		match e 'why'
+			createFailed then break
+			mapFailed or
+			invalidName or
+			outOfBounds then throw e
+		end 'why'
+		try SharedSegment.withdraw(name)
+		return try SharedSegment.publish(name, bytes: traceSegmentBytes)
+	end 'taken'
+end 'freshTraceSegment'
 
 // traceNowMs is the clock the producer stamps its entries by, in milliseconds.
 function traceNowMs() returns SegmentWord
@@ -642,7 +653,7 @@ export function openTrace(exe String) returns TraceOpening
 	end 'unread'
 	if not carried.isSome() then return TraceOpening.refused("the program was not built with --debugstream, so it writes no trace ({notBuiltWithDebugStreamReason}): build it with `maxon build --debugstream`")
 	let names = carried.unwrap()
-	let name = traceSegmentName(0)
+	let name = ast.segmentName(0)
 	let segment = try publishTraceSegment(name) otherwise (e) 'noRing'
 		return TraceOpening.refused("the debug stream's segment {name} could not be published ({e})")
 	end 'noRing'

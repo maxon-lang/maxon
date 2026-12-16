@@ -591,12 +591,17 @@ end 'DescribedBuild'
 // --target says, since this machine runs it, and extension is the host's. The digest of the project file's absolute path is in
 // the name, so that two project files with a target of one name, resolved at once in one process, never share a path; so is
 // the delegation depth, so that no two levels of one build, which Windows may keep the first one's executable locked a moment
-// past its end for, share one.
-export function runnerPath(request RunRequest, extension String) returns String
+// past its end for, share one. The runners that processes which have ended left are removed first, and swept gets a sentence for
+// each that could not be.
+export function runnerPath(request RunRequest, extension String, mutates swept StringArray) returns String
 	var hasher = table.Hasher.new()
 	hasher.addText(project.absolutePath(request.manifest))
-	return ast.temporaryPath("{ast.PidSpace.own().entryName("minimaxon-runner-")}-{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}")
+	let runner = ast.ownEntryAfterSweep(ast.temporaryFolderPath(), prefix: runnerPrefix, problems: swept, tail: Option.some("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"))
+	ast.makeTemporaryFolder()
+	return runner.path.clone()
 end 'runnerPath'
+
+let runnerPrefix = "minimaxon-runner-"
 
 // unbuiltRunner is the step after a run whose program could not be compiled, refused with the compile's diagnostics.
 export function unbuiltRunner(request RunRequest, consumes diagnostics diag.ErrorList) returns Step

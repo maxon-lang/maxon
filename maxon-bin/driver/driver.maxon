@@ -557,7 +557,9 @@ end 'describedThroughSteps'
 // through the steps after it, or ends stopped where hold stopped the build. The compile gives its errors back, as the
 // refusal of a program that could not be built.
 function describedAfterRunner(request projectfile.RunRequest, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
-	let runner = projectfile.runnerPath(request, extension: executableExtension(hostTarget()))
+	var swept = StringArray.create(0)
+	let runner = projectfile.runnerPath(request, extension: executableExtension(hostTarget()), swept: swept)
+	reportSwept(swept, command: commandline.programName)
 	var runnerOptions = options.blank()
 	let conditions = projectfile.runnerConditions()
 	runnerOptions.target = conditions.target.clone()
@@ -711,7 +713,7 @@ let dotByte = 46 as Byte
 
 // executeProgram builds the program to a temporary executable, runs it and passes on what it wrote and its exit code.
 function executeProgram(path String, arguments StringArray, options Options) returns ExitCode
-	let exe = temporaryExecutable(path, suffix: executableExtension(options.target))
+	let exe = temporaryExecutable(path, suffix: executableExtension(options.target), command: commandline.executeCommandName)
 	scratch.registered(options.scratches, path: exe)
 	var code = compilePath(path, output: exe, options: options)
 	if code == 0 then code = exitOf(projectfile.forwarded(exe, arguments: arguments, input: options.programInput()))
@@ -735,11 +737,16 @@ function wordsFrom(rest StringArray, first Count) returns StringArray
 	return words
 end 'wordsFrom'
 
-// temporaryExecutable is where execute builds the program at path: in the temporary directory, named after the process and the
-// program, so that two compilers running at once never write the same file.
-function temporaryExecutable(path String, suffix String) returns String
-	return ast.temporaryPath("{ast.PidSpace.own().entryName("minimaxon-execute-")}-{executableName(path, suffix: suffix)}")
+// temporaryExecutable is where command builds the program at path: in the temporary directory, named after the process and the
+// program, so that two compilers running at once never write the same file. The executables that processes which have ended
+// left there are removed first, saying under command's name what could not be.
+function temporaryExecutable(path String, suffix String, command String) returns String
+	let exe = temporaryEntry(temporaryExecutablePrefix, tail: executableName(path, suffix: suffix), command: command)
+	ast.makeTemporaryFolder()
+	return exe.path.clone()
 end 'temporaryExecutable'
+
+let temporaryExecutablePrefix = "minimaxon-execute-"
 
 // counted is count with what it counts: one when count is 1, many otherwise. Every summary a command prints counts through it.
 function counted(count Count, one String, many String) returns String
