@@ -1490,7 +1490,9 @@ let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d03010704273025
 
 let verificationTime = 1767225600
 
-let probeTimeoutMs = 30000
+// Each exchange's accept, read and s_client run end within this, below the runner's 10 s deadline of the whole program,
+// so that an exchange that never ends reports what s_client printed and whether the accept timed out.
+let probeTimeoutMs = 4000
 
 let maxClientAttempts = 5
 
@@ -1597,6 +1599,23 @@ union ClientOutcome
 	abandoned
 end 'ClientOutcome'
 
+// clientFault is a run of s_client that failed, with what it printed where an end cut it short: a client that never connects
+// shows how far it came.
+function clientFault(error MxSubprocessError) returns String
+	let reason = error.displayReason()
+	return match error 'error'
+		timeout(_, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		executableNotFound or
+		spawnFailed or
+		busy or
+		ioFailed or
+		detachRefused or
+		inputTooLarge gives reason
+	end 'error'
+end 'clientFault'
+
 function attemptClient(directory String, port NetworkPort, options StringArray) returns ClientOutcome
 	var arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "example.com", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "example.com", "-attime", "{verificationTime}", "-ign_eof"]
 	for option in options 'eachOption'
@@ -1607,7 +1626,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	configuration.standardInput = InputSource.none
 	configuration.deadline = MxWaitDeadline.within(probeTimeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
-		return ClientOutcome.observed("s_client: {error.displayReason()}")
+		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
 	var lines = StringArray.create(0)
 	for line in result.stdout.split("\n") 'eachLine'
@@ -1779,7 +1798,9 @@ let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d03010704273025
 
 let verificationTime = 1767225600
 
-let probeTimeoutMs = 30000
+// Each exchange's accept, read and s_client run end within this, below the runner's 10 s deadline of the whole program,
+// so that an exchange that never ends reports what s_client printed and whether the accept timed out.
+let probeTimeoutMs = 4000
 
 let maxClientAttempts = 5
 
@@ -1886,6 +1907,23 @@ union ClientOutcome
 	abandoned
 end 'ClientOutcome'
 
+// clientFault is a run of s_client that failed, with what it printed where an end cut it short: a client that never connects
+// shows how far it came.
+function clientFault(error MxSubprocessError) returns String
+	let reason = error.displayReason()
+	return match error 'error'
+		timeout(_, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		executableNotFound or
+		spawnFailed or
+		busy or
+		ioFailed or
+		detachRefused or
+		inputTooLarge gives reason
+	end 'error'
+end 'clientFault'
+
 function attemptClient(directory String, port NetworkPort, options StringArray) returns ClientOutcome
 	var arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "example.com", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "example.com", "-attime", "{verificationTime}", "-ign_eof"]
 	for option in options 'eachOption'
@@ -1896,7 +1934,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	configuration.standardInput = InputSource.none
 	configuration.deadline = MxWaitDeadline.within(probeTimeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
-		return ClientOutcome.observed("s_client: {error.displayReason()}")
+		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
 	var lines = StringArray.create(0)
 	for line in result.stdout.split("\n") 'eachLine'
@@ -2081,7 +2119,9 @@ let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d03010704273025
 
 let verificationTime = 1767225600
 
-let probeTimeoutMs = 30000
+// Each exchange's accept, read and s_client run end within this, below the runner's 10 s deadline of the whole program,
+// so that an exchange that never ends reports what s_client printed and whether the accept timed out.
+let probeTimeoutMs = 4000
 
 let maxClientAttempts = 5
 
@@ -2188,6 +2228,23 @@ union ClientOutcome
 	abandoned
 end 'ClientOutcome'
 
+// clientFault is a run of s_client that failed, with what it printed where an end cut it short: a client that never connects
+// shows how far it came.
+function clientFault(error MxSubprocessError) returns String
+	let reason = error.displayReason()
+	return match error 'error'
+		timeout(_, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		executableNotFound or
+		spawnFailed or
+		busy or
+		ioFailed or
+		detachRefused or
+		inputTooLarge gives reason
+	end 'error'
+end 'clientFault'
+
 function attemptClient(directory String, port NetworkPort, options StringArray) returns ClientOutcome
 	var arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "example.com", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "example.com", "-attime", "{verificationTime}", "-ign_eof"]
 	for option in options 'eachOption'
@@ -2198,7 +2255,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	configuration.standardInput = InputSource.none
 	configuration.deadline = MxWaitDeadline.within(probeTimeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
-		return ClientOutcome.observed("s_client: {error.displayReason()}")
+		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
 	var lines = StringArray.create(0)
 	for line in result.stdout.split("\n") 'eachLine'
