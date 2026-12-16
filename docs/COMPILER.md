@@ -538,7 +538,7 @@ module the change does not touch, `server tests` (a changed file of `tests/serve
 but for a generator change, the converter, the driver files, `driver tasks` for a change of the compiler, its runtime or its library, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self
 compiles for arm64`, the cache, `cache after a rerun`, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every
 cross and other-target lane: the compiles of the corpus and of the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. The run prints the steps it chose and the paths or cases that called for each,
-prints each step's time, ends with `gate time: total X min; slowest: ...` and the time of every step, prints main's last decided CI
+prints each step's time and processor use, ends with `gate time: total X min; slowest: ...` and the time and processor use of every step, prints main's last decided CI
 verdict (the newest commit of main whose `ci/main-verdict` is green or red, "Continuous integration"; read through GitHub's REST API with
 `gh api`: main's newest 30 commits in one call, then each one's commit status, newest first, up to the first that decides, and none
 among the 30 is not known), as a NOTE when it is red (a
@@ -689,8 +689,8 @@ at a time, in whichever checkout (two at once take every core each and fail the 
 which inherits `MINIMAXON_HEAVY_OWNER`, does not wait for it; a lock that its holder died with is taken over; and a command that has to wait prints
 `waiting for another gate/build on this machine`.
 
-Every step prints its time when it ends, and the gate ends,
-passed or failed, with its steps by time and the total. The spec step replays instead of running when it can: a full spec run
+Every step prints its time when it ends with the processors it used (the machine's busy time across the step, from `Process.machineCpu`, over its wall time; `n/a` where the host gives no reading), and the gate ends,
+passed or failed, with its steps by time and their processor use, the total, and then the table of the lanes and phases of a concurrent run: each lane's wall time and busy time (its steps' summed), each phase's bound (the larger of its longest lane's wall time and its busy time over the processor count, the least a run of its lanes at once takes), the bounds summed with their share of the run's wall time, and the processor count. The steps that run alone (the steps before the suites, the prelude, the proof that the seed reproduces itself) are a phase of one lane each; a step of the second phase may run before the end of the first in this one process. The spec step replays instead of running when it can: a full spec run
 of the gate or of `gate specs --record` with no file named keeps the result of every test in `bin\spec-results.txt`
 (`spec-test specs --save-results=`) and, when it has ended and nothing it read changed while it ran, a stamp of everything the results
 follow in `bin\spec-results.stamp`: the compiler executable's bytes, every file of `specs/` but `passed.txt`, of `runtime/` and of

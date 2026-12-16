@@ -838,13 +838,13 @@ export function failureOf(suite Suite, mutates times Times) returns sys.StepVerd
 	end 'part'
 	var prelude = StringArray.create(0)
 	prelude.push(preludeLane.clone())
-	let first = laneFailure(suite, steps: steps, lanes: prelude, times: times)
+	let first = laneFailure(suite, steps: steps, lanes: prelude, phases: phases, times: times)
 	if not first.isPassed() then return first
 	var lanes = StringArray.create(0)
 	for phase in phases 'phases'
 		lanes.append(phase.clone())
 	end 'phases'
-	return laneFailure(suite, steps: steps, lanes: lanes, times: times)
+	return laneFailure(suite, steps: steps, lanes: lanes, phases: phases, times: times)
 end 'failureOf'
 
 function skipOutsidePart(h Host, partName String, steps Steps)
@@ -855,15 +855,24 @@ function skipOutsidePart(h Host, partName String, steps Steps)
 end 'skipOutsidePart'
 
 // laneFailure runs the steps of the lanes, in order, each timed, and stops at the first that fails, giving its verdict.
-function laneFailure(suite Suite, steps Steps, lanes StringArray, mutates times Times) returns sys.StepVerdict
+function laneFailure(suite Suite, steps Steps, lanes StringArray, phases Phases, mutates times Times) returns sys.StepVerdict
 	for s in steps 'steps'
 		if not lanes.contains(s.lane) then continue 'steps'
-		let start = sys.now()
-		let verdict = times.ended(s.name, start: start, verdict: suite.failureOfStep(s))
+		let start = Mark.take()
+		let verdict = times.ended(s.name, lane: s.lane, phase: phaseOf(s.lane, phases: phases), from: start, verdict: suite.failureOfStep(s))
 		if not verdict.isPassed() then return verdict
 	end 'steps'
 	return sys.StepVerdict.passed
 end 'laneFailure'
+
+// phaseOf is the name of the phase that runs the lane: the prelude's own, or the place of its phase in the run.
+function phaseOf(lane String, phases Phases) returns String
+	if lane == preludeLane then return preludeLane.clone()
+	for (i, lanes) in phases.enumerated() 'phases'
+		if lanes.contains(lane) then return "phase {try i + 1 otherwise panic("gate: too many phases")}"
+	end 'phases'
+	panic("the lane {lane} is in no phase")
+end 'phaseOf'
 
 // skip says that a step does not run on this host and why.
 export function skip(step String, why String)
@@ -873,12 +882,20 @@ end 'skip'
 // secondsText is a span as the gate's lines of times write it: seconds with a tenth, seven wide, then ` s`.
 export function secondsText(d sys.Nanos) returns String
 	let tenths = sys.roundedTo(d, unit: sys.tenthOfASecond) / sys.tenthOfASecond
-	var text = "{tenths / 10}.{tenths mod 10}"
-	while text.byteLength() < 7 'pad'
-		text = " {text}"
-	end 'pad'
-	return "{text} s"
+	return "{gapped("{tenths / 10}.{tenths mod 10}", width: secondsWidth)} s"
 end 'secondsText'
+
+let secondsWidth = 7
+
+// gap is the spaces that make the text width bytes wide.
+function gap(text String, width Count) returns String
+	return " ".repeated(try width - text.byteLength() otherwise 0)
+end 'gap'
+
+// gapped is the text with spaces before it up to the width.
+function gapped(text String, width Count) returns String
+	return "{gap(text, width: width)}{text}"
+end 'gapped'
 
 // minutesText is a span in minutes with a tenth, as the summary of a focused gate writes it.
 function minutesText(d sys.Nanos) returns String
@@ -893,29 +910,117 @@ let wholeSecond = 1000000000 as sys.Nanos
 // summarySlowest is how many of the slowest steps the summary of a focused gate names.
 let summarySlowest = 2
 
+// The phases of a run that are not the suites' two: each is one lane of steps in a row, so its bound is its wall time.
+export let beforePhase = "before"
+
+export let proofPhase = "proof"
+
+// notAvailable is what a processor time says where the host does not give the machine's.
+let notAvailable = "n/a"
+
+let useWidth = 4
+
 typealias Spans = Array with sys.Nanos
+
+typealias Busies = Array with quiet.CpuReading
 
 typealias Indices = Array with Count
 
-// Times are the times of the steps run so far, which a run ends with, the longest first: one table for a whole run.
+// Mark is the moment a step begins or ends: the clock and the processor time of the whole machine, none where the host does not say.
+export type Mark
+	var at as sys.Nanos
+	var busy as quiet.CpuReading
+
+	export static function take() returns Mark
+		return Mark{at: sys.now(), busy: quiet.machineBusy()}
+	end 'take'
+end 'Mark'
+
+// summed is the two processor times added, none when either is none.
+function summed(a quiet.CpuReading, b quiet.CpuReading) returns quiet.CpuReading
+	if not a.isSome() or not b.isSome() then return quiet.CpuReading.none
+	return quiet.CpuReading.some(try a.clone().unwrap() + b.clone().unwrap() otherwise panic("gate: the steps' processor times past i64.max nanoseconds"))
+end 'summed'
+
+// useText is the processors that the machine's busy time used on average over the wall time, n/a where either is not known.
+export function useText(busy quiet.CpuReading, wall sys.Nanos) returns String
+	if not busy.isSome() or wall == 0 then return notAvailable
+	return "{(busy.clone().unwrap() as FullRangeFloat) / (wall as FullRangeFloat):.1}"
+end 'useText'
+
+// useCell is a step's processor use as the lines of times write it.
+function useCell(busy quiet.CpuReading, wall sys.Nanos) returns String
+	return "{gapped(useText(busy, wall: wall), width: useWidth)} cpu"
+end 'useCell'
+
+// phaseBound is the least that a concurrent run of a phase takes: the larger of its longest lane's wall time and its busy time over the
+// processors, none where the busy time is not known.
+export function phaseBound(longestLane sys.Nanos, busy quiet.CpuReading, processors Count) returns quiet.CpuReading
+	if not busy.isSome() then return quiet.CpuReading.none
+	let share = busyShare(busy, processors: processors)
+	return quiet.CpuReading.some(longestLane if longestLane >= share else share)
+end 'phaseBound'
+
+// busyShare is the busy time over the processors, which a phase takes at least when it uses them all.
+function busyShare(busy quiet.CpuReading, processors Count) returns sys.Nanos
+	return try busy.clone().unwrap() / (try processors as sys.Nanos otherwise panic("gate: the processor count past i64.max")) otherwise panic("gate: a machine with no processors")
+end 'busyShare'
+
+// secondsOrNotAvailable is a time as secondsText writes it, or n/a as wide.
+function secondsOrNotAvailable(time quiet.CpuReading) returns String
+	if not time.isSome() then return gapped(notAvailable, width: secondsWidth + 2)
+	return secondsText(time.clone().unwrap())
+end 'secondsOrNotAvailable'
+
+// Tally is the wall time and the machine's busy time of some steps, whose busy time is none once one of them has none.
+type Tally
+	var wall as sys.Nanos
+	var busy as quiet.CpuReading
+
+	static function of(wall sys.Nanos, busy quiet.CpuReading) returns Tally
+		return Tally{wall: wall, busy: busy.clone()}
+	end 'of'
+
+	static function empty() returns Tally
+		return Tally{wall: 0, busy: quiet.CpuReading.some(0)}
+	end 'empty'
+
+	function add(mutates self, other Tally)
+		wall = try wall + other.wall otherwise panic("gate: the steps' times past i64.max nanoseconds")
+		busy = summed(busy, b: other.busy)
+	end 'add'
+end 'Tally'
+
+// Times are the times of the steps run so far, which a run ends with, the longest first: one table for a whole run. Each step is kept
+// with its lane and phase, the places that a concurrent run would give it, and with the machine's busy time across it.
 export type Times
 	var names as StringArray
+	var lanes as StringArray
+	var phases as StringArray
 	var spans as Spans
+	var busies as Busies
 
 	export static function create() returns Times
-		return Times{names: StringArray.create(0), spans: Spans.create(0)}
+		return Times{names: StringArray.create(0), lanes: StringArray.create(0), phases: StringArray.create(0), spans: Spans.create(0), busies: Busies.create(0)}
 	end 'create'
 
-	function add(mutates self, name String, elapsed sys.Nanos)
+	function add(mutates self, name String, lane String, phase String, elapsed sys.Nanos, busy quiet.CpuReading)
 		names.push(name.clone())
+		lanes.push(lane.clone())
+		phases.push(phase.clone())
 		spans.push(elapsed)
+		busies.push(busy.clone())
 	end 'add'
 
-	// ended keeps the time of the step that began at start and says it, and gives its verdict with the step's name on failure.
-	export function ended(mutates self, name String, start sys.Nanos, consumes verdict sys.StepVerdict) returns sys.StepVerdict
-		let elapsed = sys.since(start)
-		self.add(name, elapsed: elapsed)
-		print("[{secondsText(elapsed)}] {name}\n")
+	// ended keeps the time of the step that began at the mark, in its lane of its phase, and says it with its processor use, and gives its
+	// verdict with the step's name on failure.
+	export function ended(mutates self, name String, lane String, phase String, from Mark, consumes verdict sys.StepVerdict) returns sys.StepVerdict
+		let to = Mark.take()
+		let elapsed = try (to.at - from.at) as sys.Nanos otherwise panic("gate: the clock went back")
+		var busy = quiet.CpuReading.none
+		if from.busy.isSome() and to.busy.isSome() then busy = quiet.CpuReading.some(try (to.busy.clone().unwrap() - from.busy.clone().unwrap()) as sys.Nanos otherwise panic("gate: the machine's processor time went back"))
+		self.add(name, lane: lane, phase: phase, elapsed: elapsed, busy: busy)
+		print("[{secondsText(elapsed)} {useCell(busy, wall: elapsed)}] {name}\n")
 		return match verdict 'verdict'
 			passed gives sys.StepVerdict.passed
 			failed(why) gives sys.StepVerdict.failed("{why}\ncheck failed at: {name}")
@@ -925,7 +1030,7 @@ export type Times
 	// addAll keeps the times of another table's steps too.
 	export function addAll(mutates self, other Times)
 		for (i, name) in other.names.enumerated() 'steps'
-			self.add(name, elapsed: try other.spans.get(i as Count) otherwise 0)
+			self.add(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, busy: try other.busies.get(i as Count) otherwise quiet.CpuReading.none)
 		end 'steps'
 	end 'addAll'
 
@@ -936,13 +1041,18 @@ export type Times
 		for span in spans 'total'
 			total = try total + span otherwise total
 		end 'total'
+		return "{minutesText(total)} min, slowest {self.slowestText(" and ")}"
+	end 'landingText'
+
+	// slowestText names the slowest steps with their minutes.
+	function slowestText(separator String) returns String
 		var slowest = StringArray.create(0)
 		for i in self.longestFirst() 'slowest'
 			if slowest.count() == summarySlowest then break 'slowest'
 			slowest.push("{try names.get(i) otherwise ""} {minutesText(try spans.get(i) otherwise 0)} min")
 		end 'slowest'
-		return "{minutesText(total)} min, slowest {slowest.joined(separator: " and ")}"
-	end 'landingText'
+		return slowest.joined(separator: separator)
+	end 'slowestText'
 
 	// longestFirst are the indices of the steps, the longest first and steps of equal time in the order they ran.
 	function longestFirst() returns Indices
@@ -960,28 +1070,104 @@ export type Times
 	end 'longestFirst'
 
 	// printSummary ends a focused gate: its total and its two slowest steps in minutes, then the time of each step in seconds in
-	// the order they ran.
+	// the order they ran, with the processors that it used of the machine's.
 	export function printSummary(total sys.Nanos)
-		var slowest = StringArray.create(0)
-		for i in self.longestFirst() 'slowest'
-			if slowest.count() == summarySlowest then break 'slowest'
-			slowest.push("{try names.get(i) otherwise ""} {minutesText(try spans.get(i) otherwise 0)} min")
-		end 'slowest'
 		var each = StringArray.create(0)
 		for (i, name) in names.enumerated() 'each'
-			each.push("{name} {sys.roundedTo(try spans.get(i as Count) otherwise 0, unit: wholeSecond) / wholeSecond}")
+			let span = try spans.get(i as Count) otherwise 0
+			let busy = try busies.get(i as Count) otherwise quiet.CpuReading.none
+			each.push("{name} {sys.roundedTo(span, unit: wholeSecond) / wholeSecond} ({useText(busy, wall: span)} cpu)")
 		end 'each'
-		print("gate time: total {minutesText(total)} min; slowest: {slowest.joined(separator: ", ")}\n")
-		print("step times (s): {each.joined(separator: "; ")}\n")
+		print("gate time: total {minutesText(total)} min; slowest: {self.slowestText(", ")}\n")
+		print("step times (s, with the processors used of {Scheduler.machineCpuCount()}): {each.joined(separator: "; ")}\n")
 	end 'printSummary'
 
-	// printTable prints the steps, the longest first, and the time since the run began.
+	// printTable prints the steps, the longest first, and the time since the run began, then the lanes and the phases.
 	export function printTable(total sys.Nanos)
-		let order = self.longestFirst()
-		print("\nsteps by time:\n")
-		for i in order 'rows'
-			print("  {secondsText(try spans.get(i) otherwise 0)}  {try names.get(i) otherwise ""}\n")
-		end 'rows'
-		print("  {secondsText(total)}  total\n")
+		print(self.tableText(total, processors: Scheduler.machineCpuCount()))
 	end 'printTable'
+
+	// tableText is the table of a run: each step's time and processor use, the longest first, then each lane's wall and busy time and
+	// each phase's bound, the least that its lanes take run at once.
+	function tableText(total sys.Nanos, processors Count) returns String
+		var lines = StringArray.create(0)
+		lines.push("")
+		lines.push("steps by time (the processor use of a step is the machine's busy time across it over its wall time, of {processors} processors):")
+		for i in self.longestFirst() 'rows'
+			let span = try spans.get(i) otherwise 0
+			lines.push("  {secondsText(span)}  {useCell(try busies.get(i) otherwise quiet.CpuReading.none, wall: span)}  {try names.get(i) otherwise ""}")
+		end 'rows'
+		lines.push("  {secondsText(total)}  total")
+		lines.push("")
+		lines.push("lanes and phases (a lane's wall and busy time are its steps' summed; a phase's bound is the larger of its longest lane's wall time and its busy time over the {processors} processors, the least that a run of its lanes at once takes):")
+		let laneWidth = self.widestLane()
+		var bounds = quiet.CpuReading.some(0)
+		for phase in self.phaseNames() 'phases'
+			var inPhase = Tally.empty()
+			var longest = 0 as sys.Nanos
+			var laneLines = StringArray.create(0)
+			let phaseLanes = self.laneNames(phase)
+			for lane in phaseLanes 'lanes'
+				let t = self.tally(phase, lane: lane)
+				inPhase.add(t)
+				if t.wall > longest then longest = t.wall
+				laneLines.push("    {lane}{gap(lane, width: laneWidth)}  wall {secondsText(t.wall)}  busy {secondsOrNotAvailable(t.busy)}")
+			end 'lanes'
+			let bound = phaseBound(longest, busy: inPhase.busy, processors: processors)
+			bounds = summed(bounds, b: bound)
+			lines.push("  {phase}: bound {secondsOrNotAvailable(bound)} (longest lane {secondsText(longest).trim()}, busy time over the processors {self.shareText(inPhase.busy, processors: processors)})")
+			lines.append(laneLines)
+		end 'phases'
+		lines.push("  the phases' bounds summed: {secondsOrNotAvailable(bounds)}{self.ofTotal(bounds, total: total)}")
+		lines.push("")
+		return lines.joined(separator: "\n")
+	end 'tableText'
+
+	// shareText is the busy time over the processors as secondsText writes it, or n/a.
+	function shareText(busy quiet.CpuReading, processors Count) returns String
+		if not busy.isSome() then return notAvailable
+		return secondsText(busyShare(busy, processors: processors)).trim().clone()
+	end 'shareText'
+
+	// ofTotal says what share of the run's wall time the bounds are, or nothing where they are not known.
+	function ofTotal(bounds quiet.CpuReading, total sys.Nanos) returns String
+		if not bounds.isSome() or total == 0 then return ""
+		return " ({(bounds.clone().unwrap() as FullRangeFloat) * 100.0 / (total as FullRangeFloat):.1}% of the {secondsText(total).trim()} of the run)"
+	end 'ofTotal'
+
+	function widestLane() returns Count
+		var widest = 0 as Count
+		for lane in lanes 'lanes'
+			if lane.byteLength() > widest then widest = lane.byteLength()
+		end 'lanes'
+		return widest
+	end 'widestLane'
+
+	// phaseNames are the phases of the steps, each once, in the order they first ran a step.
+	function phaseNames() returns StringArray
+		var out = StringArray.create(0)
+		for phase in phases 'phases'
+			if not out.contains(phase) then out.push(phase.clone())
+		end 'phases'
+		return out
+	end 'phaseNames'
+
+	// laneNames are the lanes of the phase, each once, in the order they first ran a step.
+	function laneNames(phase String) returns StringArray
+		var out = StringArray.create(0)
+		for (i, lane) in lanes.enumerated() 'lanes'
+			if (try phases.get(i as Count) otherwise "") == phase and not out.contains(lane) then out.push(lane.clone())
+		end 'lanes'
+		return out
+	end 'laneNames'
+
+	// tally is the wall time and the busy time of the steps of the lane of the phase.
+	function tally(phase String, lane String) returns Tally
+		var t = Tally.empty()
+		for (i, name) in lanes.enumerated() 'steps'
+			if name != lane or (try phases.get(i as Count) otherwise "") != phase then continue 'steps'
+			t.add(Tally.of(try spans.get(i as Count) otherwise 0, busy: try busies.get(i as Count) otherwise quiet.CpuReading.none))
+		end 'steps'
+		return t
+	end 'tally'
 end 'Times'

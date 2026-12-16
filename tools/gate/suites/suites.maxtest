@@ -184,3 +184,52 @@ test 'no flag of the gate is an argument of a step'
 		if o.testArgs.count() != 0 then panic("{flag} is an argument of the steps")
 	end 'taken'
 end 'no flag of the gate is an argument of a step'
+
+function seconds(n sys.Nanos) returns sys.Nanos
+	return try n * wholeSecond otherwise panic("{n} seconds are past i64.max nanoseconds")
+end 'seconds'
+
+function busyOf(n sys.Nanos) returns quiet.CpuReading
+	return quiet.CpuReading.some(seconds(n))
+end 'busyOf'
+
+test 'a step uses its busy time over its wall time in processors, and n/a where the host does not say'
+	if useText(busyOf(6), wall: seconds(2)) != "3.0" then panic("6 s busy in 2 s is {useText(busyOf(6), wall: seconds(2))}")
+	if useText(busyOf(0), wall: seconds(2)) != "0.0" then panic("no busy time is {useText(busyOf(0), wall: seconds(2))}, which is a reading")
+	if useText(quiet.CpuReading.none, wall: seconds(2)) != "n/a" then panic("an unsupported reading is {useText(quiet.CpuReading.none, wall: seconds(2))}")
+	if useText(busyOf(6), wall: 0) != "n/a" then panic("a step of no time uses {useText(busyOf(6), wall: 0)}")
+end 'a step uses its busy time over its wall time in processors, and n/a where the host does not say'
+
+test 'a phase takes at least its longest lane and at least its busy time over the processors'
+	if phaseBound(seconds(10), busy: busyOf(40), processors: 8).unwrap() != seconds(10) then panic("the longest lane does not bound a phase of little busy time")
+	if phaseBound(seconds(10), busy: busyOf(160), processors: 8).unwrap() != seconds(20) then panic("the busy time over the processors does not bound a busy phase")
+	if phaseBound(seconds(10), busy: busyOf(80), processors: 8).unwrap() != seconds(10) then panic("the two arms differ at their meeting")
+	if phaseBound(seconds(10), busy: quiet.CpuReading.none, processors: 8).isSome() then panic("a phase of an unknown busy time has a bound")
+end 'a phase takes at least its longest lane and at least its busy time over the processors'
+
+function requireLines(table String, wanted Array with String)
+	for line in wanted 'wanted'
+		if not table.contains(line) then panic("the table lacks \"{line}\":\n{table}")
+	end 'wanted'
+end 'requireLines'
+
+test 'the table gives each lane its wall and busy time and each phase its bound'
+	var times = Times.create()
+	times.add("one", lane: "a", phase: "phase 1", elapsed: seconds(10), busy: busyOf(20))
+	times.add("two", lane: "a", phase: "phase 1", elapsed: seconds(5), busy: busyOf(10))
+	times.add("three", lane: "b", phase: "phase 1", elapsed: seconds(12), busy: busyOf(60))
+	times.add("four", lane: "c", phase: "phase 2", elapsed: seconds(20), busy: busyOf(8))
+	let table = times.tableText(seconds(50), processors: 4)
+	let wanted = ["   10.0 s   2.0 cpu  one", "    a  wall    15.0 s  busy    30.0 s", "    b  wall    12.0 s  busy    60.0 s", "  phase 1: bound    22.5 s (longest lane 15.0 s, busy time over the processors 22.5 s)", "    c  wall    20.0 s  busy     8.0 s", "  phase 2: bound    20.0 s (longest lane 20.0 s, busy time over the processors 2.0 s)", "  the phases' bounds summed:    42.5 s (85.0% of the 50.0 s of the run)", "of 4 processors"]
+	requireLines(table, wanted: wanted)
+end 'the table gives each lane its wall and busy time and each phase its bound'
+
+test 'a table of a host without the machine processor time says n/a and sums no bound'
+	var times = Times.create()
+	times.add("one", lane: "a", phase: "phase 1", elapsed: seconds(10), busy: quiet.CpuReading.none)
+	times.add("two", lane: "a", phase: "phase 1", elapsed: seconds(5), busy: busyOf(10))
+	let table = times.tableText(seconds(20), processors: 4)
+	let wanted = ["   10.0 s   n/a cpu  one", "    a  wall    15.0 s  busy       n/a", "  phase 1: bound       n/a (longest lane 15.0 s, busy time over the processors n/a)", "  the phases' bounds summed:       n/a"]
+	requireLines(table, wanted: wanted)
+	if table.contains("% of the") then panic("a share of an unknown bound is written:\n{table}")
+end 'a table of a host without the machine processor time says n/a and sums no bound'
