@@ -11,11 +11,47 @@ test 'a recorded name is read back as the file it names, for each kind of root'
 end 'a recorded name is read back as the file it names, for each kind of root'
 
 test 'the directory of a root that is one file holds it, and a directory is its own'
-	requireSamePath(rootDirectory("main.maxon"), expected: ".")
-	requireSamePath(rootDirectory("src/main.maxon"), expected: "src")
-	requireSamePath(rootDirectory("src/named.maxtest"), expected: "src")
-	requireSamePath(rootDirectory("src"), expected: "src")
+	requireRootDirectory("main.maxon", expected: ".")
+	requireRootDirectory("src/main.maxon", expected: "src")
+	requireRootDirectory("src/named.maxtest", expected: "src")
+	requireRootDirectory("src", expected: "src")
 end 'the directory of a root that is one file holds it, and a directory is its own'
+
+function requireRootDirectory(root String, expected String)
+	match consumes rootDirectory(root) 'dir'
+		some(dir) then requireSamePath(dir.path, expected: expected)
+		none then panic("the root {root} has no directory")
+	end 'dir'
+end 'requireRootDirectory'
+
+// fragmentName and projectName are how the spec runner names a test's one block of source, which is also its program's root,
+// and the root of a test's files.
+let fragmentName = "<fragment>"
+
+let projectName = "<project>"
+
+test 'a file the spec runner names is recorded, and read from nowhere where the host refuses its name as a path'
+	let here = Directory.currentPath().path.clone()
+	let fragmentRoot = FilePath.joinedSpelling(here, name: fragmentName)
+	let fragment = MxdbgSourcePlaces.make(fragmentRoot.clone(), runtime: Option.none, library: Option.none, scriptlib: Option.none)
+	let project = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: projectName), runtime: Option.none, library: Option.none, scriptlib: Option.none)
+	let file = "{projectName}/main.maxon"
+	#if os(Windows)
+		requireReadFromNowhere(fragment, file: fragmentName, named: fragmentName)
+		requireReadFromNowhere(project, file: FilePath.fromSlash(file), named: file)
+	#else
+		requireRoundTrip(fragmentRoot, file: fragmentName, named: fragmentRoot)
+		requireRoundTrip(FilePath.joinedSpelling(here, name: projectName), file: file, named: "main.maxon")
+	#endif
+end 'a file the spec runner names is recorded, and read from nowhere where the host refuses its name as a path'
+
+// requireReadFromNowhere panics unless the file, whose name the host refuses as a path, is recorded as named, and its name is
+// read from no file.
+function requireReadFromNowhere(places MxdbgSourcePlaces, file String, named String)
+	let recorded = places.recordedName(file, tier: MxdbgSourceTier.program)
+	if recorded != named then panic("the file {file} is named '{recorded}', not '{named}'")
+	if places.sourcePath(recorded).isSome() then panic("the file {file}, named {recorded}, which is no path, is read from somewhere")
+end 'requireReadFromNowhere'
 
 test 'a file of a tier is named from its tier and read from the tier of the compiler that reads it'
 	let here = Directory.currentPath().path.clone()
