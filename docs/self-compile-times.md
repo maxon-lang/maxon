@@ -990,6 +990,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | 44633002 | maxon fix applies a fix only when its FixKind declares it the only change | 275365 | 4322 | 4178 | 4320 | 12426852 | 1131.5 | 1179.0 | desky x64-windows |  | 2491 | 81259 | 3.6 | 7.0 | 0.9 |
 | 2026-12-16 | cbaf0c62 | One pair in mxdbg names a file of the debug info and reads it back, for every kind of root and every tier | 275491 | 4274 | 4212 | 4231 | 12433124 | 1131.5 | 1179.7 | desky x64-windows |  | 2523 | 81259 | 5.4 | 9.1 | 1.4 |
 | 2026-12-16 | 1a4723a4 | A file of a sidecar whose name is no path of the host is recorded as named and read from nowhere | 275516 | 4280 | 4205 | 4248 | 12432932 | 1133.1 | 1182.1 | desky x64-windows |  | 2416 | 81259 | 9.1 | 2.7 | 1.1 |
+| 2026-12-16 | ac53451b | A refusal to attach is named once, by the debuggee library, with the host's hint | 275546 | 4203 | 4315 | 4205 | 12435556 | 1124.8 | 1172.2 | desky x64-windows |  | 2494 | 81318 | 5.0 | 8.2 | 1.8 |
 
 ## Growth with the size of a program
 
@@ -1137,6 +1138,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | 44633002 | desky x64-windows | 6 | 64328063 | 10341.8 | 8812 | 1115.7 | 1.999 | 1.73 | 1.77 | — | 167593521 | 2.015 |
 | 2026-12-16 | cbaf0c62 | desky x64-windows | 6 | 64377324 | 10345.6 | 9437 | 1114.8 | 1.999 | 2.65 | 2.03 | — | 167593513 | 2.015 |
 | 2026-12-16 | 1a4723a4 | desky x64-windows | 6 | 64375143 | 10345.4 | 8859 | 1115.7 | 1.999 | 2.27 | 1.93 | — | 167593512 | 2.015 |
+| 2026-12-16 | ac53451b | desky x64-windows | 6 | 64375905 | 10345.4 | 8453 | 1112.1 | 1.999 | 1.91 | 1.81 | — | 167594233 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
