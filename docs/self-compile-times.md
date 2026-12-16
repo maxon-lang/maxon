@@ -969,6 +969,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | c477526b | A blocking call's return takes an ask that came during the call, and a spec runner's record keeps the lines that continue it | 273571 | 4821 | 4806 | 4823 | 12366500 | 1115.1 | 1164.7 | eric-pc x64-windows |  | 2973 | 79309 | 4.0 | 18.8 | 1.0 |
 | 2026-12-15 | a4ee42dd | The rest of the build-* cases run inline, an output is spelled the host's way, a build record holds the library words that decide its reach, and a path is spelled as the walk spells it | 273792 | 4246 | 4269 | 4320 | 12377956 | 1120.3 | 1170.0 | desky x64-windows |  | 2417 | 79309 | 4.4 | 3.4 | 1.2 |
 | 2026-12-15 | 550c4223 | Every file of the build cache whose contents a compile loads goes through one door, and a file changed on disk is a miss the compile makes again, never a panic or a false diagnostic | 273895 | 4422 | 4355 | 4221 | 12380260 | 1125.6 | 1176.0 | desky x64-windows |  | 2381 | 79309 | 7.5 | 9.1 | 2.1 |
+| 2026-12-15 | af2598f1 | The gate's lanes that compile and run test programs are a part of their own, every gate job has one 40-minute cap, and a part past three quarters of it is named on the run | 273895 | 5053 | 5087 | 5007 | 12380260 | 1113.5 | 1162.8 | eric-pc x64-windows | unsettled | 3018 | 79309 | 3.9 | 18.0 | 1.5 |
 
 ## Growth with the size of a program
 
@@ -1095,6 +1096,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | c477526b | eric-pc x64-windows | 6 | 63931530 | 10287.4 | 10531 | 1122.9 | 1.999 | 2.09 | 1.85 | — | 167494672 | 2.015 |
 | 2026-12-15 | a4ee42dd | desky x64-windows | 6 | 63934112 | 10288.9 | 8906 | 1115.1 | 1.999 | 2.13 | 1.86 | — | 167519115 | 2.015 |
 | 2026-12-15 | 550c4223 | desky x64-windows | 6 | 63934112 | 10288.9 | 9140 | 1119.5 | 1.999 | 2.27 | 1.93 | — | 167519115 | 2.015 |
+| 2026-12-15 | af2598f1 | eric-pc x64-windows | 6 | 63932196 | 10287.4 | 10640 | 1121.6 | 1.999 | 2.11 | 1.85 | — | 167517119 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
