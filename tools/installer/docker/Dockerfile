@@ -21,6 +21,8 @@ ARG VERSION
 FROM debian:bookworm-slim AS fetch
 ARG VERSION
 ARG TARGETARCH
+# curl asks again after a 5xx answer or a cut connection, waiting 1 s, 2 s, 4 s ... between tries: the policy of lib/download.sh.
+ARG DOWNLOAD_RETRIES=5
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
@@ -42,10 +44,10 @@ RUN set -eu; \
     asset="maxon-$VERSION-$target.tar.gz"; \
     base="https://github.com/maxon-lang/maxon/releases/download/v$VERSION"; \
     cd /tmp; \
-    curl --proto '=https' --tlsv1.2 -fsSLO "$base/SHA256SUMS"; \
+    curl --proto '=https' --tlsv1.2 --retry "$DOWNLOAD_RETRIES" -fsSLO "$base/SHA256SUMS"; \
     awk -v f="$asset" '{ name = $2; sub(/^\*/, "", name) } name == f { print $1 "  " f }' SHA256SUMS > expected; \
     [ -s expected ] || { echo "Maxon v$VERSION has no build for $target" >&2; exit 1; }; \
-    curl --proto '=https' --tlsv1.2 -fsSLO "$base/$asset"; \
+    curl --proto '=https' --tlsv1.2 --retry "$DOWNLOAD_RETRIES" -fsSLO "$base/$asset"; \
     sha256sum -c expected; \
     tar -xzf "$asset"; \
     mkdir -p /opt/maxon/bin; \

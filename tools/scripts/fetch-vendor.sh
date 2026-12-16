@@ -29,6 +29,7 @@ cd "$repo_root"
 . tools/scripts/lib/host-binaries.sh
 . tools/scripts/lib/archive.sh
 . tools/scripts/lib/checksums.sh
+. tools/scripts/lib/download.sh
 . tools/scripts/lib/system-temp.sh
 
 # ⚠ `wasm-opt` IS NOT FETCHED BY DEFAULT BECAUSE NOTHING IN THIS TREE INVOKES IT. The wasm lane runs
@@ -147,8 +148,8 @@ for tool in $tools; do
 
 	echo "fetch-vendor.sh: fetching $tool $version for $target"
 	archive="$work/$(basename "$url")"
-	curl -fsSL --retry 5 --retry-delay 10 -o "$archive" "$url" \
-		|| { echo "fetch-vendor.sh: download failed: $url" >&2; exit 1; }
+	download_get "$url" "$archive" \
+		|| { rm -f "$archive"; echo "fetch-vendor.sh: download failed: $url (HTTP $DownloadStatus, curl exit $DownloadCurlExit)" >&2; exit 1; }
 
 	# ⛔ VERIFY OR REFUSE, and DELETE what failed. Leaving a mismatched archive on disk invites a
 	# second run to find it and skip the download, which is how an unverified file becomes the one in

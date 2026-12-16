@@ -17,7 +17,7 @@
 #   tools\scripts\fetch-seed.ps1 -Output PATH  # the slot at PATH (from the root) instead of .bootstrap\maxon.exe, the library staged beside it
 #
 # A release is read from <base>/<tag>/<asset>, <base> being MAXON_DOWNLOAD_BASE (a mirror, a fork or a test's `file:///` directory)
-# or https://github.com/maxon-lang/maxon/releases/download.
+# or https://github.com/maxon-lang/maxon/releases/download. `lib\download.ps1` reads it, asking again after a 5xx answer or a cut connection.
 param(
 	[Parameter(Position = 0)][string]$Tag,
 	[switch]$IfStale,
@@ -29,7 +29,6 @@ $ErrorActionPreference = 'Stop'
 
 $Target = 'x64-windows'
 $ExeName = 'maxon.exe'
-$DefaultBase = 'https://github.com/maxon-lang/maxon/releases/download'
 $ChecksumsAsset = 'SHA256SUMS'
 $RecordSuffix = '.tag'
 $StageMarker = '.partial.'
@@ -41,6 +40,8 @@ $LibraryPrefix = 'lib-'
 $LibraryDirectories = @('runtime', 'stdlib')
 $AlreadyExists = 183
 $Caller = 'fetch-seed.ps1'
+
+. (Join-Path $PSScriptRoot 'lib\download.ps1')
 
 $root = Split-Path (Split-Path $PSScriptRoot)
 $seed = if ($Output) { [IO.Path]::GetFullPath([IO.Path]::Combine($root, $Output)) } else { Join-Path $root ".bootstrap\$ExeName" }
@@ -187,38 +188,6 @@ function Install-SeedLibrary([string]$Source, [string]$ForTag) {
 	return $held.Count -gt 0
 }
 
-# Downloads the asset of the release into $Destination; $false when the release holds none such, and a refusal for any other
-# failure: a refused connection says nothing about whether the release exists.
-function Get-ReleaseAsset([string]$ForTag, [string]$Asset, [string]$Destination) {
-	$base = $env:MAXON_DOWNLOAD_BASE
-	if (-not $base) { $base = $DefaultBase }
-	$url = "$($base.TrimEnd('/'))/$ForTag/$Asset"
-	$uri = [Uri]$url
-
-	if ($uri.IsFile) {
-		if (-not [IO.File]::Exists($uri.LocalPath)) { return $false }
-		[IO.File]::Copy($uri.LocalPath, $Destination)
-		return $true
-	}
-
-	# Windows PowerShell's default protocols include versions GitHub refuses.
-	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-	$client = New-Object Net.WebClient
-	try {
-		$client.DownloadFile($url, $Destination)
-		return $true
-	} catch [Net.WebException] {
-		$exception = $_.Exception
-		while (-not ($exception -is [Net.WebException]) -and $exception.InnerException) { $exception = $exception.InnerException }
-		$response = $exception.Response
-		if ([IO.File]::Exists($Destination)) { [IO.File]::Delete($Destination) }
-		if ($response -is [Net.HttpWebResponse] -and $response.StatusCode -eq [Net.HttpStatusCode]::NotFound) { return $false }
-		throw "${Caller}: cannot read ${url}: $($exception.Message)"
-	} finally {
-		$client.Dispose()
-	}
-}
-
 function Get-FileDigest([string]$Path) {
 	$stream = [IO.File]::OpenRead($Path)
 	try {
@@ -236,9 +205,9 @@ function Install-ReleaseSeed([string]$ForTag) {
 	[void][IO.Directory]::CreateDirectory($work)
 	try {
 		$sums = Join-Path $work $ChecksumsAsset
-		if (-not (Get-ReleaseAsset $ForTag $ChecksumsAsset $sums)) { throw "${Caller}: $ForTag is not published in this repository" }
+		if (-not (Get-ReleaseAsset $Caller $ForTag $ChecksumsAsset $sums)) { throw "${Caller}: $ForTag is not published in this repository (not found: $(Get-ReleaseUrl $ForTag $ChecksumsAsset))" }
 		$archive = Join-Path $work $archiveName
-		if (-not (Get-ReleaseAsset $ForTag $archiveName $archive)) { throw "${Caller}: $ForTag publishes no $archiveName" }
+		if (-not (Get-ReleaseAsset $Caller $ForTag $archiveName $archive)) { throw "${Caller}: $ForTag publishes no $archiveName (not found: $(Get-ReleaseUrl $ForTag $archiveName))" }
 
 		$expected = $null
 		foreach ($line in [IO.File]::ReadAllLines($sums)) {

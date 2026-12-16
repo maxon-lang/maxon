@@ -5,6 +5,7 @@
 . tools/scripts/lib/host-binaries.sh
 . tools/scripts/lib/checksums.sh
 . tools/scripts/lib/system-temp.sh
+. tools/scripts/lib/download.sh
 
 SeedTagPrefix="seed"
 SeedPinFile="tools/scripts/seed-tag"
@@ -29,8 +30,6 @@ GhUploadHost="https://uploads.github.com"
 SeedDownloadBase="https://github.com/maxon-lang/maxon/releases/download"
 SeedExitNotPublished=44
 SeedHttpNotFound=404
-SeedHttpOk=200
-SeedHttpNone=000
 SeedCurlCannotRead=37
 SeedDiscard="/dev/null"
 
@@ -336,28 +335,32 @@ seed_download_base() {
 	printf '%s' "${base%/}"
 }
 
-# Fetches the release's asset into destination. Returns 0 when it was written, SeedExitNotPublished when the release holds
-# none such, and 1, saying why, for any other failure: a refused connection says nothing about whether the release exists.
+# Fetches the release's asset into destination, asking again after a 5xx answer or a cut connection (`download_get`). Returns 0
+# when it was written, SeedExitNotPublished when the release holds none such, and 1, saying why, for any other failure: a refused
+# connection says nothing about whether the release exists.
 seed_release_get() {
-	local tag="$1" asset="$2" destination="$3" url status="" code=0 limits=()
+	local tag="$1" asset="$2" destination="$3" url limits=()
 
-	url="$(seed_download_base)/$tag/$asset"
+	url="$(seed_release_url "$tag" "$asset")"
 	[ -n "${MAXON_DOWNLOAD_BASE:-}" ] || limits=(--proto '=https' --tlsv1.2)
-	status="$(curl ${limits[@]+"${limits[@]}"} -sSL -o "$destination" -w '%{http_code}' "$url")" || code=$?
 
-	if [ "$code" = 0 ] && { [ "$status" = "$SeedHttpOk" ] || [ "$status" = "$SeedHttpNone" ]; }; then
+	if download_get "$url" "$destination" ${limits[@]+"${limits[@]}"}; then
 		return 0
 	fi
 
 	[ "$destination" = "$SeedDiscard" ] || rm -f "$destination"
 
-	if [ "$code" = "$SeedCurlCannotRead" ] || { [ "$code" = 0 ] && [ "$status" = "$SeedHttpNotFound" ]; }; then
+	if [ "$DownloadCurlExit" = "$SeedCurlCannotRead" ] || { [ "$DownloadCurlExit" = 0 ] && [ "$DownloadStatus" = "$SeedHttpNotFound" ]; }; then
 		return "$SeedExitNotPublished"
 	fi
 
-	[ "$status" != "$SeedHttpNone" ] || status=""
-	echo "$(basename "$0"): cannot read $url (${status:+HTTP $status, }curl exit $code)" >&2
+	[ "$DownloadStatus" != "$DownloadHttpNone" ] || DownloadStatus=""
+	echo "$(basename "$0"): cannot read $url (${DownloadStatus:+HTTP $DownloadStatus, }curl exit $DownloadCurlExit)" >&2
 	return 1
+}
+
+seed_release_url() {
+	printf '%s/%s/%s' "$(seed_download_base)" "$1" "$2"
 }
 
 # A release is published when its SHA256SUMS is: the archives are checked against it, so a release without one is not a seed.
@@ -415,7 +418,7 @@ seed_release_download() {
 		seed_release_get "$SeedReleaseTag" "$asset" "$directory/$asset" || found=$?
 
 		if [ "$found" = "$SeedExitNotPublished" ]; then
-			echo "$(basename "$0"): $SeedReleaseTag publishes no $asset" >&2
+			echo "$(basename "$0"): $SeedReleaseTag publishes no $asset (not found: $(seed_release_url "$SeedReleaseTag" "$asset"))" >&2
 			return 1
 		fi
 

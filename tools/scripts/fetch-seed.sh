@@ -50,7 +50,8 @@
 #
 # A missing or empty `tools/scripts/seed-tag` is always a failure. A release is downloaded from its public URL
 # (`seed_download_base` in `lib/seed.sh`: needs `curl`, no sign-in and no `gh`; MAXON_DOWNLOAD_BASE names another
-# base laid out as `<base>/<tag>/<asset>`), except with `--from` or `--copy-from`.
+# base laid out as `<base>/<tag>/<asset>`; `download_get` in `lib/download.sh` asks again after a 5xx answer or a cut connection),
+# except with `--from` or `--copy-from`.
 
 set -euo pipefail
 
@@ -136,13 +137,17 @@ fi
 . tools/scripts/lib/archive.sh
 
 download_release() {
+	local missing
+
 	if ! seed_release_published "$tag"; then
+		missing="$tag is not published in this repository (not found: $(seed_release_url "$tag" "$ChecksumsAsset"))"
+
 		if [ "$allow_none" = 1 ]; then
-			echo "fetch-seed.sh: $tag is not published in this repository — no seed to build with"
+			echo "fetch-seed.sh: $missing — no seed to build with"
 			exit 0
 		fi
 
-		echo "fetch-seed.sh: $tag is not published in this repository" >&2
+		echo "fetch-seed.sh: $missing" >&2
 		exit 1
 	fi
 

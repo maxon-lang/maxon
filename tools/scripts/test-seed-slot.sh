@@ -322,6 +322,83 @@ PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$mirror_url" bash tools/scripts/fe
 assert_contains "$(cat "$work/allow-none.log")" "$unpublished_tag is not published" "--allow-none names the release"
 [ ! -e "$work/gh-ran" ] || fail "an unpublished release ran gh"
 
+# A release host that answers a gateway timeout is asked again and a host that answers a client error is not: a 5xx is the host's
+# trouble and the same request succeeds a moment later, while a 404 or a 403 says the request itself is wrong. The mirror is served
+# over HTTP by a host that answers 504 to the first request for each of the seed's two files.
+release_python=""
+for candidate in python3 python; do
+	if "$candidate" -I -c 'import http.server' 2> /dev/null; then
+		release_python="$candidate"
+		break
+	fi
+done
+[ -n "$release_python" ] || fail "no python3 to serve a release over HTTP"
+
+release_host=""
+trap 'stop_release_host; temp_remove_all' EXIT
+
+start_release_host() {
+	local name="$1"
+
+	shift
+	release_log="$work/release-host-$name.log"
+	: > "$release_log"
+	"$release_python" -I tools/scripts/test-release-server.py "$mirror" "$work/release-host-$name.port" "$release_log" "$@" &
+	release_host=$!
+	wait_until "the release host listening" test -s "$work/release-host-$name.port"
+	release_url="http://127.0.0.1:$(cat "$work/release-host-$name.port")"
+}
+
+stop_release_host() {
+	[ -z "$release_host" ] || kill "$release_host" 2> /dev/null || true
+	[ -z "$release_host" ] || wait "$release_host" 2> /dev/null || true
+	release_host=""
+}
+
+# The number of requests the release host answered with a status, or with any when there is none.
+release_requests() {
+	local count
+
+	count="$(grep -c "^${1:-[0-9]*} " "$release_log" || true)"
+	printf '%s' "$count"
+}
+
+forbidden_tag="seed-2026-01-04-dddddddddddd"
+archive_a="$(maxon_archive_file "$tag_a" "$host_target")"
+printf 'the asset\n' > "$mirror/$tag_a/extra-asset.txt"
+start_release_host bash --once "$tag_a/$ChecksumsAsset=504" --once "$tag_a/$archive_a=504" --once "$tag_a/extra-asset.txt=504" --always "$forbidden_tag/$ChecksumsAsset=403"
+
+# The workflows' downloads of a release's assets go through the same door.
+MAXON_DOWNLOAD_BASE="$release_url" bash tools/scripts/fetch-release-asset.sh "$tag_a" extra-asset.txt "$work/asset-out" > "$work/asset.log" 2>&1 || fail "fetch-release-asset.sh must retry a 504: $(cat "$work/asset.log")"
+assert_file_contains "$work/asset-out/extra-asset.txt" "the asset" "an asset downloaded past a gateway timeout"
+assert_eq "$(release_requests 504)" 1 "the gateway timeouts of the asset"
+: > "$release_log"
+
+retry_slot="$work/retry/maxon$exe_ext"
+retry_rc=0
+PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$release_url" bash tools/scripts/fetch-seed.sh "$tag_a" --output="$retry_slot" > "$work/retry.log" 2>&1 || retry_rc=$?
+[ "$retry_rc" -eq 0 ] || fail "a download whose first answers were 504 must be retried and succeed: $(cat "$work/retry.log")"
+assert_file_contains "$retry_slot" "seed-lib-a" "a seed downloaded past a gateway timeout"
+assert_file_contains "$work/retry.log" "$release_url/$tag_a/$archive_a answered HTTP 504" "a retry names the URL and the answer"
+assert_eq "$(release_requests 504)" 2 "the release host's gateway timeouts"
+assert_eq "$(grep -c "^200 /$tag_a/$archive_a\$" "$release_log" || true)" 1 "the archive's downloads that succeeded"
+
+: > "$release_log"
+dl_rc=0
+dl_err="$(PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$release_url" bash tools/scripts/fetch-seed.sh "$unpublished_tag" --output="$work/retry/not-published" 2>&1)" || dl_rc=$?
+[ "$dl_rc" -ne 0 ] || fail "a release the host answers 404 for must fail"
+assert_contains "$dl_err" "$release_url/$unpublished_tag/$ChecksumsAsset" "a 404 names the URL"
+assert_eq "$(release_requests)" 1 "the requests a 404 earned"
+
+: > "$release_log"
+dl_rc=0
+dl_err="$(PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$release_url" bash tools/scripts/fetch-seed.sh "$forbidden_tag" --output="$work/retry/forbidden" 2>&1)" || dl_rc=$?
+[ "$dl_rc" -ne 0 ] || fail "a release the host answers 403 for must fail"
+assert_contains "$dl_err" "$release_url/$forbidden_tag/$ChecksumsAsset" "a 403 names the URL"
+assert_contains "$dl_err" "HTTP 403" "a 403 names the answer"
+assert_eq "$(release_requests)" 1 "the requests a 403 earned"
+stop_release_host
+
 # A lock left by a process that ended without releasing it is refused with the fix, not waited on forever or taken.
 rm -rf "$race_slot" "$race_slot$SeedRecordSuffix"
 sleep 0.2 &
@@ -347,8 +424,10 @@ if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
 	printf '%s\n' "$tag_a" > "$ps_repo/tools/scripts/seed-tag"
 	ps_slot="$ps_repo/.bootstrap/maxon$exe_ext"
 
+	ps_download_base=""
+
 	ps_fetch() {
-		MAXON_DOWNLOAD_BASE="$mirror_url" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$ps_repo/tools/scripts/fetch-seed.ps1")" "$@"
+		MAXON_DOWNLOAD_BASE="${ps_download_base:-$mirror_url}" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$ps_repo/tools/scripts/fetch-seed.ps1")" "$@"
 	}
 
 	ps_fetch -IfStale > "$work/ps.log" 2>&1 || fail "fetch-seed.ps1 failed: $(cat "$work/ps.log")"
@@ -376,6 +455,35 @@ if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
 	ps_fetch "$unpublished_tag" > "$work/ps-unpublished.log" 2>&1 || ps_rc=$?
 	[ "$ps_rc" -ne 0 ] || fail "fetch-seed.ps1 must refuse a release that is not published"
 	assert_file_contains "$work/ps-unpublished.log" "$unpublished_tag is not published" "fetch-seed.ps1 names an unpublished release"
+
+	# It asks again after a gateway timeout and not after a client error, as fetch-seed.sh does, naming the URL.
+	printf '%s\n' "$tag_a" > "$ps_repo/tools/scripts/seed-tag"
+	rm -rf "$ps_repo/.bootstrap"
+	start_release_host powershell --once "$tag_a/$ChecksumsAsset=504" --once "$tag_a/$archive_a=504" --always "$forbidden_tag/$ChecksumsAsset=403"
+	ps_download_base="$release_url"
+	ps_rc=0
+	ps_fetch > "$work/ps-retry.log" 2>&1 || ps_rc=$?
+	[ "$ps_rc" -eq 0 ] || fail "fetch-seed.ps1 must retry a download whose first answers were 504: $(cat "$work/ps-retry.log")"
+	assert_file_contains "$ps_slot" "seed-lib-a" "fetch-seed.ps1's seed downloaded past a gateway timeout"
+	assert_file_contains "$work/ps-retry.log" "$release_url/$tag_a/$archive_a answered HTTP 504" "fetch-seed.ps1 names the URL and the answer of a retry"
+	assert_eq "$(release_requests 504)" 2 "the release host's gateway timeouts for fetch-seed.ps1"
+
+	: > "$release_log"
+	ps_rc=0
+	ps_fetch "$unpublished_tag" > "$work/ps-404.log" 2>&1 || ps_rc=$?
+	[ "$ps_rc" -ne 0 ] || fail "fetch-seed.ps1 must refuse a release the host answers 404 for"
+	assert_file_contains "$work/ps-404.log" "$release_url/$unpublished_tag/$ChecksumsAsset" "fetch-seed.ps1 names the URL of a 404"
+	assert_eq "$(release_requests)" 1 "the requests a 404 earned fetch-seed.ps1"
+
+	: > "$release_log"
+	ps_rc=0
+	ps_fetch "$forbidden_tag" > "$work/ps-403.log" 2>&1 || ps_rc=$?
+	[ "$ps_rc" -ne 0 ] || fail "fetch-seed.ps1 must refuse a release the host answers 403 for"
+	assert_file_contains "$work/ps-403.log" "$release_url/$forbidden_tag/$ChecksumsAsset" "fetch-seed.ps1 names the URL of a 403"
+	assert_file_contains "$work/ps-403.log" "403" "fetch-seed.ps1 names the answer of a 403"
+	assert_eq "$(release_requests)" 1 "the requests a 403 earned fetch-seed.ps1"
+	stop_release_host
+	ps_download_base=""
 
 	# A lock held by a live process is waited on, and one left by an ended process is refused with the fix, as fetch-seed.sh does.
 	printf '%s\n' "$tag_a" > "$ps_repo/tools/scripts/seed-tag"

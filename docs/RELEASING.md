@@ -12,7 +12,7 @@ Almost all of it is automated. This document exists for the parts that are not.
 There is no second implementation. Every machine that builds the compiler needs a compiler first, and
 the one it takes is **the seed: the `seed-*` pre-release named by [`tools/scripts/seed-tag`](../tools/scripts/seed-tag)**,
 for its own target. `tools/scripts/fetch-seed.sh` downloads it from the release's public URL with `curl` (no sign-in and no
-`gh`; `MAXON_DOWNLOAD_BASE` names another base laid out as `<base>/<tag>/<asset>`), checks the archive against the release's
+`gh`; `MAXON_DOWNLOAD_BASE` names another base laid out as `<base>/<tag>/<asset>`; a 5xx answer or a cut connection is retried with a growing wait, and a 404 fails at once, naming the URL), checks the archive against the release's
 `SHA256SUMS`, unpacks it with no tool a host may lack (on Windows, Windows' own `tar.exe`; see "Platform-specific
 facts that have bitten"), places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
 stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the binary,

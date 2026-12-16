@@ -31,7 +31,7 @@ release, so no caller sees a partial seed or a missing record; a lock whose proc
 lock to remove. `tools/scripts/fetch-seed.sh TAG --copy-from=SEED` installs the seed at SEED the same way, with its library's staging
 where SEED has one, when its record names TAG and the target (else it exits 10): the gate gives another tree the repository's seed with
 it. A release is downloaded from its public URL, `<base>/<tag>/<asset>`, with `curl`, no sign-in and no `gh` (`<base>` is the
-repository's releases unless `MAXON_DOWNLOAD_BASE` names another); `tools/scripts/fetch-seed.ps1` is its twin for the download of
+repository's releases unless `MAXON_DOWNLOAD_BASE` names another). A 5xx answer and a connection that was reset, cut short or timed out are retried, six attempts with 1, 2, 4, 8 and 16 seconds between them (`tools/scripts/lib/download.sh`, `download.ps1`); a 404 or another client error fails at once, naming the URL. `tools/scripts/fetch-seed.ps1` is its twin for the download of
 the pinned x64 Windows seed, with Windows PowerShell's .NET alone, and writes the slot, its library's staging and its locks exactly
 as `fetch-seed.sh` does. `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs
 `tools/scripts/fetch-seed.ps1 -IfStale` on every start, so that building the tree on Windows needs no bash, and so
