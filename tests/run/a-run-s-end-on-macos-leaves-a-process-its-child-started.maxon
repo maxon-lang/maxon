@@ -1,8 +1,11 @@
 // A run's end on macOS ends the child's tree, which is the groups the run holds and nothing else, and leaves a process the child
-// started, which leads a group of its own and holds the run's pipes; the run still ends at its end, its own ends of the pipes
-// closed. The library's runChildFedAfterLine, ended by its RunEnd once the survivor has written its id, reports the end as it would
-// a deadline (ChildEnd.deadline) and returns while the survivor runs: the survivor ends only once this program releases it, after
-// the run has returned. The child and the survivor are this program run again.
+// started that leads a group of its own and holds the run's pipes; the run still ends at its end, its own ends of the pipes
+// closed. The child is the system's shell, which starts the survivor in the background, where it moves into a group of its own
+// (perl's setpgrp, which is setpgid(0, 0)) and holds the shell's pipes, and then this program as the child in the foreground. The
+// survivor is the shell's start: one that a Maxon child made by an attached run would be in the group of that run's anchor, which
+// ends it with that child. The library's runChildFedAfterLine, ended by its RunEnd once the survivor has written its id, reports the
+// end as it would a deadline (ChildEnd.deadline) and returns while the survivor runs: the survivor ends only once this program
+// releases it, after the run has returned. The child and the survivor are this program run again.
 // native-only
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 //> ending deadline, the run ended at its end true, survivor outlived the run true, released true
@@ -16,6 +19,8 @@ let AnchorLine = "anchor"
 let FeedLine = "hello"
 
 let IdEnd = "\n"
+
+let ShellPath = "/bin/sh"
 
 let HeldDeadlineMs = 30000
 
@@ -52,15 +57,19 @@ function survivor(marker String, release String) returns ExitCode
 	return 0
 end 'survivor'
 
-// child starts the survivor, which shares its pipes, lets go of it, prints its anchor, reads one line and ends.
-function child(me FilePath, marker String, release String) returns ExitCode
-	var started = try StreamingSubprocess.spawnTraceable(Executable.path(me.clone()), arguments: [SurvivorRole.clone(), marker.clone(), release.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
-	started.release()
+// child prints its anchor, reads one line and ends.
+function child() returns ExitCode
 	print("{AnchorLine}\n")
 	var input = Console.stdin()
 	_ = try input.readLine() otherwise LineOrEnd.ended
 	return 0
 end 'child'
+
+// shellArguments are the arguments of the shell that start this program as the survivor in the background, in a group of its own
+// and with the shell's pipes, and then this program as the child in the foreground.
+function shellArguments(me FilePath, marker String, release String) returns StringArray
+	return ["-c".clone(), "/usr/bin/perl -e 'setpgrp(0, 0); exec @ARGV' \"$0\" {SurvivorRole} \"$1\" \"$2\" </dev/null & exec \"$0\" {ChildRole}", me.path.clone(), marker.clone(), release.clone()]
+end 'shellArguments'
 
 function survivorId(marker FilePath) returns Pid
 	while true 'written'
@@ -104,7 +113,7 @@ function held(me FilePath) returns String
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
 	let ending = async endAtMarker(asking, marker: marker)
-	let outcome = try runChildFedAfterLine(Executable.path(me.clone()), argv: [ChildRole.clone(), marker.clone(), release.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: HeldDeadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine, runEnd: Option.some(runEnd.handle)) otherwise (e) 'failed'
+	let outcome = try runChildFedAfterLine(Executable.path(pathOf(ShellPath)), argv: shellArguments(me, marker: marker, release: release), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: HeldDeadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine, runEnd: Option.some(runEnd.handle)) otherwise (e) 'failed'
 		panic("the run threw: {e.displayReason()}")
 	end 'failed'
 	let report = match consumes outcome 'outcome'
@@ -129,7 +138,7 @@ function main() returns ExitCode
 	let marker = (try CommandLine.args().get(2) otherwise "").clone()
 	let release = (try CommandLine.args().get(3) otherwise "").clone()
 	if mode == SurvivorRole then return survivor(marker, release: release)
-	if mode == ChildRole then return child(me, marker: marker, release: release)
+	if mode == ChildRole then return child()
 	print("{held(me)}\n")
 	return 0
 end 'main'

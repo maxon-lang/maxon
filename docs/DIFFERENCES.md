@@ -1385,11 +1385,13 @@
   for its children, which are the orphans the subreaper adopted too), found by `walkRound`, the walk the end of a tree makes. On
   macOS it is a live member of a process group this process holds (one that a child it started and has not reaped leads, or that an
   anchor of this process, a child of it, holds), found by `adoptRound`, the one rule of membership that the end of a run's tree uses
-  too, over a listing of every process, and nothing else is: a process that leaves its group (a detach, the child of another Maxon
-  program's run) is found while this process is its parent, and not once its parent has ended. An
+  too, over a listing of every process, and nothing else is: a process that leaves its group (a detach) is found while this process
+  is its parent, and not once its parent has ended, and the child of another Maxon program's run, in the group of that run's
+  anchor, is never found: the anchor ends it when that program ends (`roleAwaited` below). An
   anchor is ended with its group and never answered. **An end at the program's exit names none of the trees of the program's own
   attached runs**, which end with the program whoever ends them: on Linux what is below a live reaper of its own, on macOS the
-  members of the group of an anchor of its own (`roleOwnRun`). An end waits, after its kills, for the anchor of each of its members'
+  members of the group of an anchor of its own (`roleOwnRun`), on Windows a member of the outer job of a run of its own, live, or
+  finished or released with its tree still running (`ownRunMember`). An end waits, after its kills, for the anchor of each of its members'
   runs to exit (`roleAwaited`: a macOS run's anchor whose parent is a member, which is never stopped, killed or reported), at most
   until its deadline, so that the trees of the runs a member made have ended when the end returns, as on Linux it waits for a run's
   reaper whose program has ended (`orphanExited`). A live descendant that the host refuses to open is not left unreported: the listing is incomplete

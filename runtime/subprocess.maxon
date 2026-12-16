@@ -1570,9 +1570,9 @@ end 'osRunCommandLine'
 		return active
 	end 'jobActiveProcesses'
 
-	// The program's record of the outer jobs of its runs whose tree still ran when the run let its job go (processWatchClose), kept for
-	// the life of the process (keptOnce at schedLiveTreesOffset): a lock, then the list of their handles, kept (keep), its count and
-	// its room.
+	// The program's record of the outer jobs of its attached runs, kept for the life of the process (keptOnce at schedLiveTreesOffset):
+	// a lock, then two lists of their handles, kept (keep), each with its count and its room: the jobs that live runs' entries hold
+	// (runJobHeld), and the jobs whose tree still ran when the run let its job go (processWatchClose), which the record holds.
 	let liveTreesLockOffset = 0 as Count
 
 	let liveTreesListOffset = 8 as Count
@@ -1581,9 +1581,33 @@ end 'osRunCommandLine'
 
 	let liveTreesCapacityOffset = 24 as Count
 
-	let liveTreesRecordBytes = 32 as Count
+	let runJobsListOffset = 32 as Count
+
+	let runJobsCountOffset = 40 as Count
+
+	let runJobsCapacityOffset = 48 as Count
+
+	let liveTreesRecordBytes = 56 as Count
 
 	let liveTreesFirstCapacity = 16 as Count
+
+	// runJobHeld puts the outer job of a run that is watched in the record of the program's runs' jobs, where it stays until the run's
+	// entry closes (processWatchClose).
+	function runJobHeld(job Count)
+		let record = liveTreesRecord()
+		lock(record, offset: liveTreesLockOffset)
+		jobListed(record, listOffset: runJobsListOffset, countOffset: runJobsCountOffset, capacityOffset: runJobsCapacityOffset, job: job)
+		unlock(record, offset: liveTreesLockOffset)
+	end 'runJobHeld'
+
+	// jobListed adds a job to one of the record's lists, which the first job makes. The caller holds the record's lock.
+	function jobListed(record Count, listOffset Count, countOffset Count, capacityOffset Count, job Count)
+		if __Raw.loadWord(record, offset: capacityOffset) == 0 'first'
+			__Raw.storeWord(record, offset: listOffset, value: keep(entriesBytes(liveTreesFirstCapacity, each: wordBytes)))
+			__Raw.storeWord(record, offset: capacityOffset, value: liveTreesFirstCapacity)
+		end 'first'
+		__Raw.storeWord(trackedSlot(record, listOffset: listOffset, countOffset: countOffset, capacityOffset: capacityOffset, each: wordBytes), offset: 0, value: job)
+	end 'jobListed'
 
 	// processWatchClose is the end of a run's hold on the outer job of its tree, as the run's entry closes (eventProcessFree): a finished
 	// or released run never ends its tree, which lives until it is empty or this process ends, and the job's close would end it. So
@@ -1591,20 +1615,38 @@ end 'osRunCommandLine'
 	// until this process ends, however it ends, which closes it and so ends the tree. Go's os/exec has no such job: its Wait leaves
 	// what the child started to the system, which is the orphan an attached run must not leave.
 	function processWatchClose(job Count)
+		let record = liveTreesRecord()
+		lock(record, offset: liveTreesLockOffset)
+		wordsRemove(__Raw.loadWord(record, offset: runJobsListOffset), counted: record, countOffset: runJobsCountOffset, value: job)
 		if jobActiveProcesses(job) == 0 'empty'
 			closeHandle(job)
 		end 'empty' else 'live'
-			let record = liveTreesRecord()
-			lock(record, offset: liveTreesLockOffset)
-			if __Raw.loadWord(record, offset: liveTreesCapacityOffset) == 0 'first'
-				__Raw.storeWord(record, offset: liveTreesListOffset, value: keep(entriesBytes(liveTreesFirstCapacity, each: wordBytes)))
-				__Raw.storeWord(record, offset: liveTreesCapacityOffset, value: liveTreesFirstCapacity)
-			end 'first'
-			__Raw.storeWord(trackedSlot(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, capacityOffset: liveTreesCapacityOffset, each: wordBytes), offset: 0, value: job)
-			unlock(record, offset: liveTreesLockOffset)
+			jobListed(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, capacityOffset: liveTreesCapacityOffset, job: job)
 		end 'live'
+		unlock(record, offset: liveTreesLockOffset)
 		liveTreesSwept()
 	end 'processWatchClose'
+
+	// ownRunMember is whether a process is in the tree of one of the program's own attached runs: in the outer job of a live run, or
+	// of a finished or released one whose tree still runs. An end at the program's exit names none of them (endsAtExit), since each
+	// such tree ends with the program, as the job's close ends it. Go has no counterpart: its runs leave no job.
+	function ownRunMember(process Count) returns bool
+		let record = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedLiveTreesOffset)
+		if record == 0 then return false
+		lock(record, offset: liveTreesLockOffset)
+		let member = jobsHold(record, listOffset: runJobsListOffset, countOffset: runJobsCountOffset, process: process) or jobsHold(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, process: process)
+		unlock(record, offset: liveTreesLockOffset)
+		return member
+	end 'ownRunMember'
+
+	// jobsHold is whether one of the jobs of a list of the record holds a process. The caller holds the record's lock.
+	function jobsHold(record Count, listOffset Count, countOffset Count, process Count) returns bool
+		let entries = __Raw.loadWord(record, offset: listOffset)
+		for i in 0 upto __Raw.loadWord(record, offset: countOffset) 'jobs'
+			if processInJob(process, job: __Raw.loadWord(entries, offset: entriesBytes(i, each: wordBytes))) then return true
+		end 'jobs'
+		return false
+	end 'jobsHold'
 
 	// liveTreesSwept closes each kept job whose tree has ended (processWatchClose), at every start of a run and every end of one, so that
 	// the handles kept grow only with the trees that still run. The count of a job's processes is asked, never awaited: Windows does
@@ -1972,6 +2014,7 @@ end 'osRunCommandLine'
 				abandonChild(child, thread: thread, wait: wait)
 				return setupFailure()
 			end 'unwatched'
+			runJobHeld(guard)
 		end 'watched'
 		closeHandle(thread)
 		// A detached child's handle is kept until its spawn has opened it (detachLetGo).

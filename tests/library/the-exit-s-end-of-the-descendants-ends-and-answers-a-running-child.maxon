@@ -1,6 +1,8 @@
 // Process.endDescendantsForExit, the end a program makes as it is about to exit, ends every live descendant and answers it, as
 // Process.endDescendants does; that a start after it never begins is the runtime's own case. The child is this program in its idle
-// mode, which says its id once it runs and sleeps far past the test, so the end meets it running.
+// mode, detached: an end at the program's exit names none of the tree of an attached run, which ends with the program, and a detach is
+// what a program leaves running. The child writes its id to the file it is given once it runs and sleeps far past the test, so the end
+// meets it running.
 // native-only
 //> the child runs: true
 //> the end answered the child: true
@@ -10,19 +12,26 @@ let idleMs = 30000 as Milliseconds
 
 let idleArgument = "idle"
 
+// How long this program waits for the child to write its id, and how long it pauses between two looks at the file.
+let saidWithinMs = 10000 as Count
+
+let saidLookMs = 10 as Count
+
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 1 then return idle()
-	var child = try spawnIdle() otherwise (failure) 'unspawned'
-		print("the child did not start: {failure.displayReason()}\n")
+	if args.count() > 2 then return idle(args.get(2))
+	let temporary = try Directory.temporary() otherwise panic("the directory of temporary files is unnamed")
+	let said = try FilePath.from("{temporary.path}/maxon-exit-end-child-{Process.id()}") otherwise panic("the child's file is no path")
+	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
+	var config = Configuration.create(Executable.path(own))
+	config.arguments.push(idleArgument)
+	config.arguments.push(said.path.clone())
+	let handle = try config.runDetached() otherwise (failure) 'unspawned'
+		print("the child did not start: {failure}\n")
 		return 1
 	end 'unspawned'
-	let pid = try idOf(child) otherwise (failure) 'unsaid'
-		print("the child said no id: {failure.displayReason()}\n")
-		return 1
-	end 'unsaid'
-	let handle = try Process.open(pid) otherwise panic("the child {pid} cannot be opened: it has ended already or is refused")
-	print("the child runs: {not hasEnded(handle)}\n")
+	let pid = handle.identity().pid
+	print("the child runs: {saidId(said) == pid and not hasEnded(handle)}\n")
 	let ended = try Process.endDescendantsForExit() otherwise (failure) 'unended'
 		print("the end did not finish: {endFailure(failure)}\n")
 		handle.close()
@@ -35,10 +44,22 @@ function main() returns ExitCode
 	print("the end answered the child: {answered}\n")
 	print("the child no longer runs: {hasEnded(handle)}\n")
 	handle.close()
-	_ = try child.wait() otherwise 0
-	child.release()
+	try File.delete(said) otherwise panic("the child's file could not be deleted")
 	return 0
 end 'main'
+
+// saidId is the id that the child wrote to its file, read until the file holds a whole line, at most saidWithinMs.
+function saidId(said FilePath) returns Pid
+	var waited = 0 as Count
+	var text = ""
+	while not text.contains("\n") and waited < saidWithinMs 'looks'
+		sleep(saidLookMs as Milliseconds)
+		waited = waited + saidLookMs
+		text = try File.readText(said) otherwise ""
+	end 'looks'
+	let number = try int.fromString(text.trim()) otherwise panic("the child wrote no id: {text}")
+	return try number as Pid otherwise panic("the child wrote an id that is none")
+end 'saidId'
 
 // hasEnded says whether the process of the handle has ended.
 function hasEnded(handle ProcessHandle) returns bool
@@ -52,29 +73,10 @@ function endFailure(failure DescendantsEndError) returns String
 	end 'failure'
 end 'endFailure'
 
-// spawnIdle starts this program in its idle mode with its output piped.
-function spawnIdle() returns StreamingSubprocess throws MxSubprocessError
-	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
-	var arguments = StringArray.create(0)
-	arguments.push(idleArgument)
-	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: arguments)
-end 'spawnIdle'
-
-// idOf is the id that the child said, the first line of its output.
-function idOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
-	var out = try streaming.takeStdout()
-	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
-	let text = match said 'said'
-		line(text) gives text.clone()
-		ended gives ""
-	end 'said'
-	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
-	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
-end 'idOf'
-
-// idle says its id and runs until it is ended.
-function idle() returns ExitCode
-	print("{Process.id()}\n")
+// idle writes its id to the file it is given and runs until it is ended.
+function idle(said String) returns ExitCode
+	let file = try FilePath.from(said) otherwise return 2
+	try File.writeText(file, content: "{Process.id()}\n") otherwise return 3
 	sleep(idleMs)
 	return 0
 end 'idle'

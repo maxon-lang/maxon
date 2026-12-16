@@ -766,15 +766,18 @@ exit=0 childSaid=sawD=true ended=true framed=false
 
 <!-- test: process-descendants.the-children-of-an-armed-case-do-not-arm -->
 <!-- process: own -->
-The armed child runs the program a second time, as a grandchild that inherits the token. The grandchild leaves a
-sleeper and returns; its first byte reads `D`, so it does not arm and reports nothing. Only the child's exit
-gate finds the sleeper, so exactly one framed line reaches the parent. On macOS the sleeper leads a session of its
-own and its parent has ended, so the child's exit gate does not find it either, and the parent ends it by its own
-kill.
+The armed child runs the program a second time, as a grandchild that inherits the token, and then detaches a sleeper
+of its own. The grandchild detaches a sleeper and returns; its first byte reads `D`, so it does not arm and reports
+nothing. The child's exit gate names the child's own detach, a process the child leaves running, in exactly one framed
+line. It names none of the grandchild's sleeper: a member's detach stays in the tree of the child's own attached run on
+Windows and Linux, which ends with the child, and on macOS that sleeper leads a session of its own and its parent has
+ended, so the gate does not find it, and the parent ends it by its own kill.
 ```maxon
 let EndsWithinMs = 30000
 
 let SleeperLabel = "sleeper="
+
+let OwnLabel = "own="
 
 let TrackVariable = "MAXON_TRACK_DESCENDANTS"
 
@@ -788,23 +791,30 @@ let GrandchildMode = "grandchild"
 
 typealias PidArray = Array with Pid
 
-function detachSleeper() returns ExitCode
+// sleeperDetached detaches a long sleeper and gives its identity.
+function sleeperDetached() returns ProcessIdentity
 	#if os(Windows)
 		var config = Configuration.create(Executable.name("ping"))
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise panic("the sleeper's path is no path")))
 		config.arguments.push("30")
 	#endif
-	let sleeper = try config.runDetached() otherwise return 3
+	let sleeper = try config.runDetached() otherwise panic("the sleeper did not start")
+	let identity = sleeper.identity()
+	sleeper.close()
+	return identity
+end 'sleeperDetached'
+
+function runAsGrandchild() returns ExitCode
+	let sleeper = sleeperDetached()
 	let token = try Process.environmentVariable(TrackVariable) otherwise "unset"
 	print("sawD={token.startsWith("D")}\n")
-	print("{SleeperLabel}{sleeper.identity()}\n")
-	sleeper.close()
+	print("{SleeperLabel}{sleeper}\n")
 	return 0
-end 'detachSleeper'
+end 'runAsGrandchild'
 
 function framedPids(text String) returns PidArray
 	var found = PidArray.create(0)
@@ -819,6 +829,7 @@ function framedPids(text String) returns PidArray
 	return found
 end 'framedPids'
 
+// runAsChild runs the grandchild in an attached run, then detaches a sleeper of its own, which its exit gate names.
 function runAsChild() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var config = Configuration.create(Executable.path(me))
@@ -826,6 +837,8 @@ function runAsChild() returns ExitCode
 	let grandchild = try config.run() otherwise return 3
 	print("{grandchild.stdout.trim()}\n")
 	print("grandchildFrames={framedPids(grandchild.stderr).count()}\n")
+	let own = sleeperDetached()
+	print("{OwnLabel}{own}\n")
 	return 0
 end 'runAsChild'
 
@@ -833,7 +846,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'asAChild'
 		let mode = args.get(1)
-		return detachSleeper() if mode == GrandchildMode else runAsChild()
+		return runAsGrandchild() if mode == GrandchildMode else runAsChild()
 	end 'asAChild'
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
@@ -842,24 +855,27 @@ function main() returns ExitCode
 	config.arguments.push(ChildMode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
-	var printed = ""
-	for line in child.stdout.split("\n") 'eachLine'
-		if line.startsWith(SleeperLabel) then printed = line.trim().replace(SleeperLabel, with: "")
-	end 'eachLine'
-	let sleeper = try ProcessIdentity.fromString(printed) otherwise panic("the child named no sleeper: {child.stdout}")
+	let sleeper = identityAfter(child.stdout, label: SleeperLabel)
+	let own = identityAfter(child.stdout, label: OwnLabel)
 	let framed = framedPids(child.stderr)
-	var listed = false
-	for pid in framed 'eachFrame'
-		if pid == sleeper.pid 'ours'
-			listed = true
-		end 'ours'
-	end 'eachFrame'
-	if not listed then endLeft(sleeper)
-	let ended = endedWithin(sleeper)
+	let ownListed = framed.contains(own.pid)
+	let sleeperListed = framed.contains(sleeper.pid)
+	if not ownListed then endLeft(own)
+	if not sleeperListed then endLeft(sleeper)
+	let ended = endedWithin(own) and endedWithin(sleeper)
 	let grandchildInert = child.stdout.contains("sawD=true") and child.stdout.contains("grandchildFrames=0")
-	print("exit={child.status.code()} framed={framed.count()} listed={listed} grandchildInert={grandchildInert} ended={ended}\n")
+	print("exit={child.status.code()} framed={framed.count()} ownListed={ownListed} grandchildSleeperListed={sleeperListed} grandchildInert={grandchildInert} ended={ended}\n")
 	return 0
 end 'main'
+
+// identityAfter is the identity that the child's line of a label names.
+function identityAfter(text String, label String) returns ProcessIdentity
+	var printed = ""
+	for line in text.split("\n") 'eachLine'
+		if line.startsWith(label) then printed = line.trim().replace(label, with: "")
+	end 'eachLine'
+	return try ProcessIdentity.fromString(printed) otherwise panic("the child named no {label} {text}")
+end 'identityAfter'
 
 function endedWithin(identity ProcessIdentity) returns bool
 	let found = try identity.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the sleeper failed")
@@ -884,10 +900,7 @@ end 'endLeft'
 0
 ```
 ```stdout
-exit=0 framed=1 listed=true grandchildInert=true ended=true
-```
-```Stdout:arm64-macos
-exit=0 framed=0 listed=false grandchildInert=true ended=true
+exit=0 framed=1 ownListed=true grandchildSleeperListed=false grandchildInert=true ended=true
 ```
 
 <!-- test: process-descendants.a-shell-that-is-forking-when-the-audit-finds-it-leaves-nothing-behind -->
