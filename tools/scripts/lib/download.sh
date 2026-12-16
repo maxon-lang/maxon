@@ -2,6 +2,10 @@
 # `download_get` fetches a URL into a file and RETRIES what a repeat can cure: a 5xx answer from the server, and a connection
 # that was reset, cut short or timed out. Any other answer, a 404 and every other client error included, ends it at once.
 # tools/scripts/lib/download.ps1 is its twin for PowerShell and holds the same policy.
+#
+# ⛔ POSIX sh, and no `local`: website/public/install.sh is served on its own and cannot source this file, so `website/scripts/sync-docs.mjs`
+# copies everything below this header into it (and `sync-docs.mjs --check` fails when the copy differs). The names this file
+# creates all start with `Download` or `download_`, because a bash caller's `local` is visible to what it calls.
 
 DownloadAttempts=6
 DownloadFirstBackoffSeconds=1
@@ -15,46 +19,54 @@ DownloadHttpServerErrorLast=599
 # receiving (56).
 DownloadTransientCurlExits="18 28 52 55 56"
 
-# True when the last attempt's HTTP status or curl exit is one that another attempt can cure.
+# download_is_transient STATUS CURL_EXIT: true when the last attempt's HTTP status or curl exit is one that another attempt can cure.
 download_is_transient() {
-	local status="$1" code="$2" transient
-
-	if [ "$code" = 0 ]; then
-		[ "$((10#$status))" -ge "$DownloadHttpServerErrorFirst" ] && [ "$((10#$status))" -le "$DownloadHttpServerErrorLast" ]
+	if [ "$2" = 0 ]; then
+		[ "$1" -ge "$DownloadHttpServerErrorFirst" ] && [ "$1" -le "$DownloadHttpServerErrorLast" ]
 		return
 	fi
 
-	for transient in $DownloadTransientCurlExits; do
-		[ "$code" != "$transient" ] || return 0
+	for download_transient in $DownloadTransientCurlExits; do
+		[ "$2" != "$download_transient" ] || return 0
 	done
 
 	return 1
 }
 
+# What the last attempt was answered with, for a message.
+download_answer() {
+	if [ "$DownloadCurlExit" = 0 ]; then
+		echo "HTTP $DownloadStatus"
+	else
+		echo "curl exit $DownloadCurlExit"
+	fi
+}
+
 # download_get URL DESTINATION [curl argument...]
 # Returns 0 when DESTINATION holds the body, and 1 otherwise with DownloadStatus (the HTTP status, 000 where there was none) and
-# DownloadCurlExit describing the last attempt, for the caller to name. A failed attempt leaves its body in DESTINATION: the caller
-# removes it.
+# DownloadCurlExit describing the last attempt, for the caller to name (`download_answer`). A failed attempt leaves its body in
+# DESTINATION: the caller removes it. DownloadCaller, when set, names the script in the line printed before each new attempt.
 download_get() {
-	local url="$1" destination="$2" attempt=1 delay="$DownloadFirstBackoffSeconds" answer
+	download_url="$1"
+	download_destination="$2"
+	download_attempt=1
+	download_delay="$DownloadFirstBackoffSeconds"
 
 	shift 2
 
 	while :; do
 		DownloadCurlExit=0
-		DownloadStatus="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$destination" -w '%{http_code}' "$url")" || DownloadCurlExit=$?
+		DownloadStatus="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code}' "$download_url")" || DownloadCurlExit=$?
 
 		if [ "$DownloadCurlExit" = 0 ] && { [ "$DownloadStatus" = "$DownloadHttpOk" ] || [ "$DownloadStatus" = "$DownloadHttpNone" ]; }; then
 			return 0
 		fi
 
-		download_is_transient "$DownloadStatus" "$DownloadCurlExit" && [ "$attempt" -lt "$DownloadAttempts" ] || return 1
+		download_is_transient "$DownloadStatus" "$DownloadCurlExit" && [ "$download_attempt" -lt "$DownloadAttempts" ] || return 1
 
-		answer="HTTP $DownloadStatus"
-		[ "$DownloadStatus" != "$DownloadHttpNone" ] || answer="curl exit $DownloadCurlExit"
-		echo "$(basename "$0"): $url answered $answer; attempt $attempt of $DownloadAttempts, trying again in $delay s" >&2
-		sleep "$delay"
-		delay=$((delay * DownloadBackoffFactor))
-		attempt=$((attempt + 1))
+		echo "${DownloadCaller:-$(basename "$0")}: $download_url answered $(download_answer); attempt $download_attempt of $DownloadAttempts, trying again in $download_delay s" >&2
+		sleep "$download_delay"
+		download_delay=$((download_delay * DownloadBackoffFactor))
+		download_attempt=$((download_attempt + 1))
 	done
 }

@@ -223,6 +223,12 @@ options each script's usage lists. The build-from-source steps are the repositor
 (`README.md`, `CONTRIBUTING.md`): seed `.bootstrap/` with `tools/scripts/fetch-seed.sh`, then
 `tools/scripts/build-from-seed.sh`.
 
+⛔ **Each script holds one GENERATED block, the policy of a release download** (the attempts, the backoff, the answers that are
+retried), between the `# >>> generated` and `# <<< generated` lines. The scripts are served on their own and cannot source
+`tools/scripts/lib/download.sh` and `download.ps1`, so `sync-docs.mjs` copies those libraries' bodies into them and `--check`
+fails on drift. Edit the library and run the sync; never edit the block. The libraries stay in what both can carry: POSIX
+`sh` with no `local` for `install.sh`, and ASCII for `install.ps1`.
+
 When either changes, the pages to update are `src/install.ts` (the install commands, which the home
 page and `installation.mdx` both render from), `getting-started/installation.mdx`,
 `getting-started/first-program.md`, `contributing.md`, and the quickstart in `index.astro`.

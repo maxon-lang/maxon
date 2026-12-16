@@ -1,6 +1,8 @@
 // Generate the site's reference pages from the repository's own documentation, and the error-code page from the
 // compiler's diagnostic tables (`maxon-bin/diag/codes.tsv` and `messages.tsv`). It writes no compiler source: the MCP
 // instructions and the breaking-change data return as generators of `tools/gen/` with the MCP server and the breaking-change report.
+// It also writes the release-download policy of `tools/scripts/lib/download.sh` and `download.ps1` into the two installers
+// (`public/install.sh`, `public/install.ps1`), which are served on their own and cannot source them.
 //
 //     node website/scripts/sync-docs.mjs           # rewrite the outputs
 //     node website/scripts/sync-docs.mjs --check   # report drift, change nothing (exit 1 if any)
@@ -1029,6 +1031,62 @@ function checkRuntimeVariables() {
   for (const problem of checkRuntimeVariablesIn(repoRoot)) fail(problem);
 }
 
+// The policy of a release download (attempts, backoff, the answers that are retried) is written once, in the two libraries of the
+// scripts. The installers are served on their own and cannot source them, so each holds a copy between a pair of marker lines,
+// which this script writes and --check holds to the library: a constant or a set changed in one place alone is a drifted output.
+const INSTALLER_POLICY_SOURCES = [
+  { source: 'tools/scripts/lib/download.sh', target: 'website/public/install.sh', restyle: (line) => line, asciiOnly: false },
+  // install.ps1 indents by four spaces and holds the policy inside Install-Maxon, so nothing it defines lands in the session `iex` runs in.
+  { source: 'tools/scripts/lib/download.ps1', target: 'website/public/install.ps1', restyle: (line) => line.replace(/^\t+/, (tabs) => '    '.repeat(tabs.length)), asciiOnly: true },
+];
+const EMBED_BEGIN_MARKER = '# >>> generated from ';
+const EMBED_END_MARKER = '# <<< generated';
+
+// A library's body is what follows its header, the comment that opens the file and ends at its first blank line.
+function libraryBody(text) {
+  const lines = text.split('\n');
+  while (lines.length > 0 && lines.at(-1) === '') lines.pop();
+  const headerEnd = lines.findIndex((line) => line.trim() === '');
+  if (headerEnd < 0) return [];
+  const body = lines.slice(headerEnd + 1);
+  while (body.length > 0 && body[0].trim() === '') body.shift();
+  return body;
+}
+
+// `text` with the lines from its begin marker to its end marker replaced by the generated block, indented as the begin marker is.
+// Returns null, after reporting why, when the markers are not there once each and in order.
+export function embedGeneratedBlock(text, target, source, bodyLines, report) {
+  const lines = text.split('\n');
+  const begins = lines.flatMap((line, index) => (line.trimStart().startsWith(EMBED_BEGIN_MARKER) ? [index] : []));
+  const ends = lines.flatMap((line, index) => (line.trim() === EMBED_END_MARKER ? [index] : []));
+  if (begins.length !== 1 || ends.length !== 1 || ends[0] < begins[0]) {
+    report(`${target}: must hold one "${EMBED_BEGIN_MARKER}${source} ..." line followed by one "${EMBED_END_MARKER}" line, between which the policy of ${source} is written`);
+    return null;
+  }
+
+  const indent = /^\s*/.exec(lines[begins[0]])[0];
+  const begin = `${indent}${EMBED_BEGIN_MARKER}${source} by website/scripts/sync-docs.mjs: edit that file, never this block`;
+  const block = bodyLines.map((line) => (line === '' ? '' : indent + line));
+  return [...lines.slice(0, begins[0]), begin, ...block, `${indent}${EMBED_END_MARKER}`, ...lines.slice(ends[0] + 1)].join('\n');
+}
+
+function installerPolicyWrites() {
+  const writes = [];
+  for (const { source, target, restyle, asciiOnly } of INSTALLER_POLICY_SOURCES) {
+    const body = libraryBody(readRepoText(source)).map(restyle);
+    if (asciiOnly && body.some((line) => /[^\x00-\x7f]/.test(line))) {
+      fail(`${source}: holds a non-ASCII character, which ${target} cannot carry (Windows PowerShell 5.1 decodes it as ISO-8859-1)`);
+      continue;
+    }
+
+    const path = join(repoRoot, target);
+    const current = readText(path);
+    const next = embedGeneratedBlock(current, target, source, body, fail);
+    if (next !== null) writes.push({ label: relative(websiteDir, path).replace(/\\/g, '/'), from: source, path, current, next });
+  }
+  return writes;
+}
+
 async function main() {
   const check = process.argv.includes('--check');
   const renderers = await loadRenderers();
@@ -1103,6 +1161,8 @@ async function main() {
       });
     }
   }
+
+  writes.push(...installerPolicyWrites());
 
   if (problems.length > 0) {
     console.error(`sync-docs: ${problems.length} problem(s); nothing was written.\n`);

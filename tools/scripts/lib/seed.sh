@@ -354,8 +354,7 @@ seed_release_get() {
 		return "$SeedExitNotPublished"
 	fi
 
-	[ "$DownloadStatus" != "$DownloadHttpNone" ] || DownloadStatus=""
-	echo "$(basename "$0"): cannot read $url (${DownloadStatus:+HTTP $DownloadStatus, }curl exit $DownloadCurlExit)" >&2
+	echo "$(basename "$0"): cannot read $url ($(download_answer))" >&2
 	return 1
 }
 

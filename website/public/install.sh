@@ -72,11 +72,11 @@ main() {
 	if [ -n "${MAXON_DOWNLOAD_BASE:-}" ]; then
 		base="$MAXON_DOWNLOAD_BASE"
 		[ "$pinned" -eq 1 ] || fail "MAXON_DOWNLOAD_BASE needs --version: a mirror has no 'latest' to ask"
-		fetch() { curl -fsSL "$1" -o "$2"; }
+		fetch() { download_get "$1" "$2"; }
 	else
 		base="https://github.com/$repo/releases/download"
 		# Only https, and only TLS 1.2 or later, for anything this script runs.
-		fetch() { curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"; }
+		fetch() { download_get "$1" "$2" --proto '=https' --tlsv1.2; }
 		[ "$pinned" -eq 1 ] || version="$(latest_version)"
 	fi
 
@@ -117,10 +117,10 @@ main() {
 	# not list is refused by name before its archive is requested. install-script.yml's mirror tests pin
 	# that order.
 	fetch "$base/v$version/SHA256SUMS" "$tmp/SHA256SUMS" \
-		|| fail "could not download SHA256SUMS for $version — is it a published release?"
+		|| fail "could not download $base/v$version/SHA256SUMS ($(download_answer)): is $version a published release?"
 	[ -n "$(expected_checksum "$tmp" "$asset")" ] || fail "Maxon v$version has no build for $target"
 	fetch "$base/v$version/$asset" "$tmp/$asset" \
-		|| fail "could not download $asset"
+		|| fail "could not download $base/v$version/$asset ($(download_answer))"
 	verify_checksum "$tmp" "$asset"
 
 	tar -xzf "$tmp/$asset" -C "$staging"
@@ -190,6 +190,74 @@ fail() {
 need() {
 	command -v "$1" >/dev/null 2>&1 || fail "this installer needs '$1', which is not on PATH"
 }
+
+DownloadCaller="maxon-install"
+
+# >>> generated from tools/scripts/lib/download.sh by website/scripts/sync-docs.mjs: edit that file, never this block
+DownloadAttempts=6
+DownloadFirstBackoffSeconds=1
+DownloadBackoffFactor=2
+DownloadConnectTimeoutSeconds=30
+DownloadHttpOk=200
+DownloadHttpNone=000
+DownloadHttpServerErrorFirst=500
+DownloadHttpServerErrorLast=599
+# curl's exits for a transfer cut short (18), a timeout (28), an empty reply (52) and a connection that failed in sending (55) or
+# receiving (56).
+DownloadTransientCurlExits="18 28 52 55 56"
+
+# download_is_transient STATUS CURL_EXIT: true when the last attempt's HTTP status or curl exit is one that another attempt can cure.
+download_is_transient() {
+	if [ "$2" = 0 ]; then
+		[ "$1" -ge "$DownloadHttpServerErrorFirst" ] && [ "$1" -le "$DownloadHttpServerErrorLast" ]
+		return
+	fi
+
+	for download_transient in $DownloadTransientCurlExits; do
+		[ "$2" != "$download_transient" ] || return 0
+	done
+
+	return 1
+}
+
+# What the last attempt was answered with, for a message.
+download_answer() {
+	if [ "$DownloadCurlExit" = 0 ]; then
+		echo "HTTP $DownloadStatus"
+	else
+		echo "curl exit $DownloadCurlExit"
+	fi
+}
+
+# download_get URL DESTINATION [curl argument...]
+# Returns 0 when DESTINATION holds the body, and 1 otherwise with DownloadStatus (the HTTP status, 000 where there was none) and
+# DownloadCurlExit describing the last attempt, for the caller to name (`download_answer`). A failed attempt leaves its body in
+# DESTINATION: the caller removes it. DownloadCaller, when set, names the script in the line printed before each new attempt.
+download_get() {
+	download_url="$1"
+	download_destination="$2"
+	download_attempt=1
+	download_delay="$DownloadFirstBackoffSeconds"
+
+	shift 2
+
+	while :; do
+		DownloadCurlExit=0
+		DownloadStatus="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code}' "$download_url")" || DownloadCurlExit=$?
+
+		if [ "$DownloadCurlExit" = 0 ] && { [ "$DownloadStatus" = "$DownloadHttpOk" ] || [ "$DownloadStatus" = "$DownloadHttpNone" ]; }; then
+			return 0
+		fi
+
+		download_is_transient "$DownloadStatus" "$DownloadCurlExit" && [ "$download_attempt" -lt "$DownloadAttempts" ] || return 1
+
+		echo "${DownloadCaller:-$(basename "$0")}: $download_url answered $(download_answer); attempt $download_attempt of $DownloadAttempts, trying again in $download_delay s" >&2
+		sleep "$download_delay"
+		download_delay=$((download_delay * DownloadBackoffFactor))
+		download_attempt=$((download_attempt + 1))
+	done
+}
+# <<< generated
 
 # A version is interpolated into URLs and file names, so anything but a version's own characters is refused.
 check_version() {

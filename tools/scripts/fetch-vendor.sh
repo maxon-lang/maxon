@@ -149,7 +149,7 @@ for tool in $tools; do
 	echo "fetch-vendor.sh: fetching $tool $version for $target"
 	archive="$work/$(basename "$url")"
 	download_get "$url" "$archive" \
-		|| { rm -f "$archive"; echo "fetch-vendor.sh: download failed: $url (HTTP $DownloadStatus, curl exit $DownloadCurlExit)" >&2; exit 1; }
+		|| { rm -f "$archive"; echo "fetch-vendor.sh: download failed: $url ($(download_answer))" >&2; exit 1; }
 
 	# ⛔ VERIFY OR REFUSE, and DELETE what failed. Leaving a mismatched archive on disk invites a
 	# second run to find it and skip the download, which is how an unverified file becomes the one in

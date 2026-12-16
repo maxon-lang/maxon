@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkCitedRepoPathsIn, checkRuntimeVariablesIn } from './sync-docs.mjs';
+import { checkCitedRepoPathsIn, checkRuntimeVariablesIn, embedGeneratedBlock } from './sync-docs.mjs';
 
 test('checkCitedRepoPathsIn checks tracked paths and skips globs, build outputs, MCP methods, and fences', () => {
   const root = mkdtempSync(join(tmpdir(), 'sync-docs-paths-'));
@@ -100,6 +100,37 @@ test('checkRuntimeVariablesIn names a variable row the table lacks and a table r
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('embedGeneratedBlock rewrites what lies between its markers, indented as the begin marker is, and nothing else', () => {
+  const text = ['before', '    # >>> generated from lib.ps1 by website/scripts/sync-docs.mjs: stale', '    $Old = 1', '    # <<< generated', 'after'].join('\n');
+  const problems = [];
+  const next = embedGeneratedBlock(text, 'install.ps1', 'lib.ps1', ['$Attempts = 6', '', 'function Get-Url {', '    return 1', '}'], (problem) => problems.push(problem));
+  assert.deepEqual(problems, []);
+  assert.equal(
+    next,
+    [
+      'before',
+      '    # >>> generated from lib.ps1 by website/scripts/sync-docs.mjs: edit that file, never this block',
+      '    $Attempts = 6',
+      '',
+      '    function Get-Url {',
+      '        return 1',
+      '    }',
+      '    # <<< generated',
+      'after',
+    ].join('\n'),
+  );
+  assert.equal(embedGeneratedBlock(next, 'install.ps1', 'lib.ps1', ['$Attempts = 6', '', 'function Get-Url {', '    return 1', '}'], () => assert.fail('a block is its own fixed point')), next);
+});
+
+test('embedGeneratedBlock refuses a file without exactly one pair of markers in order', () => {
+  const problems = [];
+  const report = (problem) => problems.push(problem);
+  assert.equal(embedGeneratedBlock('no markers\n', 'install.sh', 'lib.sh', ['A=1'], report), null);
+  assert.equal(embedGeneratedBlock('# <<< generated\n# >>> generated from lib.sh x\n', 'install.sh', 'lib.sh', ['A=1'], report), null);
+  assert.equal(embedGeneratedBlock('# >>> generated from lib.sh x\n# <<< generated\n# >>> generated from lib.sh x\n# <<< generated\n', 'install.sh', 'lib.sh', ['A=1'], report), null);
+  assert.equal(problems.length, 3);
 });
 
 test('checkRuntimeVariablesIn refuses a document with no such table', () => {

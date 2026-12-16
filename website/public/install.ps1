@@ -67,11 +67,80 @@ function Install-Maxon {
         $env:PSModulePath = "$hostModules;$env:PSModulePath".TrimEnd(';')
     }
 
-    # The progress bar slows Invoke-WebRequest by an order of magnitude on Windows PowerShell 5.1.
-    $ProgressPreference = 'SilentlyContinue'
     $repo = 'maxon-lang/maxon'
     $claudePlugin = 'maxon-lsp'
     $installEntries = @('stdlib', 'runtime', 'examples', 'docs')
+    $Caller = 'maxon-install'
+
+    # >>> generated from tools/scripts/lib/download.ps1 by website/scripts/sync-docs.mjs: edit that file, never this block
+    $DownloadAttempts = 6
+    $DownloadFirstBackoffSeconds = 1
+    $DownloadBackoffFactor = 2
+    $DownloadDefaultBase = 'https://github.com/maxon-lang/maxon/releases/download'
+    $DownloadServerErrorFirst = 500
+    $DownloadServerErrorLast = 599
+    $DownloadTransientStatuses = @(
+        [Net.WebExceptionStatus]::Timeout,
+        [Net.WebExceptionStatus]::ConnectionClosed,
+        [Net.WebExceptionStatus]::ReceiveFailure,
+        [Net.WebExceptionStatus]::SendFailure,
+        [Net.WebExceptionStatus]::KeepAliveFailure
+    )
+
+    function Get-ReleaseUrl([string]$ForTag, [string]$Asset) {
+        $base = $env:MAXON_DOWNLOAD_BASE
+        if (-not $base) { $base = $DownloadDefaultBase }
+        return "$($base.TrimEnd('/'))/$ForTag/$Asset"
+    }
+
+    function Test-TransientDownloadFailure([Net.WebException]$Failure) {
+        $response = $Failure.Response
+        if ($response -is [Net.HttpWebResponse]) {
+            $code = [int]$response.StatusCode
+            return $code -ge $DownloadServerErrorFirst -and $code -le $DownloadServerErrorLast
+        }
+        return $DownloadTransientStatuses -contains $Failure.Status
+    }
+
+    # Downloads the asset of the release into $Destination; $false when the release holds none such, and a refusal naming the URL for any
+    # other failure: a refused connection says nothing about whether the release exists.
+    function Get-ReleaseAsset([string]$Caller, [string]$ForTag, [string]$Asset, [string]$Destination) {
+        $url = Get-ReleaseUrl $ForTag $Asset
+        $uri = [Uri]$url
+
+        if ($uri.IsFile) {
+            if (-not [IO.File]::Exists($uri.LocalPath)) { return $false }
+            [IO.File]::Copy($uri.LocalPath, $Destination)
+            return $true
+        }
+
+        # Windows PowerShell's default protocols include versions GitHub refuses.
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $delay = $DownloadFirstBackoffSeconds
+
+        for ($attempt = 1; ; $attempt++) {
+            $client = New-Object Net.WebClient
+            try {
+                $client.DownloadFile($url, $Destination)
+                return $true
+            } catch [Net.WebException] {
+                $failure = $_.Exception
+                while (-not ($failure -is [Net.WebException]) -and $failure.InnerException) { $failure = $failure.InnerException }
+                if ([IO.File]::Exists($Destination)) { [IO.File]::Delete($Destination) }
+                $response = $failure.Response
+                if ($response -is [Net.HttpWebResponse] -and $response.StatusCode -eq [Net.HttpStatusCode]::NotFound) { return $false }
+                if ($attempt -ge $DownloadAttempts -or -not (Test-TransientDownloadFailure $failure)) { throw "${Caller}: cannot read ${url}: $($failure.Message)" }
+                $answer = if ($response -is [Net.HttpWebResponse]) { "HTTP $([int]$response.StatusCode)" } else { "$($failure.Status)" }
+                [Console]::Error.WriteLine("${Caller}: $url answered $answer; attempt $attempt of $DownloadAttempts, trying again in $delay s")
+            } finally {
+                $client.Dispose()
+            }
+
+            Start-Sleep -Seconds $delay
+            $delay = $delay * $DownloadBackoffFactor
+        }
+    }
+    # <<< generated
 
     function Say([string]$message) { Write-Host "maxon-install: $message" }
 
@@ -164,11 +233,9 @@ function Install-Maxon {
         return $null
     }
 
-    function Get-Download([string]$url, [string]$path) {
-        try {
-            Invoke-WebRequest -Uri $url -OutFile $path -UseBasicParsing
-        } catch {
-            throw "could not download $url ($($_.Exception.Message))"
+    function Get-Download([string]$tag, [string]$asset, [string]$path) {
+        if (-not (Get-ReleaseAsset $Caller $tag $asset $path)) {
+            throw "could not download $(Get-ReleaseUrl $tag $asset) (HTTP 404)"
         }
     }
 
@@ -429,13 +496,8 @@ function Install-Maxon {
         Test-ReleaseVersion $RequestedVersion
     }
 
-    if (-not [string]::IsNullOrEmpty($env:MAXON_DOWNLOAD_BASE)) {
-        $base = $env:MAXON_DOWNLOAD_BASE.TrimEnd('/')
-        if (-not $pinned) {
-            throw "MAXON_DOWNLOAD_BASE needs -Version: a mirror has no 'latest' to ask"
-        }
-    } else {
-        $base = "https://github.com/$repo/releases/download"
+    if (-not [string]::IsNullOrEmpty($env:MAXON_DOWNLOAD_BASE) -and -not $pinned) {
+        throw "MAXON_DOWNLOAD_BASE needs -Version: a mirror has no 'latest' to ask"
     }
     $release = if ($pinned) { $RequestedVersion } else { Get-LatestVersion }
 
@@ -474,11 +536,11 @@ function Install-Maxon {
             # SHA256SUMS before the archive: it lists exactly the builds this release has, so a machine it
             # does not list is refused by name before its archive is requested. install-script.yml's mirror
             # tests pin that order.
-            Get-Download "$base/v$release/SHA256SUMS" $sums
+            Get-Download "v$release" 'SHA256SUMS' $sums
             if ($null -eq (Get-ExpectedChecksum $sums $asset)) {
                 throw "Maxon v$release has no build for $target"
             }
-            Get-Download "$base/v$release/$asset" $zip
+            Get-Download "v$release" $asset $zip
             Test-Checksum $sums $zip
 
             $expanded = Join-Path $staging 'expanded'
@@ -559,7 +621,10 @@ function Install-Maxon {
         $global:LASTEXITCODE = 0
     } catch {
         $global:LASTEXITCODE = 1
-        [Console]::Error.WriteLine("maxon-install: $($_.Exception.Message)")
+        # A refusal of the download (Get-ReleaseAsset) names its caller itself.
+        $message = $_.Exception.Message
+        if (-not $message.StartsWith('maxon-install: ')) { $message = "maxon-install: $message" }
+        [Console]::Error.WriteLine($message)
     }
 } $Version $Force.IsPresent (-not $NoPathUpdate.IsPresent) $ClaudePlugin.IsPresent $NoClaudePlugin.IsPresent $PrintRoot.IsPresent
 Remove-Item -Path Function:\Install-Maxon
