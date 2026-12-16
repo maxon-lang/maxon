@@ -992,6 +992,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | 1a4723a4 | A file of a sidecar whose name is no path of the host is recorded as named and read from nowhere | 275516 | 4280 | 4205 | 4248 | 12432932 | 1133.1 | 1182.1 | desky x64-windows |  | 2416 | 81259 | 9.1 | 2.7 | 1.1 |
 | 2026-12-16 | ac53451b | A refusal to attach is named once, by the debuggee library, with the host's hint | 275546 | 4203 | 4315 | 4205 | 12435556 | 1124.8 | 1172.2 | desky x64-windows |  | 2494 | 81318 | 5.0 | 8.2 | 1.8 |
 | 2026-12-16 | bf92115d | An attached run's process tree ends with the program that started it, however that program dies, on every host | 275507 | 4854 | 4887 | 4831 | 12434468 | 1125.7 | 1172.0 | eric-pc x64-windows |  | 3099 | 81562 | 1.8 | 1.4 | 1.9 |
+| 2026-12-16 | 0b5d26dc | The build cache keeps each compiler's entries apart and drops a superseded compiler's | 275773 | 4177 | 4151 | 4174 | 12445732 | 1127.1 | 1175.3 | desky x64-windows |  | 2381 | 81562 | 2.6 | 2.8 | 0.3 |
 
 ## Growth with the size of a program
 
@@ -1141,6 +1142,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | 1a4723a4 | desky x64-windows | 6 | 64375143 | 10345.4 | 8859 | 1115.7 | 1.999 | 2.27 | 1.93 | — | 167593512 | 2.015 |
 | 2026-12-16 | ac53451b | desky x64-windows | 6 | 64375905 | 10345.4 | 8453 | 1112.1 | 1.999 | 1.91 | 1.81 | — | 167594233 | 2.015 |
 | 2026-12-16 | bf92115d | eric-pc x64-windows | 6 | 64382278 | 10335.3 | 10515 | 1115.4 | 1.999 | 2.11 | 1.84 | — | 167592038 | 2.015 |
+| 2026-12-16 | 0b5d26dc | desky x64-windows | 6 | 64384085 | 10345.9 | 8593 | 1119.3 | 1.999 | 2.36 | 1.92 | — | 167594207 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
