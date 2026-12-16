@@ -1,0 +1,124 @@
+// The tls-interop listener cases bound their first exchange by a cold start of openssl, coldStartTimeoutMs, and every later
+// one by probeTimeoutMs: the first start of openssl on a machine pages it in from disk, which takes seconds on a slow runner.
+// This program is its own openssl: started as `s_client`, it sleeps coldStartDelayMs the first time (the marker file says a
+// start has happened) and then runs the openssl on PATH with its arguments. Its first exchange outlasts probeTimeoutMs
+// and is accepted; a first exchange bounded by probeTimeoutMs reports `accept: timedOut` instead. Built, it is also a cold
+// openssl for specs/tls-interop.md itself: MAXON_OPENSSL naming it, with the marker absent, gives those cases a cold start.
+// Manual: it waits out a start of five seconds and needs OpenSSL 1.1.1 or later on PATH; run it when the listener cases'
+// exchanges change.
+// native-only
+// runs: manual
+// deadline-ms: 30000
+//> first: accepted, s_client exit=0 heard=true
+//> second: accepted, s_client exit=0 heard=true
+
+let probeTimeoutMs = 4000
+
+let coldStartTimeoutMs = 20000
+
+// Longer than probeTimeoutMs and shorter than coldStartTimeoutMs.
+let coldStartDelayMs = 5000
+
+let coldMarker = "tls-interop-cold-start.marker"
+
+let greeting = "hello"
+
+let verificationTime = 1767225600
+
+let rootHex = "3082012f3081d6a003020102020101300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a300f310d300b06035504030c04526f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000469fd1970f970c21034e836c954aefc78dffef4a3d72650f1ec5e70559cc0663d0722d3408f27d8be5a08ceb432c37b7049cc8758c88c3d85e4db83aa471b62b7a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d0403020348003045022053bac2d2f62299dd459d79bce22d671aeeb6ee3ed03a2f344be8a8392fd47b3e022100d8f59bc3b1ba00dc51028c7f1b8e99d86d4bb4126e22717c32988498c07f64d7"
+
+let leafP256Hex = "3082015930820100a00302010202010a300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a300f310d300b06035504030c046c6561663059301306072a8648ce3d020106082a8648ce3d030107034200040b019cfdb984d032a96907cca9a63888323695b6404a7ddaacc63b5559364f2ca48f2b5d0e1151b6c0b5d17286d9a522cee437c42f410742ebb8493775fc47e9a34d304b300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b0601050507030130160603551d11040f300d820b6578616d706c652e636f6d300a06082a8648ce3d040302034700304402203bc12c6f77062e5eed59186b72a95e9652f4398685b8845ad8112a5085bb7ab602207c9761426fa260535fb0fa49efe2624a1f34e8e04eb43d8f3c72dd072e736197"
+
+let keyP256Hex = "3041020100301306072a8648ce3d020106082a8648ce3d0301070427302502010104200f9999d9198528f9f986f8315fe0c7aaf7b2aef840198d77b859dc4f4a8c4a2b"
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function pathOf(name String) returns FilePath
+	return try FilePath.from(name) otherwise panic("not a path")
+end 'pathOf'
+
+// actAsOpenssl is the program started as openssl: a cold first start, then the openssl on PATH with the same arguments.
+function actAsOpenssl(given StringArray) returns ExitCode
+	if not File.exists(pathOf(coldMarker)) 'cold'
+		try File.writeText(pathOf(coldMarker), content: "started\n") otherwise panic("could not write the marker")
+		sleep(coldStartDelayMs)
+	end 'cold'
+	var configuration = Configuration.create(Executable.name("openssl"))
+	var arguments = StringArray.create(0)
+	for i in 1 upto given.count() 'eachArgument'
+		arguments.push(given.get(i).clone())
+	end 'eachArgument'
+	configuration.arguments = arguments
+	configuration.standardInput = InputSource.none
+	let result = try configuration.run() otherwise return 3
+	print(result.stdout)
+	return 0 if result.exitCode() == 0 else 1
+end 'actAsOpenssl'
+
+function serveOnce(mutates listener TlsListener) returns String
+	var stream = try listener.accept() otherwise return "accept: timedOut"
+	try stream.setReadDeadline(probeTimeoutMs) otherwise panic("no read deadline")
+	_ = try stream.send("{greeting}\n") otherwise panic("unsent")
+	try stream.shutdownWrite() otherwise panic("not shut")
+	_ = try stream.readSome(16) otherwise ByteArray.create(0)
+	stream.close()
+	return "accepted"
+end 'serveOnce'
+
+function exchange(label String, directory String, timeoutMs WaitDeadlineMs) returns String
+	var options = TlsServerOptions.create(try TlsIdentity.fromDer(ByteArrays from [fromHex(leafP256Hex)], key: fromHex(keyP256Hex)) otherwise panic("identity refused"))
+	options.setVerificationTime(verificationTime)
+	var listener = try TlsListener.bind("127.0.0.1", port: 0, options: options) otherwise panic("bind refused")
+	let acceptBoundMs = try timeoutMs as SocketDeadlineMs otherwise panic("an exchange's bound is no socket deadline")
+	try listener.setAcceptDeadline(acceptBoundMs) otherwise panic("no accept deadline")
+	let port = listener.port()
+	let peer = async serveOnce(listener)
+	let program = try Process.executablePath() otherwise panic("no executable path")
+	var configuration = Configuration.create(Executable.path(program))
+	configuration.arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "example.com", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "example.com", "-attime", "{verificationTime}", "-ign_eof", "-tls1_3"]
+	configuration.standardInput = InputSource.none
+	configuration.deadline = MxWaitDeadline.within(timeoutMs)
+	let result = try configuration.run() otherwise (error) 'failed'
+		let unserved = await peer
+		listener.close()
+		return "{label}: {unserved}, s_client: {error.displayReason()}"
+	end 'failed'
+	let heard = result.stdout.contains("\n{greeting}\n") or result.stdout.startsWith("{greeting}\n")
+	let server = await peer
+	listener.close()
+	return "{label}: {server}, s_client exit={result.exitCode()} heard={heard}"
+end 'exchange'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 1 and arguments.get(1) == "s_client" then return actAsOpenssl(arguments)
+	let directory = "tls-cold-start"
+	try Directory.createAll(pathOf(directory)) otherwise panic("could not create {directory}")
+	let pem = try Pem.encode("CERTIFICATE", data: fromHex(rootHex)) otherwise panic("PEM refused")
+	try File.writeText(pathOf("{directory}/root.pem"), content: pem) otherwise panic("could not stage root.pem")
+	try File.delete(pathOf(coldMarker)) otherwise ignore
+	print("{exchange("first", directory: directory, timeoutMs: coldStartTimeoutMs)}\n")
+	print("{exchange("second", directory: directory, timeoutMs: probeTimeoutMs)}\n")
+	try File.delete(pathOf(coldMarker)) otherwise ignore
+	try File.delete(pathOf("{directory}/root.pem")) otherwise ignore
+	try Directory.delete(pathOf(directory)) otherwise ignore
+	return 0
+end 'main'

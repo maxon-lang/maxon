@@ -1385,6 +1385,7 @@ tls12 dropped: reply=gnip protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305S
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-tls13 -->
+<!-- deadline: starts openssl, whose first start on a machine pages it in from disk: about a second on a runner under the spec step, and ten times that on one whose every tool start is slow -->
 A `TlsListener` accepts a live `openssl s_client` over loopback in TLS 1.3 under each of the three suites, the client restricted to one with `-ciphersuites`. `s_client` verifies the server's chain and name (`-verify_return_error`, `-verify_hostname`, at the case's fixed time) and prints the line the listener sends first; the listener ends its stream with `shutdownWrite` and reads the client's close_notify as the end of the stream. `s_client` is given no input, and `-ign_eof` keeps the end of that empty input from ending the connection before the listener's line arrives. A line prints what the listener negotiated and sent, how its stream ended, and the client's exit code, verification, negotiated suite and whether it printed the line.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1490,9 +1491,13 @@ let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d03010704273025
 
 let verificationTime = 1767225600
 
-// Each exchange's accept, read and s_client run end within this, below the runner's 10 s deadline of the whole program,
+// Each exchange's accept, read and s_client run end within this, below the runner's deadline of the whole program,
 // so that an exchange that never ends reports what s_client printed and whether the accept timed out.
 let probeTimeoutMs = 4000
+
+// The first exchange's accept and s_client run end within this instead: its s_client may be the machine's first start of
+// openssl, which pages the executable and its libraries in from disk, and the program's later starts find them in memory.
+let coldStartTimeoutMs = 20000
 
 let maxClientAttempts = 5
 
@@ -1616,7 +1621,7 @@ function clientFault(error MxSubprocessError) returns String
 	end 'error'
 end 'clientFault'
 
-function attemptClient(directory String, port NetworkPort, options StringArray) returns ClientOutcome
+function attemptClient(directory String, port NetworkPort, options StringArray, timeoutMs WaitDeadlineMs) returns ClientOutcome
 	var arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "example.com", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "example.com", "-attime", "{verificationTime}", "-ign_eof"]
 	for option in options 'eachOption'
 		arguments.push(option.clone())
@@ -1624,7 +1629,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	var configuration = Configuration.create(opensslExecutable())
 	configuration.arguments = arguments
 	configuration.standardInput = InputSource.none
-	configuration.deadline = MxWaitDeadline.within(probeTimeoutMs)
+	configuration.deadline = MxWaitDeadline.within(timeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
 		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
@@ -1639,18 +1644,19 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	return ClientOutcome.observed("exit={result.exitCode()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
-function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray) returns String
+function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
 	for _ in 0 upto maxClientAttempts 'attempts'
 		var listener = try TlsListener.bind("127.0.0.1", port: 0, options: serverOptions) otherwise (error) 'refused'
 			return "{label}: bind: {describe(error)}"
 		end 'refused'
-		try listener.setAcceptDeadline(probeTimeoutMs) otherwise (error) 'unbounded'
+		let acceptBoundMs = try timeoutMs as SocketDeadlineMs otherwise panic("an exchange's bound is no socket deadline")
+		try listener.setAcceptDeadline(acceptBoundMs) otherwise (error) 'unbounded'
 			listener.close()
 			return "{label}: deadline: {describe(error)}"
 		end 'unbounded'
 		let listenerPort = listener.port()
 		let peer = async serveOnce(listener)
-		let outcome = attemptClient(directory, port: listenerPort, options: clientOptions)
+		let outcome = attemptClient(directory, port: listenerPort, options: clientOptions, timeoutMs: timeoutMs)
 		let server = await peer
 		var armLeaves1 = false
 		var armResult1 = ""
@@ -1674,10 +1680,12 @@ end 'exchange'
 
 function main() returns ExitCode
 	let directory = workspace()
+	var timeoutMs = coldStartTimeoutMs as WaitDeadlineMs
 	for suite in ["TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256"] 'eachSuite'
 		var server = trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))
 		try server.setProtocols(TlsProtocolArray from [TlsProtocol.tls13]) otherwise return 1
-		print("{exchange(suite, directory: directory, serverOptions: server, clientOptions: ["-tls1_3", "-ciphersuites", suite.clone()])}\n")
+		print("{exchange(suite, directory: directory, serverOptions: server, clientOptions: ["-tls1_3", "-ciphersuites", suite.clone()], timeoutMs: timeoutMs)}\n")
+		timeoutMs = probeTimeoutMs
 	end 'eachSuite'
 	unstage(directory)
 	return 0
@@ -1693,6 +1701,7 @@ TLS_CHACHA20_POLY1305_SHA256: server[sent=hello protocol=tls13 suite=tls13/chaCh
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-tls12 -->
+<!-- deadline: starts openssl, whose first start on a machine pages it in from disk: about a second on a runner under the spec step, and ten times that on one whose every tool start is slow -->
 The same in TLS 1.2 under each of the six suites: the listener holds the P-256 identity for the ECDSA suites and the RSA identity for the RSA ones.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1798,9 +1807,13 @@ let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d03010704273025
 
 let verificationTime = 1767225600
 
-// Each exchange's accept, read and s_client run end within this, below the runner's 10 s deadline of the whole program,
+// Each exchange's accept, read and s_client run end within this, below the runner's deadline of the whole program,
 // so that an exchange that never ends reports what s_client printed and whether the accept timed out.
 let probeTimeoutMs = 4000
+
+// The first exchange's accept and s_client run end within this instead: its s_client may be the machine's first start of
+// openssl, which pages the executable and its libraries in from disk, and the program's later starts find them in memory.
+let coldStartTimeoutMs = 20000
 
 let maxClientAttempts = 5
 
@@ -1924,7 +1937,7 @@ function clientFault(error MxSubprocessError) returns String
 	end 'error'
 end 'clientFault'
 
-function attemptClient(directory String, port NetworkPort, options StringArray) returns ClientOutcome
+function attemptClient(directory String, port NetworkPort, options StringArray, timeoutMs WaitDeadlineMs) returns ClientOutcome
 	var arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "example.com", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "example.com", "-attime", "{verificationTime}", "-ign_eof"]
 	for option in options 'eachOption'
 		arguments.push(option.clone())
@@ -1932,7 +1945,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	var configuration = Configuration.create(opensslExecutable())
 	configuration.arguments = arguments
 	configuration.standardInput = InputSource.none
-	configuration.deadline = MxWaitDeadline.within(probeTimeoutMs)
+	configuration.deadline = MxWaitDeadline.within(timeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
 		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
@@ -1947,18 +1960,19 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	return ClientOutcome.observed("exit={result.exitCode()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
-function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray) returns String
+function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
 	for _ in 0 upto maxClientAttempts 'attempts'
 		var listener = try TlsListener.bind("127.0.0.1", port: 0, options: serverOptions) otherwise (error) 'refused'
 			return "{label}: bind: {describe(error)}"
 		end 'refused'
-		try listener.setAcceptDeadline(probeTimeoutMs) otherwise (error) 'unbounded'
+		let acceptBoundMs = try timeoutMs as SocketDeadlineMs otherwise panic("an exchange's bound is no socket deadline")
+		try listener.setAcceptDeadline(acceptBoundMs) otherwise (error) 'unbounded'
 			listener.close()
 			return "{label}: deadline: {describe(error)}"
 		end 'unbounded'
 		let listenerPort = listener.port()
 		let peer = async serveOnce(listener)
-		let outcome = attemptClient(directory, port: listenerPort, options: clientOptions)
+		let outcome = attemptClient(directory, port: listenerPort, options: clientOptions, timeoutMs: timeoutMs)
 		let server = await peer
 		var armLeaves1 = false
 		var armResult1 = ""
@@ -1980,22 +1994,24 @@ function exchange(label String, directory String, serverOptions TlsServerOptions
 	return "{label}: s_client abandoned its own input in all {maxClientAttempts} attempts"
 end 'exchange'
 
-function line(directory String, name String, rsa bool) returns String
+function line(directory String, name String, rsa bool, timeoutMs WaitDeadlineMs) returns String
 	var server = trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))
 	if rsa 'rsaCertificate'
 		server = trustedServer(identityOf(leafRsaHex, keyHex: keyRsaHex))
 	end 'rsaCertificate'
 	try server.setProtocols(TlsProtocolArray from [TlsProtocol.tls12]) otherwise return "protocols refused"
-	return exchange(name, directory: directory, serverOptions: server, clientOptions: ["-tls1_2", "-cipher", name.clone()])
+	return exchange(name, directory: directory, serverOptions: server, clientOptions: ["-tls1_2", "-cipher", name.clone()], timeoutMs: timeoutMs)
 end 'line'
 
 function main() returns ExitCode
 	let directory = workspace()
+	var timeoutMs = coldStartTimeoutMs as WaitDeadlineMs
 	for name in ["ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-ECDSA-AES256-GCM-SHA384", "ECDHE-ECDSA-CHACHA20-POLY1305"] 'eachEcdsa'
-		print("{line(directory, name: name, rsa: false)}\n")
+		print("{line(directory, name: name, rsa: false, timeoutMs: timeoutMs)}\n")
+		timeoutMs = probeTimeoutMs
 	end 'eachEcdsa'
 	for name in ["ECDHE-RSA-AES128-GCM-SHA256", "ECDHE-RSA-AES256-GCM-SHA384", "ECDHE-RSA-CHACHA20-POLY1305"] 'eachRsa'
-		print("{line(directory, name: name, rsa: true)}\n")
+		print("{line(directory, name: name, rsa: true, timeoutMs: timeoutMs)}\n")
 	end 'eachRsa'
 	unstage(directory)
 	return 0
@@ -2014,6 +2030,7 @@ ECDHE-RSA-CHACHA20-POLY1305: server[sent=hello protocol=tls12 suite=tls12/ecdheR
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-mutual-tls -->
+<!-- deadline: starts openssl, whose first start on a machine pages it in from disk: about a second on a runner under the spec step, and ten times that on one whose every tool start is slow -->
 Mutual TLS with the listener requiring a client certificate under the client root and `openssl s_client` presenting its P-256 leaf (`-cert`, `-key`), in TLS 1.3 and in TLS 1.2: the listener sees one peer certificate.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -2119,9 +2136,13 @@ let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d03010704273025
 
 let verificationTime = 1767225600
 
-// Each exchange's accept, read and s_client run end within this, below the runner's 10 s deadline of the whole program,
+// Each exchange's accept, read and s_client run end within this, below the runner's deadline of the whole program,
 // so that an exchange that never ends reports what s_client printed and whether the accept timed out.
 let probeTimeoutMs = 4000
+
+// The first exchange's accept and s_client run end within this instead: its s_client may be the machine's first start of
+// openssl, which pages the executable and its libraries in from disk, and the program's later starts find them in memory.
+let coldStartTimeoutMs = 20000
 
 let maxClientAttempts = 5
 
@@ -2245,7 +2266,7 @@ function clientFault(error MxSubprocessError) returns String
 	end 'error'
 end 'clientFault'
 
-function attemptClient(directory String, port NetworkPort, options StringArray) returns ClientOutcome
+function attemptClient(directory String, port NetworkPort, options StringArray, timeoutMs WaitDeadlineMs) returns ClientOutcome
 	var arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "example.com", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "example.com", "-attime", "{verificationTime}", "-ign_eof"]
 	for option in options 'eachOption'
 		arguments.push(option.clone())
@@ -2253,7 +2274,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	var configuration = Configuration.create(opensslExecutable())
 	configuration.arguments = arguments
 	configuration.standardInput = InputSource.none
-	configuration.deadline = MxWaitDeadline.within(probeTimeoutMs)
+	configuration.deadline = MxWaitDeadline.within(timeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
 		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
@@ -2268,18 +2289,19 @@ function attemptClient(directory String, port NetworkPort, options StringArray) 
 	return ClientOutcome.observed("exit={result.exitCode()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
-function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray) returns String
+function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
 	for _ in 0 upto maxClientAttempts 'attempts'
 		var listener = try TlsListener.bind("127.0.0.1", port: 0, options: serverOptions) otherwise (error) 'refused'
 			return "{label}: bind: {describe(error)}"
 		end 'refused'
-		try listener.setAcceptDeadline(probeTimeoutMs) otherwise (error) 'unbounded'
+		let acceptBoundMs = try timeoutMs as SocketDeadlineMs otherwise panic("an exchange's bound is no socket deadline")
+		try listener.setAcceptDeadline(acceptBoundMs) otherwise (error) 'unbounded'
 			listener.close()
 			return "{label}: deadline: {describe(error)}"
 		end 'unbounded'
 		let listenerPort = listener.port()
 		let peer = async serveOnce(listener)
-		let outcome = attemptClient(directory, port: listenerPort, options: clientOptions)
+		let outcome = attemptClient(directory, port: listenerPort, options: clientOptions, timeoutMs: timeoutMs)
 		let server = await peer
 		var armLeaves1 = false
 		var armResult1 = ""
@@ -2303,6 +2325,7 @@ end 'exchange'
 
 function main() returns ExitCode
 	let directory = workspace()
+	var timeoutMs = coldStartTimeoutMs as WaitDeadlineMs
 	for protocol in TlsProtocol.allCases 'eachProtocol'
 		var server = trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))
 		try server.requireClientCertificates(RootCertificates from [fromHex(clientRootHex)]) otherwise return 1
@@ -2313,7 +2336,8 @@ function main() returns ExitCode
 		options.push("{directory}/client.pem")
 		options.push("-key")
 		options.push("{directory}/client.key")
-		print("{exchange(protocol.name, directory: directory, serverOptions: server, clientOptions: options)}\n")
+		print("{exchange(protocol.name, directory: directory, serverOptions: server, clientOptions: options, timeoutMs: timeoutMs)}\n")
+		timeoutMs = probeTimeoutMs
 	end 'eachProtocol'
 	unstage(directory)
 	return 0
