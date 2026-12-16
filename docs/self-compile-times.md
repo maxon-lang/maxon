@@ -983,6 +983,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | ad89fced | A run through a launcher route returns once what its transport started has ended | 275063 | 4849 | 4844 | 4893 | 12406884 | 1114.5 | 1162.1 | eric-pc x64-windows |  | 2965 | 80681 | 3.4 | 17.1 | 1.3 |
 | 2026-12-16 | f11f721e | On macOS the monitor's sleep and the event queue's timed wait end on critical kqueue timers, which xnu arms with no leeway | 275063 | 4860 | 4917 | 4876 | 12406884 | 1122.7 | 1170.6 | eric-pc x64-windows |  | 3030 | 80740 | 0.9 | 17.0 | 1.7 |
 | 2026-12-16 | 8fa2397f | WSL's launcher holds a Linux program's deadline from its start inside Linux, and an end of a launcher that has gone is complete | 275109 | 4790 | 4885 | 4823 | 12409572 | 1113.7 | 1158.7 | eric-pc x64-windows |  | 2966 | 80904 | 2.1 | 18.5 | 1.7 |
+| 2026-12-16 | 89eb6c5d | The pid-space door is the library's module pidspace, and the compiler and the tools name and replace files through it | 275334 | 4201 | 4333 | 4195 | 12413220 | 1126.2 | 1173.4 | desky x64-windows |  | 2470 | 81259 | 8.1 | 1.1 | 1.2 |
 
 ## Growth with the size of a program
 
@@ -1123,6 +1124,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | ad89fced | eric-pc x64-windows | 6 | 64296077 | 10330.9 | 10578 | 1122.7 | 1.999 | 2.06 | 1.84 | — | 167564025 | 2.015 |
 | 2026-12-16 | f11f721e | eric-pc x64-windows | 6 | 64296634 | 10331.0 | 10656 | 1126.1 | 1.999 | 2.12 | 1.85 | — | 167564025 | 2.015 |
 | 2026-12-16 | 8fa2397f | eric-pc x64-windows | 6 | 64296702 | 10331.1 | 10500 | 1122.3 | 1.999 | 2.07 | 1.84 | — | 167565470 | 2.015 |
+| 2026-12-16 | 89eb6c5d | desky x64-windows | 6 | 64312066 | 10341.5 | 9031 | 1121.1 | 1.999 | 1.99 | 1.90 | — | 167584506 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
