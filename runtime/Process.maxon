@@ -4506,23 +4506,27 @@ end 'writeFramedLines'
 		panic("jobIds's loop left without a return")
 	end 'jobIds'
 
-	// imageName is the name of the executable of a process, the last part of its path, as UTF-8 in a block of imagePathUnits
-	// units it fills, with its length at lengthAddress.
-	function imageName(process Count, room Count, lengthAddress Count) returns Count
+	// imagePathRead reads the full path of the executable of a process as UTF-16 into a block of imagePathUnits units, its units at
+	// unitsAddress, and says whether the system gave it.
+	function imagePathRead(process Count, room Count, unitsAddress Count) returns bool
 		var units = imagePathUnits as Count
-		if dword(__Raw.callImport4("QueryFullProcessImageNameW", arg1: process, arg2: 0, arg3: room, arg4: __Raw.addressOf(units))) == 0 'unnamed'
-			__Raw.storeWord(lengthAddress, offset: 0, value: 0)
-			return room
-		end 'unnamed'
+		let read = dword(__Raw.callImport4("QueryFullProcessImageNameW", arg1: process, arg2: 0, arg3: room, arg4: __Raw.addressOf(units))) != 0
+		__Raw.storeWord(unitsAddress, offset: 0, value: dword(units) if read else 0)
+		return read
+	end 'imagePathRead'
+
+	// imageNameOf is the name of an executable whose full path of units UTF-16 units imagePathRead read into a room, the last part of
+	// the path, as UTF-8 in the room after the path's imagePathUnits units, with its length at lengthAddress.
+	function imageNameOf(room Count, units Count, lengthAddress Count) returns Count
 		var start = 0 as Count
-		for i in 0 upto dword(units) 'units'
+		for i in 0 upto units 'units'
 			if isPathSeparator(unitAt(room, index: i)) then start = __Raw.wrappingAdd(i, right: 1)
 		end 'units'
 		let wideName = __Raw.wrappingAdd(room, right: entriesBytes(start, each: wideUnitBytes))
 		let narrow = __Raw.wrappingAdd(room, right: imagePathUnits * wideUnitBytes)
-		__Raw.storeWord(lengthAddress, offset: 0, value: utf8FromUtf16(wideName, units: __Raw.wrappingSub(dword(units), right: start), dst: narrow))
+		__Raw.storeWord(lengthAddress, offset: 0, value: utf8FromUtf16(wideName, units: __Raw.wrappingSub(units, right: start), dst: narrow))
 		return narrow
-	end 'imageName'
+	end 'imageNameOf'
 
 	// jobMemberUnended is whether the process that a handle names is in the job and its handle is not signalled yet. The handle was
 	// opened before the question and is the one acted on after it, so an id that another process took between the listing and the
@@ -4599,6 +4603,11 @@ end 'writeFramedLines'
 
 	let noJobEnd = 0 as Count
 
+	// The bit of schedTestHoldsOffset that a test of the runtime sets to hold an end that names the members of a job between its read of
+	// a member's path and its look at the member's exit (memberNamed), as endHold holds it (testHoldMemberLooked): a member whose exit
+	// begins between them, a console host whose last client has gone, races the end, which a test cannot time otherwise.
+	let testHoldMemberLooked = 4398046511104 as Count
+
 	// A process that an end of a job's members holds: its handle and its id.
 	let heldHandleOffset = 0 as Count
 
@@ -4616,28 +4625,41 @@ end 'writeFramedLines'
 
 	let ordinalEqual = 2 as Count
 
-	// isConsoleHost is whether the process of a handle runs the system's console host, the conhost.exe of the system directory. A
-	// console that the system makes for a process (a hidden one, CREATE_NO_WINDOW) is served by such a host, which the start made the
-	// process's child, so a member of its job, and which ends with its last client: no process of a tree started it, so an end of the
-	// tree ends it and never names it. NtQueryInformationProcess's ProcessConsoleHostProcess is no test of it: a client's answer
-	// can carry the flag that a host's does.
-	function isConsoleHost(process Count) returns bool
-		let image = allocUncounted(imagePathUnits * wideUnitBytes)
+	// isConsoleHostImage is whether the full path of an executable, of units UTF-16 units, is the system's console host, the
+	// conhost.exe of the system directory. A console that the system makes for a process (a hidden one, CREATE_NO_WINDOW) is served by
+	// such a host, which the start made the process's child, so a member of its job, and which ends with its last client: no process of
+	// a tree started it, so an end of the tree ends it and never names it. NtQueryInformationProcess's ProcessConsoleHostProcess is no
+	// test of it: a client's answer can carry the flag that a host's does.
+	function isConsoleHostImage(image Count, units Count) returns bool
 		let expected = allocUncounted((imagePathUnits + consoleHostNameUnits) * wideUnitBytes)
-		var imageUnits = imagePathUnits as Count
 		let systemUnits = dword(__Raw.callImport2("GetSystemDirectoryW", arg1: expected, arg2: imagePathUnits))
 		var host = false
-		if systemUnits != 0 and systemUnits < imagePathUnits and dword(__Raw.callImport4("QueryFullProcessImageNameW", arg1: process, arg2: 0, arg3: image, arg4: __Raw.addressOf(imageUnits))) != 0 'named'
+		if systemUnits != 0 and systemUnits < imagePathUnits 'system'
 			storeUnit(expected, index: systemUnits, value: pathSeparator)
 			let nameAt = __Raw.wrappingAdd(expected, right: entriesBytes(__Raw.wrappingAdd(systemUnits, right: 1), each: wideUnitBytes))
 			let nameUnits = utf16FromUtf8(__Raw.stringBytes(consoleHostFile), byteLength: __Raw.stringLength(consoleHostFile), dst: nameAt)
 			let expectedUnits = __Raw.wrappingAdd(__Raw.wrappingAdd(systemUnits, right: 1), right: nameUnits)
-			host = dword(imageUnits) == expectedUnits and dword(__Raw.callImport5("CompareStringOrdinal", arg1: image, arg2: expectedUnits, arg3: expected, arg4: expectedUnits, arg5: ordinalIgnoreCase)) == ordinalEqual
-		end 'named'
+			host = units == expectedUnits and dword(__Raw.callImport5("CompareStringOrdinal", arg1: image, arg2: expectedUnits, arg3: expected, arg4: expectedUnits, arg5: ordinalIgnoreCase)) == ordinalEqual
+		end 'system'
 		freeUncounted(expected)
-		freeUncounted(image)
 		return host
-	end 'isConsoleHost'
+	end 'isConsoleHostImage'
+
+	// memberNamed names a member of a job that an end holds in the end's list of found processes, the address of its word, by its id
+	// and the name of its executable, read into a room of imagePathUnits units and their UTF-8, unless the member runs the console host
+	// (isConsoleHostImage) or its exit is under way (processExiting): neither is a process that the tree left running. The path is read
+	// before the exit is asked of: a process whose exit has begun refuses its path, and an exit once begun is never undone, so a member
+	// whose exit begins after the read is seen exiting. Asked the other way round, such a member is named, with no name, as left
+	// running. Go has no counterpart: os/exec's Cmd.Wait ends no tree, so it names nothing that a child left.
+	function memberNamed(process Count, pid Count, room Count, foundAddress Count, greenThread bool)
+		var units = 0 as Count
+		let read = imagePathRead(process, room: room, unitsAddress: __Raw.addressOf(units))
+		endHold(greenThread, hold: testHoldMemberLooked)
+		if processExiting(process) or (read and isConsoleHostImage(room, units: units)) then return
+		var nameLength = 0 as Count
+		let name = imageNameOf(room, units: units, lengthAddress: __Raw.addressOf(nameLength))
+		__Raw.storeWord(foundAddress, offset: 0, value: foundPush(__Raw.loadWord(foundAddress, offset: 0), pid: pid, name: name, nameLength: nameLength))
+	end 'memberNamed'
 
 	// jobMembersEnded ends the members of a job by its list of ids, round after round, at most until the deadline (the event queue's
 	// clock, in nanoseconds): each listed id is opened, and a process that is in the job and whose handle is not signalled (jobMemberUnended, asked of the handle that is
@@ -4649,7 +4671,7 @@ end 'writeFramedLines'
 	// refused for any reason but that its id names none any more is withheld: the job's end may still reach it, so the job is listed
 	// again for it, and one still listed and refused once the bound has passed, or once another member ran on, still runs. The job
 	// is listed again until a round finds none running or withheld, or one that ran on. This process is never ended. Where a list of
-	// found processes is given, the address of its word, the first round names in it each member it holds but one whose exit is under way (processExiting), which nothing left running, and a console host (isConsoleHost). It gives how many members
+	// found processes is given, the address of its word, the first round names in it each member it holds that the tree left running (memberNamed). It gives how many members
 	// still ran after the bound, a listing that failed counting one, since the members are then not known to have ended, and notes
 	// the first that ran on at an address (noteUnended). The tracking is that of an end of the descendants, whose members a test may
 	// have outlive it (membersOutlive), or trackOff for the end of a run's tree.
@@ -4688,11 +4710,7 @@ end 'writeFramedLines'
 					closeHandle(process)
 					continue 'members'
 				end 'over'
-				if first and room != 0 and not processExiting(process) and not isConsoleHost(process) 'named'
-					var nameLength = 0 as Count
-					let name = imageName(process, room: room, lengthAddress: __Raw.addressOf(nameLength))
-					__Raw.storeWord(foundAddress, offset: 0, value: foundPush(__Raw.loadWord(foundAddress, offset: 0), pid: pid, name: name, nameLength: nameLength))
-				end 'named'
+				if first and room != 0 then memberNamed(process, pid: pid, room: room, foundAddress: foundAddress, greenThread: greenThread)
 				let slot = __Raw.wrappingAdd(held, right: entriesBytes(live, each: heldBytes))
 				__Raw.storeWord(slot, offset: heldHandleOffset, value: process)
 				__Raw.storeWord(slot, offset: heldPidOffset, value: pid)
