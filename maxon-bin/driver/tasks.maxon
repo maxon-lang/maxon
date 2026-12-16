@@ -572,7 +572,8 @@ end 'Outcome'
 
 // TaskTiming is what a task times: its wall time, where the compile reads the clock around each task (walled), when it started
 // and how long it ran, and what --timings reports besides: the phases of a lower and of an emit, the calls an inline replaced,
-// and the range analysis of a verify. Where --trace is on (traced), the task records its span in the run log as it ends.
+// the range analysis of a verify, and whether a keep task wrote its module's checked state. Where --trace is on (traced), the
+// task records its span in the run log as it ends.
 type TaskTiming
 	var walled as bool
 	var traced as bool
@@ -586,14 +587,15 @@ type TaskTiming
 	// are that module's lines that are not blank.
 	var lowered as bool
 	var lines as Count
+	var kept as bool
 
 	static function of(options Options) returns TaskTiming
 		let walled = options.timesTasks()
 		let traced = options.trace != ""
 		if options.measuresCompile() 'on'
-			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0}
+			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false}
 		end 'on'
-		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0}
+		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false}
 	end 'of'
 
 	// startClock reads the clock as the task starts, where its wall time is timed.
@@ -678,7 +680,7 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 		program panic("driver: program is a stage of the project")
 		emit gives emitModule(c, work: work, known: known, reader: reader, timing: timing, errs: errs)
 		link panic("driver: link is a stage of the project")
-		keep gives keepTask(c, work: work, known: known)
+		keep gives keepTask(c, work: work, known: known, timing: timing)
 		kept panic("driver: kept is a stage of the project")
 	end 's'
 	try holdErrorsToEntry(work, errs: errs, mark: mark) otherwise (fault) 'erred'
@@ -1347,10 +1349,10 @@ end 'probeEntry'
 // the key of a module whose entry the order found was made from the summaries it took; the compile done again keeps them. A
 // keep that runs before the emit that finds an entry failed keeps its state under a key that summary may have changed, which
 // no later compile makes, since the compile done again deletes that entry.
-function keepTask(c Compile, mutates work ModuleWork, known Known) returns Option with frozen with Product
+function keepTask(c Compile, mutates work ModuleWork, known Known, mutates timing TaskTiming) returns Option with frozen with Product
 	if doneAgain(known) then return Option.none
 	match consumes exchange(work.checkedParts, value: TakenParts.none) 'parts'
-		some(parts) then keepChecked(c, name: work.checkedName, parts: parts)
+		some(parts) then timing.kept = keepChecked(c, name: work.checkedName, parts: parts)
 		none then break
 	end 'parts'
 	return Option.none

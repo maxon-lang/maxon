@@ -160,11 +160,14 @@ type Run
 		try self.alike(name, other: other, what: what)
 	end 'same'
 
-	// heldColdAndWarm builds the project uncached, and then cold and warm with the cache, each held to the uncached build.
-	function heldColdAndWarm() throws sys.Failure
+	// heldColdAndWarm builds the project uncached, and then cold and warm with the cache, each held to the uncached build, and
+	// gives the timings of the cold build.
+	function heldColdAndWarm() returns String throws sys.Failure
 		_ = try self.uncached(uncachedName)
-		try self.same("cold", other: uncachedName, what: "the cold build differs from the uncached one")
+		let cold = try self.built(env, name: "cold", flags: timingsFlags())
+		try self.alike("cold", other: uncachedName, what: "the cold build differs from the uncached one")
 		try self.same("warm", other: uncachedName, what: "the warm build differs from the uncached one")
+		return cold
 	end 'heldColdAndWarm'
 
 	// alike fails saying what when the executable or the debug info of the build of the name is not the build's of the name other.
@@ -209,15 +212,13 @@ type Run
 	// no stage of the runtime run, and every module's unit: its timings report no compile of the runtime and no module lowered,
 	// where an uncached build's report both, so that the check would fail if the report were renamed.
 	function runtimeNotCompiled() throws sys.Failure
-		var timings = StringArray.create(0)
-		timings.push("--timings")
-		let cold = try self.built(uncachedEnv, name: "uncached-timings", flags: timings)
+		let cold = try self.built(uncachedEnv, name: "uncached-timings", flags: timingsFlags())
 		if not cold.contains(runtimeCompileReport) then throw sys.fail("an uncached build's timings have no \"{runtimeCompileReport}\", so that a warm build has none shows nothing")
-		let coldLowered = loweredCounts(cold)
+		let coldLowered = reportedCounts(cold, prefix: modulesLowered)
 		if coldLowered.isEmpty() or coldLowered.contains(noModules) then throw sys.fail("an uncached build's timings give no count of modules lowered over \"{noModules}\", so that a warm build's shows nothing: {cold}")
-		let warm = try self.built(env, name: "warm-timings", flags: timings)
+		let warm = try self.built(env, name: "warm-timings", flags: timingsFlags())
 		if warm.contains(runtimeCompileReport) then throw sys.fail("a warm build compiled the runtime: its code was not found in the cache under its source's key")
-		let warmLowered = loweredCounts(warm)
+		let warmLowered = reportedCounts(warm, prefix: modulesLowered)
 		if warmLowered.isEmpty() then throw sys.fail("a warm build's timings give no count of modules lowered: {warm}")
 		for count in warmLowered 'counts'
 			if count != noModules then throw sys.fail("a warm build lowered {count} modules, whose units were not found in the cache: {warm}")
@@ -229,16 +230,24 @@ end 'Run'
 // time: the stage lower's time holds the tasks of modules whose units came from the cache, which run nothing.
 let modulesLowered = "modules lowered: "
 
+// checkedKept begins the line of a --timings report that counts the checked states its compile, with the compiles of its build
+// before it, wrote to the cache. A compiler that keeps none on a cold build has lost what a later build hits.
+let checkedKept = "checked states kept: "
+
 let noModules = "0"
 
-// loweredCounts are the counts of modules lowered that a --timings report gives, one per compile it reports.
-function loweredCounts(report String) returns StringArray
+function timingsFlags() returns StringArray
+	return ["--timings"]
+end 'timingsFlags'
+
+// reportedCounts are the counts of the lines of a --timings report that begin with prefix, one per compile it reports.
+function reportedCounts(report String, prefix String) returns StringArray
 	var counts = StringArray.create(0)
 	for line in report.split("\n") 'lines'
-		if line.startsWith(modulesLowered) then counts.push(line.replace(modulesLowered, with: "").trim().clone())
+		if line.startsWith(prefix) then counts.push(line.replace(prefix, with: "").trim().clone())
 	end 'lines'
 	return counts
-end 'loweredCounts'
+end 'reportedCounts'
 
 // rebuildFlag makes every build of the test compile, whatever its build record finds: each is a compile the test holds to another.
 let rebuildFlag = "--rebuild"
@@ -271,7 +280,8 @@ type CaseRun implements sys.DirectoryWork
 		if procs != "" then env.upsert(maxProcsVariable.clone(), value: procs.clone())
 		let uncachedEnv = compilers.cacheOffIn(env)
 		let r = Run.make(repository, compiler: compiler, root: root, project: project, env: env, uncachedEnv: uncachedEnv)
-		try r.heldColdAndWarm()
+		let cold = try r.heldColdAndWarm()
+		if not keptAny(cold) then throw sys.fail("the cold build kept no checked state: {cold}")
 		try r.runtimeNotCompiled()
 		// The module that inlines a leaf that moved must not keep the rows of its unit.
 		try Edit.make(moduleFile(gaugesModule), before: movedLeaf, after: "{leafNote}{movedLeaf}").apply(project)
@@ -294,7 +304,6 @@ type CaseRun implements sys.DirectoryWork
 			_ = try r.uncached("main{n}-uncached")
 			try r.same("main{n}", other: "main{n}-uncached", what: "after edit {n} of main the build differs from the uncached one")
 		end 'edits'
-		if not (try keptCheckedState(selftouch.moduleCacheIn(FilePath.joinedSpelling(root, name: cacheDirectory)))) then throw sys.fail("no checked state was kept")
 		_ = try r.built(r.env, name: "verified", flags: verifyCacheFlags())
 		try runEditCases(repository, root: FilePath.joinedSpelling(root, name: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
 	end 'runIn'
@@ -307,17 +316,14 @@ type CaseRun implements sys.DirectoryWork
 	end 'run'
 end 'CaseRun'
 
-let checkedSuffix = ".checked"
-
-// keptCheckedState is whether the cache holds a module's checked state, a file of it directly in the cache's directory.
-function keptCheckedState(cache String) returns bool throws sys.Failure
-	let cachePath = try sys.pathOf(cache)
-	let listed = try Directory.list(cachePath) otherwise throw sys.fail("cannot list {cache}")
-	for entry in listed 'entries'
-		if entry.filename().endsWith(checkedSuffix) then return true
-	end 'entries'
+// keptAny is whether a compile that a --timings report gives kept a checked state in the cache. The count is the
+// compiler's own report, so the test names no file of the cache, whose layout is the compiler's alone.
+function keptAny(report String) returns bool
+	for count in reportedCounts(report, prefix: checkedKept) 'counts'
+		if count != noModules then return true
+	end 'counts'
 	return false
-end 'keptCheckedState'
+end 'keptAny'
 
 // Edit changes the first place of before in a file of a test project, by its path in the project, to after.
 type Edit
@@ -669,7 +675,7 @@ end 'runEditCase'
 // to the uncached build, and gives the run.
 function coldAndWarm(repository String, root String, project String, compiler String, env EnvMap, uncachedEnv EnvMap) returns Run throws sys.Failure
 	let r = Run.make(repository, compiler: compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
-	try r.heldColdAndWarm()
+	_ = try r.heldColdAndWarm()
 	return r
 end 'coldAndWarm'
 

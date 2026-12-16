@@ -394,7 +394,7 @@ service ProjectStation
 		end 'stopped'
 		if doneAgain(known) 'again'
 			endTimings(ctx, shown: false)
-			answer(ctx, given: CompileEnd.redo())
+			answer(ctx, given: CompileEnd.redo(timings.checkedKept))
 			return
 		end 'again'
 		if homes == 0 'products'
@@ -409,7 +409,7 @@ service ProjectStation
 			let reaches = hiddenModules(p, errs: errs, found: errors)
 			if not reaches.isEmpty() 'again'
 				endTimings(ctx, shown: false)
-				answer(ctx, given: CompileEnd.retry(reaches))
+				answer(ctx, given: CompileEnd.retry(reaches, checkedKept: timings.checkedKept))
 				return
 			end 'again'
 		end 'retry'
@@ -505,25 +505,28 @@ type CompileEnd
 	var checked as CheckedEnd
 	// wasStopped is whether the compile, a check of the store, was stopped before it ended whole.
 	var wasStopped as bool
+	// checkedKept are the checked states that a compile to be done again or retried, and the compiles before it, wrote
+	// (Options.checkedKeptBefore).
+	var checkedKept as Count
 
 	static function of(consumes built PathBuild, tests Count) returns CompileEnd
-		return CompileEnd{again: false, built: built, tests: tests, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false}
+		return CompileEnd{again: false, built: built, tests: tests, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: 0}
 	end 'of'
 
-	static function redo() returns CompileEnd
-		return CompileEnd{again: true, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false}
+	static function redo(checkedKept Count) returns CompileEnd
+		return CompileEnd{again: true, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: checkedKept}
 	end 'redo'
 
-	static function retry(consumes reaches ast.StringList) returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: reaches, checked: Option.none, wasStopped: false}
+	static function retry(consumes reaches ast.StringList, checkedKept Count) returns CompileEnd
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: reaches, checked: Option.none, wasStopped: false, checkedKept: checkedKept}
 	end 'retry'
 
 	static function ofCheck(code ExitCode, consumes run CheckedRun) returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(code), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.some(run), wasStopped: false}
+		return CompileEnd{again: false, built: PathBuild.ended(code), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.some(run), wasStopped: false, checkedKept: 0}
 	end 'ofCheck'
 
 	static function stopped() returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: true}
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: true, checkedKept: 0}
 	end 'stopped'
 end 'CompileEnd'
 
@@ -600,7 +603,7 @@ type PreparedCompile
 		end 'modules'
 		let started = Outcome.start(known, earlier: errs)
 		var timings = Timings.off()
-		if c.options.measuresCompile() then timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount())
+		if c.options.measuresCompile() then timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: c.options.checkedKeptBefore)
 		let modules = c.compiled.count()
 		let station = spawn ProjectStation.create(p, ready: ready, errs: errs, makesProgram: makesProgram, modules: modules, timings: timings)
 		let signal = spawn Signal.create()

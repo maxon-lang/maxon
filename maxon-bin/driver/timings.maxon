@@ -71,6 +71,10 @@ export type Timings
 	// linesCompiled are the lines that are not blank of the modules lowered (sourceLines): the input that a compile's time is per
 	// line of, which gate selftime divides by.
 	export var linesCompiled as Count
+	// checkedKept is how many checked states a keep task wrote to the build cache, counted on from those that the compiles of the
+	// same build before this one wrote (a compile done again, a retry), whose reports are dropped: the gate's step cache reads it,
+	// never the cache's files, whose layout is the compiler's alone.
+	export var checkedKept as Count
 	// ranges is the time of the verify stage that the range analysis took, which the stage's own time holds.
 	export var ranges as table.PhaseClock
 	// copies are the instance copies that the program's link dropped, which the report's first line gives.
@@ -79,11 +83,12 @@ export type Timings
 	var started as MetricsMark
 
 	export static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none()}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none()}
 	end 'off'
 
-	// start is a table for the stages named, in order, and for modules modules.
-	export static function start(consumes stageNames TimingNames, modules Count) returns Timings
+	// start is a table for the stages named, in order, and for modules modules, whose count of checked states kept starts at
+	// checkedKeptBefore.
+	export static function start(consumes stageNames TimingNames, modules Count, checkedKeptBefore Count) returns Timings
 		var stageNanos = TimeTotals.create(0)
 		for _ in 0 upto stageNames.count() 'stages'
 			stageNanos.push(0)
@@ -92,7 +97,7 @@ export type Timings
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.now()}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, copies: backend.InstanceCopies.make(false), started: MetricsMark.now()}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
@@ -109,8 +114,9 @@ export type Timings
 	end 'addModule'
 
 	// addTask charges what one task timed besides its wall time: the phases of a lower and of an emit, the calls an inline
-	// replaced, the range analysis of a verify, and whether it lowered its module, whose lines are lines.
-	export function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock, lowersModule bool, lines Count)
+	// replaced, the range analysis of a verify, whether it lowered its module, whose lines are lines, and whether it wrote the
+	// module's checked state.
+	export function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock, lowersModule bool, lines Count, keptChecked bool)
 		lower.add(lowered)
 		ranges.add(ranged)
 		emit.phases.add(emitted.phases)
@@ -120,6 +126,7 @@ export type Timings
 			modulesLowered = try modulesLowered + 1 otherwise panic("driver: more modules lowered than memory")
 			linesCompiled = try linesCompiled + lines otherwise panic("driver: more lines compiled than memory")
 		end 'lowered'
+		if keptChecked then checkedKept = try checkedKept + 1 otherwise panic("driver: more checked states kept than memory")
 	end 'addTask'
 
 	// addLink takes what the program's link found of the instance copies it dropped.
@@ -149,7 +156,7 @@ export type Timings
 		text = "{text}{rangesReport(ranges.total(), whole: whole)}"
 		text = "{text}{phasesReport("lower phases", clock: lower, names: opt.OptPhase.allCaseNames)}"
 		text = "{text}{phasesReport("emit phases", clock: emit.phases, names: backend.EmitPhase.allCaseNames)}"
-		text = "{text}\nmodules lowered: {modulesLowered}\nlines compiled: {linesCompiled}\n"
+		text = "{text}\nmodules lowered: {modulesLowered}\nlines compiled: {linesCompiled}\nchecked states kept: {checkedKept}\n"
 		if inlinedCalls > 0 or emit.spilledLoops > 0 'inlined'
 			text = "{text}calls inlined: {inlinedCalls}\nfunctions with hot loops spilled: {emit.spilledLoops}\n"
 		end 'inlined'
@@ -201,6 +208,7 @@ export type Timings
 		end 'modules'
 		rows.push(metricsRow(metricsCountRow, columns: ["modulesLowered", "{modulesLowered}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["linesCompiled", "{linesCompiled}"]))
+		rows.push(metricsRow(metricsCountRow, columns: ["checkedKept", "{checkedKept}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["inlinedCalls", "{inlinedCalls}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["spilledLoops", "{emit.spilledLoops}"]))
 		rows.push("")
