@@ -979,6 +979,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | f4d7c3fa | Only the command entry ends the process: an output the compiler cannot write is a refusal the compile hands back, and a host keeps running | 274917 | 4759 | 4892 | 4817 | 12421732 | 1121.2 | 1169.1 | eric-pc x64-windows |  | 2953 | 80638 | 0.8 | 20.2 | 1.0 |
 | 2026-12-16 | 94675621 | A copy is checked where it is made: the checker and the lowering read one Copyable table | 275026 | 4272 | 4451 | 4210 | 12404196 | 1117.4 | 1167.8 | desky x64-windows |  | 2509 | 80638 | 1.3 | 3.2 | 2.3 |
 | 2026-12-16 | 66180b41 | A test process starts in its .maxtest file's directory, from any starting directory | 275029 | 6654 | 5638 | 4925 | 12404260 | 1125.3 | 1175.0 | eric-pc x64-windows |  | 2968 | 80638 | 2.2 | 19.4 | 2.3 |
+| 2026-12-16 | 8a6f32d6 | The coverage tests read their fixtures from their own directory, a debugged test starts where maxon test starts it, and a change of the test runner runs every step that runs maxon test | 275062 | 4769 | 4878 | 4940 | 12406372 | 1125.5 | 1173.1 | eric-pc x64-windows |  | 2971 | 80638 | 5.6 | 21.5 | 1.5 |
 
 ## Growth with the size of a program
 
@@ -1115,6 +1116,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | f4d7c3fa | eric-pc x64-windows | 6 | 64233264 | 10316.8 | 10546 | 1123.4 | 1.999 | 2.09 | 1.85 | — | 167518425 | 2.015 |
 | 2026-12-16 | 94675621 | desky x64-windows | 6 | 64298548 | 10320.4 | 8796 | 1124.3 | 1.999 | 2.17 | 1.88 | — | 167574713 | 2.015 |
 | 2026-12-16 | 66180b41 | eric-pc x64-windows | 6 | 64289062 | 10329.9 | 10593 | 1121.7 | 1.999 | 2.11 | 1.85 | — | 167564046 | 2.015 |
+| 2026-12-16 | 8a6f32d6 | eric-pc x64-windows | 6 | 64289081 | 10330.3 | 10531 | 1121.8 | 1.999 | 2.15 | 1.86 | — | 167564065 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
