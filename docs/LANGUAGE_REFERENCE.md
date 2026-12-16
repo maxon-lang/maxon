@@ -3508,8 +3508,11 @@ closure is handed to, in the order the stores run, and each cycle is reported on
 it. Two names for one record that only exist at run time are beyond what the compiler can follow.
 
 - A parameter's type may be omitted when the closure is written directly as a call argument whose parameter
-  is declared with a function type: the closure's parameters take that type's parameter types, in order —
-  `scores.sortBy(function(a, b) gives b.compare(a))`. A parameter past that function type's arity is **E2003**,
+  is declared with a function type: the closure's parameters take that type's parameters, in order, each its
+  type and its convention — `scores.sortBy(function(a, b) gives b.compare(a))`, and `function(s, n) gives
+  s.record(n)` where `function(mutates Session, Count)` is expected. A convention written on such a parameter
+  must be the expected one, and a parameter written with a type keeps the convention it writes; otherwise the
+  closure does not fit (**E3005**). A parameter past that function type's arity is **E2003**,
   and an omitted type anywhere else is **E2015**. A member called on an undefined
   function's result accepts an untyped closure argument, and the call's
   **E3004** is the error reported.

@@ -900,7 +900,10 @@ whatever the aliases, as in maxon: a function over an `Integer` stands where `fu
 returning a `Byte` where `function() returns Integer` is, and a function over an `int(1 to 5)` is refused where
 `function(Integer)` is expected. A closure written where a
 function type is expected (an argument, a `return`, the value of a typed place, a cast) may leave out its parameters'
-types and its result, which it takes from that type; anywhere else a parameter without a type is `E2015`, and a closure
+types and its result, which it takes from that type. A parameter written without a type takes the type's parameter whole,
+its convention with its type (`function(s, n) gives s.record(n)` where `function(mutates Session, Count)` is expected),
+and a convention it writes must be that one (`E3005`); a parameter written with a type keeps the convention it writes.
+Anywhere else a parameter without a type is `E2015`, and a closure
 with no result takes the type its body gives, where arithmetic keeps the alias of its operands, as maxon's does:
 `function(n Tally) gives n + 7` returns a `Tally` and fits `function(Tally) returns Tally`, its arithmetic held to the
 alias as any value given where one is declared (`E3057` where it may leave it, without a `try`). The alias reaches through
