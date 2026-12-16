@@ -547,14 +547,18 @@ checks against the dependencies the lock has moved on from. No other step of the
 `.maxtasks` file outside `tests/`), or a change of `tools/gate.ps1`, `tools/gate.sh`, `tools/scripts/`, `tools/gate/` or
 `vscode-extension/`, adds `driver tasks` (below): the tasks start the launchers, which fetch the seed with `tools/scripts/` and run
 the gate, and package and install the extension. A change of `maxon-bin/`, `runtime/` or `stdlib/` alone does not, since the chain
-builds the compiler as the task `build` does. A changed `docs/*.md` adds `samples`, of the changed documents alone.
+builds the compiler as the task `build` does. A change of the test runner (`maxon-bin/driver/testrun.maxon`, `unittests.maxon`), which
+decides where and how every test process starts, adds every step that runs `maxon test`, as each step's work declares
+(`Work.runsTests` in `tools/gate/suites/suites.maxon`): `real git tests`, `selftest`, `stdlib's tests` of every module, the generators'
+tests, the gate's tests, `server tests`, `coverage tests`, the cache and `cache after a rerun`. A changed `docs/*.md` adds `samples`,
+of the changed documents alone.
 
 Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the changed cases, the spec step under
 the interpreter and the unshared spec step and every spec file the change does not touch, the behaviours, `benchmarks compile`, the
 debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every
-module the change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner), the generators' tests
+module the change does not touch (every module's for a change of the test runner), `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner; a change of the test runner runs it whole), `coverage tests` but for a change of the test runner, the generators' tests
 but for a generator change, the converter, the driver files, `driver tasks` for a change of the compiler, its runtime or its library, the fuzz, bench and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self
-compiles for arm64`, the cache, `cache after a rerun`, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every
+compiles for arm64`, the cache and `cache after a rerun` but for a change of the test runner, `stdlib compiles for <target>` for a change outside `maxon-bin/`, `runtime/` and `stdlib/`, and every
 cross and other-target lane: the compiles of the corpus and of the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. The run prints the steps it chose and the paths or cases that called for each,
 prints each step's time and processor use, ends with `gate time: total X min; slowest: ...` and the time and processor use of every step, prints main's last decided CI
 verdict (the newest commit of main whose `ci/main-verdict` is green or red, "Continuous integration"; read through GitHub's REST API with

@@ -182,13 +182,15 @@ end 'startProgramLaunch'
 function startTestLaunch(spelled String, select String, launch DapLaunch, host debugger.HostKind, scratch DapScratch) returns StartedLaunch
 	let absolute = absolutePath(spelled)
 	if not absolute.isSome() then return StartedLaunch.refused("`{testArgument}.{testPathField}` '{spelled}' is not a path")
-	var executable as String
-	match consumes builtTestDebuggee(absolute.unwrap(), scratch: scratch, traced: launch.traced) 'built'
-		built(output) then executable = output
+	var debuggee as TestDebuggee
+	match consumes builtTestDebuggee(absolute.unwrap(), select: select, scratch: scratch, traced: launch.traced) 'built'
+		built(made) then debuggee = made
 		failed(problem) then return StartedLaunch.refused("`{testArgument}` '{spelled}' did not build: {problem}")
 	end 'built'
+	let executable = debuggee.executable.clone()
 	var program = launch.program.clone()
 	program.executable = executable.clone()
+	if not program.workingDirectory.isSome() then program.workingDirectory = Option.some(debuggee.directory.clone())
 	var args = StringArray.create(0)
 	args.push("--{testSelectOption}={select}")
 	for a in launch.program.arguments 'rest'
@@ -201,10 +203,26 @@ function startTestLaunch(spelled String, select String, launch DapLaunch, host d
 	end 'loaded'
 end 'startTestLaunch'
 
+// TestDebuggee is the executable a build of tests wrote and the directory its selected test starts in.
+type TestDebuggee
+	var executable as String
+	var directory as String
+
+	static function make(executable String, directory String) returns TestDebuggee
+		return TestDebuggee{executable: executable.clone(), directory: directory.clone()}
+	end 'make'
+end 'TestDebuggee'
+
+union TestDebuggeeBuilt
+	built(debuggee TestDebuggee)
+	failed(problem String)
+end 'TestDebuggeeBuilt'
+
 // builtTestDebuggee builds the tests at subject through a child `maxon test --list --build --json`, and stages the binary and
-// its sidecar into the adapter's scratch directory so the debug session owns them and cleans them up at its end.
-function builtTestDebuggee(subject String, scratch DapScratch, traced bool) returns DebuggeeBuilt
-	if not scratch.made.isSome() then return DebuggeeBuilt.failed("the adapter has no scratch directory: {scratch.problem}")
+// its sidecar into the adapter's scratch directory so the debug session owns them and cleans them up at its end. The selected
+// test starts in the directory of its file of tests, as `maxon test` starts it.
+function builtTestDebuggee(subject String, select String, scratch DapScratch, traced bool) returns TestDebuggeeBuilt
+	if not scratch.made.isSome() then return TestDebuggeeBuilt.failed("the adapter has no scratch directory: {scratch.problem}")
 	var arguments = StringArray.create(0)
 	arguments.push(commandline.testCommandName)
 	arguments.push(subject.clone())
@@ -213,23 +231,42 @@ function builtTestDebuggee(subject String, scratch DapScratch, traced bool) retu
 	arguments.push(commandline.jsonFlag)
 	if traced then arguments.push(commandline.debugStreamFlag)
 	let result = try Subprocess.run(Executable.path(checkout.runningImage()), arguments: arguments) otherwise (failure) 'unstarted'
-		return DebuggeeBuilt.failed("the test build could not start: {unstartedReason(failure)}")
+		return TestDebuggeeBuilt.failed("the test build could not start: {unstartedReason(failure)}")
 	end 'unstarted'
 	if not result.succeeded() 'failed'
 		let stderr = table.blankTrimmed(result.stderr, fromStart: true, fromEnd: true).clone()
 		let detail = stderr if stderr != "" else table.blankTrimmed(result.stdout, fromStart: true, fromEnd: true).clone()
-		return DebuggeeBuilt.failed(detail)
+		return TestDebuggeeBuilt.failed(detail)
 	end 'failed'
-	let doc = try Json.parse(result.stdout) otherwise return DebuggeeBuilt.failed("`maxon test --list --build --json` wrote malformed JSON")
+	let doc = try Json.parse(result.stdout) otherwise return TestDebuggeeBuilt.failed("`maxon test --list --build --json` wrote malformed JSON")
+	let listed = testDirectory(doc, select: select)
+	if not listed.isSome() then return TestDebuggeeBuilt.failed("`maxon test --list --build --json` listed no test that `--{testSelectOption}={select}` selects")
+	let directory = listed.unwrap()
 	let binary = try doc.getString(doc.root, key: "binary") otherwise ""
-	if binary == "" then return DebuggeeBuilt.failed("`maxon test --list --build --json` built no test binary")
+	if binary == "" then return TestDebuggeeBuilt.failed("`maxon test --list --build --json` built no test binary")
 	let staged = FilePath.joinedSpelling(scratch.made.clone().unwrap(), name: "{testExecutableStem}{executableExtension(ast.Target.host())}")
 	let copyBinary = copyFileTo(binary, destination: staged, mode: FilePermission.executable)
-	if copyBinary.isSome() then return DebuggeeBuilt.failed(copyBinary.unwrap())
+	if copyBinary.isSome() then return TestDebuggeeBuilt.failed(copyBinary.unwrap())
 	let copySidecar = copyFileTo(mxdbg.sidecarPathOf(binary), destination: mxdbg.sidecarPathOf(staged), mode: FilePermission.normal)
-	if copySidecar.isSome() then return DebuggeeBuilt.failed(copySidecar.unwrap())
-	return DebuggeeBuilt.built(staged)
+	if copySidecar.isSome() then return TestDebuggeeBuilt.failed(copySidecar.unwrap())
+	return TestDebuggeeBuilt.built(TestDebuggee.make(staged, directory: directory))
 end 'builtTestDebuggee'
+
+// testDirectory is the directory of the file of the listed test that select selects, its file named as the listing names it:
+// relative to the working directory this adapter and its child share, or absolute.
+function testDirectory(doc JsonDoc, select String) returns Option with String
+	let tests = try doc.getChild(doc.root, key: "tests") otherwise return Option.none
+	let count = try doc.arrayLength(tests) otherwise return Option.none
+	for i in 0 upto count 'tests'
+		let test = try doc.arrayAt(tests, index: i) otherwise return Option.none
+		let token = try doc.getString(test, key: testSelectField) otherwise continue 'tests'
+		if token != select then continue 'tests'
+		let file = try FilePath.from(try doc.getString(test, key: "file") otherwise return Option.none) otherwise return Option.none
+		let directory = try file.resolve(Directory.currentPath()).parent() otherwise return Option.none
+		return Option.some(directory.path.clone())
+	end 'tests'
+	return Option.none
+end 'testDirectory'
 
 function copyFileTo(source String, destination String, mode FilePermission) returns Option with String
 	let from = try FilePath.from(source) otherwise return Option.some("'{source}' is not a path")

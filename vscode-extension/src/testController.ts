@@ -382,7 +382,7 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 
 				const outcome = await exclusivelyInRoot(test.root, () => debugTestToVerdict(
 					folder,
-					{ name: `Debug ${test.name}`, path: test.root, select: test.select, cwd: test.root },
+					{ name: `Debug ${test.name}`, path: test.root, select: test.select },
 					{ testRun: run },
 					token
 				));

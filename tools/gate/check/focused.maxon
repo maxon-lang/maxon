@@ -1,9 +1,9 @@
 // The focused gate (`gate check --focused`, docs/COMPILER.md "Tests", .claude/skills/land) is what a landing runs on its branch,
 // and on its rebased tip over the paths the rebase calls for (rebasedPaths), where CI runs the full gate on main. It is the gate's
 // own steps (those of `gate check` before the suites, the suites' steps and the proof that the compiler reproduces itself) and its
-// case steps, which run the change's own cases (Selection). ruleOf says, for each step by its name, whether the focused gate always
-// runs it or only when a path that the run is over, or its generator change, is one that the step reads; a step with no rule is CI's
-// and named as such. A test holds every name of the rules
+// case steps, which run the change's own cases (Selection). ruleOf says, for each step by its name and by whether it runs `maxon test`,
+// whether the focused gate always runs it or only when a path that the run is over, or its generator change, is one that the step
+// reads; a step with no rule is CI's and named as such. A test holds every name of the rules
 // to a step, so a renamed step cannot leave a rule behind.
 
 let focusedFlag = "--focused"
@@ -180,6 +180,11 @@ export function rebasedPaths(root String, own StringArray, over StringArray, res
 	return Rebased.make(paths, generatorPaths: generators, resolved: resolved.count() > 0)
 end 'rebasedPaths'
 
+// testRunnerChange is a change to the sources of `maxon test` that decide where and how a test process starts.
+function testRunnerChange() returns Trigger
+	return Trigger.under("maxon-bin/driver/testrun.maxon maxon-bin/driver/unittests.maxon")
+end 'testRunnerChange'
+
 // Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
 // change (Focused.generatorPaths), or never (no rule: CI runs it).
 union Rule
@@ -187,14 +192,31 @@ union Rule
 	when(trigger Trigger)
 	onGeneratorChange
 	none
+
+	// withTestRunner is the rule of a step that runs `maxon test`: its own, and a change of the test runner besides.
+	function withTestRunner() returns Rule
+		return match self 'rule'
+			always gives Rule.always
+			when(t) gives Rule.when(t.plus(testRunnerChange()))
+			none gives Rule.when(testRunnerChange())
+			onGeneratorChange gives panic("gate: the step of a generator change runs no `maxon test`")
+		end 'rule'
+	end 'withTestRunner'
 end 'Rule'
 
-// ruleOf is the rule of the step of the name. What always runs is what no later run can fix forward: the compiler through C1,
+// ruleOf is the rule of the step: the rule of its name, and a change of the test runner besides for a step that runs `maxon test`.
+function ruleOf(c Candidate) returns Rule
+	let named = namedRule(c.name)
+	if c.runsTests() then return named.withTestRunner()
+	return named
+end 'ruleOf'
+
+// namedRule is the rule of the step of the name. What always runs is what no later run can fix forward: the compiler through C1,
 // the proof that it reproduces itself, the layout, and the change's own cases; by path, the steps whose output the landing
 // commits, the gate's own tests, since a broken gate cannot be fixed forward, the compiler's tests, which a change of the
 // compiler can break where its build and the chain pass, and the tests of a changed module of the library. A test
 // holds every step that this leaves out or narrows to a lane of CI's.
-function ruleOf(name String) returns Rule
+function namedRule(name String) returns Rule
 	for each in [compilerThroughC1Step, chainStep().name.clone(), "layout", "single-line ifs"] 'always'
 		if name == each then return Rule.always
 	end 'always'
@@ -233,7 +255,7 @@ function ruleOf(name String) returns Rule
 	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
 	return Rule.none
-end 'ruleOf'
+end 'namedRule'
 
 // Doing is what a step of the focused gate does: a step of `gate check`, a step of the suites, or a case step.
 union Doing
@@ -249,6 +271,14 @@ export type Candidate
 	static function make(name String, consumes doing Doing) returns Candidate
 		return Candidate{name: name.clone(), doing: doing}
 	end 'make'
+
+	function runsTests() returns bool
+		return match doing 'doing'
+			gate(work) gives work.runsTests()
+			suite(s) gives s.runsTests()
+			cases(step) gives step.runsTests()
+		end 'doing'
+	end 'runsTests'
 end 'Candidate'
 
 export typealias Candidates = Array with Candidate
@@ -287,7 +317,8 @@ export type Focused
 			if isSampleDocument(root, path: path) then documents.push(path.clone())
 		end 'documents'
 		suite.samples = suites.Documents.only(documents)
-		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
+		let runnerChanged = testRunnerChange().matching(root, changed: changed).count() > 0
+		suite.libraryModules = suites.LibraryModules.every if runnerChanged else suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
 		suite.change = Option.some(dupes.Change.of(changed, base: since))
 		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), root: root.clone()}
 	end 'make'
@@ -315,7 +346,7 @@ export type Focused
 	function plan(mutates notNeeded StringArray, mutates leftOut StringArray) returns Plan
 		var run = Plan.create(0)
 		for c in self.candidates() 'candidates'
-			match ruleOf(c.name) 'rule'
+			match ruleOf(c) 'rule'
 				none then leftOut.push(c.name.clone())
 				always then run.push(Planned.make(c, why: "always{self.alwaysWhy(c)}"))
 				when(t) then choose(c, hit: t.matching(root, changed: changed), needs: t.about, run: run, notNeeded: notNeeded)
