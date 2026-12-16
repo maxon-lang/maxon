@@ -1,9 +1,10 @@
 // A deadline of a wait (StreamingSubprocess.wait) ends a process whose parent broke away from the job that holds the child's tree on
 // Windows and has ended by then: the run's tree is what its outer job holds, which a breakaway from the inner job never leaves, so the
 // grandchild's own child is ended with the tree although no process of the tree is its parent any more and its parent never was in
-// the inner job. The child of this program starts a stub through the runtime's door to a breakaway (the spawn flag of a detach that
-// leads no tree of its own, CREATE_BREAKAWAY_FROM_JOB as msys's sh forks with), whose standard output is the child's, so it says the
-// id of a process it starts that runs until it is ended, and ends at once; the child waits for the stub to have ended, says so and
+// the inner job. The child of this program detaches a stub (the spawn flag of a detach, a breakaway from the inner job into the
+// outer one), whose standard output is the child's, so it says the id of a process it detaches in its turn, which runs until it is
+// ended (a detach made by a member of a run stays in the run's tree, and a process that only an attached run held would end with
+// the stub), and ends at once; the child waits for the stub to have ended, says so and
 // reads its input to the end. All of them are this program run again. This program reads both lines, ends the child's tree at a
 // deadline and asks whether the stub's child has ended: the result is timedOut (kind 2), and the process has ended with the tree. A
 // job that forbids the breakaway keeps the stub from being started, which the program says.
@@ -23,9 +24,7 @@ let outputDiscard = 0
 
 let outputInherit = 1
 
-let noFlags = 0
-
-let detachInTreeFlag = 16
+let detachFlag = 4
 
 let parentEnvironment = 1
 
@@ -74,12 +73,13 @@ end 'beat'
 // stub is the breakaway: it starts its child, says the child's identity, opened while the spawn's handle holds the child, and ends at
 // once, leaving the child running.
 function stub() returns ExitCode
-	let started = spawnBlob(selfBlob("beat"), tokens: 3, stdoutKind: outputDiscard, flags: noFlags)
+	let started = spawnBlob(selfBlob("beat"), tokens: 3, stdoutKind: outputDiscard, flags: detachFlag)
 	if started < 0 then return 3
-	let id = __Builtins.subprocessGetPid(started)
+	let id = __Builtins.processIdentityPid(started)
 	if id <= 0 then return 4
 	let held = try Process.open(id as Pid) otherwise return 6
 	print("{held.identity()}\n")
+	__Builtins.processClose(started)
 	held.close()
 	return 0
 end 'stub'
@@ -87,7 +87,7 @@ end 'stub'
 // away is the child: it starts the stub, which writes to the child's own output, waits for the process that the start answers (the
 // word of its open process) to have ended, says so and reads its input to the end, which it does until it is ended.
 function away() returns ExitCode
-	let started = spawnBlob(selfBlob("stub"), tokens: 3, stdoutKind: outputInherit, flags: detachInTreeFlag)
+	let started = spawnBlob(selfBlob("stub"), tokens: 3, stdoutKind: outputInherit, flags: detachFlag)
 	if started < 0 then return 3
 	let answer = __Builtins.processWait(started, stubEndsWithinMs)
 	__Builtins.processClose(started)

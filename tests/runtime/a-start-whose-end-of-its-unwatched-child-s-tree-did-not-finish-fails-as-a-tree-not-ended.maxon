@@ -1,9 +1,9 @@
 // A start on macOS whose child's exit the event queue refuses to watch ends the child's tree and fails. Where that end did not
 // finish, processes it started may still run, so the start fails as a tree not ended, never as a setup that failed. The test refuses
 // the watch (testRefuseWatch), shortens the end's bound (testShortTreeEnd) and holds the end after each round's listing
-// (testHoldEndRound): at the first hold it starts a sleeper into the child's group, which that listing could not see, and keeps the
-// end held past its deadline, so the end finds the newcomer too late to be complete. The start runs on a green thread of its own while
-// main answers the holds. It does so for a start of a run (startRequest), whose failure is then a tree not ended, and for
+// (testHoldEndRound): at the first hold it starts a sleeper into the child's group, its anchor's, which that listing could not see,
+// and keeps the end held past its deadline, so the end finds the newcomer too late to be complete; the kill of the anchor with its
+// group ends it. The start runs on a green thread of its own while main answers the holds. It does so for a start of a run (startRequest), whose failure is then a tree not ended, and for
 // __Builtins.runProcess (osRunCommandLine), whose error is then RunProcessError.treeNotEnded.
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 //> start: the newcomer entered the child's group: true
@@ -62,9 +62,9 @@ function trial(label String, runner Count)
 			continue 'holds'
 		end 'running'
 		if newcomer == 0 'first'
-			let child = startedChild()
-			newcomer = sleeperSpawn(child)
-			entered = not failed(newcomer) and groupOfPid(newcomer) == child
+			let group = startedGroup()
+			newcomer = sleeperSpawn(group)
+			entered = not failed(newcomer) and groupOfPid(newcomer) == group
 			greenSleep(pastDeadlineNanos)
 		end 'first'
 		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
@@ -82,8 +82,9 @@ function trial(label String, runner Count)
 	free(record)
 end 'trial'
 
-// startedChild is the id of the child the start is ending: the one live child of this program that leads a group, its own.
-function startedChild() returns Count
+// startedGroup is the group of the tree the start is ending, which its child is in: the id of the one live child of this program that
+// leads a group, the start's anchor.
+function startedGroup() returns Count
 	var count = 0 as Count
 	let block = kinfoListing(kernProcAll, argument: 0, countAddress: __Raw.addressOf(count))
 	if block == 0 then panic("the processes did not list")
@@ -97,9 +98,9 @@ function startedChild() returns Count
 		if __Raw.loadWord32(info, offset: kinfoParentOffset) == own and leads and live then found = pid
 	end 'processes'
 	freeUncounted(block)
-	if found == 0 then panic("the start's child was not listed")
+	if found == 0 then panic("the start's anchor was not listed")
 	return found
-end 'startedChild'
+end 'startedGroup'
 
 // startRunner starts the line's child in a run of its own and says in the record whether the start failed as a tree not ended.
 function startRunner(g Count) returns Count
@@ -136,7 +137,7 @@ function sleeperSpawn(group Count) returns Count
 	__Raw.storeWord(vector, offset: wordsBytes(2), value: 0)
 	let input = openNullDevice()
 	if failed(input) then panic("the null device did not open")
-	let pid = groupSpawn(vector, input: input, group: group)
+	let pid = groupSpawn(vector, input: input, start: input, group: group)
 	closeFd(input)
 	freeUncounted(vector)
 	return pid

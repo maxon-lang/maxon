@@ -1,67 +1,113 @@
-// A macOS anchor: the program's own image, started again with the reserved marker `maxon-anchor` and a process group's id, into
-// that group, so that the group's id stays held while a member outlives the group's leader. xnu hands out no id that a live group
-// or session has (forkproc), and a group lives while it has a member, a zombie among them until its parent waits for it; so an id
-// that a group of a run's tree holds is never another process's, and a signal to the group, or a listing of it, reaches only the
-// tree. An anchor is not a parent: macOS has no subreaper. No end answers an anchor, this program's or another's: it is known by its
-// arguments (anchorOf), as Linux knows a run's reaper.
+// A macOS anchor: the program's own image, started again with the reserved marker `maxon-anchor` as the leader of a process group of
+// its own, before an attached run's child, which the run then starts into that group (anchorStarted). The group is the run's tree, and
+// its id, the anchor's own, is held while the anchor lives or is a zombie that this program has not reaped: xnu hands out no id that a
+// live group or session has (forkproc), and a group lives while it has a member, a zombie among them until its parent waits for it; so
+// a signal to the group, or a listing of it, reaches only the tree. An anchor is not a parent: macOS has no subreaper. No end of a run
+// answers an anchor, this program's or another's: it is known by its arguments (anchorOf), as Linux knows a run's reaper.
 //
 // It serves before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
-// allocUncounted only. Its standard input is a pipe from the program, its output the null device, so it holds none of a run's pipes.
-// It exits when the pipe ends, which the program's end does, and once a look at its group finds no member that has not ended but
-// itself and other anchors.
+// allocUncounted only. Its standard input is the pipe of the anchors, which only the program writes, its start input the run's start
+// pipe, and its output the null device, so it holds none of a run's pipes. The start pipe ends once the child's spawn has returned, or
+// with the program; from then on the anchor exits once a look at its group finds no member that has not ended but itself. The pipe of
+// the anchors ends when the program does, however it ends: the anchor then ends its group and exits.
 
 #if os(macOS)
 	let anchorName = "maxon-anchor"
 
-	// The anchor's argument vector: the program's path, the marker, the decimal id of its group.
+	// The anchor's argument vector: the program's path, then the marker.
 	let anchorMarkerIndex = 1 as Count
 
-	let anchorGroupIndex = 2 as Count
+	let anchorArguments = 2 as Count
 
-	let anchorArguments = 3 as Count
-
-	// anchorLookMs is how long the anchor waits on its pipe between two looks at its group.
+	// anchorLookMs is how long the anchor waits on the pipe of the anchors between two looks at its group.
 	let anchorLookMs = 100 as Count
 
+	// pollForever is poll's timeout of a wait with no bound: -1 in its 32-bit int.
+	let pollForever = 0xFFFFFFFF as Count
+
+	// The anchor's fds: the pipe of the anchors at its standard input, the null device at its outputs, the run's start pipe after them.
 	let anchorInput = 0 as Count
 
 	let anchorStandardOutput = 1 as Count
 
+	let anchorStandardError = 2 as Count
+
+	let anchorStartInput = 3 as Count
+
 	let anchorReadBytes = 16 as Count
 
-	// The exit of a binary given the marker without a group, with one fixed message: no fallback to a normal start.
-	let anchorRefusedMessage = "maxon-anchor: the reserved first argument of a macOS anchor was given without its group; a program is never started with it\n"
+	// The exit of a binary given the marker that does not lead a group of its own or has no start pipe, with one fixed message: no
+	// fallback to a normal start.
+	let anchorRefusedMessage = "maxon-anchor: the reserved first argument of a macOS anchor was given to a process that leads no group of its own or has no start pipe; a program is never started with it\n"
 
 	let anchorRefusedExitCode = 127 as Count
-
-	let anchorStandardError = 2 as Count
 
 	// reaperAtStart serves the group of a process started as an anchor, and never returns; any other process goes on.
 	function reaperAtStart()
 		if startWord(0) <= anchorMarkerIndex then return
 		if not isMarker(startWord(1 + anchorMarkerIndex), name: anchorName) then return
+		let own = osProcessId()
 		var group = 0 as Count
-		if startWord(0) < anchorArguments or not decimalRead(startWord(1 + anchorGroupIndex), valueAddress: __Raw.addressOf(group)) 'refused'
+		let started = not failed(checkedInt(__Raw.callImport3("fcntl", arg1: anchorStartInput, arg2: macosFcntlGetFd, arg3: 0)))
+		if not started or not groupOf(own, groupAddress: __Raw.addressOf(group)) or group != own 'refused'
 			_ = __Raw.callImport3("write", arg1: anchorStandardError, arg2: __Raw.stringBytes(anchorRefusedMessage), arg3: __Raw.stringLength(anchorRefusedMessage))
 			__Raw.exitProcess(anchorRefusedExitCode)
 		end 'refused'
-		serveAnchor(group)
+		serveAnchor(own)
 	end 'reaperAtStart'
 
-	// serveAnchor holds a group until the program ends or the group has no other member that has not ended, and exits.
-	function serveAnchor(group Count)
-		let own = osProcessId()
+	// serveAnchor holds its group until the program ends, when it ends the group, or, once the start pipe has ended, until the group
+	// has no other member that has not ended, and exits. SIGHUP is ignored: once the program has ended the group is orphaned, and xnu
+	// sends an orphaned group that holds a stopped member SIGHUP, which must not end the anchor before its end of the group.
+	function serveAnchor(own Count)
+		let action = allocUncounted(sigactionBytes)
+		_ = signalActionTaken(macosSighup, handler: signalIgnore, flags: 0, action: action, found: noOldAction)
+		freeUncounted(action)
 		let buffer = allocUncounted(anchorReadBytes)
+		awaitStart(buffer)
 		while true 'serve'
-			if pollReadable(anchorInput, timeoutMs: anchorLookMs) 'readable'
-				let got = checkedInt(__Raw.callImport3("read", arg1: anchorInput, arg2: buffer, arg3: anchorReadBytes))
-				if got == 0 or (failed(got) and not interrupted(got)) then __Raw.exitProcess(0)
-			end 'readable'
+			if pollReadable(anchorInput, timeoutMs: anchorLookMs) and inputEnded(anchorInput, buffer: buffer) 'programEnded'
+				groupEnded(own)
+				__Raw.exitProcess(0)
+			end 'programEnded'
 			var live = 0 as Count
-			if groupLiveOthers(group, except: own, countAddress: __Raw.addressOf(live)) and live == 0 then __Raw.exitProcess(0)
+			if groupLiveOthers(own, except: own, countAddress: __Raw.addressOf(live)) and live == 0 then __Raw.exitProcess(0)
 		end 'serve'
 		panic("an anchor left the loop that only its exit leaves")
 	end 'serveAnchor'
+
+	// awaitStart waits until the start pipe has ended: the program closes it once the run's child's spawn has returned, whether or not
+	// the child started, and the program's end closes it too. Until then the group's one member may be the anchor, which is no reason
+	// to exit.
+	function awaitStart(buffer Count)
+		var waiting = true
+		while waiting 'start'
+			waiting = not (pollReadable(anchorStartInput, timeoutMs: pollForever) and inputEnded(anchorStartInput, buffer: buffer))
+		end 'start'
+		closeFd(anchorStartInput)
+	end 'awaitStart'
+
+	// inputEnded reads an input of the anchor's that poll says is readable, and says whether it has ended: no process writes either
+	// pipe, so it is readable once its last writer has closed it, and a read that fails other than by a signal ends it too.
+	function inputEnded(fd Count, buffer Count) returns bool
+		let got = checkedInt(__Raw.callImport3("read", arg1: fd, arg2: buffer, arg3: anchorReadBytes))
+		return got == 0 or (failed(got) and not interrupted(got))
+	end 'inputEnded'
+
+	// groupEnded ends every member of the anchor's group by the one end of a macOS tree, the rounds of the groups an end holds
+	// (endBelow: endWalked with adoptRound), the anchor the list's root and its group's holder, which it does not kill, on its own
+	// thread, as WSL's launcher ends its program's tree with no scheduler (belowEnded). Its outcome goes nowhere: the program that would
+	// read it has ended. Go has no counterpart: its SysProcAttr.Pdeathsig belongs to the thread that started the child, and reaches
+	// the child alone, never what the child started.
+	function groupEnded(own Count)
+		var opened = 0 as Count
+		let record = memberOpen(own, answerAddress: __Raw.addressOf(opened))
+		if record == noMember then panic("an anchor could not open itself")
+		var complete = 0 as Count
+		var unended = 0 as Count
+		foundRelease(endBelow(record, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended)))
+		memberRelease(record)
+	end 'groupEnded'
 
 	// The words of KERN_PROCARGS2 before the executable's path: the argument count, 32 bits.
 	let procArgsCountBytes = 4 as Count
@@ -81,44 +127,56 @@
 		return textEnd(buffer, from: at, size: size) < size and isMarker(__Raw.wrappingAdd(buffer, right: at), name: anchorName)
 	end 'anchorOf'
 
-	// anchorDecimalBytes is the room of the decimal digits of a group's id and their terminator.
-	let anchorDecimalBytes = 24 as Count
+	// The flags of a spawn into a group (groupSpawn): every fd closed but those the file actions place, in the group, with the default
+	// action of each signal.
+	let groupSpawnFlags = (macosSpawnCloexecDefault or macosSpawnSetPgroup or macosSpawnSetSigdef) as Count
 
-	// The flags of an anchor's spawn: every fd closed but its streams, into the group it holds, with the default action of each signal.
-	let anchorSpawnFlags = (macosSpawnCloexecDefault or macosSpawnSetPgroup or macosSpawnSetSigdef) as Count
+	// The group of posix_spawnattr_setpgroup that is the child's own, which it leads.
+	let leadsOwnGroup = 0 as Count
 
-	// groupHeldForReap readies the reap of a child that leads a group, a zombie that holds the group's id until it is reaped: where the
-	// group has another member that has not ended, an anchor is put into it first, so that the id stays the group's once the child is
-	// reaped. It says whether the group is held or needs no hold, and is false where the group could not be listed, or kept a member
-	// that has not ended while no anchor could join it. An anchor's spawn is refused where the group has emptied meanwhile, which a
-	// second listing tells from a refusal.
-	function groupHeldForReap(group Count) returns bool
-		var live = 0 as Count
-		if not groupLiveOthers(group, except: group, countAddress: __Raw.addressOf(live)) then return false
-		if live == 0 or anchorSpawn(group) then return true
-		return groupLiveOthers(group, except: group, countAddress: __Raw.addressOf(live)) and live == 0
-	end 'groupHeldForReap'
-
-	// anchorSpawn starts an anchor into a group, the program's own image, with the anchors' pipe for its standard input and the null
-	// device for its output, and says whether it started. The event queue reaps it once it has ended (noteDetached).
-	function anchorSpawn(group Count) returns bool
-		var pipeReader = 0 as Count
-		if not anchorPipeReader(__Raw.addressOf(pipeReader)) then return false
+	// anchorStarted starts the anchor of an attached run (groupSpawn), the leader of a group of its own, with the pipe of the anchors for its standard input and the read
+	// end of a start pipe of the run's, and keeps its id, which is the id of the run's group, and its unique id in the run. It stores
+	// the start pipe's write end at an address, which anchorLetGo closes once the child's spawn has returned, and says whether the anchor
+	// started. Go has no counterpart: no process of Go's outlives its starter to end what the starter left.
+	function anchorStarted(run Count, startAddress Count) returns bool
+		var programEnd = 0 as Count
+		if not anchorPipeReader(__Raw.addressOf(programEnd)) then return false
 		var failure = 0 as Count
 		let path = osExecutablePath(__Raw.addressOf(failure))
 		if failure != 0 then return false
-		let vector = anchorVector(path, group: group)
-		let pid = groupSpawn(vector, input: pipeReader, group: group)
+		var startReader = 0 as Count
+		var startWriter = 0 as Count
+		if not pipeMade(__Raw.addressOf(startReader), writerAddress: __Raw.addressOf(startWriter)) then return false
+		let vector = anchorVector(path)
+		let pid = groupSpawn(vector, input: programEnd, start: startReader, group: leadsOwnGroup)
 		freeUncounted(vector)
-		if failed(pid) then return false
-		noteDetached(pid)
+		closeFd(startReader)
+		if failed(pid) 'unspawned'
+			closeFd(startWriter)
+			return false
+		end 'unspawned'
+		var unique = 0 as Count
+		var parent = 0 as Count
+		if not uniqueIdOf(pid, uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent)) then panic("a run's anchor, a child this process has not reaped, could not be read")
+		__Raw.storeWord(run, offset: runAnchorOffset, value: pid)
+		__Raw.storeWord(run, offset: runAnchorUniqueOffset, value: unique)
+		__Raw.storeWord(startAddress, offset: 0, value: startWriter)
 		return true
-	end 'anchorSpawn'
+	end 'anchorStarted'
 
-	// groupSpawn starts the program of an argument vector (its first word the path) into a process group, 0 for a group of its own,
-	// with a descriptor for its standard input and the null device for its output, every other descriptor closed and each signal's
-	// default action, and gives its id, or -errno. Nothing waits for it: the caller does, or notes it for the event queue.
-	function groupSpawn(vector Count, input Count, group Count) returns Count
+	// anchorLetGo ends the start pipe of a run's anchor once the child's spawn has returned, after which the anchor exits once its group
+	// has no live member but itself, and has the event queue reap the anchor once it has ended (noteDetached). Until then the anchor is
+	// an unreaped child of this process, so the group that the child's spawn joined was the anchor's.
+	function anchorLetGo(run Count, start Count)
+		closeFd(start)
+		noteDetached(wordAt(run, offset: runAnchorOffset))
+	end 'anchorLetGo'
+
+	// groupSpawn starts the program of an argument vector (its first word the path) into a process group, leadsOwnGroup for one of its
+	// own, with an fd for its standard input and one at anchorStartInput, an anchor's start pipe, the null device for its outputs,
+	// every other fd closed and each signal's default action, and gives its id, or -errno. Nothing waits for it: the caller does, or
+	// has the event queue reap it (anchorLetGo).
+	function groupSpawn(vector Count, input Count, start Count, group Count) returns Count
 		let null = openNullDevice()
 		if failed(null) then return null
 		let actions = allocUncounted(macosSpawnObjectBytes)
@@ -126,10 +184,11 @@
 		var pid = 0 as Count
 		var error = spawnObjects(actions, attributes: attributes)
 		if error == 0 'made'
-			error = firstFailure(0, result: __Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: input, arg3: anchorInput))
-			error = firstFailure(error, result: __Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: null, arg3: anchorStandardOutput))
-			error = firstFailure(error, result: __Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: null, arg3: anchorStandardError))
-			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: anchorSpawnFlags))
+			error = firstFailure(0, result: addPlaced(actions, fd: input, at: anchorInput))
+			error = firstFailure(error, result: addPlaced(actions, fd: null, at: anchorStandardOutput))
+			error = firstFailure(error, result: addPlaced(actions, fd: null, at: anchorStandardError))
+			error = firstFailure(error, result: addPlaced(actions, fd: start, at: anchorStartInput))
+			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: groupSpawnFlags))
 			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: group))
 			var defaults = defaultSignals()
 			error = firstFailure(error, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
@@ -143,19 +202,16 @@
 		return pid
 	end 'groupSpawn'
 
-	// anchorPipeReader stores at an address the read end of the anchors' pipe (schedAnchorPipeOffset), which the first anchor makes,
-	// and says whether there is one. The write end is never closed: the program's end closes it, which every anchor reads as its own.
-	// Of two that make the pipe at once, the one that stores it first wins and the other closes its own.
+	// anchorPipeReader stores at an address the read end of the pipe of the anchors (schedAnchorPipeOffset), which the first anchor
+	// makes, and says whether there is one. The write end is never closed: the program's end closes it, which every anchor reads as its
+	// own. Of two that make the pipe at once, the one that stores it first wins and the other closes its own.
 	function anchorPipeReader(readerAddress Count) returns bool
 		let scheduler = schedulerOfThread()
 		var stored = __Raw.loadAcquire(scheduler, offset: schedAnchorPipeOffset)
 		if stored == 0 'unmade'
-			let ends = allocUncounted(wordsBytes(2))
-			let made = eventPipe(ends)
-			let reader = __Raw.loadWord(ends, offset: 0)
-			let writer = __Raw.loadWord(ends, offset: wordBytes)
-			freeUncounted(ends)
-			if not made then return false
+			var reader = 0 as Count
+			var writer = 0 as Count
+			if not pipeMade(__Raw.addressOf(reader), writerAddress: __Raw.addressOf(writer)) then return false
 			let fresh = __Raw.wrappingAdd(reader, right: 1)
 			stored = __Raw.compareExchange(scheduler, offset: schedAnchorPipeOffset, expected: 0, desired: fresh)
 			if stored == 0 'won'
@@ -169,18 +225,29 @@
 		return true
 	end 'anchorPipeReader'
 
-	// anchorVector is a new block of an anchor's argument vector for a group, the texts after its words.
-	function anchorVector(path String, group Count) returns Count
+	// pipeMade makes a pipe whose ends do not wait and close on exec (eventPipe), stores its read and write ends at two addresses, and
+	// says whether the system made it.
+	function pipeMade(readerAddress Count, writerAddress Count) returns bool
+		let ends = allocUncounted(wordsBytes(2))
+		let made = eventPipe(ends)
+		if made 'made'
+			__Raw.storeWord(readerAddress, offset: 0, value: __Raw.loadWord(ends, offset: 0))
+			__Raw.storeWord(writerAddress, offset: 0, value: __Raw.loadWord(ends, offset: wordBytes))
+		end 'made'
+		freeUncounted(ends)
+		return made
+	end 'pipeMade'
+
+	// anchorVector is a new block of an anchor's argument vector, the texts after its words.
+	function anchorVector(path String) returns Count
 		let pathLength = __Raw.stringLength(path)
 		let markerBytes = __Raw.wrappingAdd(__Raw.stringLength(anchorName), right: 2)
-		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(pathLength, right: 1), right: __Raw.wrappingAdd(markerBytes, right: anchorDecimalBytes))
+		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(pathLength, right: 1), right: markerBytes)
 		let words = __Raw.wrappingAdd(anchorArguments, right: 1)
 		var at = 0 as Count
 		let vector = imageBlock(words, textBytes: textBytes, image: path, atAddress: __Raw.addressOf(at))
 		__Raw.storeWord(vector, offset: wordsBytes(anchorMarkerIndex), value: at)
-		at = storedMarker(at, name: anchorName)
-		__Raw.storeWord(vector, offset: wordsBytes(anchorGroupIndex), value: at)
-		_ = storedDecimal(at, value: group)
+		_ = storedMarker(at, name: anchorName)
 		__Raw.storeWord(vector, offset: wordsBytes(anchorArguments), value: 0)
 		return vector
 	end 'anchorVector'
@@ -208,10 +275,11 @@
 	// heldZombiesLookMs is how long the event queue's reap timer waits between two looks at the held zombies' groups.
 	let heldZombiesLookMs = 100 as Count
 
-	// heldZombieDeferred is the group-aware reap of a child that nothing waits for (an orphan of the event queue: a renounced run's
-	// child, a detached child, an anchor), which has ended, or with ending, is ending and starts no other: it says whether the reap is
-	// left to the reap timer, the child put on the held zombies, because the child leads a group that has another member that has not
-	// ended (leaderHoldsGroup). The program's end settles the held zombies, after which none is deferred. The timer is armed under
+	// heldZombieDeferred is the group-aware reap of a child that nothing waits for (an orphan of the event queue: an anchor, a
+	// detached child, a renounced run's child), which has ended, or with ending, is ending and starts no other: it says whether the
+	// reap is left to the reap timer, the child put on the held zombies, because the child leads a group that has another member that
+	// has not ended (leaderHoldsGroup), which only an anchor or a detached child can. The program's end settles the held zombies,
+	// after which none is deferred. The timer is armed under
 	// the lock as the list is made, so that the end, which takes the list under it, finds the timer of every list it takes.
 	function heldZombieDeferred(pid Count, ending bool) returns bool
 		if not ending and stateOf(pid) != stateZombie then return false

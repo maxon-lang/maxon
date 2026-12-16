@@ -22,7 +22,7 @@ let HolderLinePrefix = "heldpipe: holder "
 
 let TickPrefix = "heldpipe: tick "
 
-let StopFileName = "heldpipe.stop"
+let UpFileName = "heldpipe.up"
 
 let TickCount = 8
 
@@ -31,6 +31,9 @@ let TickMs = 400
 let HolderLifeMs = 25000
 
 let HolderPollMs = 100
+
+// How long the program waits for its holder to say it runs, which only a holder that cannot start does not.
+let HolderUpWithinMs = 20000
 
 let SettleMs = 400
 
@@ -65,22 +68,29 @@ function startHolder(me FilePath, ownSession bool)
 end 'startHolder'
 
 function runHolder(me FilePath) returns ExitCode
-	let stop = (try me.parent() otherwise return 2).join(StopFileName)
 	let own = try Process.open(Process.id()) otherwise return 3
 	print("{HolderLinePrefix}{own.identity()}\n")
 	own.close()
+	try File.writeText((try me.parent() otherwise return 2).join(UpFileName), content: "") otherwise return 4
 	var tick = 1 as Tally
 	while tick <= TickCount 'ticking'
 		print("{TickPrefix}{tick}\n")
 		sleep(TickMs)
 		tick = tick + 1
 	end 'ticking'
-	let begun = Clock.nowMs()
-	while Clock.elapsedMs(begun) < HolderLifeMs and not File.exists(stop) 'holding'
-		sleep(HolderPollMs)
-	end 'holding'
+	sleep(HolderLifeMs)
 	return 0
 end 'runHolder'
+
+// holderRuns is whether the holder said it runs, waited for up to HolderUpWithinMs.
+function holderRuns(me FilePath) returns bool
+	let up = (try me.parent() otherwise return false).join(UpFileName)
+	let waiting = Clock.nowMs()
+	while Clock.elapsedMs(waiting) < HolderUpWithinMs and not File.exists(up) 'holderUp'
+		sleep(HolderPollMs)
+	end 'holderUp'
+	return File.exists(up)
+end 'holderRuns'
 
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
@@ -90,10 +100,12 @@ function main() returns ExitCode
 	end 'asTheHolder'
 	if mode == LingerMode 'lingering'
 		startHolder(me, ownSession: true)
+		if not holderRuns(me) then return 5
 		sleep(LingerMs)
 		return 0
 	end 'lingering'
 	startHolder(me, ownSession: false)
+	if not holderRuns(me) then return 5
 	print("{OwnOutputLine}\n")
 	sleep(SettleMs)
 	return ProgramExitStatus

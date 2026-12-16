@@ -608,8 +608,8 @@ end 'main'
 INCLUDED.** On Linux and macOS every Maxon program leads a process group
 of its own, so a child that is itself a Maxon program starts its grandchild outside the group the child leads. A kill that reaches only the child's group leaves that grandchild running,
 reparented, after the parent was told the tree had ended. On Linux the run's reaper holds the grandchild, and the deadline ends
-it. On macOS the tree is the process groups the run holds, so the deadline leaves it, and the parent ends it through its
-identity.
+it. On macOS the grandchild leads the group of the child's own run, whose anchor ends it when the child is killed, and the
+deadline waits for that anchor.
 
 The case runs itself three ways. The child starts a grandchild that sleeps far past every deadline, prints the
 grandchild's identity, read from a handle it opens while it holds the grandchild, and waits for it. The parent passes both
@@ -727,19 +727,14 @@ end 'main'
 wait: timed out true, grandchild ended true
 deadline: timed out true, grandchild ended true
 ```
-```Stdout:arm64-macos
-wait: timed out true, grandchild ended false
-deadline: timed out true, grandchild ended false
-```
 
 <!-- test: subprocess-endtree-ends-the-grandchild-the-child-started -->
 **`endTree()` ENDS THE CHILD'S WHOLE PROCESS TREE AT ONCE, THE KILL A DEADLINE SENDS WITHOUT WAITING FOR ONE.**
 The case runs itself three ways. The child starts a grandchild that sleeps far past the case, prints the
 grandchild's process id and waits for it. The parent reads the id, calls `endTree()` on the still-running child, and
 gives the grandchild two seconds to be gone. The call answers only once the child itself is gone, so the parent's own
-`pollExit()` right after it reports the child as exited. On macOS the tree is the process groups the run holds, and the
-grandchild, which the child's own run starts, leads a group of its own: the end leaves it, and the parent ends it by
-its id, so no process outlives the case.
+`pollExit()` right after it reports the child as exited. On macOS the grandchild, which the child's own run starts, leads
+that run's group, whose anchor ends it when the child is killed, and the end waits for that anchor.
 ```maxon
 let sleeperMs = 30000
 
@@ -831,9 +826,6 @@ end 'endLeftover'
 ```
 ```stdout
 tree ended true, child exited true, grandchild ended true
-```
-```Stdout:arm64-macos
-tree ended true, child exited true, grandchild ended false
 ```
 
 <!-- test: subprocess-a-deadline-ends-the-sleep-the-shell-was-forking -->
@@ -1051,10 +1043,11 @@ armed=0 laps=50 endedCleanly=50 leaked=0
 <!-- process: own -->
 <!-- unsupported-targets: x64-windows -->
 `the-tree-end-of-a-reaped-child-awaits-what-its-group-left`'s subject with a member of the reaped shell's group
-that has started a child of its own. Every Maxon child leads a process group of its own, so that child is in
-no group the shell led, but it belongs to the session and descends from the member. The tree end ends it
-with the member, and asking for the program's live descendants right after finds none. On macOS the tree is the
-groups the run holds, so the end leaves that child and the program ends it by its own kill.
+that has started a child of its own in an attached run. That child is in no group the shell led (on Linux it leads a
+group of its own, and on macOS it is in the group of its run's anchor), and its run's tree ends with the member: on
+Linux it descends from the member, and the tree end ends it with the member; on macOS the run's anchor ends it once
+the member has ended, and the tree end waits for that anchor. The sleeper has ended once the end returns, and asking for
+the program's live descendants right after finds none.
 ```maxon
 let SleeperLifeMs = 60000
 
@@ -1104,10 +1097,10 @@ function main() returns ExitCode
 	end 'read'
 	_ = try shell.wait() otherwise return 7
 	let endedCleanly = treeEndedCleanly(shell.endTree())
-	shell.release()
-	let leaked = (try Process.endDescendants() otherwise panic("the descendants did not end")).count()
 	let sleeper = try ProcessIdentity.fromString(ready.trim().replace("ready ", with: "")) otherwise panic("the member prints its child's identity: {ready}")
 	let sleeperEnded = endedOrLeft(sleeper)
+	shell.release()
+	let leaked = (try Process.endDescendants() otherwise panic("the descendants did not end")).count()
 	print("armed={armed.count()} endedCleanly={endedCleanly} leaked={leaked} sleeperEnded={sleeperEnded}\n")
 	return 0
 end 'main'
@@ -1136,9 +1129,6 @@ end 'endLeft'
 ```
 ```stdout
 armed=0 endedCleanly=true leaked=0 sleeperEnded=true
-```
-```Stdout:arm64-macos
-armed=0 endedCleanly=true leaked=0 sleeperEnded=false
 ```
 
 <!-- test: subprocess-a-deadline-ends-the-process-the-child-started-detached -->
@@ -1356,10 +1346,11 @@ unflagged child: success true, not asked, the sleeper has ended false
 Without the end at the exit, a run collects until its output streams end, so a process the child left holding them
 holds the run until its deadline, which then throws `timeout`. With `endsTreeAtExit` that process is ended as the run sees
 the child exit, the streams end, and the run returns the child's own status, the holder named in `exitTreeEnd`. The child
-is a shell that leaves a sleep holding its standard output (on Windows, this program run again, which leaves a holder
-that shares its standard output and error); the run's deadline is far past the end. The child prints the holder's
-identity, which this program, run again by the shell to name the sleep it started, reads from the handle it opens while
-the shell holds the sleep.
+is a shell that leaves a sleep holding its standard output (on Windows, `cmd` running a script that starts this program
+run again as the holder with `start /b`, which shares its standard output and error, and then this program run again as
+the child, which waits until the holder has said it runs); the run's deadline is far past the end. The shell prints the
+holder's identity, which this program, run again by the shell to name the sleep it started, reads from the handle it
+opens while the shell holds the sleep (on Windows the holder prints its own).
 ```maxon
 let holderLifeMs = 30000
 
@@ -1373,22 +1364,35 @@ let childMode = "child"
 
 let identifyMode = "identify"
 
-function argumentsFor(mode String) returns StringArray
-	var argv = StringArray.create(0)
-	argv.push(mode.clone())
-	return argv
-end 'argumentsFor'
+#if os(Windows)
+	let readyPollMs = 5
 
-// startHolder is the child on Windows: it starts a holder that shares its standard output and error, prints its identity,
-// lets go of it and ends.
-function startHolder(me Executable) returns ExitCode
-	var holder = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(holderMode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
-	let held = try holder.openProcess() otherwise return 4
-	print("{held.identity()}\n")
-	held.close()
-	holder.release()
-	return 0
-end 'startHolder'
+	let readyWithinMs = 20000
+
+	// holdPipe is the shell's background job on Windows, which shares its standard output and error: it prints its identity, says in
+	// the file at a path that it runs, and holds the run's pipe.
+	function holdPipe(ready String) returns ExitCode
+		let at = try FilePath.from(ready) otherwise return 5
+		let own = try Process.open(Process.id()) otherwise return 4
+		print("{own.identity()}\n")
+		own.close()
+		try File.writeText(at, content: "") otherwise return 6
+		sleep(holderLifeMs)
+		return 0
+	end 'holdPipe'
+
+	// waitForHolder is the shell's foreground program on Windows: it ends once the holder has said that it runs.
+	function waitForHolder(ready String) returns ExitCode
+		let at = try FilePath.from(ready) otherwise return 5
+		var waited = 0 as Count
+		while not File.exists(at) 'up'
+			if waited >= readyWithinMs then return 7
+			sleep(readyPollMs)
+			waited = waited + readyPollMs
+		end 'up'
+		return 0
+	end 'waitForHolder'
+#endif
 
 // identify prints the identity of the process of the id it is given: the sleep of the shell that runs it, which that shell holds
 // running for far longer than this takes.
@@ -1400,10 +1404,14 @@ function identify(id String) returns ExitCode
 	return 0
 end 'identify'
 
-function heldRun(me Executable, path String) returns Configuration
+function heldRun(path String, ready String) returns Configuration
 	#if os(Windows)
-		var config = Configuration.create(me.clone())
-		config.arguments = argumentsFor(childMode)
+		let script = "{ready}.cmd"
+		try File.writeText(try FilePath.from(script) otherwise panic("{script} is no path"), content: "@echo off\r\nstart \"\" /b \"{path}\" {holderMode} \"{ready}\"\r\n\"{path}\" {childMode} \"{ready}\"\r\n") otherwise panic("the script {script} cannot be written")
+		var config = Configuration.create(Executable.name("cmd.exe"))
+		config.arguments.push("/d")
+		config.arguments.push("/c")
+		config.arguments.push(script.clone())
 	#else
 		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is no path")))
 		config.arguments.push("-c")
@@ -1450,15 +1458,20 @@ end 'endLeft'
 
 function main() returns ExitCode
 	let path = try Process.executablePath() otherwise return 2
-	let me = Executable.path(path.clone())
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
-	if mode == holderMode 'holder'
-		sleep(holderLifeMs)
-		return 0
-	end 'holder'
-	if mode == childMode then return startHolder(me)
-	if mode == identifyMode then return identify(try CommandLine.args().get(2) otherwise "")
-	let ran = try heldRun(me, path: path.path).run() otherwise panic("the run held by the holder threw")
+	let argument = (try CommandLine.args().get(2) otherwise "").clone()
+	#if os(Windows)
+		if mode == holderMode then return holdPipe(argument)
+		if mode == childMode then return waitForHolder(argument)
+	#endif
+	if mode == identifyMode then return identify(argument)
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let ready = area.join("minimaxon-spec-holder-{Process.id()}").path.clone()
+	let ran = try heldRun(path.path, ready: ready).run() otherwise panic("the run held by the holder threw")
+	#if os(Windows)
+		try File.delete(try FilePath.from(ready) otherwise panic("{ready} is no path")) otherwise panic("the file that the holder wrote cannot be deleted")
+		try File.delete(try FilePath.from("{ready}.cmd") otherwise panic("{ready}.cmd is no path")) otherwise panic("the script cannot be deleted")
+	#endif
 	let holder = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise panic("the child printed no holder's identity: {ran.stdout}")
 	print("success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: holder.pid)}, the holder has ended {endedOrLeft(holder)}\n")
 	return 0
@@ -1699,9 +1712,11 @@ frame of each at the end of the program's standard error, which `Wsl.leftRunning
 sends it once `wsl.exe` has ended, which a deadline of the Windows run does, the whole tree, the program first among them.
 
 The case runs on Linux the shell's line that `Wsl.maxonRun` gives `wsl.exe`, with its own path in place of the
-Windows one. The program starts a grandchild, which leads a group of its own, and a detached sleeper, prints their
-identities, read from the handles it holds of them, and writes a line on its standard error; then it ends, or sleeps until
-the hangup the case sends its launcher.
+Windows one. The program starts a grandchild, which leads a group of its own, in an attached run that it releases, and a
+detached sleeper, prints their identities, read from the handles it holds of them, and writes a line on its standard error;
+then it ends, or sleeps until the hangup the case sends its launcher. At the program's exit the grandchild is no process it
+left running: the run's tree ends with the program, ended by the run's reaper, which the launcher's end waits for, so the
+launcher names the sleeper alone, and both have ended once the launcher has.
 ```maxon
 let sleeperLifeMs = 30000
 
@@ -1836,7 +1851,7 @@ end 'main'
 0
 ```
 ```stdout
-ending: success true, left 2, the grandchild among them true, the sleeper among them true, the rest of the stderr is the program's true, ended true true
+ending: success true, left 1, the grandchild among them false, the sleeper among them true, the rest of the stderr is the program's true, ended true true
 hangup: ended true true
 ```
 

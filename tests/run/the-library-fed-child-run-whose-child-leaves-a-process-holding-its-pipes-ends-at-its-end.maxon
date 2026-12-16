@@ -2,10 +2,11 @@
 // nothing else holds the child's pipes, and at the end its caller asks for (RunEnd), with the tree of the child ended, when a
 // process the child started does: a survivor that sleeps and one that writes without pause. The end is asked for once the
 // survivor has printed its identity and written a marker file, so the run is held there, and it reports the end as it would a deadline
-// (ChildEnd.deadline); the run's deadline only bounds a survivor that never writes the marker. The child and the survivors are
-// this program run again. On macOS a process the child started leads a group of its own, which no end of the run holds, so it is
-// outside the child's tree there and lives on (a-run-s-end-on-macos-leaves-a-process-its-child-started pins that): there the run
-// still ends at its end, and this program ends the survivor itself.
+// (ChildEnd.deadline); the run's deadline only bounds a survivor that never writes the marker. The child of the held runs is the
+// system's shell, which starts the survivor in the background (the shell's own start, so that it holds the child's pipes and is in
+// the run's tree, which a start made by a Maxon child would end with that child) and then this program as the child in the
+// foreground; the child and the survivors are this program run again. The shell's background job is in the run's tree on every
+// system, and the run's end ends it.
 // native-only
 //> clean: exit 0, stdout anchor|done|tail|, prompt true
 //> holder: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
@@ -40,13 +41,6 @@ let CleanDeadlineMs = 60000
 let GraceMs = 3000
 
 let PromptBoundMs = 5000
-
-// Whether the end of a run's tree reaches a process the child started, which on macOS leads a group of its own.
-#if os(macOS)
-	let TreeHoldsSurvivor = false
-#else
-	let TreeHoldsSurvivor = true
-#endif
 
 let MarkerPollMs = 5
 
@@ -114,19 +108,39 @@ function survivor(noisy bool, marker String) returns ExitCode
 	return 0
 end 'survivor'
 
-// startSurvivor starts this program in the role as a survivor, which shares the pipes of the child that starts it, and lets go of it.
-function startSurvivor(me FilePath, role String, marker String) returns ExitCode
-	var started = try StreamingSubprocess.spawnTraceable(Executable.path(me.clone()), arguments: [role.clone(), marker.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
-	started.release()
-	return 0
-end 'startSurvivor'
+// shellExecutable is the system's shell, which is the child of a run that has a survivor.
+function shellExecutable() returns Executable
+	#if os(Windows)
+		return Executable.name("cmd.exe")
+	#else
+		return Executable.path(pathOf("/bin/sh"))
+	#endif
+end 'shellExecutable'
 
-// runChild is a child that starts the survivor of its role, if it has one, prints its anchor, reads one line and ends.
-function runChild(me FilePath, survivorRole Option with String, marker String, tail bool) returns ExitCode
-	if survivorRole.isSome() 'withSurvivor'
-		let started = startSurvivor(me, role: survivorRole.clone().unwrap(), marker: marker)
-		if started != 0 then return started
-	end 'withSurvivor'
+// shellArguments are the arguments of the shell that start this program in a role as a survivor, in the background, where it shares
+// the pipes of the child, and then this program in a role as the child, in the foreground. Both are given the marker, which the
+// survivor writes. The shell of Windows reads a script that is staged beside the marker, since cmd takes the text of a command line
+// as it stands and not as the library quotes a token.
+function shellArguments(me FilePath, survivorRole String, childRole String, marker String) returns StringArray
+	#if os(Windows)
+		let script = "{marker}.cmd"
+		try File.writeText(pathOf(script), content: "@echo off\r\nstart \"\" /b \"{me.path}\" {survivorRole} \"{marker}\"\r\n\"{me.path}\" {childRole} \"{marker}\"\r\n") otherwise panic("the script {script} cannot be written")
+		return ["/d".clone(), "/c".clone(), script.clone()]
+	#else
+		return ["-c".clone(), "\"$0\" {survivorRole} \"$1\" & exec \"$0\" {childRole} \"$1\"", me.path.clone(), marker.clone()]
+	#endif
+end 'shellArguments'
+
+// removeScript removes the script that shellArguments staged for the marker, on the system that has one.
+function removeScript(marker String)
+	#if os(Windows)
+		let path = pathOf("{marker}.cmd")
+		if File.exists(path) then try File.delete(path) otherwise panic("the script {marker}.cmd cannot be deleted")
+	#endif
+end 'removeScript'
+
+// runChild is a child that prints its anchor, reads one line and ends.
+function runChild(tail bool) returns ExitCode
 	print("{AnchorLine}\n")
 	var input = Console.stdin()
 	_ = try input.readLine() otherwise LineOrEnd.ended
@@ -135,8 +149,8 @@ function runChild(me FilePath, survivorRole Option with String, marker String, t
 	return 0
 end 'runChild'
 
-function fedRun(me FilePath, argv StringArray, deadlineMs DurationMs, runEnd Option with RunEnd.handle) returns ChildRunReport
-	let outcome = try runChildFedAfterLine(Executable.path(me.clone()), argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine, runEnd: runEnd) otherwise (e) 'failed'
+function fedRun(executable Executable, argv StringArray, deadlineMs DurationMs, runEnd Option with RunEnd.handle) returns ChildRunReport
+	let outcome = try runChildFedAfterLine(executable, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine, runEnd: runEnd) otherwise (e) 'failed'
 		panic("the run threw: {e.displayReason()}")
 	end 'failed'
 	return match consumes outcome 'outcome'
@@ -179,27 +193,29 @@ function removeMarker(marker String)
 end 'removeMarker'
 
 function clean(me FilePath) returns String
-	let report = fedRun(me, argv: [QuietChildRole.clone()], deadlineMs: CleanDeadlineMs, runEnd: Option.none)
+	let report = fedRun(Executable.path(me.clone()), argv: [QuietChildRole.clone()], deadlineMs: CleanDeadlineMs, runEnd: Option.none)
 	return "{exitText(report.ending)}, stdout {report.stdout.replace("\n", with: "|")}, prompt {report.elapsedMs < PromptBoundMs}"
 end 'clean'
 
-// held runs the child of the role, whose survivor writes the marker, and ends the run once the marker is there.
-function held(me FilePath, role String) returns String
+// held runs the shell that starts the survivor of its role, which writes the marker, and the child of its role, and ends the run once
+// the marker is there.
+function held(me FilePath, childRole String, survivorRole String) returns String
 	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let marker = area.join("minimaxon-fed-held-{role}-{Process.id()}").path.clone()
+	let marker = area.join("minimaxon-fed-held-{childRole}-{Process.id()}").path.clone()
 	removeMarker(marker)
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
 	let ending = async endAtMarker(asking, marker: marker)
-	let report = fedRun(me, argv: [role.clone(), marker.clone()], deadlineMs: HeldDeadlineMs, runEnd: Option.some(runEnd.handle))
+	let report = fedRun(shellExecutable(), argv: shellArguments(me, survivorRole: survivorRole, childRole: childRole, marker: marker), deadlineMs: HeldDeadlineMs, runEnd: Option.some(runEnd.handle))
 	ending.cancel()
 	runEnd.handle.shutdown()
 	runEnd.wait()
 	let atTheEnd = endedAsAtADeadline(report.ending) and File.exists(pathOf(marker)) and report.elapsedMs < HeldDeadlineMs
 	removeMarker(marker)
+	removeScript(marker)
 	let survivorId = survivorIdentityIn(report.stdout)
 	let gone = endsWithinGrace(survivorId)
-	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone where the tree holds it {gone or not TreeHoldsSurvivor}"
+	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone where the tree holds it {gone}"
 end 'held'
 
 function main() returns ExitCode
@@ -208,11 +224,11 @@ function main() returns ExitCode
 	let marker = (try CommandLine.args().get(2) otherwise "").clone()
 	if mode == SleepingSurvivorRole then return survivor(false, marker: marker)
 	if mode == NoisySurvivorRole then return survivor(true, marker: marker)
-	if mode == QuietChildRole then return runChild(me, survivorRole: Option.none, marker: marker, tail: true)
-	if mode == HolderChildRole then return runChild(me, survivorRole: Option.some(SleepingSurvivorRole.clone()), marker: marker, tail: false)
-	if mode == ChattyChildRole then return runChild(me, survivorRole: Option.some(NoisySurvivorRole.clone()), marker: marker, tail: false)
+	if mode == QuietChildRole then return runChild(true)
+	if mode == HolderChildRole then return runChild(false)
+	if mode == ChattyChildRole then return runChild(false)
 	print("clean: {clean(me)}\n")
-	print("holder: {held(me, role: HolderChildRole)}\n")
-	print("chatty: {held(me, role: ChattyChildRole)}\n")
+	print("holder: {held(me, childRole: HolderChildRole, survivorRole: SleepingSurvivorRole)}\n")
+	print("chatty: {held(me, childRole: ChattyChildRole, survivorRole: NoisySurvivorRole)}\n")
 	return 0
 end 'main'

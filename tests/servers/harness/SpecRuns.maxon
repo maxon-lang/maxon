@@ -489,6 +489,40 @@ public function requireEnded(identity ProcessIdentity, what String, ran MxCollec
 	panic("{left}. The run said: {ran.stdout}{ran.stderr}")
 end 'requireEnded'
 
+// How long a process that ends with the program that started it is waited for: the program's end closes its tree, which the
+// system acts on after the program's exit (and an anchor or a reaper ends a process on its own time), so a process is waited for,
+// never asked once.
+public let EndsWithProgramWithinMs = 30000
+
+// requireEndsWithProgram holds an attached process of a program that has ended to ending with it, waited for within
+// EndsWithProgramWithinMs, and ends it before it says it had not, with what the run said. The identity was read while the process
+// was held, so a process that no longer opens by it has ended.
+public function requireEndsWithProgram(identity ProcessIdentity, what String, ran MxCollectedOutput)
+	let handle = try identity.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return
+		panic("{what}: the process {identity.pid} could not be opened to wait for it ({e}). The run said: {ran.stdout}{ran.stderr}")
+	end 'unopened'
+	let waited = try handle.waitExit(WaitDeadline.within(EndsWithProgramWithinMs)) otherwise (e) 'unwaited'
+		handle.close()
+		panic("{what}: the process {identity.pid} could not be waited for ({e}). The run said: {ran.stdout}{ran.stderr}")
+	end 'unwaited'
+	let ended = match waited 'waited'
+		ended(_) gives true
+		stillRunning gives false
+	end 'waited'
+	if ended 'ended'
+		handle.close()
+		return
+	end 'ended'
+	let left = "{what}: the process {identity.pid} outlived the program that started it by more than {EndsWithProgramWithinMs} ms"
+	try handle.kill() otherwise 'unended'
+		handle.close()
+		panic("{left}, and could not be ended. The run said: {ran.stdout}{ran.stderr}")
+	end 'unended'
+	handle.close()
+	panic("{left}. The run said: {ran.stdout}{ran.stderr}")
+end 'requireEndsWithProgram'
+
 // leftRunningReason is why a case that left the processes running fails, each as `<pid> <image name>`.
 public function leftRunningReason(entries StringArray) returns String
 	let noun = "process" if entries.count() == 1 else "processes"

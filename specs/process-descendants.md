@@ -24,8 +24,8 @@ processes it started before that call.
 
 Windows keeps every descendant in a job object and Linux makes the process the subreaper of its orphans, so
 neither can lose one. macOS has neither: a process that ended leaves its children to `launchd`. There the call
-finds the live members of the process groups this process holds: every child it starts leads a group of its
-own, which the process holds while the group has a member, so what the child starts in its group is found
+finds the live members of the process groups this process holds: the group of every run it starts, which the
+run's anchor leads and the child joins, held while the group has a member, so what the child starts in its group is found
 whatever became of its parent, and so is a process this one started itself. A process that leaves its group
 (one started detached, or a Maxon program's own child, which leads a group of its own) is found while this
 process is its parent, and not once its parent has ended.
@@ -598,9 +598,11 @@ exit=0 framed=1 listed=true tokened=true ended=true
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux -->
 On macOS a process's tree is the process groups it holds, which nothing can find once it has exited, so an armed program
 runs its exit gate however it ends: when it panics and when it calls `Process.exit`, as when `main` returns. The program
-runs itself as a child with `MAXON_TRACK_DESCENDANTS=A<token>`, twice. The child starts a long sleeper, which leads a group
-the child holds, lets go of it, and then panics, or exits with code 3. Its gate finds the sleeper, ends it and writes one
-framed line naming it, with the token. A program that a signal kills runs no gate, and what it held is left running: #660's
+runs itself as a child with `MAXON_TRACK_DESCENDANTS=A<token>`, twice. The child detaches a long sleeper, which leads a session
+of its own and is found while the child is its parent, and then panics, or exits with code 3. Its gate finds the sleeper,
+ends it and writes one framed line naming it, with the token. The sleeper is detached because the gate names what a program
+leaves running: the tree of an attached run, released or not, ends with the program, and the gate names none of it. A program
+that a signal kills runs no gate, and what it held is left running: #660's
 stated limit of macOS, where no exact tree outlives the process that holds it.
 ```maxon
 let EndsWithinMs = 30000
@@ -631,14 +633,14 @@ function argumentsFor(mode String) returns StringArray
 	return argv
 end 'argumentsFor'
 
-// startSleeper is the child: it starts a sleeper, prints its identity, lets go of it, and ends by a panic or by Process.exit.
+// startSleeper is the child: it detaches a sleeper, prints its identity, and ends by a panic or by Process.exit. A detach is what a
+// program leaves running: the tree of an attached run ends with the program, and the gate names none of it.
 function startSleeper(me Executable, panics bool) returns ExitCode
-	var sleeper = try StreamingSubprocess.spawn(me.clone(), arguments: argumentsFor(SleeperMode)) otherwise return 2
-	let held = try sleeper.openProcess() otherwise return 3
-	let identity = held.identity()
-	held.close()
-	sleeper.release()
-	print("{identity}\n")
+	var config = Configuration.create(me.clone())
+	config.arguments = argumentsFor(SleeperMode)
+	let sleeper = try config.runDetached() otherwise return 2
+	print("{sleeper.identity()}\n")
+	sleeper.close()
 	if panics then panic("the armed child panics with its sleeper running")
 	Process.exit(ExitedCode)
 end 'startSleeper'

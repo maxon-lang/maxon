@@ -1,16 +1,22 @@
 // Running a program on macOS: posix_spawn makes the child with each standard stream the write end of an output pipe, the read end
 // of a pipe that the run writes the input into as the child reads it, a file, the null device, or the run's own, every other fd
 // closed in it (POSIX_SPAWN_CLOEXEC_DEFAULT), and says itself whether the program could be executed. The child's environment is the
-// run's own or a block of the caller's, and it leads a process group of its own (POSIX_SPAWN_SETPGROUP), which ends the tree it
-// starts (subprocess.maxon: endTree); a traced child is created suspended (POSIX_SPAWN_START_SUSPENDED) until its debugger resumes its
-// task. The run reads the output pipes, writes
-// the input and watches for the child's exit (the kqueue's
-// EVFILT_PROC with NOTE_EXIT, eventProcessNew) through the event queue (subprocess.maxon), and then waits for the child, which
-// returns at once.
+// run's own or a block of the caller's. An attached child joins the process group of the run's anchor (POSIX_SPAWN_SETPGROUP), which
+// the run starts first (macos_anchor.maxon) and which ends the group when the program ends, however it ends: the group is the tree
+// that the child starts, which a run's end ends (subprocess.maxon: endTree); a detached child leads a session of its own. A traced
+// child is created suspended (POSIX_SPAWN_START_SUSPENDED) until its debugger resumes its task. The run reads the output pipes, writes
+// the input and watches for the child's exit (the kqueue's EVFILT_PROC with NOTE_EXIT, eventProcessNew) through the event queue
+// (subprocess.maxon), and then waits for the child, which returns at once.
 
 #if os(macOS)
-	// A run on macOS keeps nothing past the fds of its child's streams: posix_spawn holds the launch.
-	let runRecordBytes = runSystemOffset
+	// What a run keeps past the fds of its child's streams, posix_spawn holding the launch: the id of an attached run's anchor, which
+	// is the id of the run's group and is read by every end of the group, and the anchor's unique id, by which an end knows the id is
+	// still the anchor's; 0 each for a detached child, which has none.
+	let runAnchorOffset = runSystemOffset
+
+	let runAnchorUniqueOffset = (runAnchorOffset + wordBytes) as Count
+
+	let runRecordBytes = (runAnchorUniqueOffset + wordBytes) as Count
 
 	// noteRusage keeps what the struct rusage that wait4 filled says of the child in a usage: its peak memory in bytes, which the
 	// struct counts in bytes, and its CPU times in nanoseconds. A figure that does not fit a word of bytes or nanoseconds is absent.
@@ -23,16 +29,9 @@
 
 	// waitMeasured is wait4 for a child of a run with the options, which keeps the child's wait status in the run's wait and, where
 	// it took the child, what the system measured of the child in the wait's usage: the one way a child that has a wait is waited
-	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno.
-	//
-	// The child leads its group, which its zombie holds until it is reaped, and the reap is the group-aware one (groupHeldForReap):
-	// a look that must not block reaps only a child it read ended, so that no reap passes the hold, and a group that could not be held
-	// leaves the end of the tree not seen (waitSweptOffset). The hold is readied once, before the first wait4: an interrupted wait4 is
-	// asked again alone, so that a retry puts no second anchor into the group.
+	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno. The child's reap
+	// releases no group's id: the group is its anchor's, which holds it.
 	function waitMeasured(pid Count, wait Count, options Count) returns Count
-		let state = stateOf(pid)
-		if options == waitNoHang and state != 0 and state != stateZombie then return 0
-		if state != 0 and not groupHeldForReap(pid) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
 		let rusage = allocUncounted(macosRusageBytes)
 		var result as Count
 		while true 'wait4'
@@ -77,8 +76,15 @@
 	// zero-terminated directory unless it is noDirectory and the vector of the environment, and keeps its pid in the run's wait. It
 	// gives 0, or the failure of the step that failed. posix_spawn gives a directory it cannot move to the not-found codes of a
 	// missing program, so a refusal is the directory's when the directory is not one.
+	//
+	// An attached child's anchor is started before it, and the child into the anchor's group, so that at no moment does the child run
+	// with no anchor to end it at the program's end: an anchor that could not start fails the start before the child exists.
 	function launchChild(run Count, request Count, path Count, vector Count, directory Count, envp Count) returns Count
+		let attached = not isDetached(request)
+		var start = noFd
+		if attached and not anchorStarted(run, startAddress: __Raw.addressOf(start)) then return setupFailure()
 		let pid = spawnChild(run, request: request, path: path, vector: vector, directory: directory, envp: envp)
+		if attached then anchorLetGo(run, start: start)
 		if failed(pid) 'unspawned'
 			if directory != noDirectory and not directoryAt(directory) then return systemFailure(failureStepDirectory, code: errnoOf(pid))
 			return systemFailure(failureStepProgram, code: errnoOf(pid))
@@ -98,12 +104,19 @@
 	// file, the null device or the child's own stdout), or for noFd keeps the fd the child already has, which the spawn closes unless
 	// told. It gives 0 or the error of the action.
 	function addStream(actions Count, stream StandardStream, fd Count) returns Count
-		if fd == noFd then return intResult(__Raw.callImport2("posix_spawn_file_actions_addinherit_np", arg1: actions, arg2: stream as Count))
-		return intResult(__Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: fd, arg3: stream as Count))
+		return addPlaced(actions, fd: stream as Count if fd == noFd else fd, at: stream as Count)
 	end 'addStream'
 
+	// addPlaced adds the file action that puts an fd of this process's at an fd of the child's, and gives 0 or the error of the action:
+	// a dup2, or where the two are one fd, its inherit, since a dup2 of an fd onto itself changes nothing, its close on exec included,
+	// and the spawn would close it (POSIX_SPAWN_CLOEXEC_DEFAULT).
+	function addPlaced(actions Count, fd Count, at Count) returns Count
+		if fd == at then return intResult(__Raw.callImport2("posix_spawn_file_actions_addinherit_np", arg1: actions, arg2: at))
+		return intResult(__Raw.callImport3("posix_spawn_file_actions_adddup2", arg1: actions, arg2: fd, arg3: at))
+	end 'addPlaced'
+
 	// spawnWith fills the file actions and the attributes of the run's child, whose standard streams are the fds that the run names,
-	// which leads a process group of its own (a session of its own, where it is detached), moves to the zero-terminated directory
+	// which joins the group of the run's anchor (leads a session of its own, where it is detached), moves to the zero-terminated directory
 	// unless that is noDirectory and executes the program with the environment that the vector of its entries is, and spawns it. It
 	// gives its pid, or -errno of the first step that failed: a file action or an attribute that is refused fails the spawn, as
 	// posix_spawn's own refusal does.
@@ -131,7 +144,7 @@
 				defaults = defaults or signalSetBit(macosSighup)
 			end 'traced'
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: flags))
-			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: 0))
+			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: runGroup(run)))
 		end 'attached'
 		failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
 		if failure != 0 then return __Raw.wrappingSub(0, right: failure)
@@ -217,8 +230,8 @@
 	end 'watchChild'
 
 	// renounceRun gives up a child that no wait has taken, as maxon's release does: the ends of its pipes are closed, and the
-	// child is left running, with its group, for the event queue to wait for once it ends (eventProcessOrphan), which a child that
-	// has been waited for already needs no more of than its entry given back.
+	// child is left running, in the group of its anchor, which ends with the program, for the event queue to wait for once it ends
+	// (eventProcessOrphan), which a child that has been waited for already needs no more of than its entry given back.
 	function renounceRun(run Count)
 		let wait = waitOf(run)
 		closeOurEnds(wait)
@@ -251,28 +264,70 @@
 		return result == child
 	end 'reapedWith'
 
-	// runTreeEnded ends the tree of a run's child, the groups the run holds: round after round of the one rule of membership
-	// (adoptRound) it stops each process it adds, then kills every member newest first by its identity, the child last with its group,
-	// which the unreaped child holds, and waits for them, and lists the groups again until they hold no live member but their holders
-	// (endWalked, as the end of the descendants does), at most treeEndBoundMs. It says whether the end was complete. A child that a
-	// wait has reaped is no record: the list holds its id alone, which reaches its group only through this process's anchor of it
-	// (adoptAnchor). The child is reaped after the end, by the run's wait or treeEnded. One that names keeps what it ended in the wait
-	// (noteLeft).
+	// runTreeEnded ends the tree of a run's child, the group of the run's anchor, which is the list's root and the group's holder. The
+	// child, unless a wait has reaped it, is stopped first and listed as the first member, so that a child that has left the group is
+	// ended too; then round after round of the one rule of membership (adoptRound) the end stops each process it adds, kills every
+	// member newest first by its identity, the child last, then the anchor with its group, which reaches a process the listings missed,
+	// waits for them, and lists the group again, which the anchor's zombie holds, until it holds no live member (endWalked, as the end
+	// of the descendants does), at most treeEndBoundMs. It says whether the end was complete. The child is reaped after the end, by the
+	// run's wait or treeEnded. One that names keeps what it ended in the wait (noteLeft).
 	function runTreeEnded(wait Count, names bool) returns bool
-		let pid = wordAt(wait, offset: waitPidOffset)
+		let run = runOfWait(wait)
+		let group = runGroup(run)
 		let deadline = treeEndDeadline()
-		var opened = 0 as Count
-		let root = noMember if isReaped(wait) else memberOpen(pid, answerAddress: __Raw.addressOf(opened))
-		let walk = walkNew(pid)
+		let anchor = anchorOpened(run)
+		let walk = walkNew(group)
+		var list = foundNew(group, record: anchor)
+		if not isReaped(wait) then list = childListed(list, walk: walk, pid: wordAt(wait, offset: waitPidOffset))
 		var complete = 0 as Count
 		var unended = 0 as Count
-		let list = endWalked(trackOff, walk: walk, found: foundNew(pid, record: root), leavers: false, greenThread: greenWalk(), deadline: deadline, root: root, leads: root != noMember, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
+		list = endWalked(trackOff, walk: walk, found: list, leavers: false, greenThread: greenWalk(), deadline: deadline, root: anchor, leads: anchor != noMember, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
 		walkRelease(walk)
 		if names then noteLeft(wait, found: list, complete: complete != 0, unended: unended)
 		foundRelease(list)
-		if root != noMember then memberRelease(root)
+		if anchor != noMember then memberRelease(anchor)
 		return complete != 0
 	end 'runTreeEnded'
+
+	// runGroup is the id of the group of an attached run's tree, its anchor's.
+	function runGroup(run Count) returns Count
+		let group = wordAt(run, offset: runAnchorOffset)
+		if group == 0 then panic("the group of a run that has no anchor: a detached child belongs to no run's tree")
+		return group
+	end 'runGroup'
+
+	// anchorOpened opens a run's anchor as the root of an end of its group, or gives noMember where its id no longer has the anchor's
+	// identity: the event queue reaped the anchor once its group had no live member (heldZombieDeferred), and the id may be another
+	// process's since.
+	function anchorOpened(run Count) returns Count
+		var opened = 0 as Count
+		let record = memberOpen(runGroup(run), answerAddress: __Raw.addressOf(opened))
+		if record == noMember or wordAt(record, offset: openIdentityOffset) == wordAt(run, offset: runAnchorUniqueOffset) then return record
+		memberRelease(record)
+		return noMember
+	end 'anchorOpened'
+
+	// childListed adds a run's child that no wait has reaped to the list of an end of its tree (memberAdopted), opened by its id, which
+	// is its own while it is unreaped, and stopped before the first round lists the group, so that it starts no process the end misses.
+	function childListed(list Count, walk Count, pid Count) returns Count
+		var opened = 0 as Count
+		let child = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
+		if child == noMember then return list
+		_ = walkNoted(walk, offset: walkSeenOffset, pid: pid)
+		return memberAdopted(list, member: child, linked: true, passed: false, name: 0, nameLength: 0, greenThread: greenWalk())
+	end 'childListed'
+
+	// anchoredGroupRuns is whether the group of a run's anchor has a member that has not ended but its anchor (groupLiveOthers), a
+	// listing the host could not give taken as running. The group is listed only while the anchor holds it, before the listing and
+	// after it: one whose anchor has been reaped had no live member then, and can gain none.
+	function anchoredGroupRuns(run Count) returns bool
+		let group = runGroup(run)
+		let unique = wordAt(run, offset: runAnchorUniqueOffset)
+		if not holderHolds(group, unique: unique) then return false
+		var live = 0 as Count
+		let listed = groupLiveOthers(group, except: group, countAddress: __Raw.addressOf(live))
+		return holderHolds(group, unique: unique) and (not listed or live != 0)
+	end 'anchoredGroupRuns'
 
 	// endTree ends the run's tree (runTreeEnded) and gives 0: no signal goes by an id that the tree does not hold. An end that was not
 	// complete, a member still running after treeEndBoundMs or a listing the host could not give, leaves the end not seen
@@ -282,8 +337,8 @@
 		return 0
 	end 'endTree'
 
-	// endedNow is whether the child of a wait has ended, a look that never blocks and does not wait for it: its zombie holds its id and
-	// its group's until an end is over.
+	// endedNow is whether the child of a wait has ended, a look that never blocks and does not wait for it: its zombie holds its id until
+	// an end is over.
 	function endedNow(wait Count) returns bool
 		return isReaped(wait) or stateOf(wordAt(wait, offset: waitPidOffset)) == stateZombie
 	end 'endedNow'
@@ -307,27 +362,23 @@
 		return ended
 	end 'endAndReap'
 
-	// treeRuns is whether the child's group has a member that has not ended but the child and this process's anchors
-	// (groupLiveOthers), which is what a transport's tree is once the transport has exited; a listing the host could not give is taken
-	// as running.
+	// treeRuns is whether the group of the run's anchor has a member that has not ended but the anchor (anchoredGroupRuns), which is
+	// what a transport's tree is once the transport has exited.
 	function treeRuns(wait Count) returns bool
-		let pid = wordAt(wait, offset: waitPidOffset)
-		var live = 0 as Count
-		return not groupLiveOthers(pid, except: pid, countAddress: __Raw.addressOf(live)) or live != 0
+		return anchoredGroupRuns(runOfWait(wait))
 	end 'treeRuns'
 
-	// treeEnded waits, as long as treeEndBoundMs, until the child has ended and its group has no member that has not ended but this
-	// process's anchors (groupLiveOthers, a listing of the group that the unreaped child holds), reaps the child then, and says whether
-	// it came to with every end seen (waitSweptOffset). A child that a wait reaped before had its group held by an anchor where a member
-	// lived on (groupHeldForReap), which the end reached and waited for by identity, so its end's word answers.
+	// treeEnded waits, as long as treeEndBoundMs, until the child has ended and the group of the run's anchor has no member that has not
+	// ended but the anchor (anchoredGroupRuns), reaps the child then, and says whether it came to with every end seen (waitSweptOffset).
+	// The group of a child that a wait reaped before is held by its anchor, which the end reached and waited for by identity, so its
+	// end's word answers.
 	function treeEnded(wait Count) returns bool
-		let pid = wordAt(wait, offset: waitPidOffset)
+		let run = runOfWait(wait)
 		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
 		while true 'poll'
 			if endedNow(wait) 'ended'
 				if isReaped(wait) then return wordAt(wait, offset: waitSweptOffset) == unset
-				var live = 0 as Count
-				if groupLiveOthers(pid, except: pid, countAddress: __Raw.addressOf(live)) and live == 0 'gone'
+				if not anchoredGroupRuns(run) 'gone'
 					_ = exitedNow(wait)
 					return wordAt(wait, offset: waitSweptOffset) == unset
 				end 'gone'

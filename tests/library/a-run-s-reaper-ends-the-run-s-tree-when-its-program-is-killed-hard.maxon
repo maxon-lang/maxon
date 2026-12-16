@@ -1,15 +1,15 @@
 // On Linux each run's child is started by a reaper, a process of the runtime that is the subreaper of the run's tree. The reaper
-// watches the program that made the run and ends when the program does, and leaves the tree running. This program starts a program
-// of its own (itself run again, a run's child, which makes a run of its own: a member), which says the member's id and the id of the
-// member's parent, the reaper of the member's run, and then waits. This program asserts that the parent is a process other than the
-// program, kills the program, and waits for the reaper to end within a bound: it ends once its program has, without any release of
-// the run, and the member runs on, which this program then ends by its own kill, so nothing outlives the test.
+// watches the program that made the run, and when the program ends, however it ends, it ends the run's tree and then itself. This
+// program starts a program of its own (itself run again, a run's child, which makes a run of its own: a member), which says the
+// member's id and the id of the member's parent, the reaper of the member's run, and then waits. This program asserts that the parent
+// is a process other than the program, kills the program with SIGKILL, which leaves it no code of its own to run, and waits for the
+// reaper and the member to end within a bound, without any release or end of the run. A member that runs on is ended by this program's
+// own kill, so nothing outlives the test.
 // unsupported-targets: x64-windows, arm64-macos
 // native-only
 //> the member's parent is the run's reaper and not the program: true
 //> the reaper ended when its program was killed: true
-//> the member runs on: true
-//> the member ends by its own kill: true
+//> the member ended when its program was killed: true
 
 let idleMs = 60000 as Milliseconds
 
@@ -94,12 +94,14 @@ function afterTheKill(mutates started StreamingSubprocess, reaperId Pid, memberI
 	_ = try started.wait() otherwise 0
 	print("the reaper ended when its program was killed: {endedWithin(reaper)}\n")
 	reaper.close()
-	print("the member runs on: {not (try running.hasEnded() otherwise true)}\n")
-	try running.kill() otherwise (e) 'unkilled'
-		running.close()
-		return false
-	end 'unkilled'
-	print("the member ends by its own kill: {endedWithin(running)}\n")
+	let memberEnded = endedWithin(running)
+	print("the member ended when its program was killed: {memberEnded}\n")
+	if not memberEnded 'outlived'
+		try running.kill() otherwise (e) 'unkilled'
+			running.close()
+			return false
+		end 'unkilled'
+	end 'outlived'
 	running.close()
 	return true
 end 'afterTheKill'

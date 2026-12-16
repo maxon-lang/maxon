@@ -59,12 +59,11 @@ end 'a case marked process own that leaves a process running fails the same way'
 
 test 'a case whose detached grandchild outlives the only process that was its parent fails, naming the grandchild, except on macOS, whose tree leaves a process that left its group'
 	var detaching = harness.startedSleeperStatements(harness.SleeperLife.lasting)
-	detaching.push("print(\"sleeper=\{sleeper.identity()\}\\n\")")
-	detaching.push("sleeper.close()")
+	detaching.append(harness.heldIdentityRecordedStatements(LeakerPidFile, handle: "sleeper"))
 	detaching.push("return 0")
 	let grandchild = harness.functionSource("detachSleeper", statements: detaching)
-	var parent = ["if CommandLine.args().count() > 1 then return detachSleeper()", "let me = try Process.executablePath() otherwise return 2", "let child = try MxSubprocess.run(Executable.path(me), arguments: [\"child\"]) otherwise return 3", "let announced = child.stdout.trim().replace(\"sleeper=\", with: \"\")"]
-	parent.push(harness.identityRecordedStatement(LeakerPidFile, identity: "announced"))
+	var parent = ["if CommandLine.args().count() > 1 then return detachSleeper()", "let me = try Process.executablePath() otherwise return 2", "var command = Configuration.create(Executable.path(me))", "command.arguments.push(\"child\")", "let child = try command.runDetached() otherwise return 3", "let childIdentity = child.identity()", "child.close()"]
+	parent.push("_ = try childIdentity.waitExit(WaitDeadline.within({LeakEndsWithinMs})) otherwise return 4")
 	parent.push("print(\"child ended\\n\")")
 	parent.push("return 0")
 	let source = harness.sourceText([grandchild, "", harness.functionSource("main", statements: parent)])
@@ -105,15 +104,16 @@ test 'a case that waits for a command that leaves a process running in the backg
 	for argument in harness.BackgroundCommand 'eachArgument'
 		statements.push("arguments.push(\"{argument}\")")
 	end 'eachArgument'
-	// The command's streams are discarded, never collected: a run waits for its pipes to end, and Windows' cmd hands every
-	// inheritable handle it holds, its standard streams among them, to what `start` launches, so the sleeper would hold
-	// collected pipes open and the case would end only at its deadline.
+	// The case detaches the shell, and so the job it leaves in the background stays in the case's run, which a process that an
+	// attached run started would not (its tree ends with the case), and waits for the shell alone: the background job is what the run
+	// then finds left.
 	statements.push("var command = Configuration.create(Executable.name(\"{harness.BackgroundShell}\"))")
 	statements.push("command.arguments = arguments")
-	statements.push("command.standardOutput = OutputDestination.discard")
-	statements.push("command.standardError = OutputDestination.discard")
-	statements.push("let ran = try command.run() otherwise return 3")
-	statements.push("return ran.exitCode() as ExitCode")
+	statements.push("let shell = try command.runDetached() otherwise return 3")
+	statements.push("let shellIdentity = shell.identity()")
+	statements.push("shell.close()")
+	statements.push("_ = try shellIdentity.waitExit(WaitDeadline.within({LeakEndsWithinMs})) otherwise return 4")
+	statements.push("return 0")
 	let commanding = harness.specCase("leaks.runs-a-command", directives: StringArray.create(0), source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0)])
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [commanding])])
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))

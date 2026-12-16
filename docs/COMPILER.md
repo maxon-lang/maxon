@@ -92,12 +92,10 @@ while another command of the checkout runs it.
 Every command of the compiler and of the gate runs at the priority it was started with, and so do the compilers and executables
 it starts.
 
-The runners, `test`, `selftest` and `fuzz`, also put the processes they start under their own end (`__Builtins.endChildrenWithProcess()`,
-"The OS"): on Windows the runner joins a job that kills what is in it when the runner dies however it dies, so a test program
-created suspended and not yet resumed, or one that is running, is not left behind by a gate stopped by hand, a stopped task or
-Ctrl-C. A detached child of the runner leaves it, but one that a test program starts stays in the outer job of the runner's
-run of that program, which is inside the runner's job, and dies with the runner. Linux and macOS have no such job, and a test
-program there runs to its own end or the run's deadline, which only a live runner enforces.
+A program that a command of the compiler or of the gate starts and waits for is an attached run, so it and the tree it starts end
+when that command ends, however it ends (a gate stopped by hand, a stopped task, Ctrl-C, a hard kill), on every host. A test
+program is not left running or suspended behind a stopped runner, and the runners do nothing of their own to bring that about:
+it is what every attached run of every program is (`docs/STDLIB_REFERENCE.md`, `Subprocess`).
 
 The runners, `corpus`, `spec-test`, `test`, `selftest` and `fuzz`, and `tools/benchrun/`, build and interpret every program as
 `--hash-env` does, so that `MAXON_HASH_SEED` and `MAXON_HASH_TIER` in their environment pin the programs' hash (see "Where it

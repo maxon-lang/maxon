@@ -1,0 +1,134 @@
+// A run that is released, or whose child has been waited for, never ends its tree: what still runs of it lives until the program
+// that started the run ends, and then ends with it. This program starts a program of its own (itself run again), which releases a
+// running child, and waits for another child that started a process by `runDetached()` and exited (a member's detach stays in the
+// run's tree). The program says the identities of the released child and of the detached process, and whether each runs once its
+// run has let it go and after another run has started and finished; then it reads its input to the end and returns. This program
+// closes that input and waits for the program, and each process is gone within a bound. On macOS a member's detach leads a session
+// of its own, outside the tree, and the run's end is the anchor's (#660 ruling A).
+// unsupported-targets: arm64-macos
+// native-only
+//> released: the child runs after the release and another run: true
+//> finished: the detached process runs after the wait and another run: true
+//> released: the child ended with the program: true
+//> finished: the detached process ended with the program: true
+
+let idleMs = 60000 as Milliseconds
+
+// The wait that a process that is to have ended is given.
+let endsWithinMs = 5000 as Count
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: selfArguments(mode))
+end 'spawnMode'
+
+// lineOf is the next line of a reader of a child's output, or empty at its end.
+function lineOf(mutates out ChildOutputReader) returns String throws MxSubprocessError
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	return match said 'said'
+		line(text) gives text.trim().clone()
+		ended gives ""
+	end 'said'
+end 'lineOf'
+
+// detach starts the idle process by `runDetached()`, says its identity and returns.
+function detach() returns ExitCode
+	let own = try Process.executablePath() otherwise return 2
+	var config = Configuration.create(Executable.path(own))
+	config.arguments = selfArguments("idle")
+	let detached = try config.runDetached() otherwise return 3
+	print("{detached.identity()}\n")
+	detached.close()
+	return 0
+end 'detach'
+
+// runs says whether the process of an identity runs, after another run has started and finished.
+function runs(identity ProcessIdentity) returns bool
+	var other = try spawnMode("quick") otherwise return false
+	_ = try other.wait() otherwise return false
+	other.release()
+	let opened = try identity.open() otherwise return false
+	let running = not (try opened.hasEnded() otherwise true)
+	opened.close()
+	return running
+end 'runs'
+
+// program releases a running child, waits for a child that detached a process and exited, says both identities and whether each
+// runs, and returns at the end of its input.
+function program() returns ExitCode
+	var released = try spawnMode("idle") otherwise return 2
+	let releasedId = try released.openProcess() otherwise return 3
+	let releasedIdentity = releasedId.identity()
+	releasedId.close()
+	released.release()
+	var finished = try spawnMode("detach") otherwise return 4
+	var finishedOut = try finished.takeStdout() otherwise return 5
+	let detachedText = try lineOf(finishedOut) otherwise return 5
+	_ = try finished.wait() otherwise return 6
+	finished.release()
+	let detachedIdentity = try ProcessIdentity.fromString(detachedText) otherwise return 7
+	print("{releasedIdentity}\n{detachedIdentity}\n")
+	print("released: the child runs after the release and another run: {runs(releasedIdentity)}\n")
+	print("finished: the detached process runs after the wait and another run: {runs(detachedIdentity)}\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 8
+	return 0
+end 'program'
+
+function child(mode String) returns ExitCode
+	if mode == "idle" 'idle'
+		sleep(idleMs)
+		return 0
+	end 'idle'
+	if mode == "quick" then return 0
+	if mode == "detach" then return detach()
+	if mode == "program" then return program()
+	return 9
+end 'child'
+
+// endedWithin says whether the process of a handle has ended within the wait that an ended process is given; one that has not is
+// ended by its own kill.
+function endedWithin(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("a process could not be waited for")
+	let ended = match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+	if not ended 'left'
+		try handle.kill() otherwise panic("a process that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("a process that was left was not waited for")
+	end 'left'
+	return ended
+end 'endedWithin'
+
+// openSaid opens the process of an identity that the program said while it held it.
+function openSaid(text String) returns ProcessHandle
+	let identity = try ProcessIdentity.fromString(text) otherwise panic("the program said no identity: '{text}'")
+	return try identity.open() otherwise panic("the process {identity} could not be opened while the program held it")
+end 'openSaid'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(args.get(2))
+	var started = try spawnMode("program") otherwise return 1
+	var out = try started.takeStdout() otherwise return 1
+	let releasedChild = openSaid(try lineOf(out) otherwise "")
+	let detached = openSaid(try lineOf(out) otherwise "")
+	print("{try lineOf(out) otherwise ""}\n")
+	print("{try lineOf(out) otherwise ""}\n")
+	started.closeStdin()
+	_ = try started.wait() otherwise 0
+	started.release()
+	print("released: the child ended with the program: {endedWithin(releasedChild)}\n")
+	print("finished: the detached process ended with the program: {endedWithin(detached)}\n")
+	releasedChild.close()
+	detached.close()
+	return 0
+end 'main'

@@ -298,11 +298,52 @@ function leaverSource(ending String) returns String
 	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tprint(\"\{sleeperHandle.identity()\}\\n\")\n\tsleeperHandle.close()\n\t{ending}\nend 'main'\n"
 end 'leaverSource'
 
-// holderSource starts a sleeper that shares its standard output and error, lets go of it, and panics: the sleeper holds the run's
-// pipes open past the program's exit.
-function holderSource() returns String
-	return "function main() returns ExitCode\n{sleeperStatements}\tvar holder = try StreamingSubprocess.spawnTraceable(sleeper, arguments: sleeperArguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1\n\tlet held = try holder.openProcess() otherwise return 2\n\tprint(\"\{held.identity()\}\\n\")\n\theld.close()\n\tholder.release()\n\tpanic(\"the holder's parent panics with its sleeper holding its output\")\nend 'main'\n"
+// holderSource is a program in two modes. The holder says its own identity, writes the marker and sleeps: it holds the run's pipes
+// open past the program's exit. The child waits for the marker and panics, with the holder running.
+function holderSource(marker String) returns String
+	return "function main() returns ExitCode\n\tlet mode = (try CommandLine.args().get(1) otherwise \"\").clone()\n\tif mode == \"{holderMode}\" 'holder'\n\t\tlet own = try Process.open(Process.id()) otherwise return 1\n\t\tprint(\"\{own.identity()\}\\n\")\n\t\town.close()\n\t\t{markerWrite(marker)}\n\t\tsleep(60000)\n\t\treturn 0\n\tend 'holder'\n\twhile not File.exists(try FilePath.from(\"{marker}\") otherwise panic(\"no marker path\")) 'up'\n\t\tsleep({markerPollMs})\n\tend 'up'\n\tpanic(\"the holder's parent panics with the holder holding its output\")\nend 'main'\n"
 end 'holderSource'
+
+let holderMode = "holder"
+
+let childMode = "child"
+
+// holderShell is the executable that the run starts for the holder's program, and its arguments: the system's shell, which starts the
+// program in the holder mode in the background, where it holds the pipes of the run and is a member of the run's tree, and then the
+// program in the child mode in the foreground. A program that a Maxon program starts is not left behind when it ends, so the shell
+// is what leaves it. On Windows the shell reads a script staged in the directory, since cmd takes a command line as it stands.
+function holderShell(exe String, marker String, directory String) returns (String, StringArray)
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		let script = FilePath.joinedSpelling(directory, name: "holder.cmd")
+		try File.writeText(try FilePath.from(script) otherwise panic("runners: {script} is not a path"), content: "@echo off\r\nstart \"\" /b \"{exe}\" {holderMode} \"{marker}\"\r\n\"{exe}\" {childMode} \"{marker}\"\r\n") otherwise panic("runners: cannot write {script}")
+		arguments.push("/d")
+		arguments.push("/c")
+		arguments.push(script.clone())
+		return (try Process.environmentVariable("ComSpec") otherwise panic("runners: the host names no shell"), arguments)
+	#else
+		arguments.push("-c")
+		arguments.push("\"$0\" {holderMode} \"$1\" & exec \"$0\" {childMode} \"$1\"")
+		arguments.push(exe.clone())
+		arguments.push(marker.clone())
+		return ("/bin/sh", arguments)
+	#endif
+end 'holderShell'
+
+// holderRun runs the holder's program through the shell that leaves its holder behind, and removes the directory.
+function holderRun() returns ExecutableRun
+	var made = TestDirectory.make(runnerUse, of: "holder")
+	let target = hostTarget()
+	let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
+	let marker = markerIn(made.root)
+	let exe = compileSource(shared, dir: made.path, name: "holder", source: holderSource(marker), target: target, what: holderWhat)
+	let (shell, arguments) = holderShell(exe, marker: marker, directory: made.path)
+	let run = runExecutable(shell, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: leaverDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
+	made.ended()
+	return run
+end 'holderRun'
+
+let holderWhat = "the program whose holder holds its output"
 
 let returnsEnding = "return 0"
 
@@ -361,7 +402,7 @@ test 'a program that ends through Process.exit after it starts a process is repo
 end 'a program that ends through Process.exit after it starts a process is reported naming it, and the process has ended'
 
 test 'a program whose leftover holds its output is reported naming it before its deadline'
-	requireLeaverReported("holder", source: holderSource(), what: "the program whose sleeper holds its output")
+	requireEndedSleeper(holderRun(), what: holderWhat)
 end 'a program whose leftover holds its output is reported naming it before its deadline'
 
 // Through WSL the Linux program's tree is its launcher's, which ends what the program left once it has ended and names each

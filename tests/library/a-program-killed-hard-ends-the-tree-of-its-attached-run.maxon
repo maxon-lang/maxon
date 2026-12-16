@@ -1,0 +1,84 @@
+// An attached run's tree ends with the program that started it, however the program dies: this program starts a program of its
+// own (itself run again), which starts an attached child that would sleep for a minute, says the child's identity and waits. This
+// program kills that program alone (TerminateProcess, SIGKILL), never its tree, and the child is gone within a bound far below its
+// sleep. A child that is left is ended by this program's own kill, so nothing outlives the test.
+// native-only
+//> the program's attached child ran before the program was killed: true
+//> the program's attached child ended with the program: true
+
+let idleMs = 60000 as Milliseconds
+
+// The wait that a process that is to have ended is given.
+let endsWithinMs = 5000 as Count
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: selfArguments(mode))
+end 'spawnMode'
+
+// idOfFirstLine is the identity that a child said, the first line of its output.
+function idOfFirstLine(mutates streaming StreamingSubprocess) returns ProcessIdentity throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an identity")
+end 'idOfFirstLine'
+
+// program starts the sleeping child as an attached run, says its identity and waits to be killed.
+function program() returns ExitCode
+	var started = try spawnMode("sleeper") otherwise return 2
+	let opened = try started.openProcess() otherwise return 3
+	print("{opened.identity()}\n")
+	opened.close()
+	sleep(idleMs)
+	return 0
+end 'program'
+
+function child(mode String) returns ExitCode
+	if mode == "sleeper" 'sleeper'
+		sleep(idleMs)
+		return 0
+	end 'sleeper'
+	if mode == "program" then return program()
+	return 9
+end 'child'
+
+// endedWithin says whether the process of a handle has ended within the wait that an ended process is given; one that has not is
+// ended by its own kill.
+function endedWithin(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the child could not be waited for")
+	let ended = match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+	if not ended 'left'
+		try handle.kill() otherwise panic("the child that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the child that was left was not waited for")
+	end 'left'
+	return ended
+end 'endedWithin'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(args.get(2))
+	var started = try spawnMode("program") otherwise return 1
+	let identity = try idOfFirstLine(started) otherwise return 1
+	let sleeper = try identity.open() otherwise panic("the child {identity} could not be opened as soon as its identity was known")
+	print("the program's attached child ran before the program was killed: {not (try sleeper.hasEnded() otherwise true)}\n")
+	try started.kill() otherwise panic("the program refused its kill")
+	_ = try started.wait() otherwise 0
+	print("the program's attached child ended with the program: {endedWithin(sleeper)}\n")
+	sleeper.close()
+	started.release()
+	return 0
+end 'main'

@@ -1,8 +1,11 @@
 // An armed process's end finds an orphan two starts below it, whose parent it did not start: the child, armed by maxon's
-// token, runs a middle process that runs an inner one, which detaches a sleeper and ends, and so does the middle one, so the
-// sleeper's parent and the parent's parent have ended before the child's exit gate looks. Linux's subreaper and Windows' job
-// keep it findable. On macOS the sleeper leads a group of its own, which no end of the armed process holds, so it is outside
-// the tree there (an-end-leaves-a-process-that-leaves-its-group pins that).
+// token, runs a middle process, which detaches an inner one that detaches a sleeper and ends; the middle process waits for the
+// inner one, says the sleeper's identity (the inner one wrote it into a file, a detach having no output) and ends, so the
+// sleeper's parent and the parent's parent have ended before the child's exit gate looks. A detach made by a member of the armed
+// process's run stays in the run's tree, whatever starts it: Linux's subreaper and Windows' job keep it findable. (A detach made
+// below a run that the middle process made would end with the middle process, which owns that run's tree.) On macOS the sleeper
+// leads a group of its own, which no end of the armed process holds, so it is outside the tree there
+// (an-end-leaves-a-process-that-leaves-its-group pins that).
 // native-only
 // unsupported-targets: arm64-macos
 //> exit=0 framed=1 listed=true ended=true
@@ -20,22 +23,46 @@ let framePrefix = "@@maxon-spec@@!"
 
 typealias PidArray = Array with Pid
 
-function runMode(mode String) returns ExitCode
-	let me = try Process.executablePath() otherwise return 2
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("{text} is not a path")
+end 'pathOf'
+
+function modeConfiguration(mode String, said String) returns Configuration
+	let me = try Process.executablePath() otherwise panic("this program's path is unknown")
 	var config = Configuration.create(Executable.path(me))
 	config.arguments.push(mode.clone())
-	let ran = try config.run() otherwise return 3
+	config.arguments.push(said.clone())
+	return config
+end 'modeConfiguration'
+
+// runMiddle is the child: it runs the middle process and says what it said.
+function runMiddle(said String) returns ExitCode
+	let ran = try modeConfiguration("middle", said: said).run() otherwise return 3
 	print(ran.stdout)
 	return 0
-end 'runMode'
+end 'runMiddle'
 
-function detachSleeper() returns ExitCode
-	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(Executable.path(me))
-	config.arguments.push("sleeper")
-	let sleeper = try config.runDetached() otherwise return 3
-	print("{sleeperLabel}{sleeper.identity()}\n")
+// detachInner is the middle process: it detaches the inner one, waits for it to have ended and says what it wrote in the file.
+function detachInner(said String) returns ExitCode
+	let inner = try modeConfiguration("inner", said: said).runDetached() otherwise return 3
+	let innerIdentity = inner.identity()
+	inner.close()
+	let waited = try innerIdentity.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return 4
+	let ended = match waited 'waited'
+		ended gives true
+		stillRunning gives false
+	end 'waited'
+	if not ended then return 5
+	print(try File.readText(pathOf(said)) otherwise return 6)
+	return 0
+end 'detachInner'
+
+// detachSleeper is the inner process: it detaches the sleeper and writes its identity in the file, and ends.
+function detachSleeper(said String) returns ExitCode
+	let sleeper = try modeConfiguration("sleeper", said: said).runDetached() otherwise return 3
+	let sleeperIdentity = sleeper.identity()
 	sleeper.close()
+	try File.writeText(pathOf(said), content: "{sleeperLabel}{sleeperIdentity}\n") otherwise return 4
 	return 0
 end 'detachSleeper'
 
@@ -63,21 +90,21 @@ end 'framedPids'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 1 'mode'
+	if args.count() > 2 'mode'
 		let mode = args.get(1)
-		if mode == "child" then return runMode("middle")
-		if mode == "middle" then return runMode("inner")
-		if mode == "inner" then return detachSleeper()
+		if mode == "child" then return runMiddle(args.get(2))
+		if mode == "middle" then return detachInner(args.get(2))
+		if mode == "inner" then return detachSleeper(args.get(2))
 		sleep(sleeperMs)
 		return 0
 	end 'mode'
 	var overrides = EnvMap.create()
 	overrides.upsert(trackVariable, value: armedValue)
-	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(Executable.path(me))
-	config.arguments.push("child")
+	let said = "armed-orphan-{Process.id()}.tmp"
+	var config = modeConfiguration("child", said: said)
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
+	if File.exists(pathOf(said)) then try File.delete(pathOf(said)) otherwise return 5
 	let sleeper = try ProcessIdentity.fromString(child.stdout.trim().replace(sleeperLabel, with: "")) otherwise return 4
 	var listed = false
 	let framed = framedPids(child.stderr)

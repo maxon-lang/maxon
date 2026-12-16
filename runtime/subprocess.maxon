@@ -59,7 +59,11 @@
 
 	let attributeHandleList = 0x20002
 
-	let attributeCount = 1
+	// PROC_THREAD_ATTRIBUTE_JOB_LIST, Windows 10's: the child is created inside the jobs it names, in their order, so no instant
+	// passes in which it runs, or exists, outside the jobs that end it with this process.
+	let attributeJobList = 0x2000D
+
+	let attributeCount = 2
 
 	let noAttributeFlags = 0
 
@@ -79,18 +83,19 @@
 
 	let processThreadOffset = 8
 
-	// The child is created suspended, to be watched (or, detached, put in a job of its own) before it runs, and resumed.
+	// A detached child is created suspended, to be put in the job that marks it the leader of a tree (leadOwnTree) before it runs,
+	// and resumed.
 	let createSuspended = 4
 
-	// The bit of schedTestHoldsOffset that a test of the runtime sets to hold a start whose child is created, suspended, until the test
-	// clears testEndHeld (endHold): the process's end then comes while the child has not run, which no timing reaches otherwise.
-	let testHoldStartHeld = 65536 as Count
+	// The bit of schedTestHoldsOffset that a test of the runtime sets to hold a start whose child is created, until the test clears
+	// testEndHeld (endHold): the process's end then comes before the start has finished, which no timing reaches otherwise.
+	let testHoldStartCreated = 65536 as Count
 
 	let resumeFailed = 0xFFFFFFFF
 
 	// What a run keeps from runLaunchOffset on Windows: the startup record, the array of the handles the child inherits (which the
-	// attribute list points into until the child is created), the process record, and the jobs that the child joins as it is
-	// created (the guard's outer and inner job, 0 for none).
+	// attribute list points into until the child is created), the process record, and the jobs that the child is created in (the
+	// guard's outer and inner job, 0 for none), adjacent, as the attribute list names them, until the child is created.
 	let runStartupOffset = runLaunchOffset
 
 	let runInheritedOffset = (runStartupOffset + startupBytes) as Count
@@ -102,9 +107,6 @@
 	let runGuardInnerOffset = (runGuardOffset + wordBytes) as Count
 
 	let runRecordBytes = (runGuardInnerOffset + wordBytes) as Count
-
-	// The bit of the gate of the starts (schedStartsGateOffset) that the end of the process sets, above the count of the starts.
-	let startsClosedBit = 0x4000000000000000 as Count
 
 	let noStreamHandle = invalidHandle
 #endif
@@ -1488,79 +1490,39 @@ end 'osRunCommandLine'
 		if dword(updated) == 0 'unupdated'
 			failure = win32Error()
 		end 'unupdated' else 'update'
+			jobsListed(list, run: run)
 			__Raw.storeWord(startup, offset: startupAttributeListOffset, value: list)
 			// A traced child (DEBUG_ONLY_THIS_PROCESS) is the debuggee of its creating thread, and StreamingSubprocess.spawnTraceable
 			// may be called before the caller pins to its machine, so it stays unbracketed lest exitBlocking move the green thread
 			// before the pin is taken. For every other child, win32Error reads the creating thread's last error before exitBlocking.
 			let traced = (flags and debugOnlyThisProcess) != 0
 			if not traced then enterBlocking()
-			let guard = wordAt(run, offset: runGuardOffset)
-			if guard != 0 then startsEntered()
 			let created = __Raw.callImport10("CreateProcessW", arg1: application, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: creation, arg7: environment, arg8: directory, arg9: startup, arg10: fieldAt(run, offset: runProcessOffset))
-			if dword(created) == 0 'uncreated'
-				failure = win32Error()
-			end 'uncreated' else 'guard'
-				if guard != 0 then guardJoined(run)
-			end 'guard'
-			if guard != 0 then startsLeft()
+			if dword(created) == 0 then failure = win32Error()
 			if not traced then exitBlocking()
+			let inner = wordAt(run, offset: runGuardInnerOffset)
+			// The inner job lives while a process is in it, and only the outer one is listed or ended.
+			if failure == 0 and inner != 0 'innerHeld'
+				closeHandle(inner)
+				__Raw.storeWord(run, offset: runGuardInnerOffset, value: 0)
+			end 'innerHeld'
 		end 'update'
 		_ = __Raw.callImport1("DeleteProcThreadAttributeList", arg1: list)
 		freeUncounted(list)
 		return failure
 	end 'createChild'
 
-	// The gate of the starts, the word schedStartsGateOffset of the scheduler's record: how many starts are between the creation of a
-	// child held suspended and its joining the guard (guardJoined), a job that ends it when this process ends, however it ends, until
-	// the start lets it run; and startsClosedBit, which the process's end sets for good (startsClosed) once no start is between the
-	// two, so that no child the system has made for a start outlives this process unresumed. A start that finds the gate closed never
-	// creates its child: its thread waits for the end, which ends it. Nothing between the two allocates or parks, so the end never
-	// waits for a thread that waits for it.
-	function startsEntered()
-		let context = __Raw.threadContext()
-		let scheduler = schedulerOf(context)
-		while true 'enter'
-			let gate = __Raw.loadAcquire(scheduler, offset: schedStartsGateOffset)
-			// A park would need a processor, which a thread in its blocking call does not hold; the end ends the thread.
-			while (gate and startsClosedBit) != 0 'closed'
-				sleepMicros(context, micros: latchSleepMicros)
-			end 'closed'
-			if __Raw.compareExchange(scheduler, offset: schedStartsGateOffset, expected: gate, desired: __Raw.wrappingAdd(gate, right: 1)) == gate then return
-		end 'enter'
-	end 'startsEntered'
-
-	// startsLeft counts a start out of the gate; the one that leaves a closed gate empty wakes the end that closed it (startsClosed).
-	function startsLeft()
-		let scheduler = schedulerOf(__Raw.threadContext())
-		if __Raw.atomicAdd(scheduler, offset: schedStartsGateOffset, value: stepDown) == __Raw.wrappingAdd(startsClosedBit, right: 1) 'last'
-			notewakeup(scheduler, offset: schedStartsNoteOffset)
-		end 'last'
-	end 'startsLeft'
-
-	// startsClosed closes the gate of the starts for good and waits until no start is between the creation of its child and its
-	// guard, as the process is about to end: the stopwait of Go's stopTheWorldWithSema, a count and a note (notesleep) that the
-	// last start out wakes. Its caller holds the exit claim, so there is one closer, which an exit that runs again on its thread finds closed, and the note
-	// is woken once.
-	function startsClosed(context Count)
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		if scheduler == noScheduler then return
-		if (__Raw.loadAcquire(scheduler, offset: schedStartsGateOffset) and startsClosedBit) != 0 then return
-		if __Raw.atomicAdd(scheduler, offset: schedStartsGateOffset, value: startsClosedBit) != 0 then notesleep(scheduler, offset: schedStartsNoteOffset)
-	end 'startsClosed'
-
-	// guardJoined puts a child that was created suspended in the guard's jobs of its run (runGuardOffset and runGuardInnerOffset) and
-	// closes the inner one, which lives while a process is in it; where the system refuses, it ends the child and closes both, which
-	// the start then finds as a guard of 0.
-	function guardJoined(run Count)
-		let child = wordAt(fieldAt(run, offset: runProcessOffset), offset: processHandleOffset)
-		let outer = wordAt(run, offset: runGuardOffset)
-		let joined = jobsJoined(child, outer: outer, inner: wordAt(run, offset: runGuardInnerOffset))
-		__Raw.storeWord(run, offset: runGuardInnerOffset, value: 0)
-		if joined then return
-		killChild(child)
-		closeHandle(outer)
-		__Raw.storeWord(run, offset: runGuardOffset, value: 0)
-	end 'guardJoined'
+	// jobsListed names in a list of attributes the jobs of the run's guard (runGuardOffset, then runGuardInnerOffset where there is
+	// one), which the child is created in, so the inner one nests in the outer one and both in the jobs of this process that the child
+	// does not break away from. Go's os/exec has no such hold: it leaves a child that outlives its parent to the caller. A system that
+	// refuses the attribute is older than Windows 10, which the runtime needs: the program stops, as it does without wait packets
+	// (eventChildNew), since a start that assigned its jobs after the creation would leave a child outside them for a while.
+	function jobsListed(list Count, run Count)
+		if wordAt(run, offset: runGuardOffset) == 0 then return
+		let bytes = wordBytes if wordAt(run, offset: runGuardInnerOffset) == 0 else __Raw.wrappingAdd(wordBytes, right: wordBytes)
+		let updated = __Raw.callImport7("UpdateProcThreadAttribute", arg1: list, arg2: noAttributeFlags, arg3: attributeJobList, arg4: fieldAt(run, offset: runGuardOffset), arg5: bytes, arg6: noPreviousValue, arg7: noReturnSize)
+		if dword(updated) == 0 then panic("starting a child in its jobs needs PROC_THREAD_ATTRIBUTE_JOB_LIST, which Windows 10 and later has")
+	end 'jobsListed'
 
 	// detachLetGo closes the handle of a detached child's creation once the spawn has opened the child: that handle pins its id until
 	// the open's own does. Windows has no zombie, and nothing waits for the child.
@@ -1607,6 +1569,74 @@ end 'osRunCommandLine'
 		freeUncounted(accounting)
 		return active
 	end 'jobActiveProcesses'
+
+	// The program's record of the outer jobs of its runs whose tree still ran when the run let its job go (processWatchClose), kept for
+	// the life of the process (keptOnce at schedLiveTreesOffset): a lock, then the list of their handles, kept (keep), its count and
+	// its room.
+	let liveTreesLockOffset = 0 as Count
+
+	let liveTreesListOffset = 8 as Count
+
+	let liveTreesCountOffset = 16 as Count
+
+	let liveTreesCapacityOffset = 24 as Count
+
+	let liveTreesRecordBytes = 32 as Count
+
+	let liveTreesFirstCapacity = 16 as Count
+
+	// processWatchClose is the end of a run's hold on the outer job of its tree, as the run's entry closes (eventProcessFree): a finished
+	// or released run never ends its tree, which lives until it is empty or this process ends, and the job's close would end it. So
+	// a job that holds no process is closed, and one whose tree still runs is kept until a sweep finds it empty (liveTreesSwept), or
+	// until this process ends, however it ends, which closes it and so ends the tree. Go's os/exec has no such job: its Wait leaves
+	// what the child started to the system, which is the orphan an attached run must not leave.
+	function processWatchClose(job Count)
+		if jobActiveProcesses(job) == 0 'empty'
+			closeHandle(job)
+		end 'empty' else 'live'
+			let record = liveTreesRecord()
+			lock(record, offset: liveTreesLockOffset)
+			if __Raw.loadWord(record, offset: liveTreesCapacityOffset) == 0 'first'
+				__Raw.storeWord(record, offset: liveTreesListOffset, value: keep(entriesBytes(liveTreesFirstCapacity, each: wordBytes)))
+				__Raw.storeWord(record, offset: liveTreesCapacityOffset, value: liveTreesFirstCapacity)
+			end 'first'
+			__Raw.storeWord(trackedSlot(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, capacityOffset: liveTreesCapacityOffset, each: wordBytes), offset: 0, value: job)
+			unlock(record, offset: liveTreesLockOffset)
+		end 'live'
+		liveTreesSwept()
+	end 'processWatchClose'
+
+	// liveTreesSwept closes each kept job whose tree has ended (processWatchClose), at every start of a run and every end of one, so that
+	// the handles kept grow only with the trees that still run. The count of a job's processes is asked, never awaited: Windows does
+	// not promise JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO.
+	function liveTreesSwept()
+		let record = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedLiveTreesOffset)
+		if record == 0 or __Raw.loadAcquire(record, offset: liveTreesCountOffset) == 0 then return
+		lock(record, offset: liveTreesLockOffset)
+		let entries = __Raw.loadWord(record, offset: liveTreesListOffset)
+		var count = __Raw.loadWord(record, offset: liveTreesCountOffset)
+		var index = 0 as Count
+		while index < count 'jobs'
+			let at = __Raw.wrappingAdd(entries, right: entriesBytes(index, each: wordBytes))
+			let job = __Raw.loadWord(at, offset: 0)
+			if jobActiveProcesses(job) == 0 'ended'
+				closeHandle(job)
+				count = __Raw.wrappingSub(count, right: 1)
+				__Raw.storeWord(at, offset: 0, value: __Raw.loadWord(entries, offset: entriesBytes(count, each: wordBytes)))
+			end 'ended' else 'runs'
+				index = __Raw.wrappingAdd(index, right: 1)
+			end 'runs'
+		end 'jobs'
+		__Raw.storeRelease(record, offset: liveTreesCountOffset, value: count)
+		unlock(record, offset: liveTreesLockOffset)
+	end 'liveTreesSwept'
+
+	// liveTreesRecord is the program's record of its live trees, which the first that needs it makes.
+	function liveTreesRecord() returns Count
+		let made = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedLiveTreesOffset)
+		if made != 0 then return made
+		return keptOnce(schedLiveTreesOffset, made: keep(liveTreesRecordBytes), bytes: liveTreesRecordBytes)
+	end 'liveTreesRecord'
 
 	// treeRuns is whether the outer job of the child holds a process, which counts a process that an end could not open.
 	function treeRuns(wait Count) returns bool
@@ -1823,24 +1853,6 @@ end 'osRunCommandLine'
 		return held
 	end 'leadOwnTree'
 
-	// osEndChildrenWithProcess puts this process in a job that ends every process in it when this one ends, however it ends (the
-	// job's one handle is this process's, and is never closed), so that the children it starts, the one created suspended and not
-	// yet resumed among them, do not outlive it. The job lets a process of it start one that leaves it (the detach), unless the job
-	// this process is in already forbids that, which the new job then forbids too, so that a refused detach is still known for one.
-	// A job that a refusal leaves unmade or unassigned (this process is in one that the system cannot nest this in) leaves the
-	// process as it was, and the answer false.
-	function osEndChildrenWithProcess() returns bool
-		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
-		if job == 0 then return false
-		var flags = jobKillOnClose
-		if not jobForbidsBreakaway() then flags = flags or jobBreakawayOk
-		if jobLimitsSet(job, flags: flags) and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: job, arg2: thisProcessHandle)) != 0 'held'
-			return true
-		end 'held'
-		closeHandle(job)
-		return false
-	end 'osEndChildrenWithProcess'
-
 	// wideEnvironmentOf is a new uncounted block of UTF-16 of the environment block of the bytes at an address, its NAME=VALUE
 	// entries each ended by a unit of 0, and then two more such units, so that an empty block ends as Windows reads it.
 	function wideEnvironmentOf(block Count, length Count) returns Count
@@ -1865,11 +1877,11 @@ end 'osRunCommandLine'
 	end 'directoryLimitRefused'
 
 	// startChild starts the child that a request describes in the run, and gives 0, or the failure of the step that failed, with
-	// every pipe and handle it made closed. The child is created suspended in its guard (guardJoined), watched (eventChildNew) and then
-	// resumed, so that its exit is not missed, or, detached, put in the job that marks it the leader of a tree (leadOwnTree) and
-	// resumed; a detach that leads no tree of its own is not held, and runs as it is created. The guard is the outer job of the
-	// child's tree, or for a detach a job of its own around the one it leads, and ends what is in it when its handle closes until the
-	// child runs: a child that this process's end overtakes before then ends with it. A traced child is created as the debuggee of
+	// every pipe and handle it made closed. The child is created in its guard (jobsListed) and watched (eventChildNew), a wait packet
+	// that a child which has exited already completes at once; or, detached, created suspended in its guard, put in the job that marks
+	// it the leader of a tree (leadOwnTree) and resumed; a detach that leads no tree of its own is not guarded, and runs as it is
+	// created. The guard is the outer job of the child's tree, which ends the tree when this process ends (guardMade), or for a detach
+	// a job of its own around the one it leads, which ends the child only until it runs. A traced child is created as the debuggee of
 	// the calling thread (DEBUG_ONLY_THIS_PROCESS), whose debug events only that thread's machine can wait for; its standard handles
 	// are the ends of the run's pipes, the null device, a file, or the caller's own; the zero-terminated UTF-16 copies it makes of the
 	// program's path, the command line, the directory and the environment are freed before it returns. A program that the lookup
@@ -1889,8 +1901,9 @@ end 'osRunCommandLine'
 			return opened
 		end 'unopened'
 		let detached = isDetached(request)
-		let held = not detached or (flags and spawnFlagDetachInTree) == 0
-		if held and not guardMade(run, detached: detached) 'unguarded'
+		let guarded = not detached or (flags and spawnFlagDetachInTree) == 0
+		if not detached then liveTreesSwept()
+		if guarded and not guardMade(run, detached: detached) 'unguarded'
 			if application != noApplication then freeUncounted(application)
 			closeOurEnds(waitOf(run))
 			return setupFailure()
@@ -1903,7 +1916,7 @@ end 'osRunCommandLine'
 			wideDirectory = wideOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
 		end 'directory'
 		var creation = extendedStartupInfoPresent as Count
-		if held then creation = creation or createSuspended
+		if detached and guarded then creation = creation or createSuspended
 		// A detached child leaves this program's console for a hidden one of its own: DETACHED_PROCESS, which would leave it with none,
 		// has the system open a window for each console program it starts.
 		if detached or (flags and spawnFlagHideWindow) != 0 then creation = creation or createNoWindow
@@ -1939,18 +1952,20 @@ end 'osRunCommandLine'
 		let child = wordAt(process, offset: processHandleOffset)
 		let thread = wordAt(process, offset: processThreadOffset)
 		let pid = __Raw.loadWord32(process, offset: processIdOffset)
-		if held and guard == 0 'unjoined'
-			abandonChild(child, thread: thread, wait: wait)
-			return setupFailure()
-		end 'unjoined'
+		endHold(true, hold: testHoldStartCreated)
 		var watch = noEntry as Count
 		if detached 'left'
-			// The child joins its own job before it runs, so that every process it starts is born in it.
-			if held and not leadOwnTree(child, pid: pid) 'unled'
+			// The order is binding: the child joins the job it leads (leadOwnTree) before it runs, so that every process it starts is
+			// born in it, and is resumed; only then is the guard's kill lifted and the guard closed. A failure before that last step
+			// abandons the child while the guard still kills it.
+			if guarded 'led'
+				if not leadOwnTree(child, pid: pid) or dword(__Raw.callImport1("ResumeThread", arg1: thread)) == resumeFailed or not jobLimitsSet(guard, flags: jobBreakawayOk) 'unled'
+					closeHandle(guard)
+					abandonChild(child, thread: thread, wait: wait)
+					return setupFailure()
+				end 'unled'
 				closeHandle(guard)
-				abandonChild(child, thread: thread, wait: wait)
-				return setupFailure()
-			end 'unled'
+			end 'led'
 		end 'left' else 'watched'
 			watch = eventChildNew(child, job: guard)
 			if watch == noEntry 'unwatched'
@@ -1958,20 +1973,6 @@ end 'osRunCommandLine'
 				return setupFailure()
 			end 'unwatched'
 		end 'watched'
-		if held 'resume'
-			endHold(true, hold: testHoldStartHeld)
-			// The guard's end of its members at the close of its handle is taken off only once the child runs, so that this process's
-			// end, before that, ends the child however it comes.
-			let running = jobBreakawayOk if detached else noJobLimits
-			if dword(__Raw.callImport1("ResumeThread", arg1: thread)) == resumeFailed or not jobLimitsSet(guard, flags: running) 'unresumed'
-				_ = __Raw.callImport2("TerminateJobObject", arg1: guard, arg2: killedExitCode)
-				if detached then closeHandle(guard)
-				if watch != noEntry then eventProcessFree(watch)
-				abandonChild(child, thread: thread, wait: wait)
-				return setupFailure()
-			end 'unresumed'
-			if detached then closeHandle(guard)
-		end 'resume'
 		closeHandle(thread)
 		// A detached child's handle is kept until its spawn has opened it (detachLetGo).
 		__Raw.storeWord(wait, offset: waitChildOffset, value: child)
@@ -1980,9 +1981,10 @@ end 'osRunCommandLine'
 		return 0
 	end 'startChild'
 
-	// guardMade makes the jobs that a child held suspended joins as it is created (guardJoined), in the run's record: the outer and inner
-	// jobs of its tree (jobsMade), or for a detach one job that lets a process of it start one outside it; each guard ends its members
-	// when its handle closes. It says whether the system made them.
+	// guardMade makes the jobs that a child is created in (jobsListed), in the run's record: the outer and inner jobs of its tree
+	// (jobsMade), whose outer one ends its members when its last handle closes, which only this process holds, so the tree ends with
+	// this process however it ends; or for a detach one job that lets a process of it start one outside it, and ends its members at
+	// its close until the detach runs. It says whether the system made them.
 	function guardMade(run Count, detached bool) returns bool
 		var inner = 0 as Count
 		var guard = 0 as Count

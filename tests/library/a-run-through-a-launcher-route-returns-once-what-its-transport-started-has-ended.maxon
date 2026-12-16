@@ -1,7 +1,7 @@
 // A child with a launcher route is only the transport to where its program runs, and the route's command is a transport too: each
 // may leave a process of its own in its tree that ends by itself soon after it (wsl.exe leaves wslhost.exe, which ends once the
 // session it served has). A run returns only once that process has ended, with nothing named as left, and so does an end of the tree
-// that runs the route. Here the transport and the route's command are this program run again: each starts a lingerer, which sleeps
+// that runs the route. Here the transport and the route's command are this program run again: each starts a lingerer that it detaches, which sleeps
 // for lingerMs and exits, says the lingerer's identity and exits at once, so a run that returned at the transport's exit would find
 // the lingerer running. macOS's run holds its child's process group alone, and the lingerer leads a group of its own.
 // unsupported-targets: arm64-macos
@@ -30,14 +30,15 @@ function selfCommand(mode String, argument String) returns (Executable, StringAr
 	return (Executable.path(own.clone()), arguments)
 end 'selfCommand'
 
-// lingererIdentity starts a lingerer in this process's tree and gives its identity: the lingerer is left running.
+// lingererIdentity starts a lingerer in this process's tree and gives its identity: the lingerer is left running, which only this
+// program's own detach outlives it (an attached start ends with the program that made it).
 function lingererIdentity() returns String throws MxSubprocessError
 	let (executable, arguments) = selfCommand("linger", argument: "")
-	var lingerer = try StreamingSubprocess.spawn(executable, arguments: arguments)
-	let held = try lingerer.openProcess() otherwise throw MxSubprocessError.spawnFailed("the lingerer could not be opened")
+	var config = Configuration.create(executable)
+	config.arguments = arguments.clone()
+	let held = try config.runDetached()
 	let identity = "{held.identity()}"
 	held.close()
-	lingerer.release()
 	return identity
 end 'lingererIdentity'
 

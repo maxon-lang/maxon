@@ -1,8 +1,9 @@
 // The library's runChildFedAfterLine, run to the exit of its child (RunEndsWhen.childExits), sees that exit while a process the
-// child started goes on writing to the pipes it shares with the child, and ends that process. The child is this program run
-// again: it starts a survivor, which is this program run once more, that writes without pause, prints its anchor and, once it is fed
-// its line, exits; the run reports the exit, ends the survivor, and does so within a bound that the survivor's own life, ninety
-// seconds, is far above.
+// child started goes on writing to the pipes it shares with the child, and ends that process. The child is the system's shell, which
+// starts a survivor in the background (the shell's own start, so that it is in the run's tree, which a start made by a Maxon child
+// would end with that child), this program run again, that writes without pause, and then this program run once more as the child,
+// which prints its anchor once the survivor has said it runs and, once it is fed its line, exits; the run reports the exit, ends the
+// survivor, and does so within a bound that the survivor's own life, ninety seconds, is far above.
 // native-only
 //> ending exited 0, survivors ended, survivor gone true, prompt true
 
@@ -21,6 +22,8 @@ let NoiseLine = "noise"
 let SurvivorLifeMs = 90000
 
 let DeadlineMs = 4000
+
+let MarkerPollMs = 5
 
 let GraceMs = 3000
 
@@ -51,8 +54,15 @@ function ownIdentity() returns ProcessIdentity
 	return identity
 end 'ownIdentity'
 
-function writeNoise() returns ExitCode
+function pathOf(spelling String) returns FilePath
+	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
+end 'pathOf'
+
+// writeNoise is the survivor: it says its identity, which reaches the run before the marker it writes next says it has, and then
+// writes without pause.
+function writeNoise(marker String) returns ExitCode
 	print("{SurvivorLine}{ownIdentity()}\n")
+	try File.writeText(pathOf(marker), content: "") otherwise panic("the survivor cannot write its marker")
 	let begun = Clock.nowMs()
 	while Clock.elapsedMs(begun) < SurvivorLifeMs 'noise'
 		print("{NoiseLine}\n")
@@ -60,16 +70,42 @@ function writeNoise() returns ExitCode
 	return 0
 end 'writeNoise'
 
-// startSurvivor starts this program as the survivor, which shares the pipes of the child that starts it, and lets go of it.
-function startSurvivor(me FilePath) returns ExitCode
-	var survivor = try StreamingSubprocess.spawnTraceable(Executable.path(me.clone()), arguments: [SurvivorRole], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
-	survivor.release()
-	return 0
-end 'startSurvivor'
+// shellExecutable is the system's shell, which is the child of the run.
+function shellExecutable() returns Executable
+	#if os(Windows)
+		return Executable.name("cmd.exe")
+	#else
+		return Executable.path(pathOf("/bin/sh"))
+	#endif
+end 'shellExecutable'
 
-function runChild(me FilePath) returns ExitCode
-	let started = startSurvivor(me)
-	if started != 0 then return started
+// shellArguments are the arguments of the shell that start this program as the survivor, in the background, where it shares the
+// pipes of the child, and then this program as the child, in the foreground. Both are given the marker, which the survivor writes.
+// The shell of Windows reads a script that is staged beside the marker, since cmd takes the text of a command line as it stands and
+// not as the library quotes a token.
+function shellArguments(me FilePath, marker String) returns StringArray
+	#if os(Windows)
+		let script = "{marker}.cmd"
+		try File.writeText(pathOf(script), content: "@echo off\r\nstart \"\" /b \"{me.path}\" {SurvivorRole} \"{marker}\"\r\n\"{me.path}\" {ChildRole} \"{marker}\"\r\n") otherwise panic("the script {script} cannot be written")
+		return ["/d".clone(), "/c".clone(), script.clone()]
+	#else
+		return ["-c".clone(), "\"$0\" {SurvivorRole} \"$1\" & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
+	#endif
+end 'shellArguments'
+
+// removeStaged removes the marker, and on Windows the script that shellArguments staged for it.
+function removeStaged(marker String)
+	if File.exists(pathOf(marker)) then try File.delete(pathOf(marker)) otherwise panic("the marker {marker} cannot be deleted")
+	#if os(Windows)
+		if File.exists(pathOf("{marker}.cmd")) then try File.delete(pathOf("{marker}.cmd")) otherwise panic("the script of {marker} cannot be deleted")
+	#endif
+end 'removeStaged'
+
+// runChild is the child: it prints its anchor once the survivor has written its marker, reads one line and ends.
+function runChild(marker String) returns ExitCode
+	while not File.exists(pathOf(marker)) 'survivorUp'
+		sleep(MarkerPollMs)
+	end 'survivorUp'
 	print("{AnchorLine}\n")
 	var input = Console.stdin()
 	_ = try input.readLine() otherwise LineOrEnd.ended
@@ -104,9 +140,13 @@ end 'survivorsEnded'
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
-	if mode == SurvivorRole then return writeNoise()
-	if mode == ChildRole then return runChild(me)
-	let outcome = try runChildFedAfterLine(Executable.path(me), argv: [ChildRole], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine) otherwise (e) 'failed'
+	let marker = (try CommandLine.args().get(2) otherwise "").clone()
+	if mode == SurvivorRole then return writeNoise(marker)
+	if mode == ChildRole then return runChild(marker)
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let staged = area.join("minimaxon-fed-chatty-{Process.id()}").path.clone()
+	removeStaged(staged)
+	let outcome = try runChildFedAfterLine(shellExecutable(), argv: shellArguments(me, marker: staged), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine) otherwise (e) 'failed'
 		print("the run threw: {e.displayReason()}\n")
 		return 1
 	end 'failed'
@@ -114,6 +154,7 @@ function main() returns ExitCode
 		ran(r) gives r
 		outputBroken(_, _, r) gives r
 	end 'outcome'
+	removeStaged(staged)
 	let ended = "survivors ended" if survivorsEnded(report.survivors) else "survivors not ended"
 	print("ending {endingText(report.ending)}, {ended}, survivor gone {endsWithinGrace(survivorIdentityIn(report.stdout))}, prompt {report.elapsedMs < PromptBoundMs}\n")
 	return 0

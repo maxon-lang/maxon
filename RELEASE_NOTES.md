@@ -466,6 +466,14 @@ release's version as its heading when the release is cut.
   `go test` runs a test binary in its package's directory, where 0.6.0 started it in the directory `maxon test` was run from.
   A test that opens a file or lists a directory by a relative path now meets that path from the module's directory.
   Fix: spell the path from the directory of the `.maxtest` file.
+- An attached child, and every process it starts, ends when the program that started it ends, however the program ends (a
+  hard kill included), on every host, where in 0.6.0 a child outlived its parent. That holds for a run the program has finished
+  or released while its tree still runs: the tree ends with the program, or earlier when it is empty. Only a `runDetached` that
+  the program itself makes outlives it; a detach that a member of a run makes stays in the run's tree on Windows and Linux. On
+  Windows a program that runs a child needs Windows 10 or later, where 0.6.0 needed Windows 8. `__Builtins.endChildrenWithProcess()`
+  is removed, since every attached run now has what it asked for.
+  Fix: start a child that must outlive the program with `runDetached`; delete a call of `__Builtins.endChildrenWithProcess()`;
+  run a program that starts children on Windows 10 or later.
 
 ### Fixed
 
@@ -522,6 +530,8 @@ release's version as its heading when the release is cut.
 
 - `httpDeclaredBodyLength`, `httpParseRequestHead` and its `HttpRequestHead` (net/http), which nothing in the library
   called: `HttpServer` reads a request's head and frames its body with `parseRequestHead`.
+- `__Builtins.endChildrenWithProcess()`, which ended the processes a program started when it ended: the tree of every attached
+  run ends with the program without it.
 
 ## 0.6.0 — 2026-12-05
 

@@ -7,7 +7,7 @@
 // and the host refuses the user nothing of the identity of one (pidfd_open and /proc/<pid>/stat are open to every process whatever its
 // user id), so the child there is this program in its idle mode, the case of any child, whose details give the start; on Windows there
 // is no setuid, and the child is the same. The gate's path is a child of this program armed by a token, as the harness arms one, that
-// spawns the child, says its id and returns with it running: the gate ends it and names it in a frame on standard error. Whether the
+// detaches the child, says its id and returns with it running: the gate ends it and names it in a frame on standard error. Whether the
 // child runs is asked of a handle opened as soon as its id is known (ProcessHandle.hasEnded, true for a process that has ended and is not yet reaped), and a child that an end
 // missed is killed through its own handle before any wait for it, so that a failed end never waits on a top that never ends.
 // native-only
@@ -29,19 +29,25 @@ let armedValue = "A4242"
 
 let framePrefix = "@@maxon-spec@@!"
 
-// spawnChild starts the child that stays alive: /usr/bin/top on macOS, this program in its idle mode elsewhere.
-function spawnChild() returns StreamingSubprocess throws MxSubprocessError
-	var arguments = StringArray.create(0)
+// childCommand is the run of the child that stays alive: /usr/bin/top on macOS, this program in its idle mode elsewhere.
+function childCommand() returns Configuration throws MxSubprocessError
 	#if os(macOS)
 		let top = try FilePath.from("/usr/bin/top") otherwise throw MxSubprocessError.spawnFailed("the path of top is none")
-		arguments.push("-l")
-		arguments.push("0")
-		return try StreamingSubprocess.spawn(Executable.path(top), arguments: arguments)
+		var config = Configuration.create(Executable.path(top))
+		config.arguments.push("-l")
+		config.arguments.push("0")
 	#else
 		let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
-		arguments.push("idle")
-		return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: arguments)
+		var config = Configuration.create(Executable.path(own.clone()))
+		config.arguments.push("idle")
 	#endif
+	return config
+end 'childCommand'
+
+// spawnChild starts the child in an attached run.
+function spawnChild() returns StreamingSubprocess throws MxSubprocessError
+	let config = try childCommand()
+	return try StreamingSubprocess.spawn(config.executable.clone(), arguments: config.arguments.clone())
 end 'spawnChild'
 
 // detailsAsHostGives is whether the child's details are what the host gives of it: on macOS the start and the path read and the owner
@@ -121,14 +127,14 @@ function endedByTheGate(identity ProcessIdentity) returns bool
 	return ended
 end 'endedByTheGate'
 
-// gateChild is the armed child of the gate's path: it spawns the child, says its identity and returns with the child running, which the
-// gate at its exit ends.
+// gateChild is the armed child of the gate's path: it detaches the child, says its identity and returns with the child running, which
+// the gate at its exit ends. A detach is what a program leaves running: the tree of an attached run ends with the program, and the
+// gate names none of it.
 function gateChild() returns ExitCode
-	var child = try spawnChild() otherwise return 3
-	let opened = try child.openProcess() otherwise return 4
-	print("{opened.identity()}\n")
-	opened.close()
-	child.release()
+	let config = try childCommand() otherwise return 3
+	let child = try config.runDetached() otherwise return 4
+	print("{child.identity()}\n")
+	child.close()
 	return 0
 end 'gateChild'
 

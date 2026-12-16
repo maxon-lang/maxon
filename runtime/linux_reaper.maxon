@@ -5,7 +5,7 @@
 // containerd-shim's subreapers do: it relays the child's id and the errno of its exec (a START record), then the child's status and
 // usage read with WNOWAIT (a STATUS record), which leaves the child a zombie that keeps its id until the program lets the run go
 // by ending its side of the relay, and it reaps every other child at once. Once let go it reaps the child as soon as it has ended
-// and says so (a REAPED record), with whether it has a child left. It exits when the program ends, leaving the tree running, and
+// and says so (a REAPED record), with whether it has a child left. It exits when the program ends, once it has ended the tree, and
 // once it is let go and has no child left.
 //
 // WSL's launcher is the same image as the library's Wsl.maxonRun starts it under WSL, with the marker's
@@ -433,6 +433,11 @@
 	// takes the child's status where it has ended (STATUS, once), reaps every other child, and reaps the child once the run is let go,
 	// then says REAPED with whether it has a child left: REAPED comes after that count, since a run that read STATUS waits for REAPED,
 	// and then for the reaper's exit where it has none, so that no process of the run remains when its release returns.
+	//
+	// The program's end, however it came (a SIGKILL leaves the program no code to run), ends the run's tree before the reaper exits,
+	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life.
+	// Go has no counterpart: its SysProcAttr.Pdeathsig belongs to the thread that started the child, and reaches the child alone,
+	// never what the child started.
 	function reaperLoop(run Count, child Count, relay Count, program Count, signals Count)
 		let polls = allocUncounted(reaperPollCount * linuxPollFdBytes)
 		pollSet(polls, index: reaperPollProgram, fd: program)
@@ -455,7 +460,10 @@
 			if released and pinned == 0 and others == 0 then exitProcess(0)
 			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: noTimeout, arg4: 0, arg5: linuxSignalMaskBytes)
 			if not failed(ready) 'woken'
-				if pollAnswered(polls, index: reaperPollProgram) then exitProcess(0)
+				if pollAnswered(polls, index: reaperPollProgram) 'programEnded'
+					_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false)
+					exitProcess(0)
+				end 'programEnded'
 				if pollAnswered(polls, index: reaperPollSignals) then drainSignals(signals, buffer: scratch)
 				if pollAnswered(polls, index: reaperPollRelay) and relayClosed(relay, buffer: scratch) 'released'
 					released = true
@@ -627,22 +635,59 @@
 	// the NUL that ends the program's path, the marker of a launcher's form and the token, each ended by a NUL. A process that is gone,
 	// or whose command line does not fit the room, holds none.
 	function launcherHolds(pid Count, command Count, token Count, tokenLength Count) returns bool
-		let path = __Raw.frameBuffer(procPathBytes)
-		let pathLength = cmdlinePath(path, pid: pid)
-		let fd = openPathBytes(path, length: pathLength, flags: linuxOpenReadOnly, mode: 0)
-		if failed(fd) then return false
-		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: command, arg3: askCommandBytes)
-		closeFd(fd)
-		if failed(length) then return false
-		let markerAt = __Raw.wrappingAdd(bytesStop(command, from: 0, limit: length, sought: terminatorByte), right: 1)
-		if markerAt >= length then return false
-		let markerEnd = bytesStop(command, from: markerAt, limit: length, sought: terminatorByte)
-		if markerEnd >= length or not launchMarkerOf(__Raw.wrappingAdd(command, right: markerAt), length: __Raw.wrappingSub(markerEnd, right: markerAt)) then return false
+		let length = commandRead(pid, command: command)
+		var markerAt = 0 as Count
+		var markerEnd = 0 as Count
+		if not commandMarker(command, length: length, atAddress: __Raw.addressOf(markerAt), endAddress: __Raw.addressOf(markerEnd)) then return false
+		if not launchMarkerOf(__Raw.wrappingAdd(command, right: markerAt), length: __Raw.wrappingSub(markerEnd, right: markerAt)) then return false
 		let tokenAt = __Raw.wrappingAdd(markerEnd, right: 1)
 		let tokenEnd = bytesStop(command, from: tokenAt, limit: length, sought: terminatorByte)
 		if tokenEnd >= length or __Raw.wrappingSub(tokenEnd, right: tokenAt) != tokenLength then return false
 		return bytesEqual(__Raw.wrappingAdd(command, right: tokenAt), other: token, count: tokenLength)
 	end 'launcherHolds'
+
+	// startsNoRun is whether the process of an id is a run's reaper or WSL's launcher, of a form that serves a program: a subreaper
+	// whose one child of its own is the program it serves, never a run's reaper, so that a reaper among its children is an orphan,
+	// whose program has ended (adoptChild). A process that is gone is neither.
+	function startsNoRun(pid Count) returns bool
+		let command = allocUncounted(askCommandBytes)
+		let length = commandRead(pid, command: command)
+		var markerAt = 0 as Count
+		var markerEnd = 0 as Count
+		var serves = false
+		if commandMarker(command, length: length, atAddress: __Raw.addressOf(markerAt), endAddress: __Raw.addressOf(markerEnd)) 'marked'
+			let marker = __Raw.wrappingAdd(command, right: markerAt)
+			let markerLength = __Raw.wrappingSub(markerEnd, right: markerAt)
+			serves = markerOfLength(marker, length: markerLength, name: reaperName) or launchMarkerOf(marker, length: markerLength)
+		end 'marked'
+		freeUncounted(command)
+		return serves
+	end 'startsNoRun'
+
+	// commandRead reads the command line of the process of an id into a buffer of askCommandBytes and gives the bytes read, or the
+	// failure of the open or the read where the process is gone.
+	function commandRead(pid Count, command Count) returns Count
+		let path = __Raw.frameBuffer(procPathBytes)
+		let pathLength = cmdlinePath(path, pid: pid)
+		let fd = openPathBytes(path, length: pathLength, flags: linuxOpenReadOnly, mode: 0)
+		if failed(fd) then return fd
+		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: command, arg3: askCommandBytes)
+		closeFd(fd)
+		return length
+	end 'commandRead'
+
+	// commandMarker is whether a command line that commandRead gave holds a second argument, the place of a reaper's or a launcher's
+	// marker, ended by its NUL within what was read, and stores where it starts and where its NUL is at two addresses.
+	function commandMarker(command Count, length Count, atAddress Count, endAddress Count) returns bool
+		if failed(length) then return false
+		let markerAt = __Raw.wrappingAdd(bytesStop(command, from: 0, limit: length, sought: terminatorByte), right: 1)
+		if markerAt >= length then return false
+		let markerEnd = bytesStop(command, from: markerAt, limit: length, sought: terminatorByte)
+		if markerEnd >= length then return false
+		__Raw.storeWord(atAddress, offset: 0, value: markerAt)
+		__Raw.storeWord(endAddress, offset: 0, value: markerEnd)
+		return true
+	end 'commandMarker'
 
 	// launchMarkerOf is whether the argument of a length at an address, ended by a NUL, is the marker of one of the launcher's forms.
 	function launchMarkerOf(argument Count, length Count) returns bool
@@ -760,8 +805,8 @@
 		writeFramedLines(slot, report: __Raw.stringBytes(launchDeadlineReport), length: __Raw.stringLength(launchDeadlineReport), token: token, tokenLength: cLength(token))
 	end 'deadlineEnded'
 
-	// belowEnded ends every process below the process of an id, a launcher, the subreaper of its program's tree (its own, or the
-	// asker's end of another's), by the walk that ends a Linux run's tree from its reaper (endBelow, by the thread's own sleep: the
+	// belowEnded ends every process below the process of an id, a launcher or a run's reaper, the subreaper of its tree (its own, or
+	// the asker's end of a launcher's), by the walk that ends a Linux run's tree from its reaper (endBelow, by the thread's own sleep: the
 	// launcher has no scheduler). Given a token it writes a line to the error stream of errors where the end was not complete, which it
 	// says: a process that could not be opened, or that still ran after the end's bound, is not; and where eachFramed, a frame of each
 	// process it ended first (writeFramedLines).

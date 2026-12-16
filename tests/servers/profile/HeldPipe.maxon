@@ -1,4 +1,4 @@
-// The lines, prefixes, tick count and exit status below are the fixture's own, which a stored fixture cannot share; keep them
+// The lines, prefixes and exit status below are the fixture's own, which a stored fixture cannot share; keep them
 // equal.
 let HeldPipeFixtureName = "heldpipe"
 
@@ -13,27 +13,15 @@ let HeldPipePromptMs = 15000 as DurationMs
 
 let HeldPipeHolderLinePrefix = "heldpipe: holder "
 
-let HeldPipeTickPrefix = "heldpipe: tick "
-
-let HeldPipeTickCount = 8
-
-let HeldPipeStopFileName = "heldpipe.stop"
-
-let HeldPipeHolderEndMs = 10000 as DurationMs
-
-function stagedHeldPipe(caseLabel String) returns FilePath
-	return harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: HeldPipeFixtureName)
-end 'stagedHeldPipe'
-
-function heldPipeLinesMissingFrom(forwarded String) returns StringArray
-	var missing = StringArray.create(0)
-	if not forwarded.contains(HeldPipeOutputLine) then missing.push(HeldPipeOutputLine)
-	for tick in 1 to HeldPipeTickCount 'eachTick'
-		let line = "{HeldPipeTickPrefix}{tick}"
-		if not forwarded.contains(line) then missing.push(line)
-	end 'eachTick'
-	return missing
-end 'heldPipeLinesMissingFrom'
+// requireHeldPipeHolderEnded holds the process the program started to having ended with the program: the holder is a member of the
+// run's tree, so it ends when the program does, and is waited for, since the system ends a tree after the program's exit.
+function requireHeldPipeHolderEnded(forwarded String, run MxCollectedOutput) throws TestFailure
+	if let holder = try heldPipeHolderIn(forwarded) 'holderKnown'
+		harness.requireEndsWithProgram(holder, what: "the profile of a program that started a process holding its output", ran: run)
+	end 'holderKnown' else 'holderUnknown'
+		try Expect.fail("the profile did not forward the `{HeldPipeHolderLinePrefix}<identity>` line the process the held-pipe program started writes. It forwarded: {forwarded}")
+	end 'holderUnknown'
+end 'requireHeldPipeHolderEnded'
 
 function heldPipeHolderIn(forwarded String) returns ProcessIdentity throws ParseError
 	for line in harness.withoutCarriageReturns(forwarded).split(harness.LineFeed) 'eachLine'
@@ -43,33 +31,3 @@ function heldPipeHolderIn(forwarded String) returns ProcessIdentity throws Parse
 	end 'eachLine'
 	throw ParseError.invalidFormat
 end 'heldPipeHolderIn'
-
-// endHeldPipeHolder tells the process the program started, which the report of the run names, to stop, and waits for it to end:
-// a later run cannot clear the staging directory it runs in until it has.
-function endHeldPipeHolder(staged FilePath, forwarded String, forwardedBy String) throws TestFailure
-	if let holder = try heldPipeHolderIn(forwarded) 'holderKnown'
-		stopHeldPipeHolder(staged, holder: holder)
-	end 'holderKnown' else 'holderUnknown'
-		try Expect.fail("{forwardedBy} did not forward the `{HeldPipeHolderLinePrefix}<identity>` line the process the held-pipe program started writes, so that process cannot be told to stop. It forwarded: {forwarded}")
-	end 'holderUnknown'
-end 'endHeldPipeHolder'
-
-// stopHeldPipeHolder opens the holder by the identity it printed while it held itself, before it is told to stop, so the wait is for
-// that process and not one that took its id after it ended; a holder that opens no process has ended already. Its end is the
-// handle's, after which it holds nothing of the directory.
-function stopHeldPipeHolder(staged FilePath, holder ProcessIdentity)
-	var handle = try holder.open() otherwise (e) 'unopened'
-		if e == ProcessError.notFound then return
-		panic("the gate could not clean up — the process the held-pipe program started ({holder}) could not be opened ({e}), so its end cannot be waited for, and a later run cannot clear the staging directory it runs in.")
-	end 'unopened'
-	harness.writeStagedFile(programDirOf(harness.builtExecutable(staged)).join(HeldPipeStopFileName), content: "stop")
-	let waited = try handle.waitExit(WaitDeadline.within(HeldPipeHolderEndMs as Count)) otherwise (e) 'unwaited'
-		handle.close()
-		panic("the gate could not clean up — the wait for the end of the process the held-pipe program started ({holder}) failed ({e}), and a later run cannot clear the staging directory it runs in.")
-	end 'unwaited'
-	handle.close()
-	match waited 'waited'
-		ended(_) then return
-		stillRunning then panic("the gate could not clean up — the process the held-pipe program started ({holder}) is still alive {HeldPipeHolderEndMs} ms after it was told to stop, and a later run cannot clear the staging directory it runs in.")
-	end 'waited'
-end 'stopHeldPipeHolder'

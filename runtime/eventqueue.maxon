@@ -979,8 +979,9 @@ end 'tookBreak'
 
 	let jobActiveProcessesOffset = 40 as Count
 
-	// initEventQueue makes the completion port and finds ntdll's three calls of a wait completion packet (Windows 8's), all of them or
-	// none, which the wait timer and the watch of a process's exit tie to the port.
+	// initEventQueue makes the completion port and finds ntdll's three calls of a wait completion packet, all of them or none, which
+	// the wait timer and the watch of a process's exit tie to the port. Every Windows from 8 on has them, Windows 10 being the floor of
+	// a program that runs a child; they are found by name since a build of Wine may lack them.
 	function initEventQueue(scheduler Count)
 		let port = __Raw.callImport4("CreateIoCompletionPort", arg1: invalidHandle, arg2: 0, arg3: 0, arg4: anyConcurrency)
 		if port == 0 then panic("cannot make the event queue's completion port")
@@ -1287,15 +1288,15 @@ end 'tookBreak'
 		postCompletion(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), key: entryKey(entry))
 	end 'eventSignal'
 
-	// eventChildNew gives the event entry of a child that the caller started suspended and put in the jobs that hold its tree (jobsMade,
-	// guardJoined), the outer of which, job, the entry holds, and ties a wait packet to the child's handle (waitPacketTie); or it closes
+	// eventChildNew gives the event entry of a child that the caller created in the jobs that hold its tree (jobsMade, jobsListed), the
+	// outer of which, job, the entry holds, and ties a wait packet to the child's handle (waitPacketTie); or it closes
 	// the job and gives noEntry. The entry is reported ready once the child itself has exited, whatever the rest of the tree does; the
 	// outer job's members are the tree that its end ends. Without wait packets the program stops: a wait that polled instead would be
 	// a different wait.
 	function eventChildNew(process Count, job Count) returns Count
 		let scheduler = schedulerOf(__Raw.threadContext())
 		if __Raw.loadWord(scheduler, offset: schedWaitCreateOffset) == 0 'missing'
-			panic("waiting for a child process needs ntdll's NtCreateWaitCompletionPacket, NtAssociateWaitCompletionPacket and NtCancelWaitCompletionPacket, which Windows 8 and later has")
+			panic("waiting for a child process needs ntdll's NtCreateWaitCompletionPacket, NtAssociateWaitCompletionPacket and NtCancelWaitCompletionPacket, which Windows 10, the floor of a program that runs a child, has")
 		end 'missing'
 		let entry = entryTake(scheduler, kind: entryKindProcess, handle: job)
 		if not waitPacketTie(scheduler, entry: entry, object: process) 'unwatched'
@@ -1365,8 +1366,7 @@ end 'tookBreak'
 	end 'jobsMade'
 
 	// jobsJoined puts a process in the outer job and then in the inner one, where there is one (not 0), and closes the inner one's
-	// handle, as the job lives while a process is in it, and says whether the system took the process in each. It neither allocates
-	// nor parks (guardJoined).
+	// handle, as the job lives while a process is in it, and says whether the system took the process in each.
 	function jobsJoined(process Count, outer Count, inner Count) returns bool
 		var joined = dword(__Raw.callImport2("AssignProcessToJobObject", arg1: outer, arg2: process)) != 0
 		if inner != 0 'inner'
@@ -1385,11 +1385,6 @@ end 'tookBreak'
 		closeHandle(outer)
 		return 0
 	end 'jobsNested'
-
-	// processWatchClose closes the outer job object of a process's entry.
-	function processWatchClose(job Count)
-		closeHandle(job)
-	end 'processWatchClose'
 
 	// exitWatchNew makes a wait completion packet that ties a process's handle (opened with SYNCHRONIZE) to the port, keyed by an entry
 	// of its own, which the handle's becoming signalled completes; the entry holds the packet. A packet is tied to one object once, so

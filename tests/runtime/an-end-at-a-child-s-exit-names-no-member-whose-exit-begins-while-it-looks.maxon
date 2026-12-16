@@ -1,7 +1,9 @@
 // A run that ends its child's tree at the child's exit names no member whose exit begins while the end looks at it, as a console
 // host whose last client has gone begins its exit on its own: such a member refuses the name of its image, and an end that asked of
-// its exit before it read the name would name it, with no name, as left running. The child starts a member, says its id in a file
-// and exits, leaving the member in its tree. The test holds the end between its two looks at a member (testHoldMemberLooked): at the
+// its exit before it read the name would name it, with no name, as left running. The run's child is the system's shell, which starts
+// the member in the background (start /b: the member shares the console and is a member of the run's tree, which no Maxon program's
+// own start can leave behind it: an attached start ends with its starter, and a detach has a console host of its own in the tree)
+// and then this program as the child, which waits until the member has said its id in a file and exits. The test holds the end between its two looks at a member (testHoldMemberLooked): at the
 // first hold it ends the member and waits until it has ended, so the end's second look meets a member whose exit has begun. The run
 // waits on a green thread of its own while the trial answers the holds. The trial runs in a middle program started with a console of
 // its own, which the child shares, so that the child's tree holds no console host that the end would look at first.
@@ -25,6 +27,12 @@ let runDeadlineMs = 10000 as Count
 let memberIdleMs = 60000 as Count
 
 let memberEndBoundMs = 5000 as Count
+
+let memberSaysWithinMs = 10000 as Count
+
+let memberPollMs = 20 as Count
+
+let shellName = "cmd.exe"
 
 let holdLookNanos = 200000 as Count
 
@@ -99,6 +107,40 @@ end 'dropArguments'
 		return handle
 	end 'spawnSelf'
 
+	// scriptFile is the file of the shell's script, beside the file that the member says its id in.
+	function scriptFile() returns String
+		return "{memberFile()}.cmd"
+	end 'scriptFile'
+
+	// stageScript writes the script that the run's child is: the member in the background, which shares the shell's console, then
+	// this program as the child, in the foreground; the shell ends with it. It gives the script's path.
+	function stageScript() returns String
+		var unset = 0 as Count
+		let executable = osExecutablePath(__Raw.addressOf(unset))
+		if unset != 0 then panic("the program's own path is unknown")
+		let path = scriptFile()
+		let script = "start \"\" /b \"{executable}\" {memberMode} \"{memberFile()}\"\r\n\"{executable}\" {childMode} \"{memberFile()}\"\r\n"
+		var failed = 0 as Count
+		osWriteTextMode(path, content: script, executable: false, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then panic("the script of the shell could not be written to {path}")
+		return path
+	end 'stageScript'
+
+	// spawnScript starts the system's shell on a script, its output collected or discarded, with the flags of a spawn, and gives its
+	// handle.
+	function spawnScript(script String, output Count, flags Count) returns Count
+		let blob = bytesNew()
+		appendToken(blob, text: shellName)
+		appendToken(blob, text: "/d")
+		appendToken(blob, text: "/c")
+		appendToken(blob, text: script)
+		let handle = subprocessSpawn(blob, argc: 4, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: output, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: flags, stdinLength: 0)
+		free(collectionData(blob))
+		free(blob)
+		if handle == noHandle then panic("the shell did not start on {script}")
+		return handle
+	end 'spawnScript'
+
 	// harness runs the trial in a middle program that has a console of its own, and passes its output on.
 	function harness() returns ExitCode
 		let handle = spawnSelf(middleMode, argument: "", output: spawnOutputCollect, flags: hideWindowFlag)
@@ -113,14 +155,14 @@ end 'dropArguments'
 		return 0
 	end 'harness'
 
-	// memberFile is the file that the child says its member's id in.
+	// memberFile is the file that the member says its id in.
 	function memberFile() returns String
 		var unset = 0 as Count
 		return "{osTemporaryPath(__Raw.addressOf(unset))}\\maxon-a-member-whose-exit-begins-{itoa(osProcessId(), unsigned: true)}.txt"
 	end 'memberFile'
 
 	// trial runs the child on a green thread of its own and answers the end's holds: at the first it ends the member, whose id the
-	// child said in the file, and waits until it has ended.
+	// member said in the file, and waits until it has ended.
 	function trial() returns ExitCode
 		let path = memberFile()
 		let scheduler = schedulerOf(__Raw.threadContext())
@@ -153,6 +195,7 @@ end 'dropArguments'
 		testHoldsChange(scheduler, clear: everyHold, add: 0)
 		var failed = 0 as Count
 		osDelete(path, errorAddress: __Raw.addressOf(failed))
+		osDelete(scriptFile(), errorAddress: __Raw.addressOf(failed))
 		say("the member was running when the end first looked at it: {runningAtLook}\n")
 		say("the end at the child's exit named no process: {__Raw.loadWord(record, offset: runAnswerOffset) == 0}\n")
 		say("the member has ended: {memberEnded}\n")
@@ -160,11 +203,11 @@ end 'dropArguments'
 		return 0
 	end 'trial'
 
-	// memberOf is the id that the child said in the file at a path, which it wrote before it exited.
+	// memberOf is the id that the member said in the file at a path, which the child saw before it exited.
 	function memberOf(path String) returns Count
 		var failed = 0 as Count
 		let text = osReadText(path, errorAddress: __Raw.addressOf(failed))
-		if failed != 0 then panic("the child said no member in {path}")
+		if failed != 0 then panic("the member said no id in {path}")
 		return parsePid(text)
 	end 'memberOf'
 
@@ -172,7 +215,7 @@ end 'dropArguments'
 	// what the run's report of that end answered: the length of its lines, one a process it named.
 	function runChildMain(g Count) returns Count
 		let record = greenArgument(g, index: 0)
-		let handle = spawnSelf(childMode, argument: memberFile(), output: spawnOutputDiscard, flags: spawnFlagEndsTreeAtExit)
+		let handle = spawnScript(stageScript(), output: spawnOutputDiscard, flags: spawnFlagEndsTreeAtExit)
 		let result = subprocessWaitCollect(handle, ms: runDeadlineMs)
 		if result == noHandle then panic("the run gave no result")
 		subprocessResultRelease(result)
@@ -186,20 +229,37 @@ end 'dropArguments'
 		return 0
 	end 'runChildMain'
 
-	// child starts the member, says its id in the file at a path and exits, leaving the member running in its tree.
-	function child(path String) returns ExitCode
-		let handle = spawnSelf(memberMode, argument: "", output: spawnOutputDiscard, flags: 0)
+	// said is the id that the member has said in the file at a path, which is 0 until it has written all of it.
+	function said(path String) returns Count
+		if not osExists(path) then return 0
 		var failed = 0 as Count
-		osWriteTextMode(path, content: itoa(subprocessGetPid(handle), unsigned: true), executable: false, errorAddress: __Raw.addressOf(failed))
-		if failed != 0 then panic("the child did not say its member in {path}")
+		let text = osReadText(path, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 or __Raw.stringLength(text) == 0 then return 0
+		return parsePid(text)
+	end 'said'
+
+	// child waits until the member has said its id in the file at a path, and exits, leaving the member running in its tree.
+	function child(path String) returns ExitCode
+		var waited = 0 as Count
+		while said(path) == 0 'wait'
+			if waited >= memberSaysWithinMs then panic("the member did not say its id in {path}")
+			sleepMs(memberPollMs)
+			waited = __Raw.wrappingAdd(waited, right: memberPollMs)
+		end 'wait'
 		return 0
 	end 'child'
 
+	// member says its own id in the file at a path and idles until it is ended.
+	function member(path String) returns ExitCode
+		var failed = 0 as Count
+		osWriteTextMode(path, content: itoa(osProcessId(), unsigned: true), executable: false, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then panic("the member did not say its id in {path}")
+		sleepMs(memberIdleMs)
+		return 0
+	end 'member'
+
 	function modeRun(mode String, argument String) returns ExitCode
-		if streq(mode, right: memberMode) 'member'
-			sleepMs(memberIdleMs)
-			return 0
-		end 'member'
+		if streq(mode, right: memberMode) then return member(argument)
 		if streq(mode, right: childMode) then return child(argument)
 		if streq(mode, right: middleMode) then return trial()
 		return harness()

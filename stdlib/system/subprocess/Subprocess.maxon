@@ -760,7 +760,8 @@ public type Configuration
 	/// process of the tree still running then is ended, and named in the result's `exitTreeEnd`, so a process that holds a pipe of
 	/// the run ends it at once rather than at its deadline. The tree is the one the deadline ends (a Linux run's reaper's
 	/// descendants, the Windows job, the process groups the run holds on macOS). A deadline or `RunEnd` that ended the tree first
-	/// leaves it nothing to do, and the run is still a `timeout`. `false`, the default, leaves what the child started running.
+	/// leaves it nothing to do, and the run is still a `timeout`. `false`, the default, leaves what the child started running
+	/// until the program ends, which ends the tree of every attached run.
 	public var endsTreeAtExit = false
 	public var platformOptions as PlatformOptions
 
@@ -784,7 +785,7 @@ public type Configuration
 	/// process; its id is for display). stdin/stdout/stderr are forced to discard since the parent
 	/// won't be around to drain pipe ends. The child belongs to no run of this
 	/// program: it is outside the process tree of every child this program
-	/// starts, and outlives this program. A detach made by a process inside
+	/// starts, and outlives this program, which an attached run's tree does not. A detach made by a process inside
 	/// the tree of another program's run belongs to that tree, as
 	/// `StreamingSubprocess.endTree` states, so the run's deadline or
 	/// `endTree()` ends it. Throws `detachRefused` on Windows when the job this
@@ -1529,10 +1530,11 @@ public type StreamingSubprocess is noncopyable
 	/// child itself is gone. The child may already have exited: what it left running is the tree. On Windows and Linux the tree is
 	/// every process the child starts, and every process they start, at any depth, whatever became of their parents, a
 	/// `runDetached()` of a process of the tree included: on Windows the job the child is put in holds it, and on Linux the run's
-	/// reaper, a process of the runtime that is the subreaper of the run. On macOS each start leads its own group, and a run's end
-	/// reaches its child's group: the tree is the live members of the groups the run holds, and a process that leaves its group (a
-	/// `runDetached()`, a child of a Maxon program of the tree) is left; a group id that another process took once the child was
-	/// waited for is not signalled, the microseconds between that look and a signal being the host's window. A `runDetached()` this
+	/// reaper, a process of the runtime that is the subreaper of the run. On macOS the run's anchor leads a group that the child
+	/// joins, and a run's end reaches it: the tree is the live members of the group the run holds, and a process that leaves its
+	/// group (a `runDetached()`, a child of a Maxon program of the tree) is left; a group id that another process took is not
+	/// signalled, the microseconds between that look and a signal being the host's window. On every host the tree also ends when
+	/// the program that started the run ends, however it ends. A `runDetached()` this
 	/// program makes belongs to none of its runs. A handle `release()` has given back answers `unconfirmed`.
 	public function endTree() returns process.TreeEnd
 		if released then return process.TreeEnd.unconfirmed("the child was released")
@@ -1681,8 +1683,9 @@ public type StreamingSubprocess is noncopyable
 	end 'requireUntaken'
 
 	/// Release the OS handles this child owns — its process handle, its pipe
-	/// ends, and the job object naming its process tree where the platform
-	/// made one. Idempotent; safe to call at the end of a
+	/// ends, and the program's hold on its process tree where the platform
+	/// made one. A tree that still runs is not ended by it: it ends with the
+	/// program. Idempotent; safe to call at the end of a
 	/// using-block or from a guard path. Nothing reaches the runtime with a
 	/// released handle afterwards: the throwing methods refuse it through
 	/// `requireLive`, and `closeStdin` and `release` are idempotent no-ops

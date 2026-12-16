@@ -1,0 +1,87 @@
+// A run that ends its tree at its child's exit (endsTreeAtExit) names none of the tree of an attached run of the child's: that tree
+// ends with the child, whoever ends it, and is no process the child left running. The child starts a grandchild in an attached run
+// that it releases, prints the grandchild's identity and ends. On Linux the run's reaper of the grandchild ends the grandchild's tree
+// once the child has ended, while the end at the child's exit walks the same processes, and waits for that reaper instead of naming
+// what it ends; on macOS the grandchild is in the group of its own run's anchor, outside the group the child's run holds, and that
+// anchor ends it. Either way the end names nothing, and the grandchild has ended.
+// native-only
+// unsupported-targets: x64-windows
+//> the run: success true, ended 0, the grandchild among them false
+//> the grandchild has ended with the child: true
+
+let grandchildLifeMs = 30000
+
+let endBoundMs = 5000 as Count
+
+let grandchildMode = "grandchild"
+
+let childMode = "child"
+
+function argumentsFor(mode String) returns StringArray
+	var argv = StringArray.create(0)
+	argv.push(mode.clone())
+	return argv
+end 'argumentsFor'
+
+// child starts the grandchild in an attached run, prints its identity, releases the run and ends.
+function child(me Executable) returns ExitCode
+	var grandchild = try StreamingSubprocess.spawnTraceable(me.clone(), arguments: argumentsFor(grandchildMode), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.pipe, standardError: StreamingErrorOutput.pipe) otherwise return 3
+	let held = try grandchild.openProcess() otherwise return 4
+	print("{held.identity()}\n")
+	held.close()
+	grandchild.release()
+	return 0
+end 'child'
+
+function holds(left DescendantProcessArray, pid Pid) returns bool
+	for entry in left 'entries'
+		if entry.pid == pid then return true
+	end 'entries'
+	return false
+end 'holds'
+
+function endText(found ExitTreeEnd, pid Pid) returns String
+	return match found 'found'
+		notAsked gives "not asked"
+		ended(left) gives "ended {left.count()}, the grandchild among them {holds(left, pid: pid)}"
+		notEnded(left, _) gives "not ended, {left.count()} named"
+	end 'found'
+end 'endText'
+
+// endedWithin says whether the grandchild ends within endBoundMs; one still running then is ended by its own kill, so that no process
+// outlives the case.
+function endedWithin(grandchild ProcessIdentity) returns bool
+	let handle = try grandchild.open() otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return true
+		panic("the grandchild could not be opened")
+	end 'unopened'
+	let found = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the grandchild's end could not be waited for")
+	let ended = match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+	if not ended 'left'
+		try handle.kill() otherwise panic("the grandchild that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the grandchild that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedWithin'
+
+function main() returns ExitCode
+	let me = Executable.path(try Process.executablePath() otherwise return 2)
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == grandchildMode 'grandchild'
+		sleep(grandchildLifeMs)
+		return 0
+	end 'grandchild'
+	if mode == childMode then return child(me)
+	var config = Configuration.create(me.clone())
+	config.arguments = argumentsFor(childMode)
+	config.endsTreeAtExit = true
+	let ran = try config.run() otherwise panic("the run of the child threw")
+	let grandchild = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise panic("the child printed no grandchild's identity: {ran.stdout}")
+	print("the run: success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: grandchild.pid)}\n")
+	print("the grandchild has ended with the child: {endedWithin(grandchild)}\n")
+	return 0
+end 'main'

@@ -1,11 +1,11 @@
 // A deadline of a wait (StreamingSubprocess.wait) and an `endTree()` end every process of a run's tree, a grandchild that leads a
 // group of its own whose parent has exited before the end began among them: the tree is every process the child starts, and theirs,
-// at any depth, whatever became of their parents. The child of this program starts a middle process, which starts the grandchild
-// (each by a run, so that it leads a group of its own on Linux and macOS) and ends; the child waits for the middle process, says the
-// grandchild's id and reads its input to the end. The three are this program run again. On Windows the job that holds the run, and on
-// Linux the run's reaper, which adopts the grandchild when its parent ends, find it; on macOS the tree is the groups the run holds,
-// and the grandchild leads a group that the middle process's run held, so it is outside the tree and left running, and this program
-// ends it by its own kill.
+// at any depth, whatever became of their parents. The child of this program starts a middle process (by a run), which detaches the
+// grandchild (runDetached, so that it leads a group of its own on Linux and macOS) and ends; the child waits for the middle process,
+// says the grandchild's id and reads its input to the end. The three are this program run again. A detach made by a member of a run
+// stays in the run's tree on Windows and Linux: on Windows the job that holds the run, and on Linux the run's reaper, which adopts
+// the grandchild when its parent ends, find it; on macOS the tree is the groups the run holds, and the grandchild leads a group
+// of its own that the run does not hold, so it is outside the tree and left running, and this program ends it by its own kill.
 // native-only
 //> the grandchild runs: true
 //> the deadline ended the tree: kind=2
@@ -56,12 +56,14 @@ function idOfFirstLine(mutates streaming StreamingSubprocess) returns Pid throws
 	return try number as Pid otherwise throw MxSubprocessError.ioFailed("a child said an id that is none")
 end 'idOfFirstLine'
 
-// middle starts the grandchild, says its id and ends at once, so that the grandchild's parent has exited while it runs.
+// middle detaches the grandchild, says its id and ends at once, so that the grandchild's parent has exited while it runs.
 function middle() returns ExitCode
-	var grandchild = try spawnMode("idle") otherwise return 3
-	let id = try grandchild.processId() otherwise return 4
-	print("{id}\n")
-	grandchild.release()
+	let own = try Process.executablePath() otherwise return 3
+	var config = Configuration.create(Executable.path(own.clone()))
+	config.arguments = selfArguments("idle")
+	let grandchild = try config.runDetached() otherwise return 4
+	print("{grandchild.identity().pid}\n")
+	grandchild.close()
 	return 0
 end 'middle'
 

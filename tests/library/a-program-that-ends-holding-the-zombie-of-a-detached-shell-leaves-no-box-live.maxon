@@ -1,0 +1,90 @@
+// A program that ends while the zombie of a detached shell holds the shell's group leaves no box live. The holder, this program run
+// again, detaches a shell, which leads a session and a group of its own, and which starts a sleeper in its group, writes the sleeper's
+// id to a file and ends; the reap of a detached child is the event queue's, which on macOS leaves the shell a zombie while the sleeper
+// runs in its group, and the holder returns from main with the zombie held. The end of the program settles what it holds, and its
+// count of live boxes is 0, which this program reads from the holder's exit code; the sleeper, outside every run's tree as the shell
+// is, runs on, and this program ends it by its own kill.
+// native-only
+// unsupported-targets: x64-windows
+//> the holder said its sleeper: true
+//> the holder exited with: 0
+
+let holderMode = "holder"
+
+// How long the holder looks for the shell to have ended and its file to be there, and how long it pauses between two looks.
+let lookBoundMs = 10000 as Count
+
+let lookPauseMs = 10 as Count
+
+// The wait that the sleeper is given once this program has killed it.
+let endsWithinMs = 5000 as Count
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("{text} is no path")
+end 'pathOf'
+
+// sleeperOf is the id that the shell wrote to the file at path, once it is there.
+function sleeperOf(path String) returns Pid throws MxSubprocessError
+	var waited = 0 as Count
+	while not File.exists(pathOf(path)) and waited < lookBoundMs 'looks'
+		sleep(lookPauseMs as Milliseconds)
+		waited = waited + lookPauseMs
+	end 'looks'
+	let text = try File.readText(pathOf(path)) otherwise throw MxSubprocessError.ioFailed("the shell wrote no id")
+	try File.delete(pathOf(path)) otherwise throw MxSubprocessError.ioFailed("the shell's file could not be deleted")
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not write an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the shell wrote an id that is none")
+end 'sleeperOf'
+
+// holder detaches the shell, says the sleeper's id once the shell has ended and returns while the sleeper runs.
+function holder() returns ExitCode
+	let path = "/tmp/maxon-held-zombie-of-{Process.id()}"
+	let shellPath = try FilePath.from("/bin/sh") otherwise return 3
+	var config = Configuration.create(Executable.path(shellPath))
+	config.arguments.push("-c")
+	config.arguments.push("sleep 61 >/dev/null 2>&1 & echo $! > {path}.part && mv {path}.part {path}")
+	let shell = try config.runDetached() otherwise return 4
+	let job = try sleeperOf(path) otherwise (e) 'unsaid'
+		shell.close()
+		return 5
+	end 'unsaid'
+	let found = try shell.waitExit(WaitDeadline.within(lookBoundMs)) otherwise (e) 'unwaited'
+		shell.close()
+		return 6
+	end 'unwaited'
+	shell.close()
+	print("{job}\n")
+	return match found 'found'
+		ended gives 0
+		stillRunning gives 7
+	end 'found'
+end 'holder'
+
+// endedByKill ends the process of an id by its own kill, and says whether it was running.
+function endedByKill(id Pid) returns bool
+	let handle = try Process.open(id) otherwise return false
+	let ended = try handle.hasEnded() otherwise true
+	if not ended 'running'
+		try handle.kill() otherwise panic("the sleeper refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the sleeper was not waited for")
+	end 'running'
+	handle.close()
+	return not ended
+end 'endedByKill'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return holder()
+	let own = try Process.executablePath() otherwise return 1
+	var arguments = StringArray.create(0)
+	arguments.push(holderMode)
+	let ran = try MxSubprocess.run(Executable.path(own.clone()), arguments: arguments) otherwise (e) 'unrun'
+		print("the holder did not run: {e.displayReason()}\n")
+		return 1
+	end 'unrun'
+	let said = try int.fromString(ran.stdout.trim()) otherwise 0
+	let job = try said as Pid otherwise return 1
+	print("the holder said its sleeper: {said != 0 and endedByKill(job)}\n")
+	print("the holder exited with: {ran.status.code()}\n")
+	if not ran.status.isSuccess() then print("the holder said on its standard error: {ran.stderr.trim()}\n")
+	return 0
+end 'main'

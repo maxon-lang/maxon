@@ -1,7 +1,8 @@
 // The end of the tree of an open process (__Builtins.processEndTree) finds a process below it whose parent has ended, on Windows, which
 // keeps the id of the parent that a process was created by: the open process's handle pins its id for as long as the word is open, so
 // that no other process has it, and the end finds the orphan by the parent id and the creation times (a process is created after its
-// parent) where the root has ended long ago. The child of this program starts a grandchild that runs until it is ended and says its
+// parent) where the root has ended long ago. The child of this program detaches a grandchild that runs until it is ended (a process
+// the run's end does not end, as a run's tree ends only with the program) and says its
 // id on its standard output, which this program reads from the child's pipe (StreamingSubprocess), and then reads its input to the
 // end and ends, so that the grandchild is an orphan that still runs; both are this program run again. The child is opened by its id
 // while it runs, its input is closed, and it is waited for; the grandchild then still runs, the end of the tree answers 0 and the
@@ -21,7 +22,7 @@ let stdinNone = 0
 
 let outputDiscard = 0
 
-let noFlags = 0
+let detachInTreeFlag = 16
 
 let parentEnvironment = 1
 
@@ -49,12 +50,12 @@ function selfBlob(mode String) returns Blob
 	return argv
 end 'selfBlob'
 
-// spawnBlob starts the program that a blob of tokens names, its output discarded, and gives its handle, or -1.
+// spawnBlob detaches the program that a blob of tokens names, its output discarded, and gives the word of its open process, or -1.
 function spawnBlob(argv Blob, tokens Count) returns FullRangeInt
 	var env = Blob.create(1)
 	env.push(terminator)
 	let empty = ""
-	return __Builtins.subprocessSpawn(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, noFlags, 0)
+	return __Builtins.subprocessDetach(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, detachInTreeFlag, 0)
 end 'spawnBlob'
 
 // beat is the grandchild: it runs until it is ended.
@@ -67,7 +68,8 @@ end 'beat'
 function leave() returns ExitCode
 	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3)
 	if grandchild == -1 then return 3
-	print("{__Builtins.subprocessGetPid(grandchild)}\n")
+	print("{__Builtins.processIdentityPid(grandchild)}\n")
+	__Builtins.processClose(grandchild)
 	var input = Console.stdin()
 	_ = try input.readToEnd() otherwise return 4
 	return 0

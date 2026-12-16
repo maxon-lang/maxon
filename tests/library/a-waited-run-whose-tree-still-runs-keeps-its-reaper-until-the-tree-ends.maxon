@@ -1,7 +1,8 @@
 // The release of a run whose wait took the child's status returns once the run's reaper, the parent the child had, has reaped
 // the child, however long the reaper takes: the reaper is stopped as the release begins, and a helper continues it a while
 // later. The reaper stays while a process of the run's tree still runs, and leaves once that process has ended, when it is
-// reaped. The child starts a grandchild that sleeps, says its id and exits; the grandchild is then the reaper's. This program
+// reaped. The child detaches a grandchild that sleeps, says its id and exits; the grandchild, detached by a member of the run, is
+// the run's tree, and the reaper's once the child has exited (an attached run of the child's would end with the child). This program
 // stops the reaper, starts the helper detached, releases the run, finds the child gone and the reaper and the grandchild
 // running, kills the grandchild, and waits, within a bound, for the reaper to be gone. All but the reaper are this program run
 // again.
@@ -68,12 +69,14 @@ function lingering() returns ExitCode
 	return 0
 end 'lingering'
 
-// parent is the child: it starts the grandchild, says its id and exits.
+// parent is the child: it detaches the grandchild, says its id and exits.
 function parent() returns ExitCode
-	var grandchild = try spawnMode("lingering") otherwise return 2
-	let id = try grandchild.processId() otherwise return 3
-	print("{id}\n")
-	grandchild.release()
+	let own = try Process.executablePath() otherwise return 2
+	var configuration = Configuration.create(Executable.path(own.clone()))
+	configuration.arguments = selfArguments("lingering", argument: "")
+	let grandchild = try configuration.runDetached() otherwise return 3
+	print("{grandchild.identity().pid}\n")
+	grandchild.close()
 	return 0
 end 'parent'
 
