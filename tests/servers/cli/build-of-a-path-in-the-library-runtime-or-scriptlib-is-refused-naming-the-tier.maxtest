@@ -1,0 +1,30 @@
+let TierPathCaseDirName = "cli-build-of-a-path-in-the-library-runtime-or-scriptlib"
+
+let LibraryLinkName = "alias"
+
+// tierRefusal is the one line on which command refuses path, which lies in the tier whose directory below the tree is tier
+// (docs/CLI_REFERENCE.md, "Which project a path is in").
+function tierRefusal(command String, path String, tier String) returns String
+	return "error: {command}: '{path}' lies in the compiler's {tier} at '{harness.TreePlaceholder}/{tier}', which is part of every program and never one of its own: `maxon check {harness.TreePlaceholder}/{tier}` checks it, and a program goes in a directory outside the compiler's home\n"
+end 'tierRefusal'
+
+function expectRefused(staged HomeTiersCase, command String, path String, tier String) throws TestFailure
+	try staged.expectRun([command.clone(), path.clone()], exitCode: 1, stdout: "", stderr: tierRefusal(command, path: path, tier: tier))
+end 'expectRefused'
+
+test 'build, execute and interp of a path in the library, the runtime or a scriptlib package are refused before any load, naming the tier'
+	let staged = HomeTiersCase.staged(TierPathCaseDirName)
+	let link = staged.commands.root.join(LibraryLinkName)
+	harness.plantedDirectoryLink(link, target: "{staged.commands.tree.join(harness.CheckoutStdlibDirName).path}")
+	try expectRefused(staged, command: "build", path: HomeTiersLibraryFile, tier: harness.CheckoutStdlibDirName)
+	try expectRefused(staged, command: "build", path: "./stdlib/system/./clock", tier: harness.CheckoutStdlibDirName)
+	try expectRefused(staged, command: "build", path: harness.CheckoutStdlibDirName, tier: harness.CheckoutStdlibDirName)
+	try expectRefused(staged, command: "build", path: "../{LibraryLinkName}/system/clock/Clock.maxon", tier: harness.CheckoutStdlibDirName)
+	try expectRefused(staged, command: "build", path: HomeTiersRuntimeFile, tier: harness.CheckoutRuntimeDirName)
+	try expectRefused(staged, command: "build", path: harness.CheckoutRuntimeDirName, tier: harness.CheckoutRuntimeDirName)
+	try expectRefused(staged, command: "build", path: HomeTiersPackageFile, tier: harness.CheckoutScriptlibDirName)
+	try expectRefused(staged, command: harness.ExecuteCommandName, path: HomeTiersPackageFile, tier: harness.CheckoutScriptlibDirName)
+	try expectRefused(staged, command: "interp", path: HomeTiersRuntimeFile, tier: harness.CheckoutRuntimeDirName)
+	harness.removedDirectoryLink(link)
+	staged.discard()
+end 'build, execute and interp of a path in the library, the runtime or a scriptlib package are refused before any load, naming the tier'

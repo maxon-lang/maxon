@@ -946,7 +946,10 @@ the library's would make a program that holds no test one that does.
   it is read from the root of the project it is in, as a directory given to `test` is (`driver.projectOfPath`; see "Which project
   a path is in" in CLI_REFERENCE.md). A path in the library, the runtime or the compiler's `maxon-bin/` is rooted at that tier,
   and a path below `scriptlib/` at its package, `scriptlib/<package>` (`project.tierHolding`); `test` stages the library whole
-  with the entry in the module's directory, so a module's tests see its sibling modules. A `.maxproj` file marks a project and is a program of its own, which `build` with no
+  with the entry in the module's directory, so a module's tests see its sibling modules. Given to any command that takes a
+  program, a path in the library, the runtime or the scriptlib is no program, under every spelling (`driver.programPathOf`):
+  `build`, `execute`, `interp`, `debug` and `profile` refuse it before any load, naming the tier, and `check`, `lint`, `fix`,
+  `qualify`, `rename` and `rewrite` take its tier as a whole, as `check runtime` does; `maxon-bin/` is a program. A `.maxproj` file marks a project and is a program of its own, which `build` with no
   path runs (see "Project files"). A directory of the walk,
   the root included, that holds a `.maxproj` file is `E2074` when the directory above it, or one higher, holds another
   `.maxproj` file, whichever of the two projects is built; it is reported at the nested file with maxon's message. A directory
@@ -955,7 +958,10 @@ the library's would make a program that holds no test one that does.
   one (`DirectoryListing.isWalked`). The walk claims each place once, by its identity: its physical path, every symbolic link
   and junction along it followed (`project.Places`). A directory or file reached a second time, as a link to a sibling or to a
   directory above it reaches it, is `E1907` at the spelling that passed through the link, and nothing below it is walked; a
-  link to a directory outside the project is a module under the link's name. A directory that cannot be listed, or a link in it
+  link to a directory outside the project is a module under the link's name. The library's walk claims in the same claims, after
+  the program's: a place that both reach through no link, as the root of a program written in an install's directory holds
+  the install's `stdlib/`, is `E1911` at the program's spelling, naming the tier, since a tier is part of every program and
+  never one program's source. A directory that cannot be listed, or a link in it
   that cannot be followed (one whose target is gone), is `E1908`, naming it and the system's reason, since the walk would
   otherwise compile less than the directory holds; a link whose name the walk leaves out is never followed. `fmt`, `corpus` and the
   commands that rewrite source walk the same way (`project.listedUnder`). A

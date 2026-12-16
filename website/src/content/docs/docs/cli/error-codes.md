@@ -120,6 +120,14 @@ The compiler reports it as:
 
 - `tier line '{value}' names no tier of the library: write 'stdlib' or 'stdlib/<a module stdlib/files.txt lists>'`
 
+### E1911 — `programHoldsTier`
+
+A program reaches a directory or file of a tier of the compiler's home, its standard library or its scriptlib, through no link: the program's root holds the tier, as a program written in the directory of an install that holds `stdlib/` does, or lies in it. A tier is part of every program and never of one program's source, so its modules would be declared twice. Move the program out of the directory that holds the tier, into a directory of its own.
+
+The compiler reports it as:
+
+- `'{program}' reaches '{place}', a place of the compiler's {tier}, which is part of no program: move the program out of the directory that holds the compiler's {tier}`
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`

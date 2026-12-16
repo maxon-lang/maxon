@@ -290,7 +290,8 @@ error: the compiler-version record <path> holds 'banana', which is not a release
 A directory given to `maxon test`, and a file of tests (`.maxtest`) given to `maxon test`, `maxon check`, `maxon lint`,
 `maxon fix`, `maxon qualify`, `maxon rename`, `maxon rewrite --owners`, `maxon rewrite --services` or `maxon interp`, is part
 of a project, and is compiled from that project's root, so its tests name the project's modules as the project's build names
-them. The compiler finds the root the same way for each of them:
+them. `build`, `execute`, `debug` and `profile` refuse a file of tests, naming `maxon test`. The compiler finds the root the
+same way for each of them:
 
 - It climbs from the path (from the directory that holds it, for a file) to the outermost directory that holds a `.maxproj` file.
   Projects do not nest (see "One project per tree"), so a project file below another is no project's, and a path below both is
@@ -313,7 +314,21 @@ them. The compiler finds the root the same way for each of them:
   `maxon-bin/` as a whole; a path below `scriptlib/` is rooted at its package directory, `scriptlib/<package>`, and the
   `scriptlib/` directory itself at the scriptlib. So `maxon test stdlib/net/tls` compiles that module's tests with every
   library module, and they may name a sibling module (`net.NoDeadlineMs`) as the library's own code does. This is decided
-  before any project file is looked for.
+  before any project file is looked for, and for every command that takes a program, whatever the path names: the library,
+  the runtime and the scriptlib are part of every program and never one program's source, and `maxon-bin/` is a program.
+  - `build`, `execute`, `interp`, `debug` and `profile` refuse a path in the library, the runtime or the scriptlib, under
+    every spelling, before they load anything, with one `error:` line that names the path, the tier and the command that
+    checks it, and exit 1 (the debug adapter's launch answers with the same words):
+
+    ```text
+    error: build: 'runtime/arrays.maxon' lies in the compiler's runtime at '/opt/maxon/runtime', which is part of every program and never one of its own: `maxon check /opt/maxon/runtime` checks it, and a program goes in a directory outside the compiler's home
+    ```
+
+  - `check`, `lint`, `fix`, `qualify`, `rename` and `rewrite` of such a path take its tier as a whole: `check
+    runtime/arrays.maxon` is `check runtime`, `check stdlib/system/clock` is `check stdlib`, and a path below `scriptlib/` is
+    `check scriptlib`.
+  - A program whose root holds a tier, as a `main.maxon` written in the directory of an install that holds `stdlib/` does, or
+    lies in one, is refused with `E1911` at the place of the program that reaches the tier.
 - With no project file above the path, the root is the path given, and for a file of tests the directory that holds it, as
   `build` and `check` of a directory take it. A program of several modules that runs the tests of one of them states its root
   with a `.maxproj` file in the directory meant as the root; one that declares no target roots the project at its own directory.

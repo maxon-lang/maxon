@@ -1,0 +1,56 @@
+// The paths of the tiers a HomeTiersCase stages, below its tree: a module of the library, a file of the runtime and a scriptlib
+// package that declares a `main`.
+public let HomeTiersLibraryFile = "stdlib/system/clock/Clock.maxon"
+
+public let HomeTiersLibraryModule = "stdlib/system/clock"
+
+public let HomeTiersRuntimeFile = "runtime/arrays.maxon"
+
+public let HomeTiersPackageFile = "scriptlib/pkg/Pkg.maxon"
+
+let HomeTiersLibrarySource = "public function ticks() returns Count\n\treturn 1\nend 'ticks'\n"
+
+let HomeTiersRuntimeSource = "function wordCount() returns Count\n\treturn 3\nend 'wordCount'\n"
+
+// HomeStartSuffix ends the name of the file beside an executable that names the directory its home is found from, as the
+// compiler's project.homeStartSuffix spells it.
+let HomeStartSuffix = ".home"
+
+let HomedCompilerDirName = "compiler"
+
+let HomedCompilerStem = "maxon"
+
+function homeTiersFiles() returns harness.TreeFileArray
+	return [harness.TreeFile.make(HomeTiersLibraryFile, content: HomeTiersLibrarySource), harness.TreeFile.make(HomeTiersRuntimeFile, content: HomeTiersRuntimeSource), harness.TreeFile.make(HomeTiersPackageFile, content: harness.WellFormedMainSource)]
+end 'homeTiersFiles'
+
+// HomeTiersCase is a command case whose tree holds a home's tiers (homeTiersFiles), run by a copy of the compiler under test
+// outside the tree whose home is found from the tree, by the file of HomeStartSuffix beside it: the tree's library, runtime and
+// scriptlib are that compiler's own, and the commands run in the tree name them by relative paths.
+public type HomeTiersCase
+	public let commands as harness.CommandCase
+	public let compiler as FilePath
+
+	public static function staged(caseDirName String) returns HomeTiersCase
+		let commands = harness.CommandCase.stagedIn(caseDirName, files: homeTiersFiles())
+		let compiler = harness.executableIn(harness.stagingDir("{commands.root.join(HomedCompilerDirName).path}"), stem: HomedCompilerStem)
+		harness.copyTestedCompilerTo(compiler)
+		let homeStart = try FilePath.from("{compiler.path}{HomeStartSuffix}") otherwise panic("the gate could not run — {compiler.path} takes no suffix.")
+		harness.writeStagedFile(homeStart, content: "{commands.tree.path}")
+		return Self{commands: commands, compiler: compiler}
+	end 'staged'
+
+	public function run(arguments StringArray) returns MxCollectedOutput
+		return self.commands.run(arguments, binary: self.compiler)
+	end 'run'
+
+	// expectRun runs the command and holds it to the exit code and the two streams, the tree to the tiers it was staged with and
+	// the temporary area to no file.
+	public function expectRun(arguments StringArray, exitCode Count, stdout String, stderr String) throws TestFailure
+		try self.commands.expectRun(self.run(arguments), exitCode: exitCode, stdout: stdout, stderr: stderr, what: "`maxon {harness.joined(arguments, separator: harness.Space)}`")
+	end 'expectRun'
+
+	public function discard()
+		self.commands.discard()
+	end 'discard'
+end 'HomeTiersCase'

@@ -22,18 +22,27 @@ function lintCommand(rest StringArray, options Options) returns ExitCode
 		end 'path'
 	end 'words'
 	let path = soleOrWorkingDirectory(paths)
+	if refusesUnreadable(path) then return diagnosticsExitCode
+	return match consumes placedPathOf(path, options: options) 'placed'
+		found(place) gives lintPlaced(place, fixes: fixes, options: options)
+		refused(refusal) gives printRefusal(refusal)
+	end 'placed'
+end 'lintCommand'
+
+// lintPlaced lints the program at place, and with fixes repairs it first.
+function lintPlaced(place ProgramPlace, fixes bool, options Options) returns ExitCode
 	var linted = options.clone()
 	linted.checkedTier = diag.CodeTier.lint
 	linted.keepsRunning = true
-	linted.checksTests = options.checksTests or project.isLibraryDirectory(options.home, path: path)
+	linted.checksTests = options.checksTests or project.isLibraryDirectory(options.home, path: place.path)
 	if fixes 'fix'
-		let fixed = fixForLint(path, options: linted)
+		let fixed = fixForLint(place, options: linted)
 		if fixed != 0 then return fixed
 	end 'fix'
-	let code = lintTargets(path, options: linted)
-	if code == 0 then print("{lintedPrefix}{path}\n")
+	let code = lintTargets(place, options: linted)
+	if code == 0 then print("{lintedPrefix}{place.path}\n")
 	return code
-end 'lintCommand'
+end 'lintPlaced'
 
 // LintRead is the program at a path as lint checks it (fix's FixProgram, at the lint tier), or the code lint exits with where
 // the program could not be read, printed.
@@ -42,9 +51,8 @@ union LintRead
 	refused(code ExitCode)
 end 'LintRead'
 
-function lintRead(path String, options Options) returns LintRead
-	if refusesUnreadable(path) then return LintRead.refused(diagnosticsExitCode)
-	return match consumes placedProgramAt(path, options: options, readsTests: options.checksTests) 'program'
+function lintRead(place ProgramPlace, options Options) returns LintRead
+	return match consumes programAt(place.path, testsRoot: place.testsRoot, given: options, readsTests: options.checksTests) 'program'
 		read(held) gives lintTiered(held, options: options)
 		refused(refusal) gives LintRead.refused(printRefusal(refusal))
 	end 'program'
@@ -56,12 +64,12 @@ function lintTiered(consumes held FixProgram, options Options) returns LintRead
 	return LintRead.read(prog)
 end 'lintTiered'
 
-// lintTargets reports the findings of the program at path for every target fix checks it for (fixTargets), each once: a
+// lintTargets reports the findings of the program at place for every target fix checks it for (fixTargets), each once: a
 // declaration that only one target's `#if` branch holds is judged where it is compiled, so the findings are the same on
 // every host, and the same as those `lint --fix` repairs.
-function lintTargets(path String, options Options) returns ExitCode
+function lintTargets(place ProgramPlace, options Options) returns ExitCode
 	var prog as FixProgram
-	match consumes lintRead(path, options: options) 'program'
+	match consumes lintRead(place, options: options) 'program'
 		read(held) then prog = held
 		refused(code) then return code
 	end 'program'
@@ -76,12 +84,12 @@ function soleOrWorkingDirectory(paths StringArray) returns String
 	return paths.get(0).clone()
 end 'soleOrWorkingDirectory'
 
-// fixForLint makes the repairs of `lint --fix` in the program at path, as fix makes them (fixProgram) for a compile with options'
+// fixForLint makes the repairs of `lint --fix` in the program at place, as fix makes them (fixProgram) for a compile with options'
 // tier: it writes each file they changed and names it with the findings they repaired there, in path order. It is the code of a
 // program that could not be read, printed, and 0 otherwise, whatever is left for the lint to report.
-function fixForLint(path String, options Options) returns ExitCode
+function fixForLint(place ProgramPlace, options Options) returns ExitCode
 	var prog as FixProgram
-	match consumes lintRead(path, options: options) 'program'
+	match consumes lintRead(place, options: options) 'program'
 		read(held) then prog = held
 		refused(code) then return code
 	end 'program'

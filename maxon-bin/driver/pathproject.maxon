@@ -1,7 +1,7 @@
 // Which project a part of a program is in (docs/CLI_REFERENCE.md, "Which project a path is in"): a directory given to `test`, or
 // a file of tests given to `test`, `check`, `lint`, `fix`, `qualify`, `rename`, `rewrite --owners`, `rewrite --services` or
-// `interp`. A project file is a program, so the source root it names
-// is learned by running its targets, as `test <target>` does.
+// `interp`, and a path in a tier of the compiler's home given to any command that takes a program (programPathOf). A project file
+// is a program, so the source root it names is learned by running its targets, as `test <target>` does.
 
 // PathProject is the project a path is part of: the absolute root it is read from, or the refusal of the project file above it,
 // with that project file's directory.
@@ -98,7 +98,7 @@ end 'Statement'
 // statementOf is what states the project of the absolute path full.
 function statementOf(home ast.Home, full String) returns Statement
 	match consumes project.tierHolding(home, path: full) 'tier'
-		some(root) then return Statement.tier(root)
+		some(held) then return Statement.tier(held.root)
 		none then break
 	end 'tier'
 	var walk = project.Walk.new()
@@ -254,25 +254,80 @@ function indexOfProject(mutates projects PathProjects, consumes placed PathProje
 	return projects.count() - 1
 end 'indexOfProject'
 
-// TestsRootOfPath is where a command that loads the program at a path reads a file of tests from: the root of the project it is
-// part of (projectOfPath), none for any other path, which is its program's own root, or the refusal that stops the command.
-union TestsRootOfPath
-	found(root Option with String)
-	refused(refusal projectfile.Refusal)
-end 'TestsRootOfPath'
+// ProgramPath is what a path given to a command that takes a program names (programPathOf).
+union ProgramPath
+	program
+	tests
+	inTier(held project.HeldTier)
+end 'ProgramPath'
 
-function testsRootOfPath(path String, options Options) returns TestsRootOfPath
-	if not project.endsWithMaxtest(path) then return TestsRootOfPath.found(Option.none)
+// programPathOf is the one decision of what a path given to a command that takes a program names: a file of tests, which `test`
+// builds; a place in the library, the runtime or a scriptlib package however it is spelled (project.tierHolding), part of every
+// program and never one of its own; or a program, as the compiler's own source is, and as a path that names nothing is, which its
+// load refuses.
+function programPathOf(path String, home ast.Home) returns ProgramPath
+	if project.endsWithMaxtest(path) then return ProgramPath.tests
+	let named = try FilePath.from(path) otherwise return ProgramPath.program
+	if not File.exists(named) then return ProgramPath.program
+	return match consumes project.tierHolding(home, path: project.absolutePath(path)) 'tier'
+		some(held) gives ProgramPath.program if held.tier.isProgram() else ProgramPath.inTier(held)
+		none gives ProgramPath.program
+	end 'tier'
+end 'programPathOf'
+
+// programPathRefusal is why a command that builds or runs the program at path refuses it, or none: a file of tests, which `test`
+// builds and runs, and a place in a tier of the home that is no program (programPathOf), which `check` checks with its tier.
+function programPathRefusal(command String, path String, home ast.Home) returns Option with String
+	return match consumes programPathOf(path, home: home) 'path'
+		program gives Option.none
+		tests gives Option.some("{command}: '{path}' is a file of tests, not a program: `{commandline.programName} {commandline.testCommandName} {path}` builds and runs its tests")
+		inTier(held) gives Option.some(tierRefusal(command, path: path, held: held))
+	end 'path'
+end 'programPathRefusal'
+
+// tierRefusal is why command refuses path, which lies in the tier held.
+function tierRefusal(command String, path String, held project.HeldTier) returns String
+	return "{command}: '{path}' lies in the compiler's {held.tier.dirName()} at '{held.dir}', which is part of every program and never one of its own: `{commandline.programName} {commandline.checkCommandName} {held.dir}` checks it, and a program goes in a directory outside the compiler's home"
+end 'tierRefusal'
+
+// ProgramPlace is the program that a command which reads one from a path reads: the path it loads, the path given or the directory of
+// the tier that path lies in, and the root of the project that a file of tests is read in (projectOfPath), none for any other
+// path.
+type ProgramPlace
+	var path as String
+	var testsRoot as Option with String
+
+	static function make(consumes path String, consumes testsRoot Option with String) returns ProgramPlace
+		return ProgramPlace{path: path, testsRoot: testsRoot}
+	end 'make'
+end 'ProgramPlace'
+
+// PlacedPath is the program that a command which reads one from a path reads (placedPathOf), or the refusal that stops the
+// command.
+union PlacedPath
+	found(place ProgramPlace)
+	refused(refusal projectfile.Refusal)
+end 'PlacedPath'
+
+function placedPathOf(path String, options Options) returns PlacedPath
+	return match consumes programPathOf(path, home: options.home) 'path'
+		program gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.none))
+		tests gives testsPlaced(path, options: options)
+		inTier(held) gives PlacedPath.found(ProgramPlace.make(held.dir, testsRoot: Option.none))
+	end 'path'
+end 'placedPathOf'
+
+function testsPlaced(path String, options Options) returns PlacedPath
 	return match consumes projectOfPath(path, options: options) 'project'
-		rooted(root) gives TestsRootOfPath.found(Option.some(root))
-		refused(refusal, _) gives TestsRootOfPath.refused(refusal)
+		rooted(root) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.some(root)))
+		refused(refusal, _) gives PlacedPath.refused(refusal)
 	end 'project'
-end 'testsRootOfPath'
+end 'testsPlaced'
 
 // testsRootOf is the root that a file of tests named as path is read in by a compile and by the language server's store: the
-// one its command decided (decided, from testsRootOfPath), and where none did, as for the language server's file of tests that
+// one its command decided (decided, from placedPathOf), and where none did, as for the language server's file of tests that
 // it placed in no project, its own directory (project.directoryAt), as projectOf roots a path nothing states. It is none for
-// any other path. A command that reads a program from a path it was given decides the root with testsRootOfPath, never here.
+// any other path. A command that reads a program from a path it was given decides the root with placedPathOf, never here.
 function testsRootOf(path String, decided Option with String) returns Option with String
 	if decided.isSome() or not project.endsWithMaxtest(path) then return decided.clone()
 	return Option.some(project.directoryAt(project.absolutePath(path)))

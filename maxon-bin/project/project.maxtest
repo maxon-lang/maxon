@@ -695,9 +695,8 @@ end 'the removal after a run that cannot remove an entry answers it and removes 
 test 'a path of the library or below it is rooted at the library, so the tests of a module see its siblings'
 	var home = ast.Home.none()
 	home.library = Option.some("tree/stdlib")
-	let module = tierHolding(home, path: "tree/stdlib/net/tls")
-	if not module.isSome() or module.unwrap() != "tree/stdlib" then panic("module: the directory of a library module is not rooted at the library")
-	if not tierHolding(home, path: "tree/stdlib").isSome() then panic("library: the library's own directory is not rooted at it")
+	expectTierRoot(home, path: "tree/stdlib/net/tls", root: "tree/stdlib", tier: HomeTier.library, what: "a library module")
+	expectTierRoot(home, path: "tree/stdlib", root: "tree/stdlib", tier: HomeTier.library, what: "the library's own directory")
 	if tierHolding(home, path: "tree/stdlibs/net").isSome() then panic("sibling: a directory beside the library that shares its prefix is rooted at it")
 	if tierHolding(ast.Home.none(), path: "tree/stdlib/net").isSome() then panic("none: a compile with no library roots a path at one")
 end 'a path of the library or below it is rooted at the library, so the tests of a module see its siblings'
@@ -707,16 +706,53 @@ test 'a path of the compiler, the runtime or a scriptlib package is rooted at it
 	home.compiler = Option.some("tree/maxon-bin")
 	home.runtime = Option.some("tree/runtime")
 	home.scriptlib = Option.some("tree/scriptlib")
-	expectTierRoot(home, path: "tree/maxon-bin/driver", root: "tree/maxon-bin", what: "a module of the compiler")
-	expectTierRoot(home, path: "tree/maxon-bin", root: "tree/maxon-bin", what: "the compiler's own directory")
-	expectTierRoot(home, path: "tree/runtime/ucd", root: "tree/runtime", what: "a directory of the runtime")
-	expectTierRoot(home, path: "tree/scriptlib", root: "tree/scriptlib", what: "the scriptlib itself")
-	expectTierRoot(home, path: "tree/scriptlib/csv/parse/x.maxtest", root: FilePath.joinedSpelling("tree/scriptlib", name: "csv"), what: "a file of a scriptlib package")
+	expectTierRoot(home, path: "tree/maxon-bin/driver", root: "tree/maxon-bin", tier: HomeTier.compiler, what: "a module of the compiler")
+	expectTierRoot(home, path: "tree/maxon-bin", root: "tree/maxon-bin", tier: HomeTier.compiler, what: "the compiler's own directory")
+	expectTierRoot(home, path: "tree/runtime/ucd", root: "tree/runtime", tier: HomeTier.runtime, what: "a directory of the runtime")
+	expectTierRoot(home, path: "tree/scriptlib", root: "tree/scriptlib", tier: HomeTier.scriptlib, what: "the scriptlib itself")
+	expectTierRoot(home, path: "tree/scriptlib/csv/parse/x.maxtest", root: FilePath.joinedSpelling("tree/scriptlib", name: "csv"), tier: HomeTier.scriptlib, what: "a file of a scriptlib package")
+	let package = match consumes tierHolding(home, path: "tree/scriptlib/csv/parse") 'package'
+		some(held) gives held
+		none panic("package: a directory of a scriptlib package is in no tier")
+	end 'package'
+	if not samePlace(package.dir, b: "tree/scriptlib") then panic("package: the tier of a scriptlib package is {package.dir}, not the scriptlib")
 	if tierHolding(home, path: "tree/maxon-bins/driver").isSome() then panic("sibling: a directory beside the compiler that shares its prefix is rooted at it")
 	if tierHolding(home, path: "tree/tools/gate").isSome() then panic("outside: a directory of no tier is rooted at one")
 end 'a path of the compiler, the runtime or a scriptlib package is rooted at its tier, whatever source lies above it'
 
-function expectTierRoot(home ast.Home, path String, root String, what String)
-	let found = tierHolding(home, path: path)
-	if not found.isSome() or not samePlace(found.unwrap(), b: root) then panic("{what}: {path} is not rooted at {root}")
+function expectTierRoot(home ast.Home, path String, root String, tier HomeTier, what String)
+	let held = match consumes tierHolding(home, path: path) 'held'
+		some(found) gives found
+		none panic("{what}: {path} is in no tier")
+	end 'held'
+	if held.tier != tier or not samePlace(held.root, b: root) then panic("{what}: {path} is rooted at the {held.tier.dirName()} tier's {held.root}, not at the {tier.dirName()} tier's {root}")
 end 'expectTierRoot'
+
+// discoveredWithLibrary is the project at root as discovery walks it on disk with the library at library, its errors in errs.
+function discoveredWithLibrary(root FilePath, library FilePath, mutates errs diag.ErrorList) returns ast.Project
+	var home = ast.Home.none()
+	home.library = Option.some(library.path.clone())
+	var p = ast.Project.new(root.path.clone(), home: home)
+	var walk = Walk.new()
+	_ = discoverFilesInto(p, rootPath: root.path, files: SourceFiles.disk(), walk: walk, errs: errs)
+	return p
+end 'discoveredWithLibrary'
+
+test 'a program whose root holds the library, or lies in it, is refused once at the program, naming the tier and not a link'
+	let base = linkScratch("holds-library")
+	let root = base.join(projectDirName)
+	let library = root.join("lib")
+	moduleMade(root.join("a"), name: "A")
+	moduleMade(library.join("core"), name: "Core")
+	var holding = diag.ErrorList.create(0)
+	_ = discoveredWithLibrary(root, library: library, errs: holding)
+	var inside = diag.ErrorList.create(0)
+	_ = discoveredWithLibrary(library.join("core"), library: library, errs: inside)
+	_ = Directory.removeTree(base)
+	requireOneError(holding, code: "E1911", at: "lib")
+	requireOneError(inside, code: "E1911", at: "core")
+	for errs in [holding, inside] 'runs'
+		let message = errs.get(0).message.clone()
+		if not message.contains("the compiler's stdlib") or message.contains("link") then panic("the refusal does not name the library tier alone: {errs.get(0).format()}")
+	end 'runs'
+end 'a program whose root holds the library, or lies in it, is refused once at the program, naming the tier and not a link'

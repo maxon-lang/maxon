@@ -148,13 +148,15 @@ export function mayNameAnotherPlace(kind FileKind) returns bool
 	end 'kind'
 end 'mayNameAnotherPlace'
 
-// Claim is the spelling by which a walk first reached a place, and whether that spelling passed through a link.
+// Claim is the spelling by which a walk first reached a place, whether that spelling passed through a link, and the tier whose
+// walk it was, none for the program's.
 type Claim
 	var spelling as String
 	var linked as bool
+	var tier as Option with SourceTier
 
-	static function make(consumes spelling String, linked bool) returns Claim
-		return Claim{spelling: spelling, linked: linked}
+	static function make(consumes spelling String, linked bool, consumes tier Option with SourceTier) returns Claim
+		return Claim{spelling: spelling, linked: linked, tier: tier}
 	end 'make'
 end 'Claim'
 
@@ -224,24 +226,50 @@ type Claims
 		return Claims{claimed: table.StringMap.new()}
 	end 'new'
 
-	// claim claims the place of identity, reached by spelling, which passed through a link where linked, and is whether it was
-	// unclaimed. A second reach is refused at the spelling that passed through a link, naming both spellings.
-	function claim(mutates self, identity String, spelling String, linked bool, mutates errs diag.ErrorList) returns bool
+	// claim claims the place of identity, reached by spelling, which passed through a link where linked, by the walk of tier, none
+	// for the program's, and is whether it was unclaimed. A second reach is refused at the spelling that passed through a link,
+	// naming both spellings. Where neither did, the walks of two roots of one load overlap: the program's root holds a tier's, or
+	// lies in it, and the reach is refused at the program's spelling, naming the tier.
+	function claim(mutates self, identity String, spelling String, linked bool, tier Option with SourceTier, mutates errs diag.ErrorList) returns bool
 		let key = FilePath.canonicalForCompare(identity)
 		var slot as Count
 		if not claimed.find(key, slot: slot) 'unclaimed'
-			claimed.insert(key, value: Claim.make(spelling.clone(), linked: linked))
+			claimed.insert(key, value: Claim.make(spelling.clone(), linked: linked, tier: tier.clone()))
 			return true
 		end 'unclaimed'
 		let first = claimed.valueAt(slot)
 		if linked 'second'
 			pushReachedTwice(errs, through: spelling, other: first.spelling)
-		end 'second' else 'first'
+		end 'second' else if first.linked 'first'
 			pushReachedTwice(errs, through: first.spelling, other: spelling)
-		end 'first'
+		end 'first' else 'overlap'
+			pushProgramHoldsTier(errs, first: first, second: Claim.make(spelling.clone(), linked: false, tier: tier.clone()))
+		end 'overlap'
 		return false
 	end 'claim'
 end 'Claims'
+
+// pushProgramHoldsTier refuses a place that two walks of one load reached through no link, by the claims first and second: one
+// walk is the program's and the other a tier's, whose root the program's holds or lies in, since no two tiers of a home overlap
+// and a load walks one program.
+function pushProgramHoldsTier(mutates errs diag.ErrorList, first Claim, second Claim)
+	if first.tier.isSome() 'firstTier'
+		pushTierReached(errs, program: second, reached: first)
+	end 'firstTier' else 'secondTier'
+		pushTierReached(errs, program: first, reached: second)
+	end 'secondTier'
+end 'pushProgramHoldsTier'
+
+// pushTierReached refuses the spelling of program, the program's claim on the place that a tier's walk claimed as reached.
+function pushTierReached(mutates errs diag.ErrorList, program Claim, reached Claim)
+	if program.tier.isSome() then panic("project: the walks of two tiers of one load reached {program.spelling} and {reached.spelling}, one place")
+	let tier = match reached.tier 'tier'
+		some(source) gives source
+		none panic("project: the walks of two programs of one load reached {program.spelling} and {reached.spelling}, one place")
+	end 'tier'
+	let shown = shownPath(program.spelling)
+	diag.pushLocatedError(errs, code: diag.errProgramHoldsTier, message: diag.programHoldsTier(shown, place: shownPath(reached.spelling), tier: tier.homeTier().dirName()), file: shown.clone(), line: 1 as Count, col: 1 as Count)
+end 'pushTierReached'
 
 // pushReachedTwice refuses the spelling through, which passed through a link, as the place that the spelling other names too.
 function pushReachedTwice(mutates errs diag.ErrorList, through String, other String)

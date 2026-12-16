@@ -256,41 +256,91 @@ export function isScriptlibDirectory(home ast.Home, path String) returns bool
 	return isHomeDirectory(path, found: home.scriptlib)
 end 'isScriptlibDirectory'
 
-// tierHolding is the root of the tier of home that path is or lies below: the standard library's, the compiler's or the
+// HomeTier is a tier of the compiler's home, a directory found above the running compiler (homeFrom).
+export enum HomeTier
+	library
+	compiler
+	runtime
+	scriptlib
+
+	// dirName is the name of the tier's directory.
+	export function dirName() returns String
+		return match self 'tier'
+			library gives libraryDirName
+			compiler gives compilerDirName
+			runtime gives runtimeDirName
+			scriptlib gives ast.scriptlibQualifier
+		end 'tier'
+	end 'dirName'
+
+	// isProgram is whether the tier is a program: the compiler's own source is built as one, and every other tier is a part of
+	// each program, never a program of its own.
+	export function isProgram() returns bool
+		return match self 'tier'
+			compiler gives true
+			library or
+			runtime or
+			scriptlib gives false
+		end 'tier'
+	end 'isProgram'
+end 'HomeTier'
+
+// HeldTier is the tier of the home that holds a path: its directory, and the root of the project the path is part of, the
+// tier's directory or for the scriptlib the package's.
+export type HeldTier
+	export var tier as HomeTier
+	export var dir as String
+	export var root as String
+
+	static function make(tier HomeTier, consumes dir String, consumes root String) returns HeldTier
+		return HeldTier{tier: tier, dir: dir, root: root}
+	end 'make'
+end 'HeldTier'
+
+// tierHolding is the tier of home that path is or lies below, with its root: the standard library's, the compiler's or the
 // runtime's source, each one project, so that a module of it is checked and tested inside the whole tier, as Go builds a
 // package's tests against its imports; and below the scriptlib, the package that holds path, each package being
 // `scriptlib.<package>` of its own, or the scriptlib itself. A home is found from the executable's physical path, and path is
 // spelled as its caller was given it, through any link, so path is held below a tier as a place (Places.placeBelow).
-export function tierHolding(home ast.Home, path String) returns Option with String
+export function tierHolding(home ast.Home, path String) returns Option with HeldTier
 	var places = Places.new()
-	if holdsBelow(places, found: home.library, path: path) then return home.library.clone()
-	if holdsBelow(places, found: home.compiler, path: path) then return home.compiler.clone()
-	if holdsBelow(places, found: home.runtime, path: path) then return home.runtime.clone()
+	match consumes heldBelow(places, found: home.library, tier: HomeTier.library, path: path) 'library'
+		some(held) then return Option.some(held)
+		none then break
+	end 'library'
+	match consumes heldBelow(places, found: home.compiler, tier: HomeTier.compiler, path: path) 'compiler'
+		some(held) then return Option.some(held)
+		none then break
+	end 'compiler'
+	match consumes heldBelow(places, found: home.runtime, tier: HomeTier.runtime, path: path) 'runtime'
+		some(held) then return Option.some(held)
+		none then break
+	end 'runtime'
 	return match home.scriptlib 'scriptlib'
 		some(root) gives scriptlibPackageHolding(places, root: root, path: path)
 		none gives Option.none
 	end 'scriptlib'
 end 'tierHolding'
 
-// holdsBelow is whether the directory found, where one was, is the place of path or lies above it.
-function holdsBelow(mutates places Places, found Option with String, path String) returns bool
+// heldBelow is the tier at the directory found, where one was, when it is the place of path or lies above it.
+function heldBelow(mutates places Places, found Option with String, tier HomeTier, path String) returns Option with HeldTier
 	return match found 'found'
-		some(dir) gives places.placeBelow(path, dir: dir).isSome()
-		none gives false
+		some(dir) gives Option.some(HeldTier.make(tier, dir: dir.clone(), root: dir.clone())) if places.placeBelow(path, dir: dir).isSome() else Option.none
+		none gives Option.none
 	end 'found'
-end 'holdsBelow'
+end 'heldBelow'
 
 // scriptlibPackageHolding is the directory of the scriptlib at root whose package holds path, or root where path is root.
-function scriptlibPackageHolding(mutates places Places, root String, path String) returns Option with String
+function scriptlibPackageHolding(mutates places Places, root String, path String) returns Option with HeldTier
 	var rest as String
 	match consumes places.placeBelow(path, dir: root) 'below'
 		some(held) then rest = held
 		none then return Option.none
 	end 'below'
-	if rest.isEmpty() then return Option.some(root.clone())
+	if rest.isEmpty() then return Option.some(HeldTier.make(HomeTier.scriptlib, dir: root.clone(), root: root.clone()))
 	let names = FilePath.toSlash(rest).split("/")
 	let package = try names.first() otherwise panic("tierHolding: a path below the scriptlib names no package")
-	return Option.some(FilePath.joinedSpelling(root, name: package))
+	return Option.some(HeldTier.make(HomeTier.scriptlib, dir: root.clone(), root: FilePath.joinedSpelling(root, name: package)))
 end 'scriptlibPackageHolding'
 
 // isCompilerDirectory is whether a project's directory is the compiler's own source of home: a library tier that is compiled
@@ -391,6 +441,13 @@ end 'isListedDirectory'
 enum SourceTier
 	library
 	scriptlib
+
+	function homeTier() returns HomeTier
+		return match self 'tier'
+			library gives HomeTier.library
+			scriptlib gives HomeTier.scriptlib
+		end 'tier'
+	end 'homeTier'
 end 'SourceTier'
 
 // addTierAt adds the modules of the tier whose source is at dir to p and gives its root, or none where dir holds no module. Its
@@ -408,7 +465,7 @@ function addTierAt(mutates p ast.Project, dir String, tier SourceTier, memory So
 		library then moduleTier.isLibrary = true
 		scriptlib then moduleTier.isScriptlib = true
 	end 'flag'
-	if not scanRoot(nodes, dir: dir, modPath: qualifier, memory: memory, walk: walk, errs: errs) then return Option.none
+	if not scanRoot(nodes, dir: dir, modPath: qualifier, tier: Option.some(tier), memory: memory, walk: walk, errs: errs) then return Option.none
 	let first = p.moduleCount()
 	let root = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
 	for m in first upto p.moduleCount() 'modules'
@@ -1052,7 +1109,7 @@ export typealias ListedDirectories = Array with ListedDirectory
 export function listedUnder(dir String, given String, mutates walk Walk, mutates errs diag.ErrorList) returns ListedDirectories
 	var found = ListedDirectories.create(0)
 	var claims = Claims.new()
-	addListedUnder(Reach.rootOf(dir, walk: walk), above: Option.none, given: given, walk: walk, claims: claims, found: found, errs: errs)
+	addListedUnder(Reach.rootOf(dir, tier: Option.none, walk: walk), above: Option.none, given: given, walk: walk, claims: claims, found: found, errs: errs)
 	return found
 end 'listedUnder'
 
@@ -1065,7 +1122,7 @@ function addListedUnder(reach Reach, consumes above Option with Count, given Str
 		none then return
 	end 'listed'
 	let walked = listing.isWalked(walk.places.placeBelow(given, dir: reach.dir).isSome())
-	if walked and not claims.claim(reach.identity, spelling: reach.dir, linked: reach.linked, errs: errs) then return
+	if walked and not reach.claimed(reach.dir, claims: claims, errs: errs) then return
 	let below = listing.dirs.clone()
 	let children = childReaches(reach, names: below, listing: listing)
 	let here = found.count()
@@ -1317,20 +1374,21 @@ type HeldFiles
 	end 'listed'
 end 'HeldFiles'
 
-// Reach is where a walk reaches a directory: its spelling from the root as the project was given, its identity (Places), and
-// whether the spelling passed through a link.
+// Reach is where a walk reaches a directory: its spelling from the root as the project was given, its identity (Places),
+// whether the spelling passed through a link, and the tier whose walk it is, none for the program's.
 type Reach
 	var dir as String
 	var identity as String
 	var linked as bool
+	var tier as Option with SourceTier
 
-	static function make(consumes dir String, consumes identity String, linked bool) returns Reach
-		return Reach{dir: dir, identity: identity, linked: linked}
+	static function make(consumes dir String, consumes identity String, linked bool, consumes tier Option with SourceTier) returns Reach
+		return Reach{dir: dir, identity: identity, linked: linked, tier: tier}
 	end 'make'
 
-	// rootOf is the reach of a walk's root, whose spelling is a door: no link inside the walk.
-	static function rootOf(dir String, mutates walk Walk) returns Reach
-		return Reach.make(dir.clone(), identity: walk.places.identityOf(absolutePath(dir)), linked: false)
+	// rootOf is the reach of the root of tier's walk, none for the program's, whose spelling is a door: no link inside the walk.
+	static function rootOf(dir String, tier Option with SourceTier, mutates walk Walk) returns Reach
+		return Reach.make(dir.clone(), identity: walk.places.identityOf(absolutePath(dir)), linked: false, tier: tier.clone())
 	end 'rootOf'
 
 	// below is the reach of the entry called name of this directory, listed in listing: a link the listing followed takes the
@@ -1338,10 +1396,15 @@ type Reach
 	function below(name String, listing DirectoryListing) returns Reach
 		let spelled = FilePath.joinedSpelling(dir, name: name)
 		return match consumes listing.linkIdentity(name) 'link'
-			some(named) gives Reach.make(spelled, identity: named, linked: true)
-			none gives Reach.make(spelled, identity: FilePath.joinedSpelling(identity, name: name), linked: linked)
+			some(named) gives Reach.make(spelled, identity: named, linked: true, tier: tier.clone())
+			none gives Reach.make(spelled, identity: FilePath.joinedSpelling(identity, name: name), linked: linked, tier: tier.clone())
 		end 'link'
 	end 'below'
+
+	// claimed claims this reach's place among claims, by spelling (Claims.claim).
+	function claimed(spelling String, mutates claims Claims, mutates errs diag.ErrorList) returns bool
+		return claims.claim(identity, spelling: spelling, linked: linked, tier: tier, errs: errs)
+	end 'claimed'
 end 'Reach'
 
 // scanDirectory walks the directory reach reaches into nodes. errs takes what refuses the walk itself; misnamed takes the
@@ -1359,7 +1422,7 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 		none then return Option.none
 	end 'listed'
 	if not listing.isWalked(isRoot) then return Option.none
-	if not walk.claims.claim(reach.identity, spelling: dir, linked: reach.linked, errs: errs) then return Option.none
+	if not reach.claimed(dir, claims: walk.claims, errs: errs) then return Option.none
 	listing.files = claimedFiles(reach, listing: listing, walk: walk, errs: errs)
 	let holdsModuleFiles = listing.holdsModuleFiles()
 	let myIdx = nodes.count()
@@ -1386,11 +1449,11 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 	return Option.some(myIdx)
 end 'scanDirectory'
 
-// scanRoot walks a module load's root at dir into nodes, its misnamed directories reported in errs after the walk's refusals, and
-// is whether the root is a module: it is not where its listing was refused.
-function scanRoot(mutates nodes DiscDirList, dir String, modPath String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns bool
+// scanRoot walks a module load's root at dir, tier's or with none the program's, into nodes, its misnamed directories reported in
+// errs after the walk's refusals, and is whether the root is a module: it is not where its listing was refused.
+function scanRoot(mutates nodes DiscDirList, dir String, modPath String, tier Option with SourceTier, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns bool
 	var misnamed = diag.ErrorList.create(0)
-	let scanned = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: modPath.clone(), isRoot: true, memory: memory, walk: walk, errs: errs, misnamed: misnamed)
+	let scanned = scanDirectory(nodes, reach: Reach.rootOf(dir, tier: tier, walk: walk), modPath: modPath.clone(), isRoot: true, memory: memory, walk: walk, errs: errs, misnamed: misnamed)
 	errs.append(misnamed)
 	return scanned.isSome()
 end 'scanRoot'
@@ -1402,7 +1465,7 @@ function claimedFiles(reach Reach, listing DirectoryListing, mutates walk Walk, 
 	for file in listing.files 'files'
 		let fileReach = reach.below(ast.lastComponent(file), listing: listing)
 		walk.reached(file, identity: fileReach.identity)
-		if walk.claims.claim(fileReach.identity, spelling: file, linked: fileReach.linked, errs: errs) then kept.push(file.clone())
+		if fileReach.claimed(file, claims: walk.claims, errs: errs) then kept.push(file.clone())
 	end 'files'
 	return kept
 end 'claimedFiles'
@@ -1980,7 +2043,7 @@ export function sourceFiles(dir String, mutates errs diag.ErrorList) returns ast
 	var nodes = DiscDirList.create(0)
 	var walk = Walk.new()
 	var misnamed = diag.ErrorList.create(0)
-	_ = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: "", isRoot: true, memory: SourceFiles.disk(), walk: walk, errs: errs, misnamed: misnamed)
+	_ = scanDirectory(nodes, reach: Reach.rootOf(dir, tier: Option.none, walk: walk), modPath: "", isRoot: true, memory: SourceFiles.disk(), walk: walk, errs: errs, misnamed: misnamed)
 	var files = ast.StringList.create(0)
 	for i in 0 upto nodes.count() 'directories'
 		for filePath in nodes.get(i).filePaths 'files'
@@ -2078,7 +2141,7 @@ function discoverDirectory(mutates p ast.Project, rootPath String, memory Source
 		return true
 	end 'scriptlib'
 	var nodes = DiscDirList.create(0)
-	if not scanRoot(nodes, dir: rootPath, modPath: "", memory: memory, walk: walk, errs: errs) then return false
+	if not scanRoot(nodes, dir: rootPath, modPath: "", tier: Option.none, memory: memory, walk: walk, errs: errs) then return false
 	match memory.mode 'mode'
 		whole then break
 		overDisk then reportNestedProject(nodes, walk: walk, errs: errs)

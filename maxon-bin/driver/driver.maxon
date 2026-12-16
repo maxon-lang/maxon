@@ -647,24 +647,37 @@ function runCommand(rest StringArray, output String, options Options) returns Ex
 	return buildThroughSteps(projectfile.directoryStep(Directory.currentPath().path, command: projectfile.DirectoryCommand.run, words: words), output: output, options: options)
 end 'runCommand'
 
-// checkPath is `check` of the program at path, which holds a project file to the shape of its targets, and reads a file of tests
-// in the project it is part of.
+// checkPath is `check` of the program at path, which holds a project file to the shape of its targets, reads a file of tests in
+// the project it is part of, and checks a path in a tier of the home as that tier (placedPathOf).
 function checkPath(path String, options Options) returns ExitCode
-	var checked = options.clone()
-	checked.entry = projectfile.checkedEntryOf(path, files: project.SourceFiles.disk(), conditions: checked.conditions())
-	match consumes testsRootOfPath(path, options: options) 'tests'
-		found(root) then checked.testsRoot = root
-		refused(refusal) then return printRefusal(refusal)
-	end 'tests'
-	return buildPath(path, output: "", options: checked, hold: Option.none).unstopped().code
+	return match consumes placedPathOf(path, options: options) 'placed'
+		found(place) gives checkedAt(place, options: options)
+		refused(refusal) gives printRefusal(refusal)
+	end 'placed'
 end 'checkPath'
 
-// testFileRefusal is why a command that takes a program refuses the path, or none: a file of tests is no program, and
-// `test` is the build that makes its executable.
-function testFileRefusal(command String, path String) returns Option with String
-	if not project.endsWithMaxtest(path) then return Option.none
-	return Option.some("{command}: '{path}' is a file of tests, not a program: `{commandline.programName} {commandline.testCommandName} {path}` builds and runs its tests\n")
-end 'testFileRefusal'
+// checkedAt checks the program at place.
+function checkedAt(place ProgramPlace, options Options) returns ExitCode
+	var checked = options.clone()
+	checked.testsRoot = place.testsRoot.clone()
+	checked.entry = projectfile.checkedEntryOf(place.path, files: project.SourceFiles.disk(), conditions: checked.conditions())
+	return buildPath(place.path, output: "", options: checked, hold: Option.none).unstopped().code
+end 'checkedAt'
+
+// refusedProgramPath is the exit of command, refused the program at path (programPathRefusal) once it is printed, or none where
+// the path names a program.
+function refusedProgramPath(command String, path String, home ast.Home) returns Option with ExitCode
+	return match consumes programPathRefusal(command, path: path, home: home) 'refused'
+		some(reason) gives Option.some(printedRefusal(reason, code: commandline.refusedExitCodeOf(command)))
+		none gives Option.none
+	end 'refused'
+end 'refusedProgramPath'
+
+// printedRefusal prints the reason a command is refused as an error, and is the code it exits with.
+function printedRefusal(reason String, code ExitCode) returns ExitCode
+	printError("error: {reason}\n")
+	return code
+end 'printedRefusal'
 
 // buildPaths builds the program at the one path, to output or else to the executable named for the path: a directory as
 // projectfile.directoryBuildStep builds it, the target of its project file or, with none, itself as its own root. A program is
@@ -672,6 +685,10 @@ end 'testFileRefusal'
 // compiles every path given as one program.
 function buildPaths(paths StringArray, output String, options Options) returns ExitCode
 	let path = try paths.first() otherwise panic("driver: a build of paths names none")
+	match consumes refusedProgramPath(commandline.buildCommandName, path: path, home: options.home) 'refused'
+		some(code) then return code
+		none then break
+	end 'refused'
 	if project.isDirectoryPath(path) then return buildThroughSteps(projectfile.directoryBuildStep(path, word: projectfile.DirectoryWord.sole, depth: 0, kind: projectfile.RunKind.built, basis: projectfile.Basis.none()), output: output, options: options)
 	return buildRoot(path, output: output, options: options)
 end 'buildPaths'
@@ -679,11 +696,6 @@ end 'buildPaths'
 // buildRoot compiles the source root at path, a file or a directory, as one program, to output or else to the executable
 // named for the path.
 function buildRoot(path String, output String, options Options) returns ExitCode
-	let testFile = testFileRefusal(commandline.buildCommandName, path: path)
-	if testFile.isSome() 'testFile'
-		printError(testFile.unwrap())
-		return commandline.refusedExitCode
-	end 'testFile'
 	return match consumes projectfile.pathOutput(path, requested: output, target: options.target) 'output'
 		named(exe) gives deliveredBuild(path, output: exe, options: options)
 		refused(refusal) gives printRefusal(refusal)
@@ -713,6 +725,10 @@ let dotByte = 46 as Byte
 
 // executeProgram builds the program to a temporary executable, runs it and passes on what it wrote and its exit code.
 function executeProgram(path String, arguments StringArray, options Options) returns ExitCode
+	match consumes refusedProgramPath(commandline.executeCommandName, path: path, home: options.home) 'refused'
+		some(code) then return code
+		none then break
+	end 'refused'
 	let exe = temporaryExecutable(path, suffix: executableExtension(options.target), command: commandline.executeCommandName)
 	scratch.registered(options.scratches, path: exe)
 	var code = compilePath(path, output: exe, options: options)
