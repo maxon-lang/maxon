@@ -3928,7 +3928,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: Value 2000 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:11:10: Value 2000 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(10 to 2000)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-let-fixed-array-mutation-is-refused -->
@@ -4598,7 +4598,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:12: argument type mismatch for 'newLength': expected 'ElementIndex', got 'FullRangeInt' — cast the argument with 'as ElementIndex'
+error E3005: <fragment>:8:12: argument type mismatch for 'count': expected 'ElementIndex', got 'FullRangeInt' — 'ElementIndex' does not hold every value of 'FullRangeInt': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
 ```
 
 <!-- test: a-constant-length-create-is-the-sized-type -->

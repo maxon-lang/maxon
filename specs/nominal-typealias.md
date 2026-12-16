@@ -93,7 +93,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 'n': expected 'Narrow', got 'Wide' — cast the argument with 'as Narrow'
+error E3005: <fragment>:11:10: argument type mismatch for 'n': expected 'Narrow', got 'Wide' — 'Narrow' does not hold every value of 'Wide': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
 <!-- test: error.a-signed-value-into-a-ranged-parameter-names-the-cast -->
@@ -112,7 +112,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:9: argument type mismatch for 'v': expected 'Score', got 'FullRangeInt' — cast the argument with 'as Score'
+error E3005: <fragment>:11:9: argument type mismatch for 'v': expected 'Score', got 'FullRangeInt' — 'Score' does not hold every value of 'FullRangeInt': cast it with 'as Score', which fails or converts a value outside 'Score', or give it a type that 'Score' holds
 ```
 
 <!-- test: error.narrow-into-wide-parameter -->
@@ -226,7 +226,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: argument type mismatch for 'n': expected 'Narrow', got 'Count' — cast the argument with 'as Narrow'
+error E3005: <fragment>:12:10: argument type mismatch for 'n': expected 'Narrow', got 'Count' — 'Narrow' does not hold every value of 'Count': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
 <!-- test: error.array-count-cast-to-count-is-unneeded -->
@@ -1027,7 +1027,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:10: argument type mismatch for 'l': expected 'Left', got 'Base' — cast the argument with 'as Left'
+error E3005: <fragment>:20:10: argument type mismatch for 'l': expected 'Left', got 'Base' — 'Left' does not hold every value of 'Base': cast it with 'as Left', which fails or converts a value outside 'Left', or give it a type that 'Left' holds
 ```
 
 <!-- test: error.a-ternary-over-unrelated-aliases -->

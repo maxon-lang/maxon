@@ -23,7 +23,7 @@ test 'a consumed receiver is copied where its name ends'
 end 'a consumed receiver is copied where its name ends'
 
 test 'a consumed receiver that can change in place is copied only as a choice'
-	requireChoice("receiver.maxon", text: receiverChoiceProgram, code: diag.errMoveOutOfBorrow, kind: check.fixKindClone)
+	requireChoice("receiver.maxon", text: receiverChoiceProgram, code: diag.errMoveOutOfBorrow, kind: diag.FixKind.copyClone)
 	requireUnfixed("receiver.maxon", text: receiverChoiceProgram, code: diag.errMoveOutOfBorrow)
 	requireFixed("receiver.maxon", text: receiverChoiceProgram, choices: true, written: receiverCopy)
 end 'a consumed receiver that can change in place is copied only as a choice'
@@ -75,16 +75,16 @@ end 'fixedError'
 
 // requireChoice holds the error of the code in the program to a fix of the kind, the copy or its first step, that is a choice,
 // whose message names both choices.
-function requireChoice(path String, text String, code String, kind String)
+function requireChoice(path String, text String, code String, kind diag.FixKind)
 	let e = fixedError(path, text: text, code: code)
-	if e.fix.kind != kind or not e.fix.isChoice() then panic("{path}: the fix of {code} is no {kind} offered as a choice")
+	if not e.fix.isKind(kind) or not e.fix.isChoice() then panic("{path}: the fix of {code} is no {kind.word()} offered as a choice")
 	if not e.message.contains(diag.copyOrKeepOne()) then panic("{path}: the message names one choice: {e.message}")
 end 'requireChoice'
 
 // requireOnlyChange holds the error of the code in the program to a copy fix that is the only change.
 function requireOnlyChange(path String, text String, code String)
 	let e = fixedError(path, text: text, code: code)
-	if e.fix.kind != check.fixKindClone or e.fix.standing != diag.FixStanding.onlyChange then panic("{path}: the fix of {code} is no copy that is the only change")
+	if not e.fix.isKind(diag.FixKind.copyClone) or e.fix.standing != diag.FixStanding.onlyChange then panic("{path}: the fix of {code} is no copy that is the only change")
 	if e.message.contains(diag.copyOrKeepOne()) then panic("{path}: the message offers a choice: {e.message}")
 end 'requireOnlyChange'
 
@@ -100,11 +100,11 @@ let conventionSlot = "\{convention\}"
 test 'a copy of a record that maxon shared is a choice'
 	let borrowedBuilder = sharedDocBuilder.replace(conventionSlot, with: "")
 	let borrowed = "{sharedDocDecls}{borrowedBuilder}"
-	requireChoice("borrowed.maxon", text: borrowed, code: diag.errMoveOutOfBorrow, kind: check.fixKindClone)
+	requireChoice("borrowed.maxon", text: borrowed, code: diag.errMoveOutOfBorrow, kind: diag.FixKind.copyClone)
 	requireUnfixed("borrowed.maxon", text: borrowed, code: diag.errMoveOutOfBorrow)
 	let movedBuilder = sharedDocBuilder.replace(conventionSlot, with: "consumes ")
 	let moved = "{sharedDocDecls}{movedBuilder}"
-	requireChoice("moved.maxon", text: moved, code: diag.errUseAfterMove, kind: check.fixKindClone)
+	requireChoice("moved.maxon", text: moved, code: diag.errUseAfterMove, kind: diag.FixKind.copyClone)
 	requireUnfixed("moved.maxon", text: moved, code: diag.errUseAfterMove)
 end 'a copy of a record that maxon shared is a choice'
 
@@ -115,10 +115,10 @@ let boundProgram = "type Box uses T\n\tvar item as T\n\n\tstatic function make(i
 let boundOnTypeProgram = "interface Holder uses Item\n\tfunction first() returns Item\nend 'Holder'\n\ntype Box uses T implements Holder with T\n\tvar item as T\n\n\tstatic function make(consumes item T) returns Self\n\t\treturn Self\{item: item\}\n\tend 'make'\n\n\tfunction first() returns T\n\t\treturn self.item\n\tend 'first'\nend 'Box'\n\ntypealias Text = Box with String\n\nfunction main() returns ExitCode\n\tlet b = Text.make(\"x\")\n\tprint(\"\{b.first()\}\\n\")\n\treturn 0\nend 'main'\n"
 
 test 'a copy of a type parameter is a choice, made with its bound'
-	requireChoice("bound.maxon", text: boundProgram, code: diag.errMoveOutOfBorrow, kind: check.fixKindBound)
+	requireChoice("bound.maxon", text: boundProgram, code: diag.errMoveOutOfBorrow, kind: diag.FixKind.copyBound)
 	requireUnfixed("bound.maxon", text: boundProgram, code: diag.errMoveOutOfBorrow)
 	requireFixed("bound.maxon", text: boundProgram, choices: true, written: "\tstatic function make(item T) returns Self where T implements Copyable\n\t\treturn Self\{item: item.clone()\}\n")
-	requireChoice("ontype.maxon", text: boundOnTypeProgram, code: diag.errMoveOutOfBorrow, kind: check.fixKindBound)
+	requireChoice("ontype.maxon", text: boundOnTypeProgram, code: diag.errMoveOutOfBorrow, kind: diag.FixKind.copyBound)
 	requireUnfixed("ontype.maxon", text: boundOnTypeProgram, code: diag.errMoveOutOfBorrow)
 	requireFixed("ontype.maxon", text: boundOnTypeProgram, choices: true, written: "type Box uses T implements Holder with T where T implements Copyable\n")
 	requireFixed("ontype.maxon", text: boundOnTypeProgram, choices: true, written: "\t\treturn self.item.clone()\n")

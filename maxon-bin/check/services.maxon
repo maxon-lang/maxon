@@ -61,7 +61,7 @@ end 'movesEveryArgument'
 // serviceBody is the function of the behaviour that runs a factory or a message on the service, numbered with the bodies of
 // the behaviours of the function being checked.
 function serviceBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns ast.FuncID
-	var entry = ast.FuncEntry.make(ast.behaviourName(funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: c.fn), index: c.bodiesMade), visibility: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).visibility.clone(), module: c.modID, nodeID: node)
+	var entry = ast.FuncEntry.make(ast.behaviourName(bodiesSite(c, p: p, ms: ms), index: c.bodiesMade), visibility: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).visibility.clone(), module: c.modID, nodeID: node)
 	entry.retTy = p.builtins.voidTy
 	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: entry)
 	c.bodiesMade = table.successor(c.bodiesMade)
@@ -732,7 +732,7 @@ function requireLinearsConsumedOf(mutates c Checker, p ast.Project, mutates ms a
 		end 'fine'
 		let typeName = nameOfType(p, ms: ms, t: spec.ty)
 		var fix = diag.Fix.none()
-		if written.convention == "" then fix = conventionFix(ms.tree(), param: written.id, keyword: fixKindConsumes)
+		if written.convention == "" then fix = consumesFix(ms.tree(), param: written.id)
 		let msg = "the parameter '{spec.name}' of {what} takes a '{typeName}', which cannot be dropped, as a let, which only lends it, and {moves} move into its service, which must end them: declare it 'consumes {spec.name} {typeName}'"
 		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: written.id), code: diag.errLinearParamLent, msg: msg, fix: fix, errs: errs)
 	end 'params'
@@ -818,18 +818,20 @@ end 'endsAtDecl'
 // FileWriter. A field with no such way is left for the author, whom E3919 then shows the field.
 function endsFix(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, td ast.TypeDecl) returns diag.Fix
 	var calls = ast.StringList.create(0)
+	var sole = true
 	let orig = ast.originOf(ms.types, reads: p.types, t: state)
 	for f in ast.typeEntry(ms.types, reads: p.types, t: orig).fields.clone() 'fields'
 		let fTy = ast.fieldType(ms.types, reads: p.types, owner: state, index: f.index)
 		if not ast.isManagedType(ms.types, reads: p.types, t: fTy) or not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: fTy).missing 'droppable'
 			continue 'fields'
 		end 'droppable'
-		match consumes endingOf(c, p: p, ms: ms, t: fTy, depth: 1) 'ending'
-			some(ending) then calls.push(endingCall("self.{f.name}", ending: ending))
-			none then break
-		end 'ending'
+		let found = endingOf(c, p: p, ms: ms, t: fTy, depth: 1)
+		if not found.isSome() then continue 'fields'
+		let ending = found.clone().unwrap()
+		sole = sole and ending.sole
+		calls.push(endingCall("self.{f.name}", ending: ending))
 	end 'fields'
-	return endsDeclFix(ms.tree(), td: td, calls: calls)
+	return endsDeclFix(ms.tree(), td: td, calls: calls, sole: sole)
 end 'endsFix'
 
 // requireMessage checks a message: it takes its state as let or mutates, takes only what can cross, and replies with what

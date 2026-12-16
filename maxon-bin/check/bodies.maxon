@@ -112,7 +112,7 @@ function checkFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		let defaultExpr = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
 		let fieldTy = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).ty
 		if fieldTy == ast.noType then continue 'each'
-		enterContext(c, p: p, ms: ms, f: ast.noFunc, owner: selfTy, calls: true)
+		enterContext(c, p: p, ms: ms, code: fieldDefault(p, ms: ms, tid: tid, field: i), owner: selfTy, calls: true)
 		startUses(c, node: defaultExpr, inField: true)
 		c.defaultNode = defaultExpr
 		c.defaultAt = fieldNameOffset(c, p: p, ms: ms, defaultExpr: defaultExpr, name: ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name)
@@ -122,6 +122,10 @@ function checkFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		c.defaultNode = 0 as ast.NodeID
 	end 'each'
 end 'checkFieldDefaults'
+
+function fieldDefault(p ast.Project, ms ast.ModuleState, tid ast.TypeID, field Count) returns CheckedCode
+	return CheckedCode.value("{ast.typeEntry(ms.types, reads: p.types, t: tid).name}.{ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(field).name}")
+end 'fieldDefault'
 
 // checkDefaultAs types the default of a field or a parameter as a value of the type ty, and keeps the calls it records.
 function checkDefaultAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, defaultExpr ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList)
@@ -159,12 +163,12 @@ function checkParamDefaults(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		let defaultExpr = f.params.get(i).defaultRef
 		if defaultExpr == 0 then continue 'each'
 		let paramTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(i)
+		enterContext(c, p: p, ms: ms, code: CheckedCode.value("{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fid)}.{f.params.get(i).name}"), owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: true)
 		let location = ast.callerLocationOf(ms.tree(), e: defaultExpr)
 		if location != ast.CallerLocation.none 'callerLocation'
 			checkCallerLocationDefault(c, p: p, ms: ms, e: defaultExpr, location: location, paramTy: paramTy, errs: errs)
 			continue 'each'
 		end 'callerLocation'
-		enterContext(c, p: p, ms: ms, f: ast.noFunc, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: true)
 		startUses(c, node: defaultExpr, inField: true)
 		checkDefaultAs(c, p: p, ms: ms, defaultExpr: defaultExpr, ty: paramTy, errs: errs)
 	end 'each'
@@ -245,7 +249,7 @@ end 'noteCaller'
 
 // checkFunction types the body of a function or a method, whose parameters and receiver are locals of it.
 function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
-	enterContext(c, p: p, ms: ms, f: fid, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: true)
+	enterContext(c, p: p, ms: ms, code: CheckedCode.body(fid), owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: true)
 	startUses(c, node: f.id, inField: false)
 	startWaits(c)
 	let mark = errs.count()

@@ -1506,7 +1506,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: Value 400 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:11:10: Value 400 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(0 to 400)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: a-let-map-for-in-keys-and-values-are-range-known -->
@@ -1551,7 +1551,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:11: Value 700 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:11:11: Value 700 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(700 to 700)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-let-map-mutation-is-refused -->
@@ -1610,7 +1610,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: Value 400 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:12:10: Value 400 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(0 to 400)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-top-level-let-map-mutation-is-refused -->
@@ -1690,7 +1690,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:18: Value 400 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:12:18: Value 400 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(0 to 400)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.an-unnamed-argument-aliasing-a-let-map-is-refused -->

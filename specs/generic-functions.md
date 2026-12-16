@@ -127,7 +127,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:10: argument type mismatch for 'r': expected 'Row', got 'Count' — cast the argument with 'as Row'
+error E3005: <fragment>:16:10: argument type mismatch for 'r': expected 'Row', got 'Count' — 'Row' does not hold every value of 'Count': cast it with 'as Row', which fails or converts a value outside 'Row', or give it a type that 'Row' holds
 ```
 
 <!-- test: two-aliases-infer-their-nearest-common-ancestor -->
@@ -188,7 +188,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:10: argument type mismatch for 'm': expected 'Meters', got 'Distance' — cast the argument with 'as Meters'
+error E3005: <fragment>:21:10: argument type mismatch for 'm': expected 'Meters', got 'Distance' — 'Meters' does not hold every value of 'Distance': cast it with 'as Meters', which fails or converts a value outside 'Meters', or give it a type that 'Meters' holds
 ```
 
 <!-- test: error.sibling-aliases-with-no-common-ancestor -->

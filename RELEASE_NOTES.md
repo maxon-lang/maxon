@@ -15,6 +15,16 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- `maxon fix` leaves three more repairs to the author, as it leaves a copy: `mutates` on a `let` parameter whose type does
+  not change in place (a number, a `String`), or that the body replaces whole, which 0.6.0 wrote although it makes the change
+  reach the caller; the end of a value before an exit where its type has more than one destructor that takes nothing, where
+  0.6.0 wrote its `close`; and a cast to a type that does not hold every value of the value's type (`as ExitCode` of an
+  `int(-1000 to 1000)`, an integer past 2^53 as a float), which fails or converts a value outside it, where 0.6.0 wrote it.
+  The diagnostic stands, naming the choices (`E3005` now adds "does not hold every value of ...: cast it with 'as T', which
+  fails or converts a value outside 'T', or give it a type that 'T' holds"), and the language server no longer marks its
+  quick fix preferred.
+  Fix: write the change the program means (`mutates`, or a copy into a `var`; the destructor the value needs; the cast, or a
+  type the place holds), or run `maxon fix --choices` to make the change the diagnostic names.
 - A directory is built one way, whoever names it. `maxon build <directory>` of a directory that holds a `.maxproj` file builds
   that project's target, as `maxon build` run inside it does (its one target, or several listed and refused), where 0.6.0
   compiled the directory's sources directly and left its project file unrun. `Build.delegate` to a directory that holds no

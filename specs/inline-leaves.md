@@ -735,7 +735,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: Value 101 is outside the range of 'Percent' (int(0 to 100))
+error E3005: <fragment>:12:10: Value 101 is outside the range of 'Percent' (int(0 to 100)) — 'Percent' does not hold every value of 'int(101 to 101)': cast it with 'as Percent', which fails or converts a value outside 'Percent', or give it a type that 'Percent' holds
 ```
 
 <!-- test: a-loop-whose-element-access-keeps-a-slow-arm-is-not-a-leaf -->

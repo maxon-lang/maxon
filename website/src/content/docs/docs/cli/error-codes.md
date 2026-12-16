@@ -575,6 +575,7 @@ The compiler reports it as:
 - `cannot assign a value of type '{got}' to {place}, which holds '{expected}' — cast the value with 'as {expected}'`
 - `argument type mismatch for {label}: expected '{expected}', got '{got}'`
 - `argument type mismatch for {label}: expected '{expected}', got '{got}' — cast the argument with 'as {expected}'`
+- `'{expected}' does not hold every value of '{got}': cast it with 'as {expected}', which fails or converts a value outside '{expected}', or give it a type that '{expected}' holds`
 - `type '{got}' does not implement interface '{iface}'`
 - `argument type mismatch for {label}: type '{got}' does not implement interface '{iface}'`
 - `cannot assign to {place}: type '{got}' does not implement interface '{iface}'`

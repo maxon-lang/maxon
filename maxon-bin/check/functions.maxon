@@ -1,5 +1,23 @@
-// enterContext makes the checker ready for code outside any function, or inside f whose owner is the type owner.
-function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, owner ast.TypeID, calls bool)
+// CheckedCode is the code that the checker checks: the body of a function, or, outside any function, the value of the
+// declaration named site, after which the closures and behaviours made in it are named (bodiesSite), since a digest names
+// each body by its link name and the bodies of two declarations' values may not share one.
+union CheckedCode
+	body(fn ast.FuncID)
+	value(site String)
+end 'CheckedCode'
+
+// enterContext makes the checker ready for the code, whose owner is the type owner. It is the one way into the check of
+// code, so no value is checked outside a function without the name of its declaration.
+function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code CheckedCode, owner ast.TypeID, calls bool)
+	let f = match code 'function'
+		body(fn) gives fn
+		value(_) gives ast.noFunc
+	end 'function'
+	c.valueSite = match code 'site'
+		body(_) gives Option.none
+		value(site) gives Option.some(site.clone())
+	end 'site'
+	if f == ast.noFunc and not c.valueSite.isSome() then panic("check: the body of no function")
 	c.fn = f
 	c.rootFn = f
 	c.boundedFn = ast.noFunc
@@ -27,6 +45,16 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, f as
 	c.fnLocals = ast.LocalIDList.create(0)
 	c.deferred = DeferredFieldList.create(0)
 end 'enterContext'
+
+// bodiesSite is the name that the closures and behaviours made in the code being checked are numbered after: the function
+// they are in, or outside any function the declaration whose value it is (CheckedCode).
+function bodiesSite(c Checker, p ast.Project, ms ast.ModuleState) returns String
+	if c.fn != ast.noFunc then return funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: c.fn)
+	return match c.valueSite 'site'
+		some(site) gives site.clone()
+		none panic("check: a body made before the checker entered any code")
+	end 'site'
+end 'bodiesSite'
 
 // newFuncEntry makes the entry of a function or a method and registers it under its node, and a function of the
 // module's top level under its declaration too. A method belongs to the type nt; a function to none.

@@ -2990,7 +2990,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:10: cannot assign a value of type 'Integer' to element 0 of tuple (Wide, Wide), which holds 'Wide' — cast the value with 'as Wide'
+error E3005: <fragment>:6:10: cannot assign a value of type 'Integer' to element 0 of tuple (Wide, Wide), which holds 'Wide' — 'Wide' does not hold every value of 'Integer': cast it with 'as Wide', which fails or converts a value outside 'Wide', or give it a type that 'Wide' holds
 ```
 
 <!-- test: error.a-tuple-of-one-alias-does-not-pass-as-another -->
@@ -3100,7 +3100,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: Value 400 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:11:10: Value 400 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(400 to 400)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-let-tuple-field-write-is-refused -->

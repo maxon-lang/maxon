@@ -10039,7 +10039,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:13: type mismatch: 'expected Narrow, got Wide' — cast the value with 'as Narrow'
+error E3005: <fragment>:20:13: argument type mismatch for 'value': expected 'Narrow', got 'Wide' — 'Narrow' does not hold every value of 'Wide': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
 <!-- test: error.a-handle-of-another-service-is-refused -->

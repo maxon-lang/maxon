@@ -827,11 +827,15 @@ end 'main'
   computed from them (see [Variables](#variables)). A named value also fits an unnamed slot. Two
   *different* names conflict unless one implements the other (next section).
 - An **E3005** between two integer-range types (a ranged integer alias or `ExitCode`) ends with the cast
-  that fixes it: `— cast the argument with 'as Year'` at an argument, a builtin's included, and at an
-  array element stored by `push`, `set` or `from [..]`, and
+  that fixes it where the expected type holds every value of the other: `— cast the argument with 'as Year'`
+  at an argument, a builtin's included, and at an array element stored by `push`, `set` or `from [..]`, and
   `— cast the value with 'as Year'` at a store (a variable, global, field, tuple element, struct literal
   or union payload). The hint ends only a diagnostic whose expected type carries no `(declared in <file>)`
-  note.
+  note. Where the expected type does not hold every value of the other (a `Year` where an `Age` is needed,
+  a number of an unnamed range past the alias's, an integer past 2^53 where a float is needed), the cast
+  fails or converts a value outside it, and the diagnostic ends with both ways out instead:
+  `— 'Age' does not hold every value of 'Year': cast it with 'as Age', which fails or converts a value
+  outside 'Age', or give it a type that 'Age' holds`. `maxon fix` writes the cast only in the first case.
 - A value keeps its alias wherever it is held: a local or global initialized by a cast has the cast's alias,
   and each tuple element keeps its own, so `(Tally, Tally)` and `(Score, Score)` are two types. Float
   aliases follow these rules exactly as integer aliases do — through locals, parameters, fields, captures

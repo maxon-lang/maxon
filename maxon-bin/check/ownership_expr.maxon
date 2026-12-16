@@ -209,7 +209,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		let root = o.c.typing.localAt(path.root as Count).clone()
 		var fix = diag.Fix.none()
 		if root.isParam and not root.isSelf and root.conv == ast.Convention.convLet and path.steps.count() == 0 'whole'
-			fix = conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindConsumes)
+			fix = consumesFix(ms.tree(), param: root.definedAt)
 		end 'whole'
 		failFixed(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "'{text}' is or holds a promise this function only borrows, so it cannot be moved into {dest.text()}: a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise", fix: fix)
 		return out
@@ -371,14 +371,14 @@ function borrowedMoveFix(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	let whole = root.isParam and not root.isSelf and root.conv == ast.Convention.convLet and path.steps.count() == 0
 	if whole and o.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).extendedIface != ast.noType 'ofInterface'
-		return conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindConsumes)
+		return consumesFix(ms.tree(), param: root.definedAt)
 	end 'ofInterface'
 	let source = copySource(o, p: p, ms: ms, e: e)
 	let bound = copyBoundFix(ms, p: p, fn: o.fn, t: t, lacking: lacking, source: source)
 	if bound.isSome() then return bound
 	let consuming = consumingMatchFix(o, p: p, ms: ms, binding: path.root)
 	if consuming.isSome() then return consuming
-	if whole then return conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindConsumes)
+	if whole then return consumesFix(ms.tree(), param: root.definedAt)
 	return diag.Fix.none()
 end 'borrowedMoveFix'
 
@@ -545,7 +545,8 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		return false
 	end 'self'
 	if root.isParam and root.conv == ast.Convention.convLet 'let'
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindMutates), code: diag.errAssignToImmutable, msg: "'{text}' cannot be changed because '{root.name}' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var")
+		let sharesChange = ast.changesInPlace(ms.types, reads: p.types, t: root.ty) and not (change == ChangeKind.rebinding and path.steps.count() == 0)
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: mutatesFix(ms.tree(), param: root.definedAt, sharesChange: sharesChange), code: diag.errAssignToImmutable, msg: "'{text}' cannot be changed because '{root.name}' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var")
 		return false
 	end 'let'
 	// A destructor's receiver is a var (check.declareReceiverAndParams); a consumes parameter is not.
@@ -982,7 +983,7 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 	end 'capture'
 	if k == OwnProjectionKind.projectBorrow 'borrow'
 		var fix = diag.Fix.none()
-		if pr.bound != 0 and copiesView(p, ms: ms, t: ownType(o, node: pr.bound)) then fix = toArrayFix(ms, p: p, e: pr.bound, t: ownType(o, node: pr.bound))
+		if pr.bound != 0 and copiesView(p, ms: ms, t: ownType(o, node: pr.bound)) then fix = toArrayFix(ms.tree(), e: pr.bound)
 		failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed by {pr.holder}, which holds a borrow of it until its scope ends, so '{text}' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own", fix: fix)
 		return
 	end 'borrow'

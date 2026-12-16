@@ -1051,7 +1051,7 @@ end 'main'
 typealias Real = float(f64.min to f64.max)
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:18: Value 2 is outside the range of 'Ratio' (float(0 to 1))
+error E3005: <fragment>:11:18: argument type mismatch for 'r': expected 'Ratio', got 'FullRangeFloat' — 'Ratio' does not hold every value of 'FullRangeFloat': cast it with 'as Ratio', which fails or converts a value outside 'Ratio', or give it a type that 'Ratio' holds
 ```
 
 <!-- test: range-check-panic.float-argument-unproven -->
@@ -2130,7 +2130,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:21: Value 99 is outside the range of 'RegNum' (int(0 to 63))
+error E3005: <fragment>:12:21: Value 99 is outside the range of 'RegNum' (int(0 to 63)) — 'RegNum' does not hold every value of 'int(0 to 99)': cast it with 'as RegNum', which fails or converts a value outside 'RegNum', or give it a type that 'RegNum' holds
 ```
 
 
@@ -2661,7 +2661,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:26:24: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
+error E3005: <fragment>:26:24: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-1 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-large-count-reaches-a-service-handler -->
@@ -2785,7 +2785,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:12: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
+error E3005: <fragment>:7:12: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-1 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-negative-difference-into-a-generic-cell-panics-at-the-subtraction -->

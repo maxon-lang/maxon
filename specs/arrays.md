@@ -3615,7 +3615,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:11: Value 399 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:12:11: Value 399 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(36 to 399)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: a-merge-of-let-array-reads-is-range-known -->
@@ -3686,7 +3686,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: Value 2000 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:12:10: Value 2000 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(0 to 2000)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.an-unnamed-argument-aliasing-a-let-array-is-refused -->
@@ -3796,7 +3796,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:12: Value 400 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:12:12: Value 400 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(400 to 400)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: reserve-past-the-signed-range-panics -->
@@ -4089,7 +4089,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: Value -1 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:12:10: Value -1 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(-1 to 5)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.resize-cannot-grow-an-array-whose-element-excludes-zero -->
@@ -5786,7 +5786,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:5:14: argument type mismatch for 'newLength': expected 'ElementIndex', got 'FullRangeInt' — cast the argument with 'as ElementIndex'
+error E3005: <fragment>:5:14: argument type mismatch for 'count': expected 'ElementIndex', got 'FullRangeInt' — 'ElementIndex' does not hold every value of 'FullRangeInt': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
 ```
 
 <!-- test: error.resize-length-from-a-signed-domain-names-the-cast -->
@@ -5802,7 +5802,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:8: argument type mismatch for 'newLength': expected 'ElementIndex', got 'FullRangeInt' — cast the argument with 'as ElementIndex'
+error E3005: <fragment>:6:8: argument type mismatch for 'newLength': expected 'ElementIndex', got 'FullRangeInt' — 'ElementIndex' does not hold every value of 'FullRangeInt': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
 ```
 
 <!-- test: error.reserve-capacity-from-a-signed-domain-names-the-cast -->
@@ -5818,7 +5818,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:8: argument type mismatch for 'minCapacity': expected 'ElementIndex', got 'FullRangeInt' — cast the argument with 'as ElementIndex'
+error E3005: <fragment>:6:8: argument type mismatch for 'minCapacity': expected 'ElementIndex', got 'FullRangeInt' — 'ElementIndex' does not hold every value of 'FullRangeInt': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
 ```
 
 <!-- test: create-with-a-capacity-proven-by-a-cast-runs -->

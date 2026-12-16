@@ -2369,7 +2369,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:9: argument type mismatch for 's': expected 'Small', got 'Byte' — cast the argument with 'as Small'
+error E3005: <fragment>:11:9: argument type mismatch for 's': expected 'Small', got 'Byte' — 'Small' does not hold every value of 'Byte': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: a-byte-string-literal-beside-an-authors-type-named-byte -->

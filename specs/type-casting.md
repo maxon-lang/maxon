@@ -1475,7 +1475,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:2: argument type mismatch for 'r': expected 'Ratio', got 'Integer'
+error E3005: <fragment>:14:2: argument type mismatch for 'r': expected 'Ratio', got 'Integer' — 'Ratio' does not hold every value of 'Integer': cast it with 'as Ratio', which fails or converts a value outside 'Ratio', or give it a type that 'Ratio' holds
 ```
 
 <!-- test: an-int-alias-reaches-a-float-alias-parameter-through-as -->

@@ -577,7 +577,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:11: Value 199 is outside the range of 'Small' (int(0 to 100))
+error E3005: <fragment>:10:11: Value 199 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(0 to 199)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-let-derived-from-a-literal-counter-outside-a-slots-range -->
@@ -598,7 +598,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:11: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
+error E3005: <fragment>:9:11: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-1 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-guarded-use-of-a-literal-counter-is-not-refused -->

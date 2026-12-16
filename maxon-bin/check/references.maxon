@@ -122,12 +122,6 @@ let directiveStart = "#"
 
 let endWord = "end "
 
-let fixKindUnexport = "no export"
-
-let fixKindDeleteUnused = "delete unused"
-
-let fixKindDiscardUnread = "discard unread"
-
 let unreadDiscard = "_ = "
 
 let qualifierDot = "."
@@ -804,7 +798,7 @@ function reportUnusedExports(facts ModuleReferencesList, judged Marks, index Ref
 			if decl.level != ast.Visibility.exported or decl.entered or nestedIn(decl.kind, name: decl.name) then continue 'decls'
 			if (try credited.get(index.flatOf(m as Count, d: d as Count)) otherwise panic("check: a declaration past the credits")) then continue 'decls'
 			match consumes exportNoun(decl.kind) 'noun'
-				some(noun) then diag.pushFixedError(errs, code: diag.errUnusedExportedSymbol, message: diag.unusedExportedSymbol(noun, name: shownName(decl, path: module.path)), module: module.module, offset: decl.nameAt, fix: deletedFix(module.module, kind: fixKindUnexport, begin: decl.exportBegin, until: decl.exportUntil))
+				some(noun) then diag.pushFixedError(errs, code: diag.errUnusedExportedSymbol, message: diag.unusedExportedSymbol(noun, name: shownName(decl, path: module.path)), module: module.module, offset: decl.nameAt, fix: deletedFix(module.module, kind: diag.FixKind.unexport, begin: decl.exportBegin, until: decl.exportUntil))
 				none then continue 'decls'
 			end 'noun'
 		end 'decls'
@@ -893,7 +887,7 @@ function reportUnusedDeclarations(facts ModuleReferencesList, judged Marks, inde
 				some(word) gives word
 				none panic("check: a declaration the audit does not judge is not live")
 			end 'noun'
-			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt, fix: deletedFix(module.module, kind: fixKindDeleteUnused, begin: decl.linesBegin, until: decl.linesUntil))
+			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt, fix: deletedFix(module.module, kind: diag.FixKind.deleteUnused, begin: decl.linesBegin, until: decl.linesUntil))
 		end 'decls'
 		for local in module.unread 'locals'
 			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unreadLocal(local.name.clone()), module: module.module, offset: local.nameAt, fix: unreadFix(module.module, local: local, verdicts: values))
@@ -901,10 +895,10 @@ function reportUnusedDeclarations(facts ModuleReferencesList, judged Marks, inde
 	end 'modules'
 end 'reportUnusedDeclarations'
 
-function deletedFix(module diag.ModuleID, consumes kind String, begin diag.U32, until diag.U32) returns diag.Fix
+function deletedFix(module diag.ModuleID, kind diag.FixKind, begin diag.U32, until diag.U32) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(module, begin: begin, until: until, text: ""))
-	return fixOf(kind, edits: edits)
+	return diag.Fix.make(kind, edits: edits)
 end 'deletedFix'
 
 // unreadFix is the repair of local, a `let` or a `var`, of module that the verdict on its value chooses, as maxon's repair does: an erased value's
@@ -936,6 +930,5 @@ end 'verdictValues'
 function unreadDiscardFix(module diag.ModuleID, local UnreadLocal) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(module, begin: local.bindBegin, until: local.valueBegin, text: unreadDiscard))
-	let standing = diag.FixStanding.onlyChange if local.releasesNothing else diag.FixStanding.choice
-	return diag.Fix.make(fixKindDiscardUnread, edits: edits, standing: standing)
+	return diag.Fix.judged(diag.FixKind.discardUnread, edits: edits, rule: diag.FixRule.releasesNothing, holds: local.releasesNothing)
 end 'unreadDiscardFix'

@@ -193,8 +193,8 @@ type Kept
 	// value is, the mistake a test of a type is about, where the other fixes mend what minimaxon asks for beyond maxon (a try,
 	// an ownership convention, a copy, the ends of an owner).
 	function leaves(e diag.CompileError) returns bool
-		if e.fix.kind == check.fixKindCast then return true
-		if tryOnly and e.code != diag.errUncheckedFailure and not isOwnerFix(e.fix) and e.fix.kind != check.fixKindRequiresService and e.fix.kind != check.fixKindClone then return true
+		if e.fix.isKind(diag.FixKind.cast) then return true
+		if tryOnly and e.code != diag.errUncheckedFailure and not isOwnerFix(e.fix) and not e.fix.isKind(diag.FixKind.requiresService) and not e.fix.isKind(diag.FixKind.copyClone) then return true
 		let got = diagnosticPlaces(diagnosticText(e, sections: sections))
 		for want in places 'places'
 			if got == want or got.startsWith("{want}{placeEnd}") then return true
@@ -543,7 +543,7 @@ function qualifyFirst(prog FixProgram, libraries FixLibraries) returns Choice
 			if not choice.holdsEdit(edit) 'new'
 				var edits = diag.FixEdits.create(0)
 				edits.push(edit)
-				choice.add(diag.Fix.make(ast.fixKindQualify.clone(), edits: edits, standing: diag.FixStanding.onlyChange))
+				choice.add(diag.Fix.make(diag.FixKind.qualify, edits: edits))
 			end 'new'
 		end 'names'
 	end 'files'
@@ -660,7 +660,7 @@ type Choice
 	function kinds() returns ast.StringList
 		var found = ast.StringList.create(0)
 		for chosen in fixes 'chosen'
-			addOnce(found, word: chosen.kind)
+			addOnce(found, word: chosen.word())
 		end 'chosen'
 		return found
 	end 'kinds'
@@ -680,9 +680,9 @@ end 'addOnce'
 // chooseFixes is the fixes of the diagnostics, in their order, that can be made together. A diagnostic whose code is the
 // expected one gets none: what a test expects is what it is about, whatever fix its message names. Nor does one that the
 // program keeps (Kept). With only, a fix of another kind is left alone. The ending of a value that an exit would drop
-// (check.fixKindEnding) waits for a round with no other fix: another fix may end the value itself, as a parameter declared
+// (diag.FixKind.ending) waits for a round with no other fix: another fix may end the value itself, as a parameter declared
 // consumes ends what is passed to it, and an ending written before it would end the value twice.
-function chooseFixes(prog FixProgram, errs diag.ErrorList, expected Option with String, only Option with String, choices bool) returns Choice
+function chooseFixes(prog FixProgram, errs diag.ErrorList, expected Option with String, only Option with diag.FixKind, choices bool) returns Choice
 	var choice = Choice.new()
 	addFixes(choice, prog: prog, errs: errs, expected: expected, only: only, endings: false, choices: choices)
 	if choice.isEmpty() 'settled'
@@ -692,7 +692,7 @@ function chooseFixes(prog FixProgram, errs diag.ErrorList, expected Option with 
 end 'chooseFixes'
 
 // addFixes adds to choice the fixes of the diagnostics that fit, the endings or the others.
-function addFixes(mutates choice Choice, prog FixProgram, errs diag.ErrorList, expected Option with String, only Option with String, endings bool, choices bool)
+function addFixes(mutates choice Choice, prog FixProgram, errs diag.ErrorList, expected Option with String, only Option with diag.FixKind, endings bool, choices bool)
 	for e in errs 'errors'
 		if isExpectedCode(e.code, expected: expected) or (prog.kept.isActive() and prog.kept.leaves(e)) 'about'
 			continue 'errors'
@@ -704,7 +704,7 @@ end 'addFixes'
 
 // isEnding is whether the fix ends a value that an exit would drop, a value that cannot be dropped or the owner of a service.
 function isEnding(fix diag.Fix) returns bool
-	return fix.kind == check.fixKindEnding or fix.kind == check.fixKindOwnerEnds
+	return fix.isKind(diag.FixKind.ending) or fix.isKind(diag.FixKind.ownerEnds)
 end 'isEnding'
 
 // fixesPast is the fixes of the ends of owners, and of their bindings, the missing tries and the copies, among the diagnostics
@@ -714,7 +714,7 @@ end 'isEnding'
 function fixesPast(prog FixProgram, errs diag.ErrorList, expected Option with String, choices bool) returns Choice
 	var choice = Choice.new()
 	for e in errs 'errors'
-		let mends = (prog.endsOwners and isOwnerFix(e.fix)) or (e.code == diag.errUncheckedFailure and e.fix.kind == check.fixKindTry) or e.fix.kind == check.fixKindClone
+		let mends = (prog.endsOwners and isOwnerFix(e.fix)) or (e.code == diag.errUncheckedFailure and e.fix.isKind(diag.FixKind.tryFailure)) or e.fix.isKind(diag.FixKind.copyClone)
 		if not isExpectedCode(e.code, expected: expected) and mends and choice.fits(prog, fix: e.fix, choices: choices) 'owner'
 			choice.add(e.fix)
 		end 'owner'
@@ -724,13 +724,13 @@ end 'fixesPast'
 
 // isOwnerFix is whether the fix writes the ends of owners of services, or binds one to be ended.
 function isOwnerFix(fix diag.Fix) returns bool
-	return fix.kind == check.fixKindOwnerEnds or fix.kind == check.fixKindOwnerBinding
+	return fix.isKind(diag.FixKind.ownerEnds) or fix.isKind(diag.FixKind.ownerBinding)
 end 'isOwnerFix'
 
 // isChosenKind is whether the fix is of the one kind that only names, or of any kind where it names none.
-function isChosenKind(fix diag.Fix, only Option with String) returns bool
+function isChosenKind(fix diag.Fix, only Option with diag.FixKind) returns bool
 	return match only 'only'
-		some(kind) gives fix.kind == kind
+		some(kind) gives fix.isKind(kind)
 		none gives true
 	end 'only'
 end 'isChosenKind'
@@ -821,7 +821,7 @@ let maxFixRounds = 64 as Count
 // With only, the fixes of that kind are the only ones made. A fix that is one of several changes, each of which keeps a meaning
 // the program may have (diag.Fix.isChoice), is made only with choices (`fix --choices`): without, the diagnostic stands and
 // its message names the choices.
-function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected Option with String, watches ast.StringList, only Option with String, choices bool) returns FixOutcome
+function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected Option with String, watches ast.StringList, only Option with diag.FixKind, choices bool) returns FixOutcome
 	let original = prog.files.clone()
 	var current = prog
 	var changed = Flags.create(0)
@@ -1662,7 +1662,7 @@ function fixSpecTest(libraries FixLibraries, given Options, test SpecTest, text 
 		if outcome.left.isSome() then return
 	end 'unreached'
 	if not outcome.anyChanged() then return
-	if outcome.kinds.contains(check.fixKindTry) and expectsTrap(test, text: text) 'trap'
+	if outcome.kinds.contains(diag.FixKind.tryFailure.word()) and expectsTrap(test, text: text) 'trap'
 		result.tally.trapSkips = table.successor(result.tally.trapSkips)
 		result.edits.push(syntax.Edit.make(test.markerEnd, until: test.markerEnd, replacement: trapSkipLine))
 		return

@@ -11,13 +11,6 @@ let ownerWaitMember = "wait"
 
 let ownerShutdownMember = "shutdown"
 
-// fixKindOwnerEnds writes the ends of the owners that an exit or a block's end leaves held.
-export let fixKindOwnerEnds = "owner ends"
-
-// fixKindOwnerBinding binds the owner that a spawn statement or a one-shot in a task gives, or makes a bare spawn statement
-// in a service's code a one-shot.
-export let fixKindOwnerBinding = "owner binding"
-
 let resultBase = "result"
 
 let spawnWord = "spawn"
@@ -224,7 +217,6 @@ function ownerEndsFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if not fix.isSome() and o.leavingMatch != 0 and (kind == OwnDropKind.dropReturn or kind == OwnDropKind.dropFailure) 'arm'
 		fix = matchLeavingFix(o, t: t, calls: calls, owners: owners)
 	end 'arm'
-	if fix.isSome() then fix.kind = fixKindOwnerEnds.clone()
 	return fix
 end 'ownerEndsFix'
 
@@ -284,7 +276,7 @@ function indentEndOf(text String, lineStart Count) returns Count
 end 'indentEndOf'
 
 // exitFix writes the calls on lines of their own before the exit at at, which starts its line; with a value, the exit is a
-// return whose value is taken into the local result first (returnedAfterFix).
+// return whose value is taken into the local result first (returnedAfterEdits).
 function exitFix(t ast.Tree, at diag.U32, calls ast.StringList, value ast.NodeID, result String, label String) returns diag.Fix
 	let lineStart = ast.logicalLineBegin(t, at: at as Count)
 	let indentEnd = indentEndOf(t.text, lineStart: lineStart)
@@ -297,16 +289,16 @@ function exitFix(t ast.Tree, at diag.U32, calls ast.StringList, value ast.NodeID
 				none then return diag.Fix.none()
 			end 'extent'
 		end 'computed'
-		return handlerExitFix(t, at: at, indentEnd: indentEnd, indent: indent, calls: linesText("{indent}\t", calls: calls), label: label, kind: fixKindOwnerEnds, valueBegin: valueBegin, result: result)
+		return diag.Fix.make(diag.FixKind.ownerEnds, edits: handlerExitEdits(t, at: at, indentEnd: indentEnd, indent: indent, calls: linesText("{indent}\t", calls: calls), label: label, valueBegin: valueBegin, result: result))
 	end 'sharesItsLine'
 	let joined = calls.joined(separator: "\n{indent}")
-	if value != 0 then return returnedAfterFix(t, at: at, value: value, indent: indent, call: joined, result: result)
-	return insertFix(t, kind: fixKindOwnerEnds.clone(), at: at, text: "{joined}\n{indent}")
+	if value != 0 then return diag.Fix.make(diag.FixKind.ownerEnds, edits: returnedAfterEdits(t, at: at, value: value, indent: indent, call: joined, result: result))
+	return insertFix(t, kind: diag.FixKind.ownerEnds, at: at, text: "{joined}\n{indent}")
 end 'exitFix'
 
 // insertCallsFix writes calls on lines of their own at indent, from the offset at.
 function insertCallsFix(t ast.Tree, at Count, indent String, calls ast.StringList) returns diag.Fix
-	return insertFix(t, kind: fixKindOwnerEnds.clone(), at: ast.textOffset(at), text: linesText(indent, calls: calls))
+	return insertFix(t, kind: diag.FixKind.ownerEnds, at: ast.textOffset(at), text: linesText(indent, calls: calls))
 end 'insertCallsFix'
 
 // blockEndFix writes the calls on lines of their own at the end of the block body, at the indent of its last statement:
@@ -367,7 +359,7 @@ function spawnStatement(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let start = line.start
 	var fix = diag.Fix.none()
 	if (startsWithWord(t.text, at: start, word: spawnWord) or startsWithWord(t.text, at: start, word: tryWord)) and (shot or not handlerFallsThrough(t, e: e)) 'alone'
-		fix = insertFix(t, kind: fixKindOwnerBinding.clone(), at: ast.textOffset(start), text: "{ast.discardName} = " if shot else "{letKeyword} {name} = ")
+		fix = insertFix(t, kind: diag.FixKind.ownerBinding, at: ast.textOffset(start), text: "{ast.discardName} = " if shot else "{letKeyword} {name} = ")
 	end 'alone'
 	ownerFinding(o, p: p, site: site, msg: "this spawn statement leaves the owner of its service, '{ast.typeName(ms.types, reads: p.types, t: ownType(o, node: spawnOf(t, e: e)))}', unended, and an owner ends its service and is never dropped: write '{ast.discardName} = spawn ...' for a one-shot, which is shut down once it has run what it was sent, or bind the owner with 'let' and end it", fix: fix, linear: true)
 end 'spawnStatement'
@@ -423,7 +415,7 @@ function ownerEndUnwaited(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(nameEnd), text: ".{ast.serviceHandleMember}"))
 	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(past), text: "\n{indent}{name}.{ownerWaitMember}()"))
-	ownerFinding(o, p: p, site: site, msg: "'{call}' ends the owner in a task without waiting for the service's end, which the exit of 'main' would cut off: write '{name}.{ast.serviceHandleMember}.{member}()' and '{name}.{ownerWaitMember}()'", fix: fixOf(fixKindOwnerEnds.clone(), edits: edits), linear: false)
+	ownerFinding(o, p: p, site: site, msg: "'{call}' ends the owner in a task without waiting for the service's end, which the exit of 'main' would cut off: write '{name}.{ast.serviceHandleMember}.{member}()' and '{name}.{ownerWaitMember}()'", fix: diag.Fix.make(diag.FixKind.ownerEnds, edits: edits), linear: false)
 end 'ownerEndUnwaited'
 
 // spawnDiscarded is the one-shot `_ = spawn W.f()`. In a service's code it is ended so; in a task the rewrite binds the owner,
@@ -438,7 +430,7 @@ function spawnDiscarded(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let start = line.start
 	var fix = diag.Fix.none()
 	if startsWithWord(t.text, at: start, word: ast.discardName) 'discard'
-		fix = replaceFix(t, kind: fixKindOwnerBinding.clone(), begin: ast.textOffset(start), until: ast.textOffset(try start + ast.discardName.byteLength() otherwise panic("owners: a discard past its module")), text: "{letKeyword} {name}")
+		fix = replaceFix(t, kind: diag.FixKind.ownerBinding, begin: ast.textOffset(start), until: ast.textOffset(try start + ast.discardName.byteLength() otherwise panic("owners: a discard past its module")), text: "{letKeyword} {name}")
 	end 'discard'
 	ownerFinding(o, p: p, site: site, msg: "this one-shot of '{ast.typeName(ms.types, reads: p.types, t: ownType(o, node: e))}' is made in a task, whose end does not wait for it: bind the owner with 'let' and end it with 'x.handle.shutdown()' and 'x.wait()'", fix: fix, linear: false)
 end 'spawnDiscarded'

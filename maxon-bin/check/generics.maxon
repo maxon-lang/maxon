@@ -157,16 +157,15 @@ function checkConformance(mutates c Checker, p ast.Project, mutates ms ast.Modul
 end 'checkConformance'
 
 // Shortfall is what a type lacks of the interfaces it implements: the methods it does not have, those whose signature
-// differs, and the edits that would mend the differences, of which unfixed have none.
+// differs, and the fix that would mend the differences, the fixes of each joined, of which unfixed have none.
 type Shortfall
 	var missing as ast.StringList
 	var wrong as ast.StringList
-	var edits as diag.FixEdits
+	var mends as diag.Fix
 	var unfixed as Count
-	var kind as String
 
 	static function new() returns Shortfall
-		return Shortfall{missing: ast.StringList.create(0), wrong: ast.StringList.create(0), edits: diag.FixEdits.create(0), unfixed: 0 as Count, kind: ""}
+		return Shortfall{missing: ast.StringList.create(0), wrong: ast.StringList.create(0), mends: diag.Fix.none(), unfixed: 0 as Count}
 	end 'new'
 
 	// addWrong records a method whose signature differs, and the fix that mends it, if one does: a requirement that two
@@ -180,10 +179,7 @@ type Shortfall
 			unfixed = table.successor(unfixed)
 			return
 		end 'none'
-		if kind == "" then kind = fix.kind.clone()
-		for i in 0 upto fix.edits.count() 'edits'
-			edits.push(fix.edits.get(i).clone())
-		end 'edits'
+		mends.joined(fix)
 	end 'addWrong'
 end 'Shortfall'
 
@@ -200,7 +196,7 @@ function failIncomplete(c Checker, p ast.Project, ms ast.ModuleState, site ast.N
 		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: "{diag.missingMethods(typeName, count: "{lacks.missing.count()}")}\n{bulletLines(lacks.missing)}", errs: errs)
 	end 'missing' else if lacks.wrong.count() > 0 'wrong'
 		var fix = diag.Fix.none()
-		if lacks.unfixed == 0 then fix = diag.Fix.make(lacks.kind.clone(), edits: lacks.edits.clone(), standing: diag.FixStanding.onlyChange)
+		if lacks.unfixed == 0 then fix = lacks.mends.clone()
 		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: site), code: diag.errConformance, msg: "{diag.wrongSignatureMethods(typeName, count: "{lacks.wrong.count()}")}\n{bulletLines(lacks.wrong)}", fix: fix, errs: errs)
 	end 'wrong'
 end 'failIncomplete'

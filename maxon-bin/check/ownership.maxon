@@ -1058,13 +1058,15 @@ function exitsInArm(t ast.Tree, site diag.U32) returns bool
 	return before.endsWith(" then") and not before.startsWith("if ")
 end 'exitsInArm'
 
-// Ending is how fix ends a value that cannot be dropped: the member path to the call that ends it, and whether that throws.
+// Ending is how fix ends a value that cannot be dropped: the member path to the call that ends it, whether that throws, and
+// whether it is the one way to end the value that takes nothing (sole) or one picked among several.
 type Ending
 	var path as String
 	var fails as bool
+	var sole as bool
 
-	static function make(consumes path String, fails bool) returns Ending
-		return Ending{path: path, fails: fails}
+	static function make(consumes path String, fails bool, sole bool) returns Ending
+		return Ending{path: path, fails: fails, sole: sole}
 	end 'make'
 end 'Ending'
 
@@ -1083,7 +1085,7 @@ function endingFixFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		value = 0 as ast.NodeID
 	end 'lent'
 	match consumes endingOf(o.c, p: p, ms: ms, t: t, depth: 0) 'ending'
-		some(ending) then return endingFix(ms, p: p, fn: o.fn, at: site, name: d.name, call: endingCall(d.name, ending: ending), label: "{d.name}Ended", value: value)
+		some(ending) then return endingFix(ms, p: p, fn: o.fn, at: site, name: d.name, call: endingCall(d.name, ending: ending), label: "{d.name}Ended", value: value, sole: ending.sole)
 		none then return diag.Fix.none()
 	end 'ending'
 end 'endingFixFor'
@@ -1131,15 +1133,15 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		end 'destructor'
 	end 'methods'
 	if ended 'destructors'
-		if nullary.count() > 1 and closes then return Option.some(Ending.make(".close()", fails: closeThrows))
+		if nullary.count() > 1 and closes then return Option.some(Ending.make(".close()", fails: closeThrows, sole: false))
 		if nullary.count() > 1 and silent.count() == 1 'silentOne'
 			for only in silent 'onlySilent'
-				return Option.some(Ending.make(".{only}()", fails: silentThrows))
+				return Option.some(Ending.make(".{only}()", fails: silentThrows, sole: false))
 			end 'onlySilent'
 		end 'silentOne'
 		if nullary.count() != 1 then return Option.none
 		for only in nullary 'only'
-			return Option.some(Ending.make(".{only}()", fails: throwing))
+			return Option.some(Ending.make(".{only}()", fails: throwing, sole: true))
 		end 'only'
 		return Option.none
 	end 'destructors'
@@ -1155,7 +1157,7 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if parts.count() != 1 then return Option.none
 	for part in parts 'part'
 		match consumes endingOf(c, p: p, ms: ms, t: partType, depth: depth + 1) 'inner'
-			some(ending) then return Option.some(Ending.make(".{part}{ending.path}", fails: ending.fails))
+			some(ending) then return Option.some(Ending.make(".{part}{ending.path}", fails: ending.fails, sole: ending.sole))
 			none then return Option.none
 		end 'inner'
 	end 'part'
@@ -1423,7 +1425,7 @@ end 'cloneFixIf'
 function copyBoundFix(mutates ms ast.ModuleState, p ast.Project, fn ast.FuncID, t ast.TypeID, lacking LackInfo, source CopySource) returns diag.Fix
 	let bound = lackBoundFix(p, ms: ms, fn: fn, info: lacking, capName: "Copyable")
 	if not bound.isSome() then return bound
-	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: bound.kind.clone(), edits: bound.edits.clone())
+	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: diag.FixKind.copyBound, edits: bound.edits.clone())
 end 'copyBoundFix'
 
 // copySource is what the value of e is to the rest of the program, where a fix copies it. A borrowed result is what it

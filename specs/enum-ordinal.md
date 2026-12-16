@@ -468,7 +468,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:9: argument type mismatch for 'v': expected 'Small', got 'ElementIndex' — cast the argument with 'as Small'
+error E3005: <fragment>:23:9: argument type mismatch for 'v': expected 'Small', got 'Count' — 'Small' does not hold every value of 'Count': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: enum-ordinal.rawvalue-of-an-integer-enum-is-a-full-range-int -->
@@ -534,5 +534,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:9: argument type mismatch for 'v': expected 'Small', got 'FullRangeInt' — cast the argument with 'as Small'
+error E3005: <fragment>:23:9: argument type mismatch for 'v': expected 'Small', got 'Count' — 'Small' does not hold every value of 'Count': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```

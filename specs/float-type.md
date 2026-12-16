@@ -660,7 +660,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: Value 2.5 is outside the range of 'Unit' (float(0 to 1))
+error E3005: <fragment>:11:10: argument type mismatch for 'v': expected 'Unit', got 'FullRangeFloat' — 'Unit' does not hold every value of 'FullRangeFloat': cast it with 'as Unit', which fails or converts a value outside 'Unit', or give it a type that 'Unit' holds
 ```
 
 <!-- test: a-for-in-over-a-float-array-is-range-known -->
@@ -730,7 +730,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:11: Value 12 is outside the range of 'Span' (float(0 to 10))
+error E3005: <fragment>:10:11: argument type mismatch for 'v': expected 'Span', got 'FullRangeFloat' — 'Span' does not hold every value of 'FullRangeFloat': cast it with 'as Span', which fails or converts a value outside 'Span', or give it a type that 'Span' holds
 ```
 
 <!-- test: a-float-merge-of-literals-is-range-known -->
@@ -775,7 +775,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: argument type mismatch for 'v': expected 'Unit', got 'FullRangeFloat'
+error E3005: <fragment>:12:10: argument type mismatch for 'v': expected 'Unit', got 'FullRangeFloat' — 'Unit' does not hold every value of 'FullRangeFloat': cast it with 'as Unit', which fails or converts a value outside 'Unit', or give it a type that 'Unit' holds
 ```
 
 <!-- test: a-float-interval-flows-through-arithmetic -->
@@ -866,7 +866,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: Value 36 is outside the range of 'Span' (float(0 to 10))
+error E3005: <fragment>:11:10: argument type mismatch for 'v': expected 'Span', got 'FullRangeFloat' — 'Span' does not hold every value of 'FullRangeFloat': cast it with 'as Span', which fails or converts a value outside 'Span', or give it a type that 'Span' holds
 ```
 
 <!-- test: error.a-float-difference-interval-reaches-below-an-alias -->
@@ -887,7 +887,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: Value -2 is outside the range of 'Span' (float(0 to 10))
+error E3005: <fragment>:11:10: argument type mismatch for 'v': expected 'Span', got 'FullRangeFloat' — 'Span' does not hold every value of 'FullRangeFloat': cast it with 'as Span', which fails or converts a value outside 'Span', or give it a type that 'Span' holds
 ```
 
 <!-- test: a-float-root-of-an-interval-holding-negatives-is-unknown -->
@@ -908,7 +908,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 'v': expected 'Span', got 'FullRangeFloat'
+error E3005: <fragment>:11:10: argument type mismatch for 'v': expected 'Span', got 'FullRangeFloat' — 'Span' does not hold every value of 'FullRangeFloat': cast it with 'as Span', which fails or converts a value outside 'Span', or give it a type that 'Span' holds
 ```
 
 <!-- test: a-let-tuple-float-fields-are-range-known -->
@@ -952,7 +952,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:10: Value 2 is outside the range of 'Unit' (float(0 to 1))
+error E3005: <fragment>:10:10: argument type mismatch for 'v': expected 'Unit', got 'FullRangeFloat' — 'Unit' does not hold every value of 'FullRangeFloat': cast it with 'as Unit', which fails or converts a value outside 'Unit', or give it a type that 'Unit' holds
 ```
 
 <!-- test: error.a-folded-float-arithmetic-outside-an-alias -->

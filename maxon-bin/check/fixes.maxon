@@ -1,80 +1,17 @@
 // The fixes of the diagnostics whose message names one change: each is built from the nodes the message is built from, and
 // only when the diagnostic is raised, so a program that checks clean never pays for them.
 
-// The kinds of fix, by which a tool counts what it changed.
-export let fixKindTry = "try"
-
-export let fixKindCast = "as"
-
-export let fixKindClone = "clone"
-
-// fixKindToArray copies a view of an array out into an array of its own, `.toArray()`, where a slice's view is kept or changed.
-export let fixKindToArray = "toArray"
-
-export let fixKindConsumes = "consumes"
-
-export let fixKindMutates = "mutates"
-
-export let fixKindMutatesSelf = "mutates self"
-
-// fixKindForMutates marks a for that changes its elements through its variable `for mutates`.
-export let fixKindForMutates = "for mutates"
-
-export let fixKindBorrowed = "borrowed"
-
-export let fixKindVar = "var"
-
-export let fixKindEnding = "ending"
-
-export let fixKindBound = "bound"
-
-let fixKindBind = "bind"
-
-// fixKindHandle takes a handle of a service from its owner.
-let fixKindHandle = "handle"
-
-export let fixKindInterpolation = "interpolation"
-
-export let fixKindMatchConsumes = "match consumes"
-
-export let fixKindUntry = "no try"
-
-let fixKindDiscard = "no discard"
-
-// fixKindDiscardResult writes '_ = ' before a call whose result its statement takes none of.
-let fixKindDiscardResult = "discard result"
-
 let discardPrefix = "_ = "
-
-let fixKindEnds = "ends"
-
-let fixKindUnreachable = "unreachable"
-
-let fixKindLabel = "label"
-
-let fixKindBareCase = "bare case"
 
 // nameRefToStart is how far a name's reference, which a node records for the name it holds, is past where the name starts.
 let nameRefToStart = 1 as Count
 
 let colonByte = 58 as Byte
 
-let fixKindService = "service"
-
 // typeKeyword and serviceKeyword are the words that open the declaration of a type and of a service.
 let typeKeyword = "type"
 
 let serviceKeyword = "service"
-
-let fixKindUnrequire = "no requires"
-
-let fixKindThaw = "thaw"
-
-let fixKindFreeze = "freeze"
-
-let fixKindArm = "arm"
-
-export let fixKindRequiresService = "requires service"
 
 // fixPanicText is what the panic of a try that a fix writes says: the failure it stands for, which the program never
 // expected.
@@ -83,6 +20,12 @@ let fixPanicText = "out of range"
 let letKeyword = "let"
 
 let varKeyword = "var"
+
+let consumesKeyword = "consumes"
+
+let mutatesKeyword = "mutates"
+
+let requiresServiceWords = "requires service"
 
 let openParenByte = 40 as Byte
 
@@ -134,27 +77,22 @@ let ifKeyword = "if"
 
 let returnKeyword = "return"
 
-// fixOf is a fix that is the only change its message names. A fix that copies a value is built by copyFix instead.
-function fixOf(consumes kind String, consumes edits diag.FixEdits) returns diag.Fix
-	return diag.Fix.make(kind, edits: edits, standing: diag.FixStanding.onlyChange)
-end 'fixOf'
-
 // insertFix is the fix that writes text at the offset at, and replaceFix the one that writes it in place of begin until until.
-function insertFix(t ast.Tree, consumes kind String, at diag.U32, consumes text String) returns diag.Fix
+function insertFix(t ast.Tree, kind diag.FixKind, at diag.U32, consumes text String) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(t.module, at: at, text: text))
-	return fixOf(kind, edits: edits)
+	return diag.Fix.make(kind, edits: edits)
 end 'insertFix'
 
-function replaceFix(t ast.Tree, consumes kind String, begin diag.U32, until diag.U32, consumes text String) returns diag.Fix
+function replaceFix(t ast.Tree, kind diag.FixKind, begin diag.U32, until diag.U32, consumes text String) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: begin, until: until, text: text))
-	return fixOf(kind, edits: edits)
+	return diag.Fix.make(kind, edits: edits)
 end 'replaceFix'
 
 // bindingFix writes prefix on the line of the statement that starts at start and holds the expression extent, and replacement in
 // place of the expression: as one edit where the expression is the whole of the statement's start.
-function bindingFix(t ast.Tree, consumes kind String, extent ast.Extent, start Count, consumes prefix String, consumes replacement String) returns diag.Fix
+function bindingFix(t ast.Tree, kind diag.FixKind, extent ast.Extent, start Count, consumes prefix String, consumes replacement String) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	if extent.begin as Count == start 'statement'
 		edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: "{prefix}{replacement}"))
@@ -162,7 +100,7 @@ function bindingFix(t ast.Tree, consumes kind String, extent ast.Extent, start C
 		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(start), text: prefix))
 		edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: replacement))
 	end 'operand'
-	return fixOf(kind, edits: edits)
+	return diag.Fix.make(kind, edits: edits)
 end 'bindingFix'
 
 // linesText is each of calls on a line of its own at indent.
@@ -181,21 +119,18 @@ export enum CopySource
 	// unseen is a value that can never be seen to differ from the copy: a constant laid out in the data, a part of a frozen
 	// value, or a part of a temporary that dies at the end of its statement.
 	unseen
-	// respelled is a copy the program already makes, which the fix writes as another copy of the same value.
-	respelled
 end 'CopySource'
 
-// copyFix is every fix that copies a value, of the type t, from source: the only change that keeps the program's meaning
+// copyFix is a fix that copies a value of the type t from source, a clone or the bound that lets one be made (a view's
+// copy and a thaw copy what never changes, so they are the only change): the only change that keeps the program's meaning
 // where no program can tell the copy from a share, and otherwise a choice, since the program may have meant one value
 // that both holders change.
-export function copyFix(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, source CopySource, consumes kind String, consumes edits diag.FixEdits) returns diag.Fix
+export function copyFix(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, source CopySource, kind diag.FixKind, consumes edits diag.FixEdits) returns diag.Fix
 	let shared = match source 'source'
 		place gives ast.changesInPlace(tt, reads: reads, t: t)
 		unseen gives false
-		respelled gives false
 	end 'source'
-	if shared then return diag.Fix.make(kind, edits: edits, standing: diag.FixStanding.choice)
-	return diag.Fix.make(kind, edits: edits, standing: diag.FixStanding.onlyChange)
+	return diag.Fix.judged(kind, edits: edits, rule: diag.FixRule.unseenCopy, holds: not shared)
 end 'copyFix'
 
 // copyChoiceAdvice is the advice of a message whose fix is the copy fix: both choices where the copy is one, else advice.
@@ -211,8 +146,8 @@ export function withCopyChoice(consumes msg String, fix diag.Fix) returns String
 end 'withCopyChoice'
 
 // wrapFix writes before and after around the expression, with parentheses around the whole of it when it is an operand.
-function wrapFix(t ast.Tree, consumes kind String, e ast.NodeID, before String, after String) returns diag.Fix
-	return fixOf(kind, edits: wrapEdits(t, e: e, before: before, after: after))
+function wrapFix(t ast.Tree, kind diag.FixKind, e ast.NodeID, before String, after String) returns diag.Fix
+	return diag.Fix.make(kind, edits: wrapEdits(t, e: e, before: before, after: after))
 end 'wrapFix'
 
 function wrapEdits(t ast.Tree, e ast.NodeID, before String, after String) returns diag.FixEdits
@@ -251,7 +186,7 @@ export function tryFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.N
 		if call != e then others.push(call)
 	end 'calls'
 	let after = "" if passes else panicClause()
-	return coverFix(ms, p: p, fn: fn, kind: fixKindTry, e: ast.coveredByTry(ms.tree(), e: e, arithmetic: arithmetic), before: "try ", after: after, castsAfter: false, throwing: others)
+	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: ast.coveredByTry(ms.tree(), e: e, arithmetic: arithmetic), before: "try ", after: after, castsAfter: false, throwing: others)
 end 'tryFix'
 
 // coverFix writes before and after around the expression e as wrapFix does, where they cover it with a try of their own. A
@@ -263,7 +198,7 @@ end 'tryFix'
 // 'and' or 'or', in a branch of a conditional, in a fallback) have no fix, and the diagnostic stays. Where after starts
 // with a cast (castsAfter), a compound e is written in parentheses before it. fn is the declared function that holds e, or
 // noFunc for a value, which takes no binding before it.
-function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, consumes kind String, e ast.NodeID, before String, after String, castsAfter bool, throwing ast.NodeList) returns diag.Fix
+function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, kind diag.FixKind, e ast.NodeID, before String, after String, castsAfter bool, throwing ast.NodeList) returns diag.Fix
 	let t = ms.tree()
 	let found = ast.exprExtent(t, e: e)
 	if not found.isSome() then return diag.Fix.none()
@@ -550,7 +485,7 @@ function unrequireFix(t ast.Tree, s ast.NodeID) returns diag.Fix
 	let cond = ast.exprExtent(t, e: ast.whileStmtCond(t, id: s))
 	let invariant = ast.exprExtent(t, e: ast.whileStmtInvariant(t, id: s))
 	if not cond.isSome() or not invariant.isSome() then return diag.Fix.none()
-	return replaceFix(t, kind: fixKindUnrequire, begin: cond.unwrap().until, until: invariant.unwrap().until, text: "")
+	return replaceFix(t, kind: diag.FixKind.unrequire, begin: cond.unwrap().until, until: invariant.unwrap().until, text: "")
 end 'unrequireFix'
 
 // untryExprFix writes what a try expression covers in place of the try, whichever of the forms of handler it has, and of the
@@ -565,7 +500,7 @@ function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
 		if ast.tryFailure(t, e: site).handles() or t.groupingOf(site) != 0 or needsGrouping then return diag.Fix.none()
 		var edits = diag.FixEdits.create(0)
 		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(ast.exprStart(t, e: site)), until: ast.textOffset(ast.exprStart(t, e: covered)), text: ""))
-		return fixOf(fixKindUntry, edits: edits)
+		return diag.Fix.make(diag.FixKind.untry, edits: edits)
 	end 'unended'
 	let kept = found.unwrap()
 	var finish = kept.until as Count
@@ -586,7 +521,7 @@ function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: begin, until: kept.begin, text: open))
 	edits.push(diag.FixEdit.make(t.module, begin: kept.until, until: until, text: close))
-	return fixOf(fixKindUntry, edits: edits)
+	return diag.Fix.make(diag.FixKind.untry, edits: edits)
 end 'untryExprFix'
 
 // untryBlockFix removes the 'try' line of a try block, the line of the 'end' that closes its body and its handler, and one
@@ -625,7 +560,7 @@ function untryBlockFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site as
 		line = t.lineTable.afterOf(line)
 	end 'body'
 	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(tailBegin), until: ast.textOffset(t.lineTable.afterOf(table.predecessor(finish))), text: ""))
-	return fixOf(fixKindUntry, edits: edits)
+	return diag.Fix.make(diag.FixKind.untry, edits: edits)
 end 'untryBlockFix'
 
 // scopeNameSpelled is whether a name that a statement of the list body binds in the list's own scope, a let's, a
@@ -702,19 +637,24 @@ end 'tryEnd'
 
 // returnFix writes the conversion that a return makes to the integer type named target as a cast that a try covers.
 export function returnFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, target String, throwing ast.NodeList) returns diag.Fix
-	return coverFix(ms, p: p, fn: fn, kind: fixKindTry, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true, throwing: throwing)
+	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true, throwing: throwing)
 end 'returnFix'
 
-// castFix converts the value of e to the integer type named target, as a cast to it is written. A cast already there is
-// written to target in place, since a cast does not take another as its operand (E2079).
-export function castFix(t ast.Tree, e ast.NodeID, target String) returns diag.Fix
+// castFix converts the value of e to the type named target, as a cast to it is written, the only change where keepsValue
+// (check.castKeepsValue) holds. A cast already there is written to target in place, since a cast does not take another as
+// its operand (E2079).
+export function castFix(t ast.Tree, e ast.NodeID, target String, keepsValue bool) returns diag.Fix
+	var edits = diag.FixEdits.create(0)
 	if t.kindOf(e) == ast.NodeKind.castExpr 'recast'
 		let found = ast.innerEnd(t, e: e)
 		if not found.isSome() then return diag.Fix.none()
-		return replaceFix(t, kind: fixKindCast, begin: t.startOf(ast.castExprTarget(t, id: e)), until: ast.textOffset(found.unwrap()), text: target.clone())
-	end 'recast'
-	if isCompound(t, e: e) then return wrapFix(t, kind: fixKindCast, e: e, before: "(", after: ") as {target}")
-	return wrapFix(t, kind: fixKindCast, e: e, before: "", after: " as {target}")
+		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(ast.castExprTarget(t, id: e)), until: ast.textOffset(found.unwrap()), text: target.clone()))
+	end 'recast' else if isCompound(t, e: e) 'compound'
+		edits = wrapEdits(t, e: e, before: "(", after: ") as {target}")
+	end 'compound' else 'plain'
+		edits = wrapEdits(t, e: e, before: "", after: " as {target}")
+	end 'plain'
+	return diag.Fix.judged(diag.FixKind.cast, edits: edits, rule: diag.FixRule.keepsValue, holds: keepsValue)
 end 'castFix'
 
 // panicArmFix adds an arm of the cases that panics to the match whose core is core, before the 'end' that closes it and one
@@ -733,13 +673,13 @@ export function panicArmFix(t ast.Tree, core ast.NodeID, cases ast.StringList, i
 		if arm != "" then arm = "{arm} or\n"
 		arm = "{arm}{indent}\t{name}"
 	end 'cases'
-	return insertFix(t, kind: fixKindArm, at: ast.textOffset(begin), text: "{arm}{action} panic(\"{fixPanicText}\")\n")
+	return insertFix(t, kind: diag.FixKind.panicArm, at: ast.textOffset(begin), text: "{arm}{action} panic(\"{fixPanicText}\")\n")
 end 'panicArmFix'
 
 // cloneFix copies the value of the place e, of the type t, instead of moving it.
 export function cloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast.TypeID, source CopySource) returns diag.Fix
 	let edits = cloneEdits(ms.tree(), e: e)
-	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: fixKindClone, edits: edits)
+	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: diag.FixKind.copyClone, edits: edits)
 end 'cloneFix'
 
 function cloneEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
@@ -768,25 +708,21 @@ function appendEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdit
 	return edits
 end 'appendEdits'
 
-// toArrayFix copies the view that e gives, of the type t, out into an array of its own, writing `.toArray()` after it:
+// toArrayFix copies the view that e gives out into an array of its own, writing `.toArray()` after it:
 // inside a try, after what the try covers, so `try a.slice(i, endIndex: j) otherwise ...` becomes
 // `try a.slice(i, endIndex: j).toArray() otherwise ...`, the copy made where the slice succeeded.
-export function toArrayFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast.TypeID) returns diag.Fix
-	let edits = toArrayEdits(ms.tree(), e: e)
-	return copyFix(ms.types, reads: p.types, t: t, source: CopySource.place, kind: fixKindToArray, edits: edits)
+export function toArrayFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+	return diag.Fix.make(diag.FixKind.copyToArray, edits: toArrayEdits(t, e: e))
 end 'toArrayFix'
 
-// respelledCopyFix is the copy of a value of the type t that writes text in place of the `method()` that ends call, the
-// respelling of a call that copies already.
-export function respelledCopyFix(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, source CopySource, call ast.NodeID, method String, consumes text String) returns diag.Fix
-	let found = ast.innerEnd(ms.tree(), e: call)
+// respelledCopyFix writes text in place of the `method()` that ends call, the respelling of a call that copies already.
+export function respelledCopyFix(t ast.Tree, call ast.NodeID, method String, consumes text String) returns diag.Fix
+	let found = ast.innerEnd(t, e: call)
 	if not found.isSome() then return diag.Fix.none()
 	let until = found.unwrap()
 	let wrote = "{method}()".byteLength()
 	if until < wrote then return diag.Fix.none()
-	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.make(ms.tree().module, begin: ast.textOffset(until - wrote), until: ast.textOffset(until), text: text))
-	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: fixKindToArray, edits: edits)
+	return replaceFix(t, kind: diag.FixKind.copyToArray, begin: ast.textOffset(until - wrote), until: ast.textOffset(until), text: text)
 end 'respelledCopyFix'
 
 function toArrayEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
@@ -794,22 +730,32 @@ function toArrayEdits(t ast.Tree, e ast.NodeID) returns diag.FixEdits
 	return appendEdits(t, e: e, text: ".toArray()")
 end 'toArrayEdits'
 
-// thawFix passes an owned copy of the contents of the frozen value e, of the type t, instead of the frozen value.
-function thawFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast.TypeID) returns diag.Fix
-	let edits = wrapEdits(ms.tree(), e: e, before: "thaw(", after: ")")
-	return copyFix(ms.types, reads: p.types, t: t, source: CopySource.place, kind: fixKindThaw, edits: edits)
+// thawFix passes an owned copy of the contents of the frozen value e instead of the frozen value.
+function thawFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+	return wrapFix(t, kind: diag.FixKind.copyThaw, e: e, before: "thaw(", after: ")")
 end 'thawFix'
 
 // freezeFix gives up the value of e to a frozen value of it, where a frozen value of its type is wanted.
 function freezeFix(t ast.Tree, e ast.NodeID) returns diag.Fix
-	return wrapFix(t, kind: fixKindFreeze, e: e, before: "freeze(", after: ")")
+	return wrapFix(t, kind: diag.FixKind.freezeValue, e: e, before: "freeze(", after: ")")
 end 'freezeFix'
 
-// conventionFix writes a convention before a parameter that has none.
-export function conventionFix(t ast.Tree, param ast.NodeID, consumes keyword String) returns diag.Fix
-	if param == 0 or t.kindOf(param) != ast.NodeKind.param then return diag.Fix.none()
-	return insertFix(t, kind: keyword.clone(), at: t.startOf(param), text: "{keyword} ")
-end 'conventionFix'
+// consumesFix declares a parameter that has no convention consumes.
+export function consumesFix(t ast.Tree, param ast.NodeID) returns diag.Fix
+	return diag.Fix.make(diag.FixKind.conventionConsumes, edits: conventionEdits(t, param: param, keyword: consumesKeyword))
+end 'consumesFix'
+
+// mutatesFix declares a parameter that has no convention mutates, the only change where sharesChange holds
+// (diag.FixRule.changesInPlace).
+export function mutatesFix(t ast.Tree, param ast.NodeID, sharesChange bool) returns diag.Fix
+	return diag.Fix.judged(diag.FixKind.conventionMutates, edits: conventionEdits(t, param: param, keyword: mutatesKeyword), rule: diag.FixRule.changesInPlace, holds: sharesChange)
+end 'mutatesFix'
+
+function conventionEdits(t ast.Tree, param ast.NodeID, keyword String) returns diag.FixEdits
+	var edits = diag.FixEdits.create(0)
+	if param != 0 and t.kindOf(param) == ast.NodeKind.param then edits.push(diag.FixEdit.insert(t.module, at: t.startOf(param), text: "{keyword} "))
+	return edits
+end 'conventionEdits'
 
 // matchConsumesFix makes a match consume its subject, so that each arm owns the payloads it binds, and first takes the
 // parameter param with consumes, when there is one, for the match to have it to give.
@@ -819,14 +765,14 @@ export function matchConsumesFix(t ast.Tree, subject ast.NodeID, param ast.NodeI
 	var edits = diag.FixEdits.create(0)
 	if param != 0 'param'
 		if t.kindOf(param) != ast.NodeKind.param then return diag.Fix.none()
-		edits.push(diag.FixEdit.insert(t.module, at: t.startOf(param), text: "{fixKindConsumes} "))
+		edits.push(diag.FixEdit.insert(t.module, at: t.startOf(param), text: "{consumesKeyword} "))
 	end 'param'
-	edits.push(diag.FixEdit.insert(t.module, at: found.unwrap().begin, text: "{fixKindConsumes} "))
-	return fixOf(fixKindMatchConsumes, edits: edits)
+	edits.push(diag.FixEdit.insert(t.module, at: found.unwrap().begin, text: "{consumesKeyword} "))
+	return diag.Fix.make(diag.FixKind.matchConsumes, edits: edits)
 end 'matchConsumesFix'
 
 // replaceWrittenFix replaces the word written, where it stands at begin, with text, and is no fix where it does not stand there.
-function replaceWrittenFix(t ast.Tree, consumes kind String, begin Count, written String, consumes text String) returns diag.Fix
+function replaceWrittenFix(t ast.Tree, kind diag.FixKind, begin Count, written String, consumes text String) returns diag.Fix
 	let finish = try begin + written.byteLength() otherwise panic("fixes: an offset past a module")
 	if finish > t.text.byteLength() or t.text.sliceBytes(begin, endPos: finish) != written then return diag.Fix.none()
 	return replaceFix(t, kind: kind, begin: ast.textOffset(begin), until: ast.textOffset(finish), text: text)
@@ -834,7 +780,7 @@ end 'replaceWrittenFix'
 
 // letToVar replaces the let keyword at start with var, or gives no fix where it is not written there.
 function letToVar(t ast.Tree, start Count) returns diag.Fix
-	return replaceWrittenFix(t, kind: fixKindVar, begin: start, written: letKeyword, text: varKeyword)
+	return replaceWrittenFix(t, kind: diag.FixKind.varLocal, begin: start, written: letKeyword, text: varKeyword)
 end 'letToVar'
 
 // varFix declares the local of a let statement with var.
@@ -883,7 +829,7 @@ export function ownerCloneFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	let until = whole.unwrap().until as Count
 	let written = ".{cloneMethod}()"
 	if until < written.byteLength() then return diag.Fix.none()
-	return replaceWrittenFix(t, kind: fixKindHandle, begin: until - written.byteLength(), written: written, text: ".{ast.serviceHandleMember}")
+	return replaceWrittenFix(t, kind: diag.FixKind.ownerHandle, begin: until - written.byteLength(), written: written, text: ".{ast.serviceHandleMember}")
 end 'ownerCloneFix'
 
 // ownerBindFix binds the owner of a service that the spawn or the call e gives to a new let on the line before its statement,
@@ -898,7 +844,7 @@ end 'ownerBindFix'
 export function bindsMade(errs diag.ErrorList) returns Count
 	var n = 0 as Count
 	for i in 0 upto errs.count() 'each'
-		if errs.get(i).fix.kind == fixKindBind then n = n + 1
+		if errs.get(i).fix.isKind(diag.FixKind.bind) then n = n + 1
 	end 'each'
 	return n
 end 'bindsMade'
@@ -921,7 +867,7 @@ function bindAs(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, 
 	end 'unbound'
 	let name = unusedName(ms, p: p, fn: fn, base: base, skip: skip)
 	let value = t.text.sliceBytes(begin, endPos: extent.until as Count)
-	return bindingFix(t, kind: fixKindBind, extent: extent, start: start, prefix: "{keyword} {name} = {value}\n{indent}", replacement: "{name}{use}")
+	return bindingFix(t, kind: diag.FixKind.bind, extent: extent, start: start, prefix: "{keyword} {name} = {value}\n{indent}", replacement: "{name}{use}")
 end 'bindAs'
 
 // shadowCloneFix writes `let name = name.clone()` on the line before the statement that holds the closure e, which stays in
@@ -930,7 +876,7 @@ end 'bindAs'
 // is unknown have none.
 export function shadowCloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, name String, t ast.TypeID, source CopySource) returns diag.Fix
 	let edits = shadowCloneEdits(ms.tree(), e: e, name: name)
-	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: fixKindClone, edits: edits)
+	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: diag.FixKind.copyClone, edits: edits)
 end 'shadowCloneFix'
 
 function shadowCloneEdits(t ast.Tree, e ast.NodeID, name String) returns diag.FixEdits
@@ -1114,7 +1060,7 @@ export function forMutatesInsert(t ast.Tree, st ast.NodeID) returns diag.Fix
 	let keyword = ast.wordEnd(t.text, at: t.startOf(st) as Count)
 	let at = ast.skipSpace(t, at: keyword)
 	if at >= t.text.byteLength() then return diag.Fix.none()
-	return insertFix(t, kind: fixKindForMutates, at: ast.textOffset(at), text: "mutates ")
+	return insertFix(t, kind: diag.FixKind.forMutates, at: ast.textOffset(at), text: "mutates ")
 end 'forMutatesInsert'
 
 // mutatesSelfFix declares the receiver of the method mutable, first among its parameters. A method whose receiver is
@@ -1133,7 +1079,7 @@ export function mutatesSelfFix(t ast.Tree, method ast.NodeID) returns diag.Fix
 		let second = ast.skipSpace(t, at: word)
 		if t.text.sliceBytes(second, endPos: ast.wordEnd(t.text, at: second)) == "self" then return diag.Fix.none()
 	end 'parameters'
-	return insertFix(t, kind: fixKindMutatesSelf, at: ast.textOffset(inside), text: text)
+	return insertFix(t, kind: diag.FixKind.mutatesSelf, at: ast.textOffset(inside), text: text)
 end 'mutatesSelfFix'
 
 // borrowedResultFix declares that the method lends its result, which a requirement it meets lends: 'borrowed' after the
@@ -1145,7 +1091,7 @@ export function borrowedResultFix(t ast.Tree, method ast.NodeID) returns diag.Fi
 	let header = ast.logicalLineEnd(t, at: at)
 	while at < header 'scan'
 		if holdsAt(t.text, at: at, word: written) 'returns'
-			return insertFix(t, kind: fixKindBorrowed, at: ast.textOffset(offsetPast(at, by: written.byteLength())), text: "{borrowedKeyword} ")
+			return insertFix(t, kind: diag.FixKind.resultBorrowed, at: ast.textOffset(offsetPast(at, by: written.byteLength())), text: "{borrowedKeyword} ")
 		end 'returns'
 		at = table.successor(at)
 	end 'scan'
@@ -1177,7 +1123,7 @@ export function stringAppendFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	if t.kindOf(arg) == ast.NodeKind.strLit 'literal'
 		part = t.text.sliceBytes(table.successor(valueExtent.begin as Count), endPos: table.predecessor(valueExtent.until as Count)).clone()
 	end 'literal'
-	return replaceFix(t, kind: fixKindInterpolation, begin: extent.begin, until: extent.until, text: "{placeText} = \"\{{placeText}\}{part}\"")
+	return replaceFix(t, kind: diag.FixKind.interpolation, begin: extent.begin, until: extent.until, text: "{placeText} = \"\{{placeText}\}{part}\"")
 end 'stringAppendFix'
 
 // toStringFix is the repair for the call `x.toString()` of a built-in type, which has no such method: the interpolation
@@ -1202,7 +1148,7 @@ export function toStringFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	if extent.begin > 0 and t.text.byteAt((extent.begin as Count) - 1) == openBraceByte and (extent.until as Count) < t.text.byteLength() and t.text.byteAt(extent.until as Count) == closeBraceByte 'part'
 		written = text.clone()
 	end 'part'
-	return replaceFix(t, kind: fixKindInterpolation, begin: extent.begin, until: extent.until, text: written)
+	return replaceFix(t, kind: diag.FixKind.interpolation, begin: extent.begin, until: extent.until, text: written)
 end 'toStringFix'
 
 // endingFix ends a value that the exit at the offset at would drop, with call, the call that ends it, written before the exit:
@@ -1210,8 +1156,13 @@ end 'toStringFix'
 // (`otherwise return 1`), by making the handler a block named label that ends the value and then leaves. An exit inside
 // parentheses, which a block cannot be, has no fix. A return whose own line names the value (name), as `return f(conn)`
 // does, would use it after the call has ended it, so the return's value (value) is first taken into a local that a return
-// then gives (returnedAfterFix); an exit that is not such a return has no fix.
-export function endingFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U32, name String, call String, label String, value ast.NodeID) returns diag.Fix
+// then gives (returnedAfterEdits); an exit that is not such a return has no fix. It is the only change where the value has one way to end
+// (sole; diag.FixRule.oneEnding).
+export function endingFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U32, name String, call String, label String, value ast.NodeID, sole bool) returns diag.Fix
+	return diag.Fix.judged(diag.FixKind.ending, edits: endingEdits(ms, p: p, fn: fn, at: at, name: name, call: call, label: label, value: value), rule: diag.FixRule.oneEnding, holds: sole)
+end 'endingFix'
+
+function endingEdits(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U32, name String, call String, label String, value ast.NodeID) returns diag.FixEdits
 	let t = ms.tree()
 	let start = at as Count
 	let line = LineHead.of(t, at: start)
@@ -1223,39 +1174,39 @@ export function endingFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at d
 	if before.startsWith("{ifKeyword} ") and before.endsWith(" {thenKeyword}") 'lineIf'
 		let thenAt = try indentEnd + before.byteLength() - thenKeyword.byteLength() otherwise panic("fixes: a then before its line")
 		let read = mentionsWord(t.text, from: start, until: lineAfter, word: name)
-		return lineIfExitFix(t, at: at, thenAt: thenAt, indent: indent, call: call, label: unusedLabel(t, base: label, at: start), value: value if read else 0 as ast.NodeID, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0) if read else "")
+		return lineIfExitEdits(t, at: at, thenAt: thenAt, indent: indent, call: call, label: unusedLabel(t, base: label, at: start), value: value if read else 0 as ast.NodeID, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0) if read else "")
 	end 'lineIf'
 	if mentionsWord(t.text, from: start, until: lineAfter, word: name) 'used'
-		if indentEnd != start then return diag.Fix.none()
-		return returnedAfterFix(t, at: at, value: value, indent: indent, call: call, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0))
+		if indentEnd != start then return diag.FixEdits.create(0)
+		return returnedAfterEdits(t, at: at, value: value, indent: indent, call: call, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0))
 	end 'used'
 	if indentEnd == start 'ownLine'
 		edits.push(diag.FixEdit.insert(t.module, at: at, text: "{call}\n{indent}"))
-		return fixOf(fixKindEnding, edits: edits)
+		return edits
 	end 'ownLine'
-	return handlerExitFix(t, at: at, indentEnd: indentEnd, indent: indent, calls: "{indent}\t{call}\n", label: label, kind: fixKindEnding, valueBegin: 0 as Count, result: "")
-end 'endingFix'
+	return handlerExitEdits(t, at: at, indentEnd: indentEnd, indent: indent, calls: "{indent}\t{call}\n", label: label, valueBegin: 0 as Count, result: "")
+end 'endingEdits'
 
-// lineIfExitFix ends a value before the exit at at that is the statement of a single-line if, whose `then` starts at thenAt:
+// lineIfExitEdits ends a value before the exit at at that is the statement of a single-line if, whose `then` starts at thenAt:
 // the if becomes its block form, named label, which holds the call that ends the value and then the exit, so that
 // `rewrite --single-line-if`, which folds a block of one statement, leaves it so. With a value, where the exit is a return
 // whose value reads the value ended, the return's value is taken into the local result first, the call follows and a return
 // gives result, where the line holds nothing past that value; an exit that reads the value any other way has no fix.
-function lineIfExitFix(t ast.Tree, at diag.U32, thenAt Count, indent String, call String, label String, value ast.NodeID, result String) returns diag.Fix
+function lineIfExitEdits(t ast.Tree, at diag.U32, thenAt Count, indent String, call String, label String, value ast.NodeID, result String) returns diag.FixEdits
 	var edits = diag.FixEdits.create(0)
 	if result == "" 'plain'
 		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(thenAt), until: at, text: "'{label}'\n{indent}\t{call}\n{indent}\t"))
 		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(ast.logicalLineEnd(t, at: at as Count)), text: "\n{indent}end '{label}'"))
-		return fixOf(fixKindEnding, edits: edits)
+		return edits
 	end 'plain'
-	if not t.text.sliceBytes(at as Count, endPos: ast.logicalLineAfter(t, at: at as Count)).startsWith("{returnKeyword} ") then return diag.Fix.none()
+	if not t.text.sliceBytes(at as Count, endPos: ast.logicalLineAfter(t, at: at as Count)).startsWith("{returnKeyword} ") then return diag.FixEdits.create(0)
 	let found = valueEndingLine(t, value: value, at: at)
-	if not found.isSome() then return diag.Fix.none()
+	if not found.isSome() then return diag.FixEdits.create(0)
 	let extent = found.unwrap()
 	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(thenAt), until: extent.begin, text: "'{label}'\n{indent}\t{letKeyword} {result} = "))
 	edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: "\n{indent}\t{call}\n{indent}\t{returnKeyword} {result}\n{indent}end '{label}'"))
-	return fixOf(fixKindEnding, edits: edits)
-end 'lineIfExitFix'
+	return edits
+end 'lineIfExitEdits'
 
 // unusedLabel is the label of the block that a single-line if at at becomes: base for the first single-line if of its function,
 // base with its place among them from 2 for a later one, so that fixes of one round name their blocks apart, and the first
@@ -1278,27 +1229,27 @@ function unusedLabel(t ast.Tree, base String, at Count) returns String
 	return label
 end 'unusedLabel'
 
-// handlerExitFix writes calls, lines of their own that end at a newline, before the exit at at that is the handler of a try
+// handlerExitEdits writes calls, lines of their own that end at a newline, before the exit at at that is the handler of a try
 // on its line (`otherwise return 1`), by making the handler a block named label that runs them and then leaves. With a
 // valueBegin, where the value of the return starts, the value is taken into the local result first and the block returns
 // result after the calls. An exit inside parentheses or brackets, which a block cannot be, and one that is no such handler,
 // have no fix.
-function handlerExitFix(t ast.Tree, at diag.U32, indentEnd Count, indent String, calls String, label String, kind String, valueBegin Count, result String) returns diag.Fix
+function handlerExitEdits(t ast.Tree, at diag.U32, indentEnd Count, indent String, calls String, label String, valueBegin Count, result String) returns diag.FixEdits
 	let start = at as Count
 	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
-	if not before.endsWith(otherwiseKeyword) then return diag.Fix.none()
+	if not before.endsWith(otherwiseKeyword) then return diag.FixEdits.create(0)
 	let lineEnd = ast.logicalLineEnd(t, at: start)
-	if ast.closesOuter(t, from: start, until: lineEnd) then return diag.Fix.none()
+	if ast.closesOuter(t, from: start, until: lineEnd) then return diag.FixEdits.create(0)
 	var edits = diag.FixEdits.create(0)
 	if valueBegin > start 'bound'
 		edits.push(diag.FixEdit.make(t.module, begin: at, until: ast.textOffset(valueBegin), text: "'{label}'\n{indent}\t{letKeyword} {result} = "))
 		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(lineEnd), text: "\n{calls}{indent}\treturn {result}\n{indent}end '{label}'"))
-		return fixOf(kind.clone(), edits: edits)
+		return edits
 	end 'bound'
 	edits.push(diag.FixEdit.insert(t.module, at: at, text: "'{label}'\n{calls}{indent}\t"))
 	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(lineEnd), text: "\n{indent}end '{label}'"))
-	return fixOf(kind.clone(), edits: edits)
-end 'handlerExitFix'
+	return edits
+end 'handlerExitEdits'
 
 // valueEndingLine is the extent of the value of the return at at, when it is there and nothing but blanks follows it on the line.
 function valueEndingLine(t ast.Tree, value ast.NodeID, at diag.U32) returns Option with ast.Extent
@@ -1310,17 +1261,17 @@ function valueEndingLine(t ast.Tree, value ast.NodeID, at diag.U32) returns Opti
 	return Option.none
 end 'valueEndingLine'
 
-// returnedAfterFix ends a value that the value of the return at at reads: the value is bound to the local result, which the
+// returnedAfterEdits ends a value that the value of the return at at reads: the value is bound to the local result, which the
 // call that ends the value follows and a return then gives, where the line of the return holds nothing but that return.
-function returnedAfterFix(t ast.Tree, at diag.U32, value ast.NodeID, indent String, call String, result String) returns diag.Fix
+function returnedAfterEdits(t ast.Tree, at diag.U32, value ast.NodeID, indent String, call String, result String) returns diag.FixEdits
 	let found = valueEndingLine(t, value: value, at: at)
-	if not found.isSome() then return diag.Fix.none()
+	if not found.isSome() then return diag.FixEdits.create(0)
 	let extent = found.unwrap()
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: at, until: extent.begin, text: "let {result} = "))
 	edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: "\n{indent}{call}\n{indent}return {result}"))
-	return fixOf(fixKindEnding, edits: edits)
-end 'returnedAfterFix'
+	return edits
+end 'returnedAfterEdits'
 
 // mentionsWord is whether the text from from until until holds word as a word of its own.
 function mentionsWord(text String, from Count, until Count, word String) returns bool
@@ -1347,7 +1298,7 @@ function discardFix(t ast.Tree, s ast.NodeID, inArm bool, sole bool) returns dia
 	if inArm 'arm'
 		var edits = diag.FixEdits.create(0)
 		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(s), until: found.unwrap().until, text: "break"))
-		return fixOf(fixKindDiscard, edits: edits)
+		return diag.Fix.make(diag.FixKind.discard, edits: edits)
 	end 'arm'
 	let lines = StatementLines.of(t, statement: s, value: value)
 	if sole or not lines.alone then return diag.Fix.none()
@@ -1358,7 +1309,7 @@ end 'discardFix'
 export function deletedLinesFix(module diag.ModuleID, begin diag.U32, until diag.U32) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(module, begin: begin, until: until, text: ""))
-	return fixOf(fixKindDiscard, edits: edits)
+	return diag.Fix.make(diag.FixKind.discard, edits: edits)
 end 'deletedLinesFix'
 
 // unreachableFix deletes the lines of the statements of a block that never run: from the line of the statement first, the
@@ -1380,7 +1331,7 @@ function unreachableFix(t ast.Tree, first ast.NodeID) returns diag.Fix
 		end 'physical'
 		at = next
 	end 'lines'
-	return replaceFix(t, kind: fixKindUnreachable, begin: ast.textOffset(lineStart), until: ast.textOffset(at), text: "")
+	return replaceFix(t, kind: diag.FixKind.unreachable, begin: ast.textOffset(lineStart), until: ast.textOffset(at), text: "")
 end 'unreachableFix'
 
 // isGrouping is whether the bytes from begin until until are opening parentheses alone, which a statement that starts with a
@@ -1400,7 +1351,7 @@ function labelDroppedFix(t ast.Tree, arg ast.NodeID) returns diag.Fix
 	let value = ast.exprStart(t, e: ast.argValue(t, id: arg))
 	let colon = begin + label.byteLength()
 	if not holdsAt(t.text, at: begin, word: label) or colon >= value or t.text.byteAt(colon) != colonByte then return diag.Fix.none()
-	return replaceFix(t, kind: fixKindLabel, begin: ast.textOffset(begin), until: ast.textOffset(value), text: "")
+	return replaceFix(t, kind: diag.FixKind.argumentLabel, begin: ast.textOffset(begin), until: ast.textOffset(value), text: "")
 end 'labelDroppedFix'
 
 // qualifiedCaseFix writes the case of the pattern pattern bare, by deleting the type's name and the dot before it.
@@ -1411,7 +1362,7 @@ function qualifiedCaseFix(t ast.Tree, pattern ast.NodeID) returns diag.Fix
 	let dot = ast.skipSpace(t, at: offsetPast(begin, by: qualifier.byteLength()))
 	let bare = ast.skipSpace(t, at: offsetPast(dot, by: 1))
 	if not holdsAt(t.text, at: begin, word: qualifier) or not holdsAt(t.text, at: dot, word: ".") or not holdsAt(t.text, at: bare, word: member) then return diag.Fix.none()
-	return replaceFix(t, kind: fixKindBareCase, begin: ast.textOffset(begin), until: ast.textOffset(bare), text: "")
+	return replaceFix(t, kind: diag.FixKind.bareCase, begin: ast.textOffset(begin), until: ast.textOffset(bare), text: "")
 end 'qualifiedCaseFix'
 
 // discardResultFix writes '_ = ' at at in module, the start of a statement that is a call alone, which then discards the call's
@@ -1419,7 +1370,7 @@ end 'qualifiedCaseFix'
 export function discardResultFix(module diag.ModuleID, at diag.U32) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(module, at: at, text: discardPrefix))
-	return fixOf(fixKindDiscardResult, edits: edits)
+	return diag.Fix.make(diag.FixKind.discardResult, edits: edits)
 end 'discardResultFix'
 
 // discardSite is the site of call, whose result the statement s, which the expression value ends, takes none of
@@ -1477,8 +1428,9 @@ end 'isDottedName'
 
 // endsDeclFix declares the type td Ends, after the interfaces it implements or its name and type parameters, and writes its
 // finish last in its body, with a line of its body for each call: what E3956 asks of a service's state that cannot be
-// dropped. A type with no end label has none.
-function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList) returns diag.Fix
+// dropped. A type with no end label has none. It is the only change where each call is the one way to end its field (sole;
+// diag.FixRule.oneEnding).
+function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList, sole bool) returns diag.Fix
 	if td.endRef == 0 then return diag.Fix.none()
 	let start = t.startOf(td.id) as Count
 	let lineEnd = headerEnd(t, at: start)
@@ -1505,7 +1457,7 @@ function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList) returns 
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(at), text: named))
 	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(endLine), text: "\n{indent}function finish(consumes self)\n{body}{indent}end 'finish'\n"))
-	return fixOf(fixKindEnds, edits: edits)
+	return diag.Fix.judged(diag.FixKind.endsDecl, edits: edits, rule: diag.FixRule.oneEnding, holds: sole)
 end 'endsDeclFix'
 
 // serviceHeaderFix writes `service` for the `type` that opens the declaration of the type that ref names, where a file of
@@ -1532,7 +1484,7 @@ function serviceHeaderEdit(t ast.Tree, nameAt Count) returns diag.Fix
 	end 'blanks'
 	let wordStart = try wordEnd - typeKeyword.byteLength() otherwise return diag.Fix.none()
 	if t.text.sliceBytes(wordStart, endPos: wordEnd) != typeKeyword then return diag.Fix.none()
-	return replaceFix(t, kind: fixKindService, begin: ast.textOffset(wordStart), until: ast.textOffset(wordEnd), text: serviceKeyword.clone())
+	return replaceFix(t, kind: diag.FixKind.serviceHeader, begin: ast.textOffset(wordStart), until: ast.textOffset(wordEnd), text: serviceKeyword.clone())
 end 'serviceHeaderEdit'
 
 // boundFix gives the type parameter named param the bound in the where clause of the function or the type declared at decl,
@@ -1543,7 +1495,7 @@ export function boundFix(t ast.Tree, decl ast.NodeID, param String, bound String
 		return diag.Fix.none()
 	end 'noHeader'
 	match consumes ast.boundPlace(t, at: t.startOf(decl) as Count, finish: ast.logicalLineEnd(t, at: t.startOf(decl) as Count), param: param) 'place'
-		some(place) then return fixOf(fixKindBound, edits: boundEdits(t, place: place, param: param, bound: bound))
+		some(place) then return diag.Fix.make(diag.FixKind.bound, edits: boundEdits(t, place: place, param: param, bound: bound))
 		none then return diag.Fix.none()
 	end 'place'
 end 'boundFix'
@@ -1603,7 +1555,7 @@ end 'requiresServiceFix'
 // requiresServiceHeaderFix writes 'requires service' at the end of the header of the interface declared at decl, before a
 // comment that ends the line.
 function requiresServiceHeaderFix(t ast.Tree, decl ast.NodeID) returns diag.Fix
-	return insertFix(t, kind: fixKindRequiresService, at: ast.textOffset(headerEnd(t, at: t.startOf(decl) as Count)), text: " {fixKindRequiresService}")
+	return insertFix(t, kind: diag.FixKind.requiresService, at: ast.textOffset(headerEnd(t, at: t.startOf(decl) as Count)), text: " {requiresServiceWords}")
 end 'requiresServiceHeaderFix'
 
 // headerEnd is where the code of the header of the declaration that starts at at ends, on its line as the lexer reads it: before

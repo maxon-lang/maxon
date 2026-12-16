@@ -2677,7 +2677,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:2: Value 200 is outside the range of 'Narrow' (int(0 to 5))
+error E3005: <fragment>:7:2: Value 200 is outside the range of 'Narrow' (int(0 to 5)) — 'Narrow' does not hold every value of 'int(1 to 200)': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
 

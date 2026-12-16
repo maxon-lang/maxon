@@ -1,0 +1,17 @@
+let QuickFixCastUri = "file:///quick-fix-cast-preferred.maxon"
+
+let QuickFixCastSource = "typealias Small = int(0 to 255)\n\ntypealias Wide = int(-1000 to 1000)\n\nfunction widened(w Wide) returns Wide\n\treturn w\nend 'widened'\n\nfunction take(c ExitCode) returns ExitCode\n\treturn c\nend 'take'\n\nfunction shown(s Small) returns Wide\n\treturn widened(s)\nend 'shown'\n\nfunction code(n Wide) returns ExitCode\n\treturn take(n)\nend 'code'\n\nfunction main() returns ExitCode\n\tif shown(7) > 100 then return 1\n\treturn code(3)\nend 'main'\n"
+
+let QuickFixCastKeepsLine = 13
+
+let QuickFixCastChoiceLine = 17
+
+test 'a cast is preferred only where it keeps every value'
+	let session = runQuickFixSession(QuickFixCastUri, texts: quickFixTexts(QuickFixCastSource), apply: QuickFixToApply.nothing)
+	let note = "`widened(s)` on line {QuickFixCastKeepsLine + 1} passes a Small where a Wide is needed, and Wide holds every value of Small, so its cast is the only change and the preferred fix; `take(n)` on line {QuickFixCastChoiceLine + 1} passes a Wide where an ExitCode is needed, which does not hold its negative values, so its cast is a choice: offered, never preferred."
+	let record = try quickFixRecordOf(session, note: note)
+	let keeps = try requiredSingleFix(record, code: harness.TypeMismatchCode, line: QuickFixCastKeepsLine, note: note)
+	try Expect.isTrue(keeps.isPreferred, message: "{note} The cast to Wide was offered as `{keeps.title}`, not marked preferred.")
+	let choice = try requiredSingleFix(record, code: harness.TypeMismatchCode, line: QuickFixCastChoiceLine, note: note)
+	try Expect.isFalse(choice.isPreferred, message: "{note} The cast to ExitCode was offered as `{choice.title}`, marked preferred.")
+end 'a cast is preferred only where it keeps every value'

@@ -3208,7 +3208,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — cast the argument with 'as Small'
+error E3005: <fragment>:11:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.an-exit-code-local-is-refused-where-a-ranged-alias-is-required -->
@@ -3225,7 +3225,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — cast the argument with 'as Small'
+error E3005: <fragment>:10:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-constant-derived-from-a-top-level-exit-code-constant-is-refused-where-a-ranged-alias-is-required -->
@@ -3247,7 +3247,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — cast the argument with 'as Small'
+error E3005: <fragment>:12:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-derived-exit-code-local-is-refused-where-a-ranged-alias-is-required -->
@@ -3265,7 +3265,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — cast the argument with 'as Small'
+error E3005: <fragment>:11:9: Value 4294967296 is outside the range of 'Small' (int(0 to 255)) — 'Small' does not hold every value of 'int(1 to 4294967296)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-match-expression-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->

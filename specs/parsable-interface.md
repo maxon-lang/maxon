@@ -732,7 +732,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:2: argument type mismatch for 'v': expected 'Score', got 'FullRangeInt' — cast the argument with 'as Score'
+error E3005: <fragment>:9:2: Value -9223372036854775808 is outside the range of 'Score' (int(0 to 18446744073709551615)) — 'Score' does not hold every value of 'int(-9223372036854775808 to 9223372036854775807)': cast it with 'as Score', which fails or converts a value outside 'Score', or give it a type that 'Score' holds
 ```
 
 <!-- test: parsable.int-fromstring-refuses-a-value-past-the-int-range -->

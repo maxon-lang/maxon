@@ -42,21 +42,216 @@ export enum FixStanding
 	choice
 end 'FixStanding'
 
+// FixRule is how a kind of fix decides its standing: the same for every fix of the kind, or by a predicate that the
+// producer judges for each fix (Fix.judged), which each other member names.
+export enum FixRule
+	onlyChange
+	choice
+	// unseenCopy holds where no program can tell the copy from a share (check.copyFix).
+	unseenCopy
+	// changesInPlace holds where the parameter's type changes in place and the change is made through it, not by replacing
+	// it: maxon's caller shares that value, so the change reaches it, where a copy into a var would keep it local.
+	changesInPlace
+	// oneEnding holds where the type has one way to end the value that takes nothing; picking one among several (`close`
+	// beside `closeAfterDraining`) is the author's choice.
+	oneEnding
+	// keepsValue holds where the conversion gives back every value of the type converted unchanged (check.castKeepsValue): a
+	// narrower range fails or a pattern reinterprets a value outside it, and a double rounds an integer past 2^53.
+	keepsValue
+	// releasesNothing holds where binding the unread value to `_` releases nothing that its local would hold to the end of
+	// its scope (check.UnreadLocal).
+	releasesNothing
+end 'FixRule'
+
+// FixKind is what a fix changes: a summary counts by its word, and its rule decides its standing. A new member fails the
+// build in rule until it is classified.
+export enum FixKind
+	tryFailure
+	cast
+	copyClone
+	copyToArray
+	copyThaw
+	copyBound
+	conventionConsumes
+	conventionMutates
+	mutatesSelf
+	forMutates
+	resultBorrowed
+	varLocal
+	ending
+	bound
+	bind
+	ownerHandle
+	interpolation
+	matchConsumes
+	untry
+	discard
+	discardResult
+	endsDecl
+	unreachable
+	argumentLabel
+	bareCase
+	serviceHeader
+	unrequire
+	freezeValue
+	panicArm
+	requiresService
+	ownerEnds
+	ownerBinding
+	unexport
+	deleteUnused
+	discardUnread
+	extensionAnchor
+	qualify
+	endLabel
+
+	export function word() returns String
+		return match self 'kind'
+			tryFailure gives "try"
+			cast gives "as"
+			copyClone gives "clone"
+			copyToArray gives "toArray"
+			copyThaw gives "thaw"
+			copyBound gives "copy bound"
+			conventionConsumes gives "consumes"
+			conventionMutates gives "mutates"
+			mutatesSelf gives "mutates self"
+			forMutates gives "for mutates"
+			resultBorrowed gives "borrowed"
+			varLocal gives "var"
+			ending gives "ending"
+			bound gives "bound"
+			bind gives "bind"
+			ownerHandle gives "handle"
+			interpolation gives "interpolation"
+			matchConsumes gives "match consumes"
+			untry gives "no try"
+			discard gives "no discard"
+			discardResult gives "discard result"
+			endsDecl gives "ends"
+			unreachable gives "unreachable"
+			argumentLabel gives "label"
+			bareCase gives "bare case"
+			serviceHeader gives "service"
+			unrequire gives "no requires"
+			freezeValue gives "freeze"
+			panicArm gives "arm"
+			requiresService gives "requires service"
+			ownerEnds gives "owner ends"
+			ownerBinding gives "owner binding"
+			unexport gives "no export"
+			deleteUnused gives "delete unused"
+			discardUnread gives "discard unread"
+			extensionAnchor gives "name"
+			qualify gives "qualify"
+			endLabel gives "end label"
+		end 'kind'
+	end 'word'
+
+	// rule is the kind's standing. A kind is the only change where every program it applies to does after it what the
+	// program as written means: a respelling, a deletion of what never runs or does nothing, a declaration of what maxon
+	// infers (a var, a convention that keeps one shared value, mutates self, for mutates, a borrowed result, a bound, a
+	// service), maxon's trap written as a try that panics or as a match arm that panics, a copy of what never changes (a
+	// view's elements, a frozen value's contents), the end of a service's owner as maxon drains it, a temporary or an owner
+	// bound to a name. The rest depend on a predicate of each fix (FixRule).
+	export function rule() returns FixRule
+		return match self 'kind'
+			copyClone or
+			copyBound gives FixRule.unseenCopy
+			conventionMutates gives FixRule.changesInPlace
+			ending or
+			endsDecl gives FixRule.oneEnding
+			cast gives FixRule.keepsValue
+			discardUnread gives FixRule.releasesNothing
+			tryFailure or
+			copyToArray or
+			copyThaw or
+			conventionConsumes or
+			mutatesSelf or
+			forMutates or
+			resultBorrowed or
+			varLocal or
+			bound or
+			bind or
+			ownerHandle or
+			interpolation or
+			matchConsumes or
+			untry or
+			discard or
+			discardResult or
+			unreachable or
+			argumentLabel or
+			bareCase or
+			serviceHeader or
+			unrequire or
+			freezeValue or
+			panicArm or
+			requiresService or
+			ownerEnds or
+			ownerBinding or
+			unexport or
+			deleteUnused or
+			extensionAnchor or
+			qualify or
+			endLabel gives FixRule.onlyChange
+		end 'kind'
+	end 'rule'
+end 'FixKind'
+
 // Fix is the change that a diagnostic's message names, as edits of the source that are made together, the kind of change
-// it is, which a summary counts by, and its standing, which its producer sets. A diagnostic whose message names no change
-// has none.
+// it is and its standing, which the kind decides (FixKind.rule). A diagnostic whose message names no change has none.
 export type Fix
-	export var kind as String
+	export var kind as Option with FixKind
 	export var edits as FixEdits
 	export var standing as FixStanding
 
 	export static function none() returns Fix
-		return Fix{kind: "", edits: FixEdits.create(0), standing: FixStanding.onlyChange}
+		return Fix{kind: Option.none, edits: FixEdits.create(0), standing: FixStanding.onlyChange}
 	end 'none'
 
-	export static function make(consumes kind String, consumes edits FixEdits, standing FixStanding) returns Fix
-		return Fix{kind: kind, edits: edits, standing: standing}
+	// make is a fix of a kind whose rule is the same for every fix of it.
+	export static function make(kind FixKind, consumes edits FixEdits) returns Fix
+		let standing = match kind.rule() 'rule'
+			onlyChange gives FixStanding.onlyChange
+			choice gives FixStanding.choice
+			unseenCopy or
+			changesInPlace or
+			oneEnding or
+			keepsValue or
+			releasesNothing panic("fix: a fix of kind '{kind.word()}' is judged by its rule {kind.rule().name}: make it with Fix.judged")
+		end 'rule'
+		return Fix{kind: Option.some(kind), edits: edits, standing: standing}
 	end 'make'
+
+	// judged is a fix of a kind whose rule is a predicate of each fix, which holds is rule's answer for this one: the only
+	// change where it holds, a choice where it does not.
+	export static function judged(kind FixKind, consumes edits FixEdits, rule FixRule, holds bool) returns Fix
+		if kind.rule() != rule then panic("fix: a fix of kind '{kind.word()}' is judged by {kind.rule().name}, not by {rule.name}")
+		let standing = FixStanding.onlyChange if holds else FixStanding.choice
+		return Fix{kind: Option.some(kind), edits: edits, standing: standing}
+	end 'judged'
+
+	// joined adds the edits of other to this fix, which keeps its kind where it has one and is a choice where either is.
+	export function joined(mutates self, other Fix)
+		if not kind.isSome() then kind = other.kind.clone()
+		edits.append(other.edits.clone())
+		if other.isChoice() then standing = FixStanding.choice
+	end 'joined'
+
+	export function isKind(wanted FixKind) returns bool
+		return match kind 'kind'
+			some(k) gives k == wanted
+			none gives false
+		end 'kind'
+	end 'isKind'
+
+	// word is the word of the fix's kind, by which a summary counts it.
+	export function word() returns String
+		return match kind 'kind'
+			some(k) gives k.word()
+			none panic("fix: the word of no fix")
+		end 'kind'
+	end 'word'
 
 	export function isSome() returns bool
 		return edits.count() > 0

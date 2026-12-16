@@ -3525,7 +3525,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:2: argument type mismatch for 'v': expected 'Score', got 'Count' — cast the argument with 'as Score'
+error E3005: <fragment>:12:2: argument type mismatch for 'v': expected 'Score', got 'Count' — 'Score' does not hold every value of 'Count': cast it with 'as Score', which fails or converts a value outside 'Score', or give it a type that 'Score' holds
 ```
 
 <!-- test: a-top-level-character-is-a-record-slot -->

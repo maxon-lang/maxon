@@ -37,6 +37,17 @@ test 'lint --fix leaves an unread var bound to a pure call that can panic, whose
 	treeCase.discard()
 end 'lint --fix leaves an unread var bound to a pure call that can panic, whose deletion would take the abort away, and reports it'
 
+let LintFixUnreadReleasesCaseDirName = "cli-lint-fix-leaves-an-unread-local-whose-value-its-drop-releases"
+
+let LintFixUnreadReleases = "function announced(name String) returns String\n\tprint(\"announcing \{name\}\\n\")\n\treturn \"\{name\}!\"\nend 'announced'\n\nfunction main() returns ExitCode\n\tlet shown = announced(\"tally\")\n\treturn 0\nend 'main'\n"
+
+test 'lint --fix leaves an unread local bound to an effectful call whose value its drop releases, which a discard would release early, and reports it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixUnreadReleases)]
+	let treeCase = harness.TreeCase.staged(LintFixUnreadReleasesCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: "error E3219: app/main.maxon:7:6: unused local: 'shown' is bound and nothing reads it; delete it, or discard its value with '_ = '\n", left: files, what: "`maxon lint --fix app` of a program with an unread local bound to an effectful call that returns a String")
+	treeCase.discard()
+end 'lint --fix leaves an unread local bound to an effectful call whose value its drop releases, which a discard would release early, and reports it'
+
 let LintFixWrittenVarsCaseDirName = "cli-lint-reports-no-var-that-is-written-after-it-binds"
 
 let LintFixWrittenVars = "typealias Tally = int(0 to 1000)\n\nfunction same(n Tally) returns Tally\n\treturn n\nend 'same'\n\nfunction bump(mutates n Tally)\n\tn = 1\nend 'bump'\n\nfunction main() returns ExitCode\n\tvar assigned = same(1)\n\tassigned = same(2)\n\tvar counted = 0 as Tally\n\tcounted = counted + 1\n\tvar handed = 0 as Tally\n\tbump(handed)\n\treturn 0\nend 'main'\n"
