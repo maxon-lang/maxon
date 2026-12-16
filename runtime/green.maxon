@@ -929,7 +929,9 @@ function enterBlocking()
 end 'enterBlocking'
 
 // exitBlocking is Go's exitsyscall: the thread takes its processor back when the monitor did not take it, or else an idle
-// one, or else the green thread goes to the global run queue and the thread stops until it is handed a processor.
+// one, or else the green thread goes to the global run queue and the thread stops until it is handed a processor. A green
+// thread that goes on with a processor takes an ask that came during the call (honourAsk): the ask's signal found the thread
+// in the call and stopped nothing (stopFinding), as Go's exitsyscall leaves gp.preempt set for the next prologue to take.
 function exitBlocking()
 	let context = __Raw.threadContext()
 	if __Raw.loadWord(context, offset: contextSyscallOffset) == unset then return
@@ -939,6 +941,7 @@ function exitBlocking()
 	if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procRunning) == procSyscall 'kept'
 		__Raw.storeRelease(proc, offset: procThreadOffset, value: context)
 		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
+		honourAsk(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
 		return
 	end 'kept'
 	__Raw.storeWord(context, offset: contextProcOffset, value: noProc)
@@ -953,6 +956,7 @@ function exitBlocking()
 		// The green thread runs on with no switch, so its run on the processor it takes opens here and not in execute.
 		runLogOpen(scheduler, proc: idle, g: __Raw.loadWord(context, offset: contextGreenOffset))
 		takeGreenClockBack(context)
+		honourAsk(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
 		return
 	end 'idle'
 	lostWakeHold(scheduler, mark: testNoProcSeen, waitFor: testSpinnerIdled)
@@ -975,11 +979,14 @@ function stopAsked(context Count, g Count)
 	switchToScheduler(context, intent: intentPreempted)
 end 'stopAsked'
 
-// honourAsk is the check of a message's start (serviceStart), as Go's function prologue checks g.preempt: a green thread
-// the monitor asked to stop stops there. Messages that ready one another run almost wholly in the runtime's code, where no
-// asynchronous stop lands, and each on a green thread of its own, so without the check their slice would never end.
+// honourAsk is the check of a message's start (serviceStart) and of a blocking call's return (exitBlocking), as Go's function
+// prologue checks g.preempt: a green thread the monitor asked to stop stops there. Messages that ready one another run almost
+// wholly in the runtime's code, where no asynchronous stop lands, and each on a green thread of its own, so without the check
+// their slice would never end.
 function honourAsk(context Count, g Count)
-	if __Raw.loadAcquire(g, offset: greenPreemptOffset) == set then stopAsked(context, g: g)
+	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return
+	if bitsSet(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedTestHoldsOffset, bits: testHoldNoPreempt) then return
+	stopAsked(context, g: g)
 end 'honourAsk'
 
 // stopFinding is what a thread the monitor has stopped (suspended on Windows, in the preemption signal's handler on Linux
@@ -993,8 +1000,7 @@ function stopFinding(context Count, g Count, instruction Count, stackPointer Cou
 	if g == noGreen or __Raw.loadWord(context, offset: contextGreenOffset) != g then return preemptCountUnaskedOffset
 	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return preemptCountUnaskedOffset
 	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return preemptCountCallOffset
-	let holds = __Raw.loadAcquire(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedTestHoldsOffset)
-	if (holds and testHoldNoPreempt) != 0 then return preemptCountUnsafeOffset
+	if bitsSet(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedTestHoldsOffset, bits: testHoldNoPreempt) then return preemptCountUnsafeOffset
 	let stack = __Raw.loadWord(g, offset: greenStackOffset)
 	if stack == noStack then return preemptCountUnsafeOffset
 	let lowest = pooledStackFloor(stack)

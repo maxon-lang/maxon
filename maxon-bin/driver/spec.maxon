@@ -101,6 +101,23 @@ let lostPrefix = "LOST"
 // skips it.
 let droppedPrefix = "DROPPED"
 
+let passPrefix = "PASS"
+
+let failPrefix = "FAIL"
+
+let skipPrefix = "SKIP"
+
+// recordIndent starts each line but the first of a test's record in the run's report (recordLine), as go test indents what a
+// test logged under its result line: the gate's spec step takes a record with the indented lines after it, and no line that a
+// program wrote, such as the dump of its runtime's state, reads as a record of its own.
+let recordIndent = "    "
+
+// recordLine is a test's record in the run's report: its prefix, its key and what became of it, each line of that after the
+// first indented (recordIndent).
+function recordLine(prefix String, key String, detail String) returns String
+	return "{prefix} {key}: {detail.replace("\n", with: "\n{recordIndent}")}\n"
+end 'recordLine'
+
 // The value that a member of a set has in the map that holds the set.
 let setMember = 1 as Count
 
@@ -1198,7 +1215,7 @@ type SpecRun
 		if options.reportsNew() and not held.has(job.key) and (recordsHere or not listed.has(job.key)) 'fresh'
 			print("{newPrefix} {job.key}\n")
 		end 'fresh'
-		if options.verbose then print("PASS {job.key}\n")
+		if options.verbose then print("{passPrefix} {job.key}\n")
 	end 'notePass'
 
 	// recordScope has the next list hold the scope of a test that this host passed: a new pass is scoped to the host, a scoped row
@@ -1213,7 +1230,7 @@ type SpecRun
 	// noteLost counts a test of the list that did not pass, which a run that requires the list reports.
 	function noteLost(mutates self, key String, what String)
 		lost = offsetBy(lost, by: 1)
-		print("{lostPrefix} {key}: {what}\n")
+		print(recordLine(lostPrefix, key: key, detail: what))
 	end 'noteLost'
 
 	// take counts the result of the test of job and prints what the run says of it. A test of the list stays in it unless
@@ -1234,15 +1251,15 @@ type SpecRun
 			if holds and options.requirePassed 'lost'
 				self.noteLost(job.key, what: result.detail)
 			end 'lost' else 'new'
-				print("FAIL {job.key}: {result.detail}\n")
+				print(recordLine(failPrefix, key: job.key, detail: result.detail))
 			end 'new'
 			if inList then keptKeys.push(job.key.clone())
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			self.countSkip(result.detail)
-			if options.verbose then print("SKIP {job.key}: {result.detail}\n")
+			if options.verbose then print(recordLine(skipPrefix, key: job.key, detail: result.detail))
 			if inList and job.test.skips.count() > 0 'converted'
 				if options.record 'dropped'
-					print("{droppedPrefix} {job.key}: {result.detail}\n")
+					print(recordLine(droppedPrefix, key: job.key, detail: result.detail))
 				end 'dropped' else if holds and options.requirePassed 'lost'
 					self.noteLost(job.key, what: "skipped: {result.detail}")
 				end 'lost'

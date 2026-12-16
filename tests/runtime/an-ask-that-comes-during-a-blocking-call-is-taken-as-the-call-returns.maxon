@@ -1,0 +1,29 @@
+// The monitor asks a running green thread to stop with a signal, which a thread that has entered a blocking call since takes in
+// the runtime's code, where no stop lands (stopFinding counts it in a call), so the ask is still set as the call returns. A green
+// thread whose loop is mostly a bracketed call, a clock read, is asked so nearly every slice, and retake takes its processor in
+// the others, which is no stop: it must take the ask as the call returns, as Go's exitsyscall leaves gp.preempt for the next
+// prologue. The test sets the ask inside the bracket, where that signal leaves it.
+//> the ask set during a blocking call was taken as the call returned
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testAsked"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testAsked(g Count) returns Count
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	let before = procSum(scheduler, offset: procPreemptsOffset)
+	enterBlocking()
+	__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+	exitBlocking()
+	let taken = __Raw.wrappingSub(procSum(scheduler, offset: procPreemptsOffset), right: before)
+	if taken != 1 then panic("an ask set during a blocking call was taken {taken} times as the call returned, not once")
+	testWrite("the ask set during a blocking call was taken as the call returned\n")
+	return 0
+end 'testAsked'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

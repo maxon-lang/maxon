@@ -416,7 +416,7 @@ end 'markedShed'
 function serviceShedStart(state Count, slot Count) returns Count
 	serviceStart(state)
 	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
-	if stoppedNow(handle) 'stopped'
+	if bitsSet(handle, offset: serviceGateOffset, bits: serviceStoppedNow) 'stopped'
 		// A service stopped at once never sheds again, so its horizon is never read.
 		return shedStopped
 	end 'stopped'
@@ -896,7 +896,7 @@ function servicePostedStart(state Count, horizon Count) returns Count
 	if horizon != 0 and handle != endedServiceRecord() and __Raw.loadWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1))) == record 'horizon'
 		__Raw.storeWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1)), value: noHorizon)
 	end 'horizon'
-	if closed or (postedMark(record) and postedCancelled) != 0 or stoppedNow(handle) or armedHasEnded(handle) or not serviceStateHeld(state) 'dropped'
+	if closed or (postedMark(record) and postedCancelled) != 0 or bitsSet(handle, offset: serviceGateOffset, bits: serviceStoppedNow) or bitsSet(handle, offset: serviceArmedOffset, bits: armedEnded) or not serviceStateHeld(state) 'dropped'
 		return postedDropped
 	end 'dropped'
 	return postedRun
@@ -929,17 +929,12 @@ end 'serviceNotifyStopped'
 // armedListAdd marks it cancelled, and its caller queues it at once, so it drops what it holds.
 let armedEnded = 2 as Count
 
-// armedHasEnded is whether the end of a service has taken back its arms, after which none is listed.
-function armedHasEnded(svc Count) returns bool
-	return (__Raw.loadAcquire(svc, offset: serviceArmedOffset) and armedEnded) != 0
-end 'armedHasEnded'
-
 // endedServiceMessage is whether a behaviour's record is a posted message to a service that has ended, which its start only
 // drops: an event that came as the service ended queued it (servicePostedStart). It is no work main left, so it runs where
 // nothing else starts after main (startedAfterMain).
 function endedServiceMessage(record Count) returns bool
 	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
-	return target == endedServiceRecord() or armedHasEnded(target)
+	return target == endedServiceRecord() or bitsSet(target, offset: serviceArmedOffset, bits: armedEnded)
 end 'endedServiceMessage'
 
 function postedPrevOffset() returns Count
@@ -1165,16 +1160,11 @@ function isWatch(cell Count) returns bool
 	return __Raw.loadWord(cell, offset: greenKindOffset) == greenAwaited and __Raw.loadWord(cell, offset: greenCodeOffset) == noGreenCode and __Raw.loadWord(cell, offset: greenServiceOffset) != noService
 end 'isWatch'
 
-// stoppedNow is whether a service was stopped at once.
-function stoppedNow(handle Count) returns bool
-	return (__Raw.loadAcquire(handle, offset: serviceGateOffset) and serviceStoppedNow) != 0
-end 'stoppedNow'
-
 // serviceStopStart is serviceStart of a message of a type that implements StopsNow, and says whether it runs or its service
 // was stopped at once.
 function serviceStopStart(state Count) returns Count
 	serviceStart(state)
-	if stoppedNow(__Raw.wrappingSub(state, right: serviceStateOffset)) then return stopStopped
+	if bitsSet(__Raw.wrappingSub(state, right: serviceStateOffset), offset: serviceGateOffset, bits: serviceStoppedNow) then return stopStopped
 	return stopRun
 end 'serviceStopStart'
 
