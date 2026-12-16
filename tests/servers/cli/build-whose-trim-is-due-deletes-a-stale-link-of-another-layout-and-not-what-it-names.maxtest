@@ -1,0 +1,35 @@
+let BuildTrimCaseDirName = "cli-build-whose-trim-is-due-deletes-a-stale-link"
+
+// OtherLayoutFile and OtherLayoutLink lie in a directory of the cache root that no compiler of this release writes.
+let OtherLayoutFile = "projects/v0/old.tmp"
+
+let OtherLayoutLink = "projects/v0/linked"
+
+let TrimLinkedDirName = "linked"
+
+let TrimLinkedFileName = "kept.entry"
+
+let TrimLinkedContent = "what the link names"
+
+let BuiltOutput = "main"
+
+test 'a build whose trim of the cache root is due deletes a stale file and a stale link of a layout no compiler writes, and keeps the stale file the link names'
+	let staged = harness.CommandCase.stagedProgram(BuildTrimCaseDirName, program: harness.WellFormedMainSource)
+	harness.stageTree(staged.cacheRoot, files: [cacheFile(OtherLayoutFile, content: "stale")])
+	let stale = compilersDirIn(staged.cacheRoot).join(FilePath.fromSlash(OtherLayoutFile))
+	let linked = harness.stagingDir("{staged.root.join(TrimLinkedDirName).path}")
+	let kept = linked.join(TrimLinkedFileName)
+	harness.writeStagedFile(kept, content: TrimLinkedContent)
+	let link = compilersDirIn(staged.cacheRoot).join(FilePath.fromSlash(OtherLayoutLink))
+	harness.plantedDirectoryLink(link, target: "{linked.path}")
+	// The trim reads a link's time as the time of what it names, so the directory the link names is made stale too.
+	for old in [stale.clone(), kept.clone(), linked.clone()] 'backdated'
+		harness.backdatedToTheYear2000(old)
+	end 'backdated'
+	let what = "`maxon {harness.BuildCommandName} {harness.StagedProgramFileName}` over a cache root never trimmed"
+	try staged.expectBuilt(staged.run([harness.BuildCommandName, harness.StagedProgramFileName]), output: BuiltOutput, what: what)
+	try Expect.isFalse(File.exists(stale), message: "{what} left {stale.path}, unused for five days, so it trimmed nothing.")
+	try Expect.isFalse(File.exists(link), message: "{what} left the link {link.path}, whose directory was unused for five days.")
+	try Expect.equal(harness.fileText(kept), expected: TrimLinkedContent, message: "{what} deleted or changed {kept.path}, which the link names: the trim followed the link out of the cache root.")
+	staged.discard()
+end 'a build whose trim of the cache root is due deletes a stale file and a stale link of a layout no compiler writes, and keeps the stale file the link names'

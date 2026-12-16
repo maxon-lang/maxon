@@ -25,9 +25,11 @@ end 'main'
 ```
 
 A `var` holding a number names its alias where it is born, locally, at file scope and as a `static`. A bare
-number, arithmetic over bare numbers (`16 * 1024`), a plain `let` constant, and an array, map or tuple literal
-of bare numbers are refused as its initializer (**E2004**); cast it (`var size = (16 * 1024) as ByteCount`).
-A `var` initialized from a value of some alias is that alias.
+number, arithmetic over bare numbers (`16 * 1024`), a plain `let` constant, a number of a range that no alias
+names (arithmetic whose range leaves its operands' alias, as `var v = b * 2` over a `Byte` `b`), and an array, map
+or tuple literal of such numbers are refused as its initializer (**E2004**); cast it
+(`var size = (16 * 1024) as ByteCount`). A `var` initialized from a value of some alias, or from arithmetic over
+one whose range the alias holds, is that alias.
 
 ## Fixed Variables (`let`)
 
