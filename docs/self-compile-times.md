@@ -963,6 +963,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 9b5be529 | A build whose output path names a directory is refused before it compiles, and delivery.maxtest builds into a directory of its own | 272191 | 4256 | 4272 | 4248 | 12303396 | 1121.1 | 1165.7 | desky x64-windows |  | 2515 | 79187 | 3.5 | 7.5 | 2.0 |
 | 2026-12-15 | e6e17bc7 | --sanitize checks proven accesses and empty-slot reads in the native code a module emits, and the spec lane runs sanitized native code in place of the interpreter | 273290 | 4759 | 4817 | 4763 | 12363172 | 1105.4 | 1152.5 | eric-pc x64-windows |  | 2953 | 79280 | 1.6 | 18.1 | 1.3 |
 | 2026-12-15 | c8a07121 | An end of a Windows job's members reads a member's path before it asks whether the member's exit has begun | 273290 | 4663 | 4706 | 4383 | 12363172 | 1121.9 | 1168.3 | desky x64-windows | unsettled | 2410 | 79295 | 4.2 | 4.8 | 1.3 |
+| 2026-12-15 | 5b6b6bfe | SharedSegment.withdraw removes the name an ended publisher left behind | 273317 | 4180 | 4212 | 4333 | 12364004 | 1119.5 | 1166.1 | desky x64-windows |  | 2396 | 79305 | 2.7 | 5.1 | 1.1 |
 
 ## Growth with the size of a program
 
@@ -1083,6 +1084,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 9b5be529 | desky x64-windows | 6 | 63895768 | 10287.2 | 8703 | 1116.8 | 1.999 | 1.76 | 1.76 | — | 167494978 | 2.015 |
 | 2026-12-15 | e6e17bc7 | eric-pc x64-windows | 6 | 63927844 | 10286.9 | 10390 | 1115.9 | 1.999 | 2.01 | 1.83 | — | 167493689 | 2.015 |
 | 2026-12-15 | c8a07121 | desky x64-windows | 6 | 63931778 | 10288.7 | 8875 | 1117.8 | 1.999 | 2.44 | 1.89 | — | 167495664 | 2.015 |
+| 2026-12-15 | 5b6b6bfe | desky x64-windows | 6 | 63932084 | 10288.7 | 9187 | 1119.4 | 1.999 | 2.48 | 1.93 | — | 167495831 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
