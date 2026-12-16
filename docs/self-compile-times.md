@@ -971,6 +971,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | 550c4223 | Every file of the build cache whose contents a compile loads goes through one door, and a file changed on disk is a miss the compile makes again, never a panic or a false diagnostic | 273895 | 4422 | 4355 | 4221 | 12380260 | 1125.6 | 1176.0 | desky x64-windows |  | 2381 | 79309 | 7.5 | 9.1 | 2.1 |
 | 2026-12-15 | af2598f1 | The gate's lanes that compile and run test programs are a part of their own, every gate job has one 40-minute cap, and a part past three quarters of it is named on the run | 273895 | 5053 | 5087 | 5007 | 12380260 | 1113.5 | 1162.8 | eric-pc x64-windows | unsettled | 3018 | 79309 | 3.9 | 18.0 | 1.5 |
 | 2026-12-15 | c48f3b79 | Programs that declare the library's names, built in either order on one cache, write what each writes cold, and a var refused for a range no alias names says so | 273912 | 4125 | 4084 | 4201 | 12380964 | 1118.1 | 1165.9 | desky x64-windows |  | 2417 | 79309 | 2.2 | 3.4 | 0.7 |
+| 2026-12-16 | 98426fce | A union case's payload names its type: an untyped payload is the parser's E2010, never a panic | 273910 | 4252 | 4238 | 4149 | 12380836 | 1119.3 | 1167.4 | desky x64-windows |  | 2345 | 79309 | 2.8 | 10.3 | 1.5 |
 
 ## Growth with the size of a program
 
@@ -1099,6 +1100,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | 550c4223 | desky x64-windows | 6 | 63934112 | 10288.9 | 9140 | 1119.5 | 1.999 | 2.27 | 1.93 | — | 167519115 | 2.015 |
 | 2026-12-15 | af2598f1 | eric-pc x64-windows | 6 | 63932196 | 10287.4 | 10640 | 1121.6 | 1.999 | 2.11 | 1.85 | — | 167517119 | 2.015 |
 | 2026-12-15 | c48f3b79 | desky x64-windows | 6 | 63934112 | 10288.9 | 8562 | 1115.1 | 1.999 | 2.04 | 1.85 | — | 167519115 | 2.015 |
+| 2026-12-16 | 98426fce | desky x64-windows | 6 | 63934112 | 10288.9 | 8812 | 1119.9 | 1.999 | 2.40 | 1.97 | — | 167519115 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
