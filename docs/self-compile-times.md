@@ -988,6 +988,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | 0f618766 | The tls-interop listener cases wait out a cold first start of openssl: the first exchange has its own bound and each case 30 s | 274894 | 4908 | 5017 | 4924 | 12413476 | 1118.9 | 1167.9 | eric-pc x64-windows |  | 2974 | 81259 | 2.2 | 19.6 | 1.2 |
 | 2026-12-16 | 55bf6846 | A check of a described root reads the description's settings, as the build does | 275125 | 4830 | 4868 | 4862 | 12421604 | 1123.2 | 1171.3 | eric-pc x64-windows |  | 2952 | 81259 | 0.4 | 18.5 | 1.5 |
 | 2026-12-16 | 44633002 | maxon fix applies a fix only when its FixKind declares it the only change | 275365 | 4322 | 4178 | 4320 | 12426852 | 1131.5 | 1179.0 | desky x64-windows |  | 2491 | 81259 | 3.6 | 7.0 | 0.9 |
+| 2026-12-16 | cbaf0c62 | One pair in mxdbg names a file of the debug info and reads it back, for every kind of root and every tier | 275491 | 4274 | 4212 | 4231 | 12433124 | 1131.5 | 1179.7 | desky x64-windows |  | 2523 | 81259 | 5.4 | 9.1 | 1.4 |
 
 ## Growth with the size of a program
 
@@ -1133,6 +1134,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | 0f618766 | eric-pc x64-windows | 6 | 64310129 | 10331.8 | 10656 | 1122.8 | 1.999 | 2.11 | 1.86 | — | 167582490 | 2.015 |
 | 2026-12-16 | 55bf6846 | eric-pc x64-windows | 6 | 64310142 | 10331.5 | 10625 | 1128.2 | 1.999 | 2.16 | 1.87 | — | 167584931 | 2.015 |
 | 2026-12-16 | 44633002 | desky x64-windows | 6 | 64328063 | 10341.8 | 8812 | 1115.7 | 1.999 | 1.73 | 1.77 | — | 167593521 | 2.015 |
+| 2026-12-16 | cbaf0c62 | desky x64-windows | 6 | 64377324 | 10345.6 | 9437 | 1114.8 | 1.999 | 2.65 | 2.03 | — | 167593513 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
