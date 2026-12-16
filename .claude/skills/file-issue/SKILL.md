@@ -51,38 +51,45 @@ first, so the priority decides what the fleet does next. The tools refuse an iss
 
 ### The four levels
 
+The maintainer's ruling (2026-12-16): **P0 is bugs, P1 is parity, everything else is P2 or P3.** Parity
+is the release gate: the `v0.7.0` milestone is cut once the compiler reaches parity with the old one (#445).
+
 | Level | Meaning | Ask |
 |---|---|---|
-| **P0** now | a red CI lane; a soundness hole (a program the compiler accepts that can corrupt memory, alias across threads, or show a wrong value); wrong output from compiled code; a compiler crash or panic on a valid program | Is main red, or can a correct program go wrong because of this today? |
-| **P1** next | blocks other planned work; is the next step of an accepted design's queue; a compile-time or memory regression that breaks the linear-scaling contract | Is something else waiting on it, or does a ladder bend? |
-| **P2** normal | an ordinary bug; a wrong refusal; a misleading diagnostic; an enhancement whose design is settled | Is it a real defect that nothing waits on? |
-| **P3** later | cleanup; duplication; docs drift; tooling; performance work with no measured regression | Would the language behave the same if it waited? |
+| **P0** bugs | every defect in what the compiler, runtime, library or tools do: a red CI lane; a crash, panic, hang or flake; wrong output; a soundness hole; a wrong refusal or false diagnostic; a leak; a tool that fails or leaves state behind. It carries the `bug` label, and only a defect carries `bug`. | Does it do something wrong today? |
+| **P1** parity | work that brings the compiler to parity with the old one (#445): a `returns-later` feature, an old corpus (#421), an old command or option, or the skipped-spec survey (#451). It carries `returns-later` (or is #445 or #421) and joins the `v0.7.0` milestone. | Did the old compiler have it, and does this one lack it? |
+| **P2** normal | a design or enhancement that is neither: a redesign, a new feature, a misleading diagnostic's wording, a latent hazard no program hits yet, a gap in test coverage | Would a user or the fleet miss it soon? |
+| **P3** later | cleanup; duplication; docs drift; tooling; performance work | Would the language behave the same if it waited? |
 
 ### Deciding
 
-1. **Take the highest level that is true.** A wrong refusal that also blocks a design step is P1, not P2.
-2. **Unverified suspicions:** a suspected soundness hole is P0 until its repro confirms or refutes it, because the repro is the first step. A suspected leak or miscompile with no repro yet is P2, and is raised to P0 when the repro shows it.
-3. **Design issues** take the priority of their remaining implementation work, not of the design.
-4. **Measured versus unmeasured performance:** a superlinear ladder is P1; a constant-factor slowdown with no regression is P3; a measured cost of a few percent with a decided fix is P2.
-5. **A debugger defect** that can show a wrong value is P0 only when it is shown on a real program. Found by reading, it is P2.
+1. **A defect is P0, whatever else it is.** A defect in a parity feature is P0, not P1.
+2. **Not a defect, so not `bug`:** cleanup, duplication, a sentinel or other hazard no program hits, a
+   missing test, docs drift and performance work carry `enhancement` (and `performance` where it fits),
+   never `bug`.
+3. **Unverified suspicions:** a suspected soundness hole, leak or miscompile is P0 until its repro confirms
+   or refutes it, because the repro is the first step.
+4. **Design issues** take the priority of their remaining implementation work, not of the design.
+5. **Performance** is P3, unless a ladder bends (superlinear compile time or memory), which is a defect and P0.
 6. **Instances of a class:** an issue that is one instance of a decision another issue centralises takes that issue's priority, and is planned with it.
 
-### Worked examples (2026-11-16 ranking)
+### Worked examples
 
-- A red Windows lane where a fault escapes the handler: **P0** (ci-red).
-- The compiler panics on a generic alias inside a generic type: **P0** (crash on a valid program).
-- Interface values may cross processors with non-atomic counts, unverified: **P0** (suspected soundness; the repro is the first step).
-- A struct with 65,536 fields takes ~100 s against ~1 s for its neighbours: **P1** (superlinear).
-- The next step of the hashing design's queue: **P1**.
-- A wrong refusal of `BidirectionalIterator with Int`: **P2**.
-- E3005 naming a type by an unrelated library alias: **P2** (misleading diagnostic).
-- Short-string hashing at 1.6x Go, with no regression: **P3**.
+- A red Windows lane where a fault escapes the handler: **P0**.
+- The compiler panics on a generic alias inside a generic type: **P0**.
+- A wrong refusal of `BidirectionalIterator with Int`: **P0**.
+- A struct with 65,536 fields takes ~100 s against ~1 s for its neighbours: **P0** (superlinear).
+- WebAssembly output, which the old compiler had: **P1** (`returns-later`).
+- An old corpus slice: **P1** (#421).
+- Removing `Option` from the language: **P2** (a redesign).
+- E3005 naming a type by an unrelated library alias: **P2** (wording).
+- Short-string hashing at 1.6x Go, with no regression: **P3** (performance).
 - Six hand-written copies of one error string: **P3** (duplication).
 
 ### When to ask
 
-Send it to the `planner` when two levels both fit and the choice changes what runs next. That means a
-P0/P1 call on a suspected soundness or scaling issue, or a P1 that depends on reading a design queue.
+Send it to the `planner` when whether it is a defect, or whether the old compiler had it, is unclear and
+the answer changes what runs next.
 
 ## 4. File it
 
