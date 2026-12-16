@@ -788,35 +788,57 @@ end 'entryGive'
 #endif
 
 // eventWaitArgument is a take's delay in nanoseconds as the timeout argument of the system's wait, the one place a delay
-// reaches it: takeEventsForever is the system's wait with no end. On macOS and Windows any other delay is cut to the longest
-// wait the system is given (longestEventWaitNanos, from longestKeventSeconds or longestPortWaitMillis), since each system
-// refuses or misreads a longer timeout; a wait so cut waits again for the time left (takeEvents). On macOS the argument is the
-// thread's block's timespec, which it fills, and on Windows it counts milliseconds (waitMillis). On Linux, whose epoll_wait
-// counts whole milliseconds, a wait that waits has no timeout: the wait timer, armed to the nanosecond, ends it (eventsWaited).
+// reaches it: takeEventsForever is the system's wait with no end. On Windows any other delay is cut to the longest wait the
+// system is given (longestEventWaitNanos), since it misreads a longer timeout, and counts milliseconds (waitMillis); a wait so cut
+// waits again for the time left (takeEvents). On Linux, whose epoll_wait counts whole milliseconds, and on macOS, whose kevent
+// gives its timeout leeway, a wait that waits has no timeout: the wait timer, armed to the nanosecond, ends it (eventsWaited). A
+// take that does not wait is given a zero timeout, on macOS the thread's block's timespec, which it fills.
 function eventWaitArgument(context Count, delay Count) returns Count
+	#if os(Windows)
+		if delay == takeEventsForever then return eventWaitForeverMillis
+		return waitMillis(eventWaitCut(delay))
+	#endif
+	#if os(Linux)
+		if delay == takeEventsNoWait then return eventNoWaitMillis
+		return eventWaitForeverMillis
+	#endif
 	#if os(macOS)
-		if delay == takeEventsForever then return noTimeout
-		let cut = eventWaitCut(delay)
+		if delay != takeEventsNoWait then return noTimeout
 		let timeout = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset)
-		__Raw.storeWord(timeout, offset: 0, value: cut / nanosPerSecond)
-		__Raw.storeWord(timeout, offset: wordBytes, value: cut mod nanosPerSecond)
+		__Raw.storeWord(timeout, offset: 0, value: 0)
+		__Raw.storeWord(timeout, offset: wordBytes, value: 0)
 		return timeout
-	#else
-		#if os(Windows)
-			if delay == takeEventsForever then return eventWaitForeverMillis
-			return waitMillis(eventWaitCut(delay))
-		#else
-			if delay == takeEventsNoWait then return eventNoWaitMillis
-			return eventWaitForeverMillis
-		#endif
 	#endif
 end 'eventWaitArgument'
 
-#if os(Windows) or os(Linux)
-	// eventTimerKey is the key of the wait timer's expiry, which ends a timed wait of the event queue: on Windows a wait packet's
-	// completion (initWaitTimer), on Linux a timerfd's event (initEventQueue). It is no entry's address, and neither eventBreakKey
-	// nor Windows' eventPollKey.
-	let eventTimerKey = 3 as Count
+// eventTimerKey is the key of the wait timer's expiry, which ends a timed wait of the event queue: on Windows a wait packet's
+// completion (initWaitTimer), on Linux a timerfd's event (initEventQueue), on macOS a critical timer of the kqueue, whose ident it
+// is too (eventTimerArm). It is no entry's address, and neither eventBreakKey nor Windows' eventPollKey nor macOS's eventReapKey.
+let eventTimerKey = 3 as Count
+
+#if os(Linux) or os(macOS)
+	// timerAtOnce is the delay of an arm of the wait timer that expires at once: an it_value of 0 would take Linux's arm back.
+	let timerAtOnce = 1 as Count
+
+	// eventTimerTaken is a take's sight of the wait timer's expiry. A take that did not wait may have taken it from the thread that
+	// waits in the event queue, which has no timeout but it: it passes it on as an expiry, which that thread's take reads as its
+	// timeout and waits on for any time left. A break would end that take early.
+	function eventTimerTaken(context Count, scheduler Count, delay Count)
+		if delay == takeEventsNoWait then eventTimerArm(context, scheduler: scheduler, delay: timerAtOnce)
+	end 'eventTimerTaken'
+
+	// eventsWaited waits up to delay nanoseconds for events when none is ready, takes them into the thread's block and gives their
+	// count, 0 when the wait ended with none, at its timeout or a signal. A timed wait arms the wait timer, whose expiry, when the
+	// wait took nothing else, is that timeout: the take waits again for any time left (takeEvents), as from a system's timeout.
+	function eventsWaited(context Count, delay Count) returns Count
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		let timed = delay != takeEventsForever and delay != takeEventsNoWait
+		if timed then eventTimerArm(context, scheduler: scheduler, delay: delay)
+		let got = eventQueueWait(context, scheduler: scheduler, events: events, delay: delay)
+		if timed and got == 1 and __Raw.loadWord(events, offset: eventKeyOffset) == eventTimerKey then return 0
+		return got
+	end 'eventsWaited'
 #endif
 
 // takeEvents takes what has come, waiting up to delay nanoseconds for something when nothing has, and gives the list of the green

@@ -75,7 +75,7 @@ the root README's section "The runtime". `maxon check runtime` checks it, and `.
 | `macos_socket.maxon` | the calls of `socket.maxon` on macOS | libSystem's `socket` and `accept`, then `O_NONBLOCK` and `FD_CLOEXEC` set after them, and `read` and `write` |
 | `windows_socket.maxon` | the calls of `socket.maxon` on Windows | ws2_32's `WSASocketW` (`WSA_FLAG_OVERLAPPED \| WSA_FLAG_NO_HANDLE_INHERIT`), `accept`, `connect`, `recv`, `send` and the rest, then `FIONBIO` set after a socket is made or accepted (and `HANDLE_FLAG_INHERIT` cleared on an accepted one), each giving its result or -error (`WSAGetLastError`). A PE imports from kernel32 alone, so the runtime loads `ws2_32.dll` at the first socket, starts it (`WSAStartup`), and finds the functions of it and of ntdll that the sockets call by name (`GetProcAddress`), as it finds `ProcessPrng`; their addresses are the table (`winsockTable`) that the scheduler's record points at, and the calls go by `__Raw.callHostN`. A vectored send is one `WSASend` of the pair's `WSABUF`s, built before the io vector on each call (an iovec's address and length are a `WSABUF`'s length and address, reversed); a send, of one buffer or of the pair, asks for at most 512 KB (`sendMostBytes`), since Windows takes a send that does not wait whole however large it is, so that a peer that stops reading would never park the sender and its write deadline would never apply; and a file is sent by `mswsock.dll`'s `TransmitFile` of at most 256 KB, found by name too (with `WSASend`, `WSAGetOverlappedResult`, kernel32's `SetFilePointerEx` and ntdll's wait completion packet calls): it is made with an `OVERLAPPED` at the file's position, which it does not move, and the green thread parks on a user event's entry that a wait completion packet ties the call's event to |
 | `windows_poll.maxon` | `eventRegisterSocket`, and the poll of a socket's entry on Windows | the readiness of a socket by AFD poll ("The readiness of a socket on Windows" below) |
-| `macos_green.maxon` | — | the macOS part of green threads, in `#if os(macOS)`: stacks by `mmap`, the clock and the monitor's sleep, the pthread the monitor signals and SIGURG let through to it (`pthread_sigmask`), the clock the preemption signal's handler reads (`signalNanos`), and the event queue, a kqueue with user events, a handle's read and write filters and a child's exit filter (`processWatch`) |
+| `macos_green.maxon` | — | the macOS part of green threads, in `#if os(macOS)`: stacks by `mmap`, the clock and the monitor's sleep on a critical timer of its own kqueue, the pthread the monitor signals and SIGURG let through to it (`pthread_sigmask`), the clock the preemption signal's handler reads (`signalNanos`), and the event queue, a kqueue with user events, a critical wait timer, a handle's read and write filters and a child's exit filter (`processWatch`) |
 | `mailbox.maxon` | `serviceAcquire` | a service's messages as behaviours on its record: the acquire that a compiled message calls with the behaviour's record (its request slot exchanged into the service's chain of request slots, Verona's queue of one cown), and the release that a behaviour's thunk calls after its body (through `behaviourRelease`), which hands the service to the behaviour queued after it; the thunk then drops its hold on the service |
 
 ## The readiness of a socket on Windows
@@ -152,9 +152,11 @@ two ticks (a sleep, a `Timer` and a `Ticker` all wait there for the earliest of 
 
 ## The wait for the earliest timer on Linux and macOS
 
-macOS waits by kevent's own timeout, a timespec. Linux's `epoll_wait` counts its timeout in whole milliseconds, so a wait for a
-timer 0.4 ms away would last a millisecond and a 1 kHz `SampleTimer`'s ticks would come about 2 ms and about 0 ms apart. Go's
-`netpoll_epoll.go` waits by that timeout; the runtime does on Linux what Go does on Windows:
+Linux's `epoll_wait` counts its timeout in whole milliseconds, so a wait for a timer 0.4 ms away would last a millisecond and a
+1 kHz `SampleTimer`'s ticks would come about 2 ms and about 0 ms apart. kevent's timeout is a kernel wait of system urgency,
+which xnu gives leeway of an eighth of the wait, up to 1 ms, in any tier (`timer_compute_leeway`'s kernel parameters), so a
+10 ms sleep would end about 1 ms late. Go's `netpoll_epoll.go` and `netpoll_kqueue.go` wait by those timeouts; the runtime does
+on Linux and macOS what Go does on Windows:
 
 - **A timerfd** (`initEventQueue`), `CLOCK_MONOTONIC`, the clock of `nanotime`, made with the scheduler's record and held at
   `schedWaitTimerOffset`, registered with the epoll fd edge-triggered under `eventTimerKey`. One serves, since at most one thread
@@ -166,6 +168,13 @@ timer 0.4 ms away would last a millisecond and a 1 kHz `SampleTimer`'s ticks wou
   takes the expiry passes it on as an expiry, arming the timer to expire at once (`eventsTaken`): a break, which Windows passes
   the packet on as, would end the waiting take before its deadline. A wait with no end, and a take that does not wait, arm none;
   a stale expiry ends a wait with no end with nothing to do.
+- **On macOS the wait timer is an EVFILT_TIMER of the kqueue marked `NOTE_CRITICAL`**, which xnu arms with no leeway, under
+  `eventTimerKey` as its ident and key (`eventTimerArm`, `criticalTimerArm`): an arm while one is pending moves it, the wait has
+  no timeout, and its expiry is the timeout as on Linux; a take that does not wait passes an expiry it took on the same way. The
+  monitor sleeps on such a timer too, in a kqueue of its own (`monitorTimerSleep`), as it sleeps on a high-resolution timer on
+  Windows. Under a hypervisor (CI's macOS runners are virtual Macs) a virtual processor that is idle at the deadline is woken up
+  to half the wait late: its host gives its own wait for the guest's timer that leeway, which no flag of the guest's takes off,
+  so the bound the runtime keeps on macOS is the wait's end on bare metal and half the wait past it in such a guest.
 
 ## Rules a runtime file follows
 
@@ -293,7 +302,8 @@ goroutine's is. Where it differs from Go, and why:
   monitor last suspended it (`preemptThread`), since a suspension waits until the system runs the thread and spends that
   turn, so that asking again a thread that a loaded machine runs seldom would keep it from running at all. On Windows the
   monitor sleeps on a high-resolution waitable timer (Go's usleep2HighRes), without which its sleeps and asks again would
-  come no faster than 15.6 ms apart. A stop is taken only with at least `asyncPreemptStackBytes` (an ABI table row, which the
+  come no faster than 15.6 ms apart, and on macOS on a critical kqueue timer, without which xnu's timer coalescing could
+  stretch a 10 ms sleep up to ~100 ms. A stop is taken only with at least `asyncPreemptStackBytes` (an ABI table row, which the
   link holds `rt.asyncPreempt`'s frame and what a stop reaches before the stack switch to) between the stack pointer and the
   guard (`stopFinding`, Go's `isAsyncSafePoint` test of `asyncPreemptStack`), and on Windows only where `GetThreadContext`
   reports the thread outside the kernel's exception and system-call handling (`redirectable`, Go's `preemptM`).
@@ -372,6 +382,11 @@ goroutine's is. Where it differs from Go, and why:
   system makes one (Windows 10 1803 on), and otherwise by `Sleep`, whose resolution is the system timer's (often 15.6 ms): there
   a green thread runs 10 ms to about 30 ms before it is stopped. Any other thread that sleeps does so on a timer made for the
   sleep: a waitable timer has one due time and wakes one waiter, so a thread that shared the monitor's would move its wake.
+- **The monitor sleeps on a critical kqueue timer on macOS** (`monitorTimerSleep`), an EVFILT_TIMER marked `NOTE_CRITICAL` in a
+  kqueue of its own, made as it starts: xnu gives a `nanosleep` leeway in proportion to its length, up to the most of the
+  process's timer coalescing tier (`kern.timer_coalesce_*`, ~100 ms in the background), which would stretch its 10 ms rounds, and with them a debugger's
+  release of a held green thread and the asks of preemption, to ten times as long. Every other thread's sleep is a backoff or a
+  wait whose wake changes nothing, and keeps `nanosleep`.
 - **A child of macOS inherits the raised open-file limit.** The scheduler raises the soft RLIMIT_NOFILE to the hard one as it
   is made (`ulimit.maxon`), on macOS no higher than `kern.maxfilesperproc`, as Go's syscall package does at start-up; a
   program whose code reaches no scheduler keeps the limit it was given. Go gives a child the limit the process started with

@@ -5547,7 +5547,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   suspendLock).
 - **Timers and the event queue.** A sleeping green thread (`greenSleep`) is on one heap under the scheduler's lock; the thread
   that waits in the event queue waits until the earliest timer, ended at that timer's time and not at a whole millisecond or a
-  tick of the system's timer (Windows' high-resolution waitable timer, Linux's timerfd, kevent's timespec: `runtime/README.md`),
+  tick of the system's timer (Windows' high-resolution waitable timer, Linux's timerfd, macOS's critical kqueue timer: `runtime/README.md`),
   and a new earlier one breaks its wait. The event queue is a
   completion port on Windows (`GetQueuedCompletionStatusEx`, broken by `PostQueuedCompletionStatus`), epoll with an
   eventfd on Linux and a kqueue on macOS; a completion whose key is an event entry's readies the green thread that

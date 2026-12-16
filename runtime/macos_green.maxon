@@ -138,8 +138,9 @@
 		__Raw.storeWord(change, offset: macosKeventUdataOffset, value: key)
 	end 'fillKevent'
 
-	// longestKeventSeconds is the longest wait kevent is given, as Go's netpoll gives it: Darwin refuses a longer timeout with
-	// EINVAL, and a wait that ends at it with nothing come is taken again with the time that is left.
+	// longestKeventSeconds is the longest wait the event queue's wait timer is armed for, Go's netpoll's cut of its kevent timeout,
+	// which keeps an arm's deadline far from the kernel's overflow; a wait that ends at it with nothing come is taken again with the
+	// time that is left.
 	let longestKeventSeconds = 1000000 as Count
 
 	let longestEventWaitNanos = (longestKeventSeconds * nanosPerSecond) as Count
@@ -170,19 +171,22 @@
 		return failed(got) and (errnoOf(got) == macosEintr or errnoOf(got) == macosEtimedout)
 	end 'waitEndedEarly'
 
-	// eventsWaited waits up to delay nanoseconds for events when none is ready, takes them into the thread's block, whose timespec
-	// holds the wait, and gives their count, 0 when the wait ended with none, at its timeout or a signal.
-	function eventsWaited(context Count, delay Count) returns Count
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
-		let timeout = eventWaitArgument(context, delay: delay)
-		let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: noChanges, arg3: noKevents, arg4: events, arg5: eventSlots, arg6: timeout))
+	// keventTake takes at most slots events of a kqueue into events, waiting as timeout says, and gives the count or -errno.
+	function keventTake(queue Count, events Count, slots Count, timeout Count) returns Count
+		return checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: noChanges, arg3: noKevents, arg4: events, arg5: slots, arg6: timeout))
+	end 'keventTake'
+
+	let eventKeyOffset = macosKeventUdataOffset
+
+	// eventQueueWait is the kqueue's wait of eventsWaited.
+	function eventQueueWait(context Count, scheduler Count, events Count, delay Count) returns Count
+		let got = keventTake(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), events: events, slots: eventSlots, timeout: eventWaitArgument(context, delay: delay))
 		if failed(got) 'failed'
 			if waitEndedEarly(got) then return 0
 			panic("the event queue's wait failed")
 		end 'failed'
 		return got
-	end 'eventsWaited'
+	end 'eventQueueWait'
 
 	// eventsTaken gives the list of the green threads that the got events in the thread's
 	// block readied. An event that came was reset as
@@ -197,7 +201,9 @@
 				tookBreak(scheduler, delay: delay)
 			end 'break' else if key == eventReapKey 'reap'
 				heldZombiesLook()
-			end 'reap' else 'entry'
+			end 'reap' else if key == eventTimerKey 'timer'
+				eventTimerTaken(context, scheduler: scheduler, delay: delay)
+			end 'timer' else 'entry'
 				let flags = __Raw.loadWord16(event, offset: macosKeventFlagsOffset)
 				let modes = readiedModes(__Raw.loadWord16(event, offset: macosKeventFilterOffset), flags: flags)
 				list = entryEventTaken(context, key: key, readable: (modes and readiedRead) != 0, writable: (modes and readiedWrite) != 0, errored: eventIsError(flags), list: list)
@@ -207,8 +213,9 @@
 		return list
 	end 'eventsTaken'
 
-	// eventReapKey is the ident and the key of the reap timer (armReapTimer): no entry's address, and not eventBreakKey.
-	let eventReapKey = 3 as Count
+	// eventReapKey is the ident and the key of the reap timer (armReapTimer): no entry's address, and neither eventBreakKey nor
+	// eventTimerKey.
+	let eventReapKey = 4 as Count
 
 	// armReapTimer has the kqueue report eventReapKey once, heldZombiesLookMs from now (EVFILT_TIMER, whose data is milliseconds), for
 	// the take that sees it to look at the held zombies again (heldZombiesLook). An arm while one is pending moves it.
@@ -223,6 +230,45 @@
 		let result = submitChanges(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), ident: eventReapKey, flags: macosEvDelete, fflags: noFilterFlags, key: eventReapKey, filter: macosEvfiltTimer, changes: oneChange, data: noFilterData)
 		if failed(result) and errnoOf(result) != macosEnoent then panic("cannot take the event queue's reap timer off")
 	end 'disarmReapTimer'
+
+	// The timed waits whose end the scheduler keeps to, the monitor's sleep and the event queue's wait for the earliest timer, end
+	// on a critical timer: Go's usleep2HighRes and its high-resolution wait timer of os_windows.go, which the system does not round,
+	// carried to macOS, where Go's sysmon sleeps in usleep and its netpoll waits on kevent's timeout. xnu gives a nanosleep leeway
+	// in proportion to its length, up to the most of its process's coalescing tier (kern.timer_coalesce_*, ~100 ms in the
+	// background), so a 10 ms round of the monitor could last ten, past the bounds its rounds keep (the asks of preemption, the take
+	// of stale events, a debugger's release of a held green thread); kevent's timeout an eighth of the wait up to 1 ms, so a green
+	// thread's sleep would end that late. An EVFILT_TIMER marked NOTE_CRITICAL is armed with no leeway. Every other sleep of a thread
+	// keeps nanosleep: each is a backoff or a wait whose wake changes nothing, which leeway in proportion to it only spaces out.
+
+	// criticalTimerArm has a kqueue report key once, nanos from now, on a critical timer whose ident is key. An arm while one is
+	// pending moves it.
+	function criticalTimerArm(queue Count, key Count, nanos Count)
+		let result = submitChanges(queue, ident: key, flags: macosEvAddOneshot, fflags: macosNoteNsecondsCritical, key: key, filter: macosEvfiltTimer, changes: oneChange, data: nanos)
+		if failed(result) then panic("cannot arm a critical timer of a kqueue")
+	end 'criticalTimerArm'
+
+	// eventTimerArm has the event queue's wait timer expire a delay of nanoseconds from now, cut as eventWaitCut cuts it.
+	function eventTimerArm(context Count, scheduler Count, delay Count)
+		criticalTimerArm(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), key: eventTimerKey, nanos: eventWaitCut(delay))
+	end 'eventTimerArm'
+
+	// monitorTimerKey is the ident and the key of the monitor's timer in its own kqueue.
+	let monitorTimerKey = 1 as Count
+
+	// monitorTimerQueue makes the kqueue the monitor's timer is armed in, once, as startMonitor starts it.
+	function monitorTimerQueue() returns Count
+		let queue = checkedInt(__Raw.callImport0("kqueue"))
+		if failed(queue) then panic("cannot make the kqueue of the monitor's timer")
+		return queue
+	end 'monitorTimerQueue'
+
+	// monitorTimerSleep sleeps the monitor on its kqueue's timer. A signal that ends the wait early only shortens the round, and so
+	// does an expiry of an earlier arm that such a signal left pending.
+	function monitorTimerSleep(queue Count, micros Count)
+		criticalTimerArm(queue, key: monitorTimerKey, nanos: try micros * nanosPerMicro otherwise panic("a sleep of the monitor past a word of nanoseconds"))
+		let got = keventTake(queue, events: __Raw.frameBuffer(macosKeventBytes), slots: oneEvent, timeout: noTimeout)
+		if failed(got) and not waitEndedEarly(got) then panic("the monitor's wait on its timer failed")
+	end 'monitorTimerSleep'
 
 	// sendBreak breaks the wait of the thread in the event queue.
 	function sendBreak(scheduler Count)
@@ -336,7 +382,7 @@
 		let context = __Raw.threadContext()
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		while true 'poll'
-			let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: noChanges, arg3: noKevents, arg4: events, arg5: oneEvent, arg6: eventWaitArgument(context, delay: takeEventsNoWait)))
+			let got = keventTake(__Raw.loadWord(entry, offset: entryHandleOffset), events: events, slots: oneEvent, timeout: eventWaitArgument(context, delay: takeEventsNoWait))
 			if waitEndedEarly(got) then continue 'poll'
 			if failed(got) then panic("the kqueue of an open process's exit cannot be read")
 			return got > 0

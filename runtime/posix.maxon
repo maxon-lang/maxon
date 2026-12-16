@@ -386,9 +386,17 @@
 		if nameLength != 0 then copyBytes(name, target: __Raw.wrappingAdd(target, right: at), count: nameLength)
 	end 'storeJoined'
 
-	// sleepMicros sleeps the monitor for a number of microseconds, through the timespec of its block, or of its frame on a thread that
-	// no scheduler has given a block (WSL's launcher); a signal that ends the sleep early only shortens the round.
+	// sleepMicros sleeps a thread for at least a number of microseconds, through the timespec of its block, or of its frame on a thread
+	// that no scheduler has given a block (WSL's launcher); a signal that ends the sleep early only shortens the round. On macOS the
+	// monitor sleeps on its critical timer instead (monitorTimerSleep).
 	function sleepMicros(context Count, micros Count)
+		#if os(macOS)
+			let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+			if scheduler != noScheduler and __Raw.loadWord(scheduler, offset: schedMonitorOffset) == context 'monitor'
+				monitorTimerSleep(__Raw.loadWord(scheduler, offset: schedMonitorTimerOffset), micros: micros)
+				return
+			end 'monitor'
+		#endif
 		let block = threadBlockSwitch(context)
 		let framed = __Raw.frameBuffer(timespecBytes)
 		let time = framed if block == noThreadBlock else __Raw.wrappingAdd(block, right: threadBlockClockOffset)

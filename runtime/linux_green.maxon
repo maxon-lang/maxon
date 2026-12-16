@@ -21,9 +21,6 @@
 
 	let noOldTimerValue = 0 as Count
 
-	// timerAtOnce is the delay of an arm that expires at once: an it_value of 0 would take the arm back.
-	let timerAtOnce = 1 as Count
-
 	// eventfdWordBytes is what a read or a write of an eventfd moves, its 64-bit count.
 	let eventfdWordBytes = 8 as Count
 
@@ -157,14 +154,10 @@
 		end 'refused'
 	end 'registerEventfd'
 
-	// eventsWaited waits up to delay nanoseconds for events when none is ready, takes them into the thread's block and gives their
-	// count, 0 when the wait ended with none, at its timeout or a signal. A timed wait arms the wait timer, whose expiry, when the
-	// wait took nothing else, is that timeout: the take waits again for any time left (takeEvents), as from a system's timeout.
-	function eventsWaited(context Count, delay Count) returns Count
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
-		let timed = delay != takeEventsForever and delay != takeEventsNoWait
-		if timed then eventTimerArm(context, scheduler: scheduler, delay: delay)
+	let eventKeyOffset = linuxEpollEventDataOffset
+
+	// eventQueueWait is the epoll wait of eventsWaited.
+	function eventQueueWait(context Count, scheduler Count, events Count, delay Count) returns Count
 		#if arch(arm64)
 			let got = __Raw.syscall6(linuxSysEpollPwait, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: events, arg3: eventSlots, arg4: eventWaitArgument(context, delay: delay), arg5: noSignalMask, arg6: linuxSignalMaskBytes)
 		#else
@@ -174,9 +167,8 @@
 			if interrupted(got) then return 0
 			panic("the event queue's wait failed")
 		end 'failed'
-		if timed and got == 1 and __Raw.loadWord(events, offset: linuxEpollEventDataOffset) == eventTimerKey then return 0
 		return got
-	end 'eventsWaited'
+	end 'eventQueueWait'
 
 	// eventsTaken gives the list of the green threads that the got events in the thread's
 	// block readied. A user event's eventfd that was readable is read, so it is not
@@ -190,10 +182,7 @@
 			if key == eventBreakKey 'break'
 				if drainEventfd(context, fd: __Raw.loadWord(scheduler, offset: schedEventBreakOffset)) then tookBreak(scheduler, delay: delay)
 			end 'break' else if key == eventTimerKey 'timer'
-				// A take that did not wait may have taken the expiry from the thread that waits in the event queue, which has no
-				// timeout but it: it passes it on as an expiry, which that thread's take reads as its timeout and waits on for any
-				// time left. A break would end that take early.
-				if delay == takeEventsNoWait then eventTimerArm(context, scheduler: scheduler, delay: timerAtOnce)
+				eventTimerTaken(context, scheduler: scheduler, delay: delay)
 			end 'timer' else 'entry'
 				let mask = __Raw.loadWord32(event, offset: 0)
 				let readable = (mask and (linuxEpollIn or linuxEpollRdhup or linuxEpollHup or linuxEpollErr)) != 0

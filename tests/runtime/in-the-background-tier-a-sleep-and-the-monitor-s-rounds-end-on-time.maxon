@@ -1,0 +1,133 @@
+// xnu gives a nanosleep of a process in the background tier leeway in proportion to its length, up to ~100 ms, so the waits whose
+// end the scheduler keeps to are armed on critical timers, which have none (monitorTimerSleep, eventTimerArm). main puts the
+// process in that tier, then sleeps sleepLaps times, which the thread in the event queue waits out on its wait timer; then it
+// holds a worker liftLaps times, and each time a thread that is no part of the scheduler lifts the hold, as the hold test of the
+// monitor's short bound does, and the worker runs once the monitor's next round sees the lift.
+// Each bound is a median: a background thread waits for a processor behind every thread of a higher tier, and a virtual
+// machine's host takes its processors at times, so a few laps end later than any bound of the runtime's, and the median leaves
+// them out. A virtual processor that is idle at a deadline is woken up to half the wait late, since its host gives its own wait
+// for the guest's timer that leeway, though the guest's xnu arms a critical timer with none: the median of the sleeps is held
+// to lateNanos, half a sleep, and that of the releases to releaseNanos, the monitor's longest round and half of it.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+// runs: manual
+//> the sleeps and the releases ended on time in the background tier
+
+// prioDarwinProcess is PRIO_DARWIN_PROCESS and prioDarwinBackground PRIO_DARWIN_BG, setpriority's switch of the whole process
+// into the background tier.
+let prioDarwinProcess = 4 as Count
+
+let prioDarwinBackground = 0x1000 as Count
+
+let sleepLaps = 21 as Count
+
+let sleepNanos = 10000000 as Count
+
+let lateNanos = sleepNanos / 2
+
+let liftLaps = 5 as Count
+
+let releaseNanos = (monitorLongestMicros * nanosPerMicro * 3 / 2) as Count
+
+// The record's words: the worker's run, written once it runs, the time of the lift, and the worker the lifter lifts.
+let ranOffset = 0 as Count
+
+let liftedOffset = 8 as Count
+
+let workerOffset = 16 as Count
+
+let recordBytes = 24 as Count
+
+// liftAfterMicros is how long the lifter waits before it lifts, for main to have parked and the monitor's rounds to have grown to
+// their longest; mainSleepNanos is how long main sleeps meanwhile.
+let liftAfterMicros = 100000 as Count
+
+let mainSleepNanos = 400000000 as Count
+
+function main() returns ExitCode
+	if intResult(__Raw.callImport3("setpriority", arg1: prioDarwinProcess, arg2: 0, arg3: prioDarwinBackground)) != 0 then panic("the process was not put in the background tier")
+	let context = __Raw.threadContext()
+	let lates = alloc(sleepLaps * wordBytes)
+	for lap in 0 upto sleepLaps 'laps'
+		let before = nanotime(context)
+		greenSleep(sleepNanos)
+		__Raw.storeWord(lates, offset: lap * wordBytes, value: __Raw.wrappingSub(__Raw.wrappingSub(nanotime(context), right: before), right: sleepNanos))
+	end 'laps'
+	let late = medianOf(lates, count: sleepLaps)
+	if late > lateNanos then panic("the median of {sleepLaps} sleeps of {sleepNanos} ns in the background tier ended {late} ns late, past {lateNanos}")
+	free(lates)
+	let delays = alloc(liftLaps * wordBytes)
+	for lap in 0 upto liftLaps 'lifts'
+		__Raw.storeWord(delays, offset: lap * wordBytes, value: heldRelease(context))
+	end 'lifts'
+	let delay = medianOf(delays, count: liftLaps)
+	if delay > releaseNanos then panic("the median of {liftLaps} holds lifted in the background tier was seen {delay} ns later, past {releaseNanos}")
+	free(delays)
+	write(standardOutputStream, text: "the sleeps and the releases ended on time in the background tier\n")
+	return 0
+end 'main'
+
+// heldRelease holds a worker, has a lifter lift the hold while main sleeps, and gives how long after the lift the worker ran.
+function heldRelease(context Count) returns Count
+	let scheduler = schedulerOf(context)
+	let record = alloc(recordBytes)
+	__Raw.storeWord(record, offset: ranOffset, value: unset)
+	__Raw.storeWord(record, offset: liftedOffset, value: unset)
+	let worker = greenSpawn(__Raw.codeAddress("heldWorker"))
+	greenSetArgument(worker, index: 0, value: record)
+	__Raw.storeWord(record, offset: workerOffset, value: worker)
+	__Raw.storeWord(worker, offset: greenHoldOffset, value: greenHeld)
+	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1)
+	greenReady(worker)
+	let lifterContext = newContext()
+	initThread(scheduler, context: lifterContext)
+	__Raw.storeWord(lifterContext, offset: contextHashOffset, value: record)
+	__Raw.storeWord(lifterContext, offset: contextStartCodeOffset, value: __Raw.codeAddress("lifter"))
+	startThread(lifterContext)
+	greenSleep(mainSleepNanos)
+	let ran = __Raw.loadAcquire(record, offset: ranOffset)
+	if ran == unset then panic("a hold lifted in the background tier was not seen within {mainSleepNanos} ns")
+	let delay = __Raw.wrappingSub(ran, right: __Raw.loadAcquire(record, offset: liftedOffset))
+	_ = greenAwait(worker)
+	free(record)
+	return delay
+end 'heldRelease'
+
+// medianOf sorts count words at values in place and gives the middle one.
+function medianOf(values Count, count Count) returns Count
+	for i in 1 upto count 'insert'
+		let value = __Raw.loadWord(values, offset: slot(i))
+		var at = i
+		while at > 0 and __Raw.loadWord(values, offset: slot(at - 1)) > value 'shift'
+			__Raw.storeWord(values, offset: slot(at), value: __Raw.loadWord(values, offset: slot(at - 1)))
+			at = at - 1
+		end 'shift'
+		__Raw.storeWord(values, offset: slot(at), value: value)
+	end 'insert'
+	return __Raw.loadWord(values, offset: slot(count / 2))
+end 'medianOf'
+
+// slot is the offset of a word of an array of them.
+function slot(index Count) returns Count
+	return try index * wordBytes otherwise panic("an index past memory")
+end 'slot'
+
+// lifter lifts the worker's hold as a debugger does, after liftAfterMicros, from a thread that holds no processor, then stops on
+// the idle list as a worker thread does, which the leak check waits for.
+function lifter(context Count) returns Count
+	setThreadIdentity(context)
+	let record = __Raw.loadWord(context, offset: contextHashOffset)
+	let scheduler = schedulerOf(context)
+	sleepMicros(context, micros: liftAfterMicros)
+	if __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen then panic("the worker was not parked as held when its hold was lifted")
+	__Raw.storeRelease(record, offset: liftedOffset, value: nanotime(context))
+	__Raw.storeWord(__Raw.loadWord(record, offset: workerOffset), offset: greenHoldOffset, value: greenNotHeld)
+	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 0)
+	if stopThread(context) then scheduleLoop(context)
+	panic("the lifter was woken after the drain")
+end 'lifter'
+
+// heldWorker records when it runs.
+function heldWorker(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: ranOffset, value: nanotime(__Raw.threadContext()))
+	return 0
+end 'heldWorker'
