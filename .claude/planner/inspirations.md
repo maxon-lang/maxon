@@ -69,6 +69,7 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Test discovery and reports | Go's `loadTestFuncs` and `go test -json`; Rust's libtest |
 | Project files | Zig's `build.zig` and `build.zig.zon` |
 | Landing gate | Go's `cmd/dist test` (per-work output buffers written in registration order, `runPending` as a barrier, `maxbg`); Bors; git ref update compare-and-swap (the landing's fast-forward push to main); the old compiler's CI split into jobs and spec shards |
+| Which project a path is in, and a path's tier (#421's `build-*` slice) | Go's GOROOT package identity (a directory under GOROOT is the standard package itself) and `go run` refusing a non-main package by name; Go's action IDs (every input of an action hashed); Salsa's query dependencies; the old compiler's refusal of a runtime-tier file by name |
 | Scratch entry names and their sweep (#421's `scratch-name-*` slice) | the old compiler's `Run/ScratchName.maxon` and `Run/OwnedLeftovers.maxon` (fixed-width owner field, a parse that judges only its own family, tails); Go cmd/go's `go-build*` work directory (removed at exit, never swept) and its 5-day cache trim |
 | Gate scratch copies and their caching (#730) | Go cmd/go's `testGOCACHE` (fresh work directories, one shared build cache); the old compiler's `scripts/lib/scratch-dir.sh` (a fixed directory that the next run clears) |
 | Running a child process | Go's `os/exec` (a nil `Stdin` is the null device; one handle when `Stdout` is `Stderr`); Swift's `Subprocess` |
