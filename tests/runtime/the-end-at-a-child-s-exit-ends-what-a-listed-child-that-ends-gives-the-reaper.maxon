@@ -1,0 +1,195 @@
+// A run that ends its child's tree at the child's exit ends a process that a member which ends during the end's round gives to the
+// run's reaper, and the run's deadline ends the tree again where that end at the exit was not complete. The child, a shell, starts
+// a second shell that starts a sleeper, and exits; the second shell is then the reaper's child, and the sleeper holds the run's
+// output. The test holds the end before the stat of each child that a children file named (testHoldChildListed): at the first, once
+// the reaper's children file has been read, it kills the second shell and waits until the sleeper is the reaper's child, which the
+// file that was read does not name. In the first trial the end lists the reaper's children again and ends the sleeper, and the run
+// ends at once. In the second the end's bound is short (testShortTreeEnd) and the first hold outlasts it, so the end stops before it
+// lists again and leaves the sleeper; the run then reaches its deadline, whose end ends the sleeper. The run waits on a green thread of
+// its own while main answers the holds.
+// unsupported-targets: x64-windows, arm64-macos
+//> raced: the run reached its deadline: false
+//> raced: its sleeper was the reaper's child at the first hold: true
+//> raced: its sleeper is running: false
+//> past its bound: the run reached its deadline: true
+//> past its bound: part of its tree outlived the deadline's end: false
+//> past its bound: its sleeper was the reaper's child at the first hold: true
+//> past its bound: its sleeper is running: false
+
+let childScript = "sh -c 'sleep 60 & wait' & exit 0"
+
+let runDeadlineMs = 1000 as Count
+
+let holdLookNanos = 200000 as Count
+
+let settleNanos = 1000000 as Count
+
+let settleLooks = 5000 as Count
+
+let childrenRoom = 4096 as Count
+
+// How long the first hold of the second trial keeps the end: past the short bound of an end.
+let pastBoundNanos = (shortTreeEndMs + 200) * nanosPerMilli
+
+// The record that the run's green thread shares with main: the id of the run's child, the kind of the run's result, and whether the
+// run has returned.
+let runChildOffset = 0 as Count
+
+let runKindOffset = 8 as Count
+
+let runDoneOffset = 16 as Count
+
+let runRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	trial("raced", pastBound: false)
+	trial("past its bound", pastBound: true)
+	return 0
+end 'main'
+
+// trial runs the child on a green thread of its own and answers the end's holds: at the first it kills the second shell, and where
+// pastBound keeps the end past its short bound.
+function trial(label String, pastBound bool)
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let short = testShortTreeEnd if pastBound else 0
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldChildListed or short)
+	let record = alloc(runRecordBytes)
+	__Raw.storeWord(record, offset: runChildOffset, value: 0)
+	__Raw.storeWord(record, offset: runDoneOffset, value: unset)
+	let runner = greenSpawn(__Raw.codeAddress("runChildMain"))
+	greenSetArgument(runner, index: 0, value: record)
+	greenReady(runner)
+	var sleeper = 0 as Count
+	var adopted = false
+	while __Raw.loadAcquire(record, offset: runDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		if sleeper == 0 'first'
+			let reaper = parentOf(__Raw.loadAcquire(record, offset: runChildOffset))
+			let shell = otherChild(reaper, except: __Raw.loadAcquire(record, offset: runChildOffset))
+			sleeper = otherChild(shell, except: 0)
+			_ = signalProcess(shell, signal: linuxSigkill)
+			awaitParent(sleeper, parent: reaper)
+			adopted = parentOf(sleeper) == reaper
+			if pastBound 'past'
+				greenSleep(pastBoundNanos)
+				testHoldsChange(scheduler, clear: testShortTreeEnd, add: 0)
+			end 'past'
+		end 'first'
+		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	end 'holds'
+	_ = greenAwait(runner)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	let kind = __Raw.loadWord(record, offset: runKindOffset)
+	print("{label}: the run reached its deadline: {kind == resultTimedOut or kind == resultTreeNotEnded}\n")
+	if pastBound then print("{label}: part of its tree outlived the deadline's end: {kind == resultTreeNotEnded}\n")
+	print("{label}: its sleeper was the reaper's child at the first hold: {adopted}\n")
+	let running = sleeper != 0 and not hasEndedById(sleeper)
+	print("{label}: its sleeper is running: {running}\n")
+	if running then _ = signalProcess(sleeper, signal: linuxSigkill)
+	free(record)
+end 'trial'
+
+// runChildMain runs the child script with its tree ended at its exit and its output collected, until runDeadlineMs, and says in the
+// record that is its argument the child's id and the kind of the result.
+function runChildMain(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: childScript)
+	let env = bytesNew()
+	let handle = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputCollect, stderrData: "", stderrLimit: 0, flags: spawnFlagEndsTreeAtExit, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if handle == noHandle then panic("the child did not start")
+	__Raw.storeRelease(record, offset: runChildOffset, value: subprocessGetPid(handle))
+	let result = subprocessWaitCollect(handle, ms: runDeadlineMs)
+	if result == noHandle then panic("the run gave no result")
+	__Raw.storeWord(record, offset: runKindOffset, value: subprocessResultStatusKind(result))
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(handle)
+	__Raw.storeRelease(record, offset: runDoneOffset, value: set)
+	return 0
+end 'runChildMain'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'
+
+function token(argv Count, text String)
+	bytesAppendStr(argv, text: text)
+	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
+end 'token'
+
+// childIds reads the ids that the children file of the main thread of the process of an id names, into a list of words.
+function childIds(pid Count) returns Count
+	let buffer = alloc(childrenRoom)
+	var ids = idsNew(wordBytes)
+	let length = readSmallFile("/proc/{pid}/task/{pid}/children", buffer: buffer, room: childrenRoom)
+	var child = 0 as Count
+	if not failed(length) 'read'
+		for at in 0 upto length 'bytes'
+			let byte = __Raw.loadByte(buffer, offset: at)
+			if isDigit(byte) 'digit'
+				child = decimalStep(child, digit: byte)
+			end 'digit' else if child != 0 'id'
+				ids = idsWithWord(ids, value: child)
+				child = 0
+			end 'id'
+		end 'bytes'
+	end 'read'
+	if child != 0 then ids = idsWithWord(ids, value: child)
+	free(buffer)
+	return ids
+end 'childIds'
+
+// otherChild waits until the process of an id has a child other than one, and gives its id.
+function otherChild(pid Count, except Count) returns Count
+	for _ in 0 upto settleLooks 'looks'
+		let ids = childIds(pid)
+		for i in 0 upto idsCount(ids) 'ids'
+			let id = __Raw.loadWord(idsAt(ids, index: i, each: wordBytes), offset: 0)
+			if id != except 'other'
+				freeUncounted(ids)
+				return id
+			end 'other'
+		end 'ids'
+		freeUncounted(ids)
+		greenSleep(settleNanos)
+	end 'looks'
+	panic("the reaper {pid} was given no child but {except}")
+end 'otherChild'
+
+// awaitParent waits until the process of an id has a parent, which it has once the parent it had has given it on at its end.
+function awaitParent(pid Count, parent Count)
+	for _ in 0 upto settleLooks 'looks'
+		if parentOf(pid) == parent then return
+		greenSleep(settleNanos)
+	end 'looks'
+	panic("the sleeper {pid} was not given to {parent}")
+end 'awaitParent'
+
+// parentOf is the id of the parent of the process of an id, as its stat gives it.
+function parentOf(pid Count) returns Count
+	let scratch = alloc(statScratchBytes)
+	let numbers = fieldAt(scratch, offset: detailsStatBytes)
+	let read = statRead(pid, scratch: scratch)
+	if not statHas(read, wanted: statBitParent) then panic("the stat of {pid} gave no parent")
+	let parent = __Raw.loadWord(numbers, offset: statParentOffset)
+	free(scratch)
+	return parent
+end 'parentOf'
+
+// hasEndedById is whether the process of an id has ended, as its stat says: gone, or ended.
+function hasEndedById(pid Count) returns bool
+	let scratch = alloc(statScratchBytes)
+	let read = statRead(pid, scratch: scratch)
+	let ended = failed(read) or statShowsEnded(fieldAt(scratch, offset: detailsStatBytes), read: read)
+	free(scratch)
+	return ended
+end 'hasEndedById'

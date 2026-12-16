@@ -2333,9 +2333,10 @@
   stays a zombie, holding the group's id, until the group has none (above). A program that ends holding such a zombie reaps those
   whose group has emptied and leaves the rest to the system.
   A handle and a result are `generation * 2^32 + slot`, a `SlotKey`'s word, where maxon's handle is `generation * 64 + slot`, and the
-  last failure is one word for the process, as maxon's. A spawn copies the input's bytes into the child's record, where maxon borrows
-  the caller's until the wait ends: a cstring of a short `String` is two words that hold its bytes, which are gone once the row has
-  returned. `subprocessResolveOnPath` on Windows looks where `CreateProcessW` looks, as maxon's does (the directory of the
+  last failure is a word of each green thread, as errno and `GetLastError`'s code are of each thread, where maxon's is one word for
+  the process: a failure that another green thread records meanwhile never replaces the one a caller reads after its call. A spawn
+  copies the input's bytes into the child's record, where maxon borrows the caller's until the wait ends: a cstring of a short
+  `String` is two words that hold its bytes, which are gone once the row has returned. `subprocessResolveOnPath` on Windows looks where `CreateProcessW` looks, as maxon's does (the directory of the
   program, the working directory unless `NoDefaultCurrentDirectoryInExePath` is set, the system directory, `System` of the Windows
   directory, the Windows directory, `PATH`, each name with the extensions of `PATHEXT` unless its last component has one), and on
   Linux and macOS walks `PATH` as `execvp` does. `subprocessSpawnStreaming` starts a child whose input is a pipe that

@@ -295,10 +295,21 @@ function membersOutlive(tracking Count) returns bool
 	return tracking != trackOff and (__Raw.loadAcquire(schedulerOfThread(), offset: schedTestHoldsOffset) and testMembersOutlive) != 0
 end 'membersOutlive'
 
-// treeEndDeadline is when an end of a tree that begins now has passed its bound, treeEndBoundMs (the event queue's clock, in
-// nanoseconds), and descendantsEndDeadline that of an end of the descendants, which is testOutliveBoundMs where its members outlive it.
+// The bit of schedTestHoldsOffset that gives an end of a tree shortTreeEndMs in place of treeEndBoundMs, so that a test which holds the
+// end past its bound waits less than a gate test may.
+let testShortTreeEnd = 4096 as Count
+
+let shortTreeEndMs = 100 as Count
+
+// treeEndDeadline is when an end of a tree that begins now has passed its bound, treeEndBoundMs or a test's shortTreeEndMs (the event
+// queue's clock, in nanoseconds), and descendantsEndDeadline that of an end of the descendants, which is testOutliveBoundMs where its
+// members outlive it.
 function treeEndDeadline() returns Count
-	return __Raw.wrappingAdd(monotonicNanos(), right: treeEndBoundMs * nanosPerMilli)
+	let scheduler = schedulerOfThread()
+	// WSL's launcher ends its tree with no scheduler, where no test holds anything.
+	let short = scheduler != noScheduler and (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testShortTreeEnd) != 0
+	let boundMs = shortTreeEndMs if short else treeEndBoundMs
+	return __Raw.wrappingAdd(monotonicNanos(), right: boundMs * nanosPerMilli)
 end 'treeEndDeadline'
 
 function descendantsEndDeadline(tracking Count) returns Count
@@ -1535,7 +1546,8 @@ end 'writeFramedLines'
 	// lists every process once (hostListProcesses) and indexes the listing by parent, which gives the same children. A walk is a block:
 	// whether it reads the listing, the round's listing, its count, the index (a table of slots of a parent and the first of its children,
 	// open-addressed, and a link of each listed process to the next child of its parent), and the ids of the processes the end examined,
-	// each once, which the end records for the tests of its cost (walkRecord).
+	// each once, which the end records for the tests of its cost (walkRecord), and the ids of the listed children it found ended
+	// (walkRound).
 	let walkListsOffset = 0 as Count
 
 	let walkTableOffset = 8 as Count
@@ -1550,7 +1562,9 @@ end 'writeFramedLines'
 
 	let walkSeenOffset = 48 as Count
 
-	let walkBytes = 56 as Count
+	let walkEndedOffset = 56 as Count
+
+	let walkBytes = 64 as Count
 
 	// A slot of the index: a parent's id and one more than the index of its newest listed child, 0 in an empty slot.
 	let indexSlotParentOffset = 0 as Count
@@ -1583,13 +1597,15 @@ end 'writeFramedLines'
 	// The bits of schedTestHoldsOffset that a test of the runtime sets to hold an end before each open of a listed child until the test
 	// has ended it (testHoldListedOpen), after the stop of each member it adopts until the test has ended it (testHoldMemberStopped), or on Linux
 	// between the open of a process's directory of threads and its read, as a walk lists its children, until the test has waited for
-	// it (testHoldChildrenOpened), each held as endHold holds it. The rounds of an end race every process that forks or exits, which a
-	// test cannot time otherwise.
+	// it (testHoldChildrenOpened), or on Linux before the stat of each child that a children file named (testHoldChildListed), each held
+	// as endHold holds it. The rounds of an end race every process that forks or exits, which a test cannot time otherwise.
 	let testHoldListedOpen = 256 as Count
 
 	let testHoldMemberStopped = 512 as Count
 
 	let testHoldChildrenOpened = 1024 as Count
+
+	let testHoldChildListed = 2199023255552 as Count
 
 	function idsNew(each Count) returns Count
 		let list = allocUncounted(headedBytes(idsEntriesOffset, count: idsFirstCapacity, each: each))
@@ -1636,13 +1652,15 @@ end 'writeFramedLines'
 		__Raw.storeWord(walk, offset: walkSlotsOffset, value: 0)
 		__Raw.storeWord(walk, offset: walkLinksOffset, value: 0)
 		__Raw.storeWord(walk, offset: walkSeenOffset, value: idsNew(wordBytes))
-		walkNote(walk, pid: root)
+		__Raw.storeWord(walk, offset: walkEndedOffset, value: idsNew(wordBytes))
+		_ = walkNoted(walk, offset: walkSeenOffset, pid: root)
 		return walk
 	end 'walkNew'
 
 	function walkRelease(walk Count)
 		walkRoundEnd(walk)
 		freeUncounted(__Raw.loadWord(walk, offset: walkSeenOffset))
+		freeUncounted(__Raw.loadWord(walk, offset: walkEndedOffset))
 		freeUncounted(walk)
 	end 'walkRelease'
 
@@ -1653,12 +1671,21 @@ end 'writeFramedLines'
 		__Raw.storeRelease(scheduler, offset: schedDescendantExaminedOffset, value: idsCount(__Raw.loadWord(walk, offset: walkSeenOffset)))
 	end 'walkRecord'
 
-	// walkNote counts a process that the walk examined, once.
-	function walkNote(walk Count, pid Count)
-		let seen = __Raw.loadWord(walk, offset: walkSeenOffset)
-		if entriesHave(idsAt(seen, index: 0, each: wordBytes), count: idsCount(seen), each: wordBytes, value: pid) then return
-		__Raw.storeWord(walk, offset: walkSeenOffset, value: idsWithWord(seen, value: pid))
-	end 'walkNote'
+	// walkNoted adds an id to the walk's list of ids at an offset (walkSeenOffset, walkEndedOffset) where the list does not hold it, and
+	// says whether it added it.
+	function walkNoted(walk Count, offset Count, pid Count) returns bool
+		let ids = __Raw.loadWord(walk, offset: offset)
+		if entriesHave(idsAt(ids, index: 0, each: wordBytes), count: idsCount(ids), each: wordBytes, value: pid) then return false
+		__Raw.storeWord(walk, offset: offset, value: idsWithWord(ids, value: pid))
+		return true
+	end 'walkNoted'
+
+	// endedAnew is whether a listed child has ended and the walk had not found it ended before. A child that ended after the listing of
+	// its parent was read gave what it started to the nearest subreaper above it, which that listing or an earlier one may not name, so
+	// only a listing read after this look finds them (walkRound, treeLive). A child that stays a zombie is found anew once.
+	function endedAnew(walk Count, listed Count) returns bool
+		return __Raw.loadWord(listed, offset: listedEndedOffset) != 0 and walkNoted(walk, offset: walkEndedOffset, pid: __Raw.loadWord(listed, offset: listedPidOffset))
+	end 'endedAnew'
 
 	// walkRoundEnd gives back the round's listing and index.
 	function walkRoundEnd(walk Count)
@@ -2066,7 +2093,7 @@ end 'writeFramedLines'
 		var unended = 0 as Count
 		foundRelease(endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), greenThread: greenWalk(), deadline: deadline, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended)))
 		if complete != 0 then return 0
-		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
+		treeSurvivedFailure()
 		return processEndTreeSurvived
 	end 'hostEndOpenTree'
 
@@ -2165,7 +2192,8 @@ end 'writeFramedLines'
 	// tree (leavers) leaves a process that leads a session of its own, as a detached child does, and what is below it, and skips one it cannot open;
 	// the end of the descendants takes both, and a live process that it cannot open makes its listing incomplete (adoptChild). A process
 	// is a member only once it is open and is the child of a member that is alive (memberOf), so it is stopped by its identity. A listing
-	// that the host could not give is said at the address, and a listed child that had moved by its open at the other (adoptChild).
+	// that the host could not give is said at the address, and a listed child that had moved by its open (adoptChild), or that the
+	// listing names ended (endedAnew), at the other.
 	function walkRound(tracking Count, walk Count, found Count, leavers bool, greenThread bool, unlistedAddress Count, movedAddress Count) returns Count
 		if not walkRoundBegin(walk) 'unlisted'
 			__Raw.storeWord(unlistedAddress, offset: 0, value: set)
@@ -2182,7 +2210,8 @@ end 'writeFramedLines'
 			for i in 0 upto idsCount(candidates) 'candidates'
 				let listed = idsAt(candidates, index: i, each: listedBytes)
 				let pid = __Raw.loadWord(listed, offset: listedPidOffset)
-				walkNote(walk, pid: pid)
+				_ = walkNoted(walk, offset: walkSeenOffset, pid: pid)
+				if endedAnew(walk, listed: listed) then __Raw.storeWord(movedAddress, offset: 0, value: set)
 				let left = leavers and __Raw.loadWord(listed, offset: listedLeaderOffset) != 0
 				if pid == own or __Raw.loadWord(listed, offset: listedEndedOffset) != 0 or left or foundHas(list, pid: pid) then continue 'candidates'
 				let passed = reaperLive(tracking, pid: pid)
@@ -2551,7 +2580,7 @@ end 'writeFramedLines'
 		let text = allocUncounted(childrenFileBytes)
 		let stat = allocUncounted(statScratchBytes)
 		for i in 0 upto idsCount(tids) 'threads'
-			list = threadChildrenAdd(pid, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), candidates: list, text: text, stat: stat, unlistedAddress: unlistedAddress)
+			list = threadChildrenAdd(pid, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), candidates: list, text: text, stat: stat, greenThread: greenThread, unlistedAddress: unlistedAddress)
 		end 'threads'
 		freeUncounted(stat)
 		freeUncounted(text)
@@ -2590,7 +2619,7 @@ end 'writeFramedLines'
 
 	// threadChildrenAdd adds the children that the children file of a thread names, ids that spaces end, read a page at a time into a
 	// scratch of childrenFileBytes, each with its stat read into a scratch of statScratchBytes.
-	function threadChildrenAdd(pid Count, tid Count, candidates Count, text Count, stat Count, unlistedAddress Count) returns Count
+	function threadChildrenAdd(pid Count, tid Count, candidates Count, text Count, stat Count, greenThread bool, unlistedAddress Count) returns Count
 		let fd = procOpen("/proc/{pid}/task/{tid}/children", flags: linuxOpenReadOnly, unlistedAddress: unlistedAddress)
 		if failed(fd) then return candidates
 		var list = candidates
@@ -2609,23 +2638,27 @@ end 'writeFramedLines'
 					if isDigit(byte) 'digit'
 						child = decimalStep(child, digit: byte)
 					end 'digit' else if byte == childrenSeparator and child != 0 'id'
-						list = candidateOfStat(list, pid: child, stat: stat)
+						list = candidateOfStat(list, pid: child, parent: pid, stat: stat, greenThread: greenThread)
 						child = 0
 					end 'id'
 				end 'bytes'
 			end 'read'
 		end 'reads'
 		closeFd(fd)
-		if child != 0 then list = candidateOfStat(list, pid: child, stat: stat)
+		if child != 0 then list = candidateOfStat(list, pid: child, parent: pid, stat: stat, greenThread: greenThread)
 		return list
 	end 'threadChildrenAdd'
 
-	// candidateOfStat adds a child to a list of candidates as its stat says it is, its group, whether it has ended or leads a session, and
-	// its name, and gives the list. A child whose stat is gone has been waited for, and one whose stat the system refuses this user is
-	// none to open either: both are left out, as the listing leaves them.
-	function candidateOfStat(candidates Count, pid Count, stat Count) returns Count
+	// candidateOfStat adds a child of a parent to a list of candidates as its stat says it is, its group, whether it has ended or leads a
+	// session, and its name, and gives the list. A child whose stat is gone has been waited for since the parent's children file named
+	// it, and is added ended, with no name, as one that a stat finds ended: it gave what it started to a subreaper after that read
+	// (endedAnew). One whose stat the system refuses this user is none to open either, and is left out, as the listing leaves it. A test
+	// holds the read of the stat (testHoldChildListed).
+	function candidateOfStat(candidates Count, pid Count, parent Count, stat Count, greenThread bool) returns Count
+		endHold(greenThread, hold: testHoldChildListed)
 		let read = statRead(pid, scratch: stat)
 		let numbers = fieldAt(stat, offset: detailsStatBytes)
+		if failed(read) and (errnoOf(read) == linuxEnoent or errnoOf(read) == linuxEsrch) then return candidatesPut(candidates, pid: pid, parent: parent, group: 0, ended: true, leader: false, name: stat, nameLength: 0)
 		if not statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) then return candidates
 		let close = __Raw.loadWord(numbers, offset: statCloseOffset)
 		let nameStart = statNameStart(stat, close: close)
@@ -4266,10 +4299,10 @@ end 'writeFramedLines'
 			let entry = heldEntry(held, group: group)
 			let ownChild = __Raw.loadWord32(info, offset: kinfoParentOffset) == own
 			if entry != 0 'held'
-				walkNote(walk, pid: pid)
+				_ = walkNoted(walk, offset: walkSeenOffset, pid: pid)
 				list = adoptHeld(list, pid: pid, entry: entry, name: name, nameLength: nameLength, greenThread: greenThread)
 			end 'held' else if anchors and ownChild and (tracking != trackOff or group == foundPid(list, index: 0)) 'anchor'
-				walkNote(walk, pid: pid)
+				_ = walkNoted(walk, offset: walkSeenOffset, pid: pid)
 				list = adoptAnchor(list, pid: pid, mark: mark, group: group, name: name, nameLength: nameLength, greenThread: greenThread)
 			end 'anchor'
 		end 'processes'
@@ -5334,7 +5367,7 @@ end 'writeFramedLines'
 			return processEndTreeNotPermitted
 		end 'refused'
 		if survived != 0 'survived'
-			setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
+			treeSurvivedFailure()
 			return processEndTreeSurvived
 		end 'survived'
 		return 0

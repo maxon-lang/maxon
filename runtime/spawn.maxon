@@ -372,8 +372,8 @@ let resultBytes = resultUsersOffset + wordBytes
 
 // The handle table: one per process, its record made with the first spawn and hung on the scheduler's, and kept for good. It holds
 // its lock, the slots (kept, and moved to a larger run when they are full), how many slots have been taken, the first free slot
-// plus 1 (0 for none), linked through the free slots' records, and the last failure of a spawn, which subprocessLastErrorCode
-// answers, a word for the whole process as maxon's is.
+// plus 1 (0 for none), linked through the free slots' records, and the last failure that a call recorded where no green thread
+// runs (setLastError).
 let tableLockOffset = 0 as Count
 
 let tableSlotsOffset = 8 as Count
@@ -549,10 +549,22 @@ function handleFindHolding(word Count, kind Count, remove bool, hold Count) retu
 	return record
 end 'handleFindHolding'
 
-// setLastError records the failure of a spawn, which subprocessLastErrorCode and subprocessLastErrorMessage answer from.
+// setLastError records the failure of a call, which subprocessLastErrorCode and subprocessLastErrorMessage answer from, on the green
+// thread that runs (greenLastFailureOffset), as C keeps errno and Windows GetLastError's code per thread: the caller reads it after
+// its call returns, and a word of the process would by then hold whatever another green thread's call recorded meanwhile.
 function setLastError(word Count)
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g != noGreen 'green'
+		__Raw.storeWord(g, offset: greenLastFailureOffset, value: word)
+		return
+	end 'green'
 	__Raw.storeWord(handleTable(), offset: tableLastErrorOffset, value: word)
 end 'setLastError'
+
+// treeSurvivedFailure records what every answer that part of a tree still ran after its end's bound carries.
+function treeSurvivedFailure()
+	setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
+end 'treeSurvivedFailure'
 
 // terminatedLength is the length of the zero-terminated bytes at an address.
 function terminatedLength(address Count) returns Count
@@ -854,8 +866,8 @@ end 'subprocessGetPid'
 
 // subprocessWaitCollect parks until the child has exited and its output has ended, or until ms milliseconds (0 for none) have
 // passed, which ends the child and every process it started and keeps the output it had written, and gives the result: what became
-// of the child and its output. A deadline that passed is timedOut, or treeNotEnded when part of the tree was still running after the
-// kill; the code is the child's own, which is the kill's for a child that it ended. A word that names no child that no wait has taken
+// of the child and its output. A deadline that passed is timedOut, or treeNotEnded, with ERROR_GEN_FAILURE recorded, when part of the
+// tree was still running after the kill; the code is the child's own, which is the kill's for a child that it ended. A word that names no child that no wait has taken
 // is -1, with ERROR_INVALID_HANDLE recorded.
 function subprocessWaitCollect(handle Count, ms Count) returns Count
 	let child = childHold(handle)
@@ -880,7 +892,10 @@ function subprocessWaitCollect(handle Count, ms Count) returns Count
 	let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
 	if expired or runEnded != unset 'late'
 		var lateKind = resultTimedOut
-		if wordAt(wait, offset: waitSurvivedOffset) != 0 or runEnded == runEndedSurvived then lateKind = resultTreeNotEnded
+		if wordAt(wait, offset: waitSurvivedOffset) != 0 or runEnded == runEndedSurvived 'survived'
+			treeSurvivedFailure()
+			lateKind = resultTreeNotEnded
+		end 'survived'
 		__Raw.storeWord(result, offset: resultStatusKindOffset, value: lateKind)
 		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 	end 'late' else if runStatusLost(wait) 'lost'
@@ -1050,7 +1065,7 @@ function endTreeOf(wait Count, endsRun bool) returns Count
 	end 'unmade'
 	var answer = 0 as Count
 	if not endComplete(wait) 'survived'
-		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
+		treeSurvivedFailure()
 		answer = endTreeSurvived
 		if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 	end 'survived'
@@ -1085,7 +1100,7 @@ function subprocessLeftRunning(handle Count, buffer Count, capacity Count) retur
 	let wait = waitOf(wordAt(child, offset: childRunOffset))
 	let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
 	var answer = leftNotAskedAnswer
-	if verdict == leftEnded or verdict == leftUnlisted or verdict == leftSurvived 'made'
+	if exitEndMade(wait) 'made'
 		let length = collectionLength(buffer)
 		let room = capacity if capacity < length else length
 		let report = collectionData(buffer)
@@ -1129,9 +1144,11 @@ function subprocessReleaseHandle(handle Count)
 	free(child)
 end 'subprocessReleaseHandle'
 
-// subprocessLastErrorCode is the failure the last spawn recorded: its step above 32 bits and its code, in Win32's vocabulary, in
-// them. 0 means that nothing has failed.
+// subprocessLastErrorCode is the failure the last call of the running green thread recorded (setLastError): its step above 32 bits
+// and its code, in Win32's vocabulary, in them. 0 means that nothing has failed.
 function subprocessLastErrorCode() returns Count
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g != noGreen then return __Raw.loadWord(g, offset: greenLastFailureOffset)
 	return wordAt(handleTable(), offset: tableLastErrorOffset)
 end 'subprocessLastErrorCode'
 

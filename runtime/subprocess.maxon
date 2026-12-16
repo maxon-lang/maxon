@@ -739,7 +739,8 @@ function endClaim(wait Count) returns Count
 end 'endClaim'
 
 // endRun is the end that a run's deadline makes once it has said so in the wait (markExpired): it asks a child with a dump grace for
-// its dump and ends the child's tree, where no end has been made.
+// its dump and ends the child's tree, where no end has been made, and ends the tree again where the end made was the one at the
+// child's exit (exitEndMade): a run that reaches its deadline after that end was held by a process the end did not end.
 function endRun(wait Count)
 	let state = endClaim(wait)
 	if state == endClosed then panic("a deadline ends the tree of a run whose wait has given its result")
@@ -748,7 +749,9 @@ function endRun(wait Count)
 		askedForDump(wait)
 		routeEnded(wait)
 		_ = endTree(wait, names: false)
-	end 'unmade'
+	end 'unmade' else if exitEndMade(wait) 'exited'
+		_ = endTree(wait, names: false)
+	end 'exited'
 	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
 end 'endRun'
 
@@ -764,6 +767,12 @@ let leftEnded = 2 as Count
 let leftUnlisted = 3 as Count
 
 let leftSurvived = 4 as Count
+
+// exitEndMade is whether the end at the child's exit has been made (exitEnd), whatever its verdict.
+function exitEndMade(wait Count) returns bool
+	let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
+	return verdict == leftEnded or verdict == leftUnlisted or verdict == leftSurvived
+end 'exitEndMade'
 
 // forestallExitEnd is what an end that the deadline or the caller makes leaves of the end at the child's exit, which it takes the
 // place of: nothing. The caller holds the end (endClaim).
