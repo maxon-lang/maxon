@@ -211,13 +211,13 @@ function lockedBuild(path String, output String, options Options) returns ExitCo
 end 'lockedBuild'
 
 // recordedBuild is lockedBuild where the build cache allows a record, by the compiler of the digest compiler, whose record is kept
-// in records, unless the output's place is unkept (keptPlace).
+// in records, unless the output's place is unkept (placeByIdentity).
 function recordedBuild(path String, output String, options Options, compiler table.Digest, consumes records CacheFolder) returns ExitCode
-	if not keepsRecordOf(records, output: output) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.outputUnkept)
 	var place as String
 	match consumes placeByIdentity(records, path: output, extension: "") 'place'
 		at(found) then place = found
 		none then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.noCacheRoot)
+		unkept then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.outputUnkept)
 		unidentified(why) then return unidentifiedBuild(path, output: output, options: options, why: why)
 	end 'place'
 	let record = "{place}{buildRecordExtension}"
@@ -234,17 +234,6 @@ function recordedBuild(path String, output String, options Options, compiler tab
 	planned.buildRecord = BuildRecording.kept(BuildPlan.make(record.clone(), key: key, compiler: compiler.clone()))
 	return buildPath(path, output: output, options: planned, hold: Option.none).unstopped().code
 end 'recordedBuild'
-
-// keepsRecordOf is whether a record of output is kept in records: not where the place of output is unkept for the root that
-// holds records (keptPlace), as no later build would read it.
-function keepsRecordOf(records CacheFolder, output String) returns bool
-	return match records 'records'
-		at(dir) gives keptPlace(output, keeping: CacheKeeping.of(dir)).isKept()
-		off or
-		absent or
-		unmade gives true
-	end 'records'
-end 'keepsRecordOf'
 
 // decision is whether a delivered build with options compiles the output whose record is at record, for key by compiler:
 // --rebuild, then an option that observes the compile, then what the record finds.

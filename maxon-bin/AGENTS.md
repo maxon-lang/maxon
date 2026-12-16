@@ -85,7 +85,7 @@ builds the day-to-day compiler, `maxon-bin\.maxon\maxon.exe`, where maxon's scri
 builds `maxon-bin/` against the tree's, so it carries today's code generator and runtime. It is the one compiler of the gate and its regenerations, which build it first when it is
 not built from the sources as they are. `maxon run build` at the root (the task of `maxon.maxtasks`) starts the same launcher, so a fresh clone
 builds with only the latest release installed: `maxon.maxtasks` is compiled by that release as well as by the tree's compiler, so it
-keeps to what both compile, and the gate's step `driver tasks` runs every task it offers in a scratch copy.
+keeps to what both compile, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`.
 
 ```powershell
 .\tools\gate.ps1 check

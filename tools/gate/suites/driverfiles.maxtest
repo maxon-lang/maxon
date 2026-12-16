@@ -30,33 +30,94 @@ test 'the repository driver files are found and the corpus driver files are not'
 	end 'found'
 end 'the repository driver files are found and the corpus driver files are not'
 
-// taskTree is a scratch directory that holds the files, each a name and its text.
-function taskTree(files StringArray, texts StringArray) returns String
+// plainTree is a scratch directory that holds the files, each a name and its text, and is no git working tree.
+function plainTree(files StringArray, texts StringArray) returns String
 	let root = try sys.scratchDirectory("drivertasks-") otherwise panic("no scratch directory")
 	for (i, name) in files.enumerated() 'files'
-		try sys.writeText(FilePath.joinedSpelling(root, name: name), text: try texts.get(i) otherwise panic("{name} has no text")) otherwise panic("cannot write {name}")
+		let path = FilePath.joinedSpelling(root, name: name)
+		try sys.makeDirectories(try sys.directoryOf(path) otherwise panic("{path} has no directory")) otherwise panic("cannot make the directory of {path}")
+		try sys.writeText(path, text: try texts.get(i) otherwise panic("{name} has no text")) otherwise panic("cannot write {name}")
 	end 'files'
+	return root
+end 'plainTree'
+
+function git(root String, args StringArray)
+	_ = try sys.capture(root, env: sys.noEnvironment(), name: "git", args: args) otherwise panic("git {args.joined(separator: " ")} failed in {root}")
+end 'git'
+
+// taskTree is plainTree as a git working tree with nothing committed, so that git lists each file that is not ignored.
+function taskTree(files StringArray, texts StringArray) returns String
+	let root = plainTree(files, texts: texts)
+	git(root, args: ["init", "-q"])
 	return root
 end 'taskTree'
 
-// driverTasksFailure runs the step on the tree with the compiler that runs the tests, which a host with no seed has nowhere else,
-// with no directory and no seed in its copies and the proofs given, and gives what it failed with, or "" when it passed; the tree is
-// removed.
-function driverTasksFailure(root String, consumes proofs TaskProofs) returns String
+function holds(path String) returns bool
+	return File.exists(try sys.pathOf(path) otherwise panic("{path} is not a path"))
+end 'holds'
+
+// The copy of a tree is at bin/driver-tasks below its root.
+function copyOf(root String) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "bin"), name: "driver-tasks")
+end 'copyOf'
+
+// testRuns are the runs of the step on the tree with the compiler that runs the tests, which a host with no seed has nowhere else,
+// with the directories and the proofs given and no seed in its copy.
+function testRuns(root String, consumes directories StringArray, consumes proofs TaskProofs) returns DriverRuns
 	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
-	var runs = DriverRuns.make(DriverTree.make(root, directories: StringArray.create(0), seeded: false, proofs: proofs), compiler: compiler.path, node: nodeProgram)
+	return DriverRuns.make(DriverTree.make(root, directories: directories, seeded: false, proofs: proofs), compiler: compiler.path, node: nodeProgram)
+end 'testRuns'
+
+// driverTasksFailure runs the step as testRuns have it and gives what it failed with, or "" when it passed; the tree is removed.
+function driverTasksFailure(root String, consumes directories StringArray, consumes proofs TaskProofs) returns String
+	var runs = testRuns(root, directories: directories, proofs: proofs)
 	var failure = ""
 	try runs.run() otherwise (error) 'failed'
 		failure = error.text()
 	end 'failed'
 	sys.removeTree(root)
-	let kept = failure.split(keptCopyWords)
-	if kept.count() > 1 then sys.removeTree(kept.last().trim())
 	return failure
 end 'driverTasksFailure'
 
-// keptCopyWords end a failure of the step before the path of the copy it keeps for a look, which a test removes.
-let keptCopyWords = "its copy is kept at "
+test 'the copy is what git lists of the working tree'
+	let names = ["kept.txt", "gone.txt", ".gitignore", "ignored.txt", "untracked.txt", "dir/inner.txt", "other/outer.txt"]
+	let root = taskTree(names, texts: ["", "", "ignored.txt\n", "", "", "", ""])
+	git(root, args: ["add", "kept.txt", "gone.txt"])
+	sys.remove(FilePath.joinedSpelling(root, name: "gone.txt"))
+	let tree = DriverTree.make(root, directories: ["dir"], seeded: false, proofs: TaskProofs.create(0))
+	let copy = try tree.copied() otherwise panic("the tree cannot be copied")
+	var present = StringArray.create(0)
+	for name in names 'names'
+		if holds(FilePath.joinedSpelling(copy, name: name)) then present.push(name.clone())
+	end 'names'
+	sys.removeTree(root)
+	if present.joined(separator: " ") != "kept.txt .gitignore untracked.txt dir/inner.txt" then panic("the copy holds {present.joined(separator: " ")}: not what git lists of the root's own files and the directory")
+end 'the copy is what git lists of the working tree'
+
+test 'a tree that is no git working tree is refused naming it'
+	let root = plainTree(["a.txt"], texts: [""])
+	let tree = DriverTree.make(root, directories: StringArray.create(0), seeded: false, proofs: TaskProofs.create(0))
+	let copy = try tree.copied() otherwise (error) 'refused'
+		sys.removeTree(root)
+		if not error.text().contains("{root} is not a git working tree") then panic("the copy of a tree that git does not list failed with \"{error.text()}\"")
+		return
+	end 'refused'
+	sys.removeTree(root)
+	panic("the copy of a tree that git does not list was made at {copy}")
+end 'a tree that is no git working tree is refused naming it'
+
+test 'every copy of a tree is at the same place and replaces the one before'
+	let root = taskTree(["a.txt"], texts: [""])
+	let tree = DriverTree.make(root, directories: StringArray.create(0), seeded: false, proofs: TaskProofs.create(0))
+	let first = try tree.copied() otherwise panic("the tree cannot be copied")
+	let leftover = FilePath.joinedSpelling(first, name: "leftover.txt")
+	try sys.writeText(leftover, text: "") otherwise panic("cannot write {leftover}")
+	let second = try tree.copied() otherwise panic("the tree cannot be copied again")
+	let stale = holds(leftover)
+	sys.removeTree(root)
+	if first != copyOf(root) or second != first then panic("the copies are at {first} and {second}, not at {copyOf(root)}")
+	if stale then panic("the second copy kept {leftover} of the first")
+end 'every copy of a tree is at the same place and replaces the one before'
 
 let failingTasks = "jobs.maxtasks"
 
@@ -67,17 +128,17 @@ let failingTasksText = "export function fail_now() returns ExitCode\n\treturn 1\
 test 'a task that cannot run fails the driver tasks step naming its file and task'
 	var proofs = TaskProofs.create(0)
 	proofs.push(TaskProof.make(failingTasks, task: failingTask, proof: Proof.extensionPackaged))
-	let failure = driverTasksFailure(taskTree([failingTasks], texts: [failingTasksText]), proofs: proofs)
+	let failure = driverTasksFailure(taskTree([failingTasks], texts: [failingTasksText]), directories: StringArray.create(0), proofs: proofs)
 	if not failure.contains("{driverTasksStep}: {failingTasks}: the task `{failingTask}`: ") or not failure.contains(" run {failingTask}` in ") or not failure.contains("exit status 1") then panic("the step failed with \"{failure}\"")
 end 'a task that cannot run fails the driver tasks step naming its file and task'
 
 // A task that the table holds to no proof would pass on its exit code alone, and a row of the table whose task is gone would hold nothing.
 test 'the driver tasks step holds every task to a proof and every proof to a task'
-	let unproved = driverTasksFailure(taskTree([failingTasks], texts: [failingTasksText]), proofs: TaskProofs.create(0))
+	let unproved = driverTasksFailure(taskTree([failingTasks], texts: [failingTasksText]), directories: StringArray.create(0), proofs: TaskProofs.create(0))
 	if not unproved.startsWith("{driverTasksStep}: {failingTasks} offers the task `{failingTask}`, which the step holds to no proof") then panic("the step failed with \"{unproved}\"")
 	var proofs = TaskProofs.create(0)
 	proofs.push(TaskProof.make(failingTasks, task: "gone", proof: Proof.extensionPackaged))
-	let stale = driverTasksFailure(taskTree(["main.maxon"], texts: ["function main() returns ExitCode\n\treturn 0\nend 'main'\n"]), proofs: proofs)
+	let stale = driverTasksFailure(taskTree(["main.maxon"], texts: ["function main() returns ExitCode\n\treturn 0\nend 'main'\n"]), directories: StringArray.create(0), proofs: proofs)
 	if not stale.startsWith("{driverTasksStep}: the step holds the task `gone` of {failingTasks} to a proof, and {failingTasks} offers no such task") then panic("the step failed with \"{stale}\"")
 end 'the driver tasks step holds every task to a proof and every proof to a task'
 
@@ -87,11 +148,46 @@ let builtProgramText = "function main() returns ExitCode\n\treturn 0\nend 'main'
 
 // A project file that declares several targets is refused by a bare `maxon build`, which lists them; the step builds each.
 test 'the driver tasks step builds each target of a project file that declares several'
-	let failure = driverTasksFailure(taskTree(["two.maxproj", "main.maxon"], texts: [twoTargetsText, builtProgramText]), proofs: TaskProofs.create(0))
+	let failure = driverTasksFailure(taskTree(["proj/two.maxproj", "proj/main.maxon"], texts: [twoTargetsText, builtProgramText]), directories: ["proj"], proofs: TaskProofs.create(0))
 	if failure != "" then panic("the step failed with \"{failure}\"")
 	if targetsListed("one\ntwo\nerror: two.maxproj declares 2 targets. Name one:\n", standardOutput: "one\ntwo\n").joined(separator: " ") != "one two" then panic("the listing of the targets is misread")
 	if targetsListed("one\nerror E3002: main.maxon:1:10: no listing\n", standardOutput: "one\n").count() != 0 then panic("an error that lists no target was read as a listing")
 end 'the driver tasks step builds each target of a project file that declares several'
+
+let missingSecondTargetText = "export function one() returns ExitCode\n\tBuild.build(\"main.maxon\", output: \".maxon/one\")\n\treturn 0\nend 'one'\n\nexport function two() returns ExitCode\n\tBuild.build(\"missing.maxon\", output: \".maxon/two\")\n\treturn 0\nend 'two'\n"
+
+test 'the targets of a project file are built in the one copy, which a failure keeps and names'
+	let root = taskTree(["proj/two.maxproj", "proj/main.maxon"], texts: [missingSecondTargetText, builtProgramText])
+	var runs = testRuns(root, directories: ["proj"], proofs: TaskProofs.create(0))
+	var failure = ""
+	try runs.run() otherwise (error) 'failed'
+		failure = error.text()
+	end 'failed'
+	let copy = copyOf(root)
+	var built = ""
+	for name in try sys.sortedNames(FilePath.joinedSpelling(copy, name: "proj/.maxon")) otherwise StringArray.create(0) 'built'
+		built = "{built} {name}"
+	end 'built'
+	sys.removeTree(root)
+	if not failure.contains("{keptCopyWords}{copy}") then panic("the step failed with \"{failure}\", not keeping and naming {copy}")
+	if not built.contains(" one") then panic("the first target was not built in {copy}: {copy}/proj/.maxon holds{built}")
+end 'the targets of a project file are built in the one copy, which a failure keeps and names'
+
+let packageTasks = "pack.maxtasks"
+
+let packageTask = "package-it"
+
+let packageTasksText = "export function package_it() returns ExitCode\n\treturn 0\nend 'package_it'\n"
+
+// An artifact that is in the copy before the task runs proves nothing of the task that is held to making it.
+test 'a task whose proof is there before it runs fails the step naming it'
+	let root = taskTree([packageTasks, "{extensionDirectory}/{extensionPackage}"], texts: [packageTasksText, ""])
+	var proofs = TaskProofs.create(0)
+	proofs.push(TaskProof.make(packageTasks, task: packageTask, proof: Proof.extensionPackaged))
+	let present = FilePath.joinedSpelling(FilePath.joinedSpelling(copyOf(root), name: extensionDirectory), name: extensionPackage)
+	let failure = driverTasksFailure(root, directories: [extensionDirectory], proofs: proofs)
+	if not failure.contains(present) or not failure.contains("{driverTasksStep}: {packageTasks}: the task `{packageTask}`") then panic("the step failed with \"{failure}\", not naming {present} for the task before it ran")
+end 'a task whose proof is there before it runs fails the step naming it'
 
 // The task `build` passes only for a compiler that the chain made, not one that a compiler built of itself and left unstamped.
 test 'the proof of the task build is a compiler whose stamp says the chain built it'

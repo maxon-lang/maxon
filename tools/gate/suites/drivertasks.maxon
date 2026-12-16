@@ -1,6 +1,6 @@
 // The step `driver tasks` runs every task of the files of tasks that the repository ships and builds every target of its project files,
-// each as a developer runs it in a fresh clone and in a scratch copy of the tree, and holds each to what it makes. The step `driver
-// files` compiles them; a task that compiles and cannot do its work shows only here.
+// each as a developer runs it in a fresh clone, in one copy of the tree that git lists, and holds each to what it makes. The step
+// `driver files` compiles them; a task that compiles and cannot do its work shows only here.
 
 export let driverTasksStep = "driver tasks"
 
@@ -43,7 +43,8 @@ let pathVariable = "PATH"
 // preferOfflineVariable has npm take from its cache what the cache holds, so a machine whose own `npm ci` filled it needs no network.
 let preferOfflineVariable = "npm_config_prefer_offline"
 
-let scratchPrefix = "driver-tasks-"
+// keptCopyWords end a failure of the step before the path of the copy that it keeps for a look.
+let keptCopyWords = "its copy is kept at "
 
 // Proof is what a task of the repository leaves in its copy, besides an exit code of 0.
 union Proof
@@ -51,18 +52,47 @@ union Proof
 	compilerThroughC1
 	// extensionPackaged is the VS Code extension's package.
 	extensionPackaged
-	// extensionInstalled is the extension installed by VS Code's command line, into the copy's extensions directory.
+	// extensionInstalled is the extension installed by VS Code's command line, into the copy's extensions directory, from the package
+	// that the task made.
 	extensionInstalled
+
+	// artifacts are the paths in the copy that the task makes and the proof reads.
+	function artifacts(copy String) returns StringArray throws sys.Failure
+		return match self 'proof'
+			compilerThroughC1 gives [FilePath.joinedSpelling(copy, name: compilers.compilerPath()), FilePath.joinedSpelling(copy, name: compilers.compilerStampPath())]
+			extensionPackaged gives [packagePath(copy)]
+			extensionInstalled gives [packagePath(copy), try installedPath(copy)]
+		end 'proof'
+	end 'artifacts'
+
+	// present is an artifact that the copy holds, or none when it holds none: a task proven by what is there before it runs is not proven.
+	function present(copy String) returns Option with String throws sys.Failure
+		for path in try self.artifacts(copy) 'artifacts'
+			if File.exists(try sys.pathOf(path)) or Directory.isDirectory(try sys.pathOf(path)) then return Option.some(path.clone())
+		end 'artifacts'
+		return Option.none
+	end 'present'
+
+	// removeArtifacts takes the artifacts out of the copy, so that no later task is proven by what an earlier one made.
+	function removeArtifacts(copy String) throws sys.Failure
+		for path in try self.artifacts(copy) 'artifacts'
+			sys.removeTree(path)
+		end 'artifacts'
+	end 'removeArtifacts'
 
 	// failure is what the copy lacks of the proof, or none when it holds it.
 	function failure(copy String) returns Option with String throws sys.Failure
 		return match self 'proof'
 			compilerThroughC1 gives try chainCompilerFailure(copy)
-			extensionPackaged gives try missingFailure(FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: extensionDirectory), name: extensionPackage))
-			extensionInstalled gives try installedExtensionFailure(copy)
+			extensionPackaged gives try missingFailure(packagePath(copy))
+			extensionInstalled gives try installedFailure(copy)
 		end 'proof'
 	end 'failure'
 end 'Proof'
+
+function packagePath(copy String) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: extensionDirectory), name: extensionPackage)
+end 'packagePath'
 
 // chainCompilerFailure is what the copy lacks of a compiler that the chain made.
 function chainCompilerFailure(copy String) returns Option with String throws sys.Failure
@@ -81,18 +111,29 @@ function missingFailure(path String) returns Option with String throws sys.Failu
 	return Option.some("{path} is missing")
 end 'missingFailure'
 
-// installedExtensionFailure is what the copy's extensions directory lacks of the extension that its manifest names.
-function installedExtensionFailure(copy String) returns Option with String throws sys.Failure
-	let manifestPath = FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: extensionDirectory), name: extensionManifest)
+// installedFailure is what the copy lacks of the package that the task made and the extension that VS Code installed from it.
+function installedFailure(copy String) returns Option with String throws sys.Failure
+	let missing = try missingFailure(packagePath(copy))
+	if missing.isSome() then return missing
+	let installed = try installedPath(copy)
+	if Directory.isDirectory(try sys.pathOf(installed)) then return Option.none
+	return Option.some("{installed} is missing, so VS Code installed no extension of {manifestPathIn(copy)}")
+end 'installedFailure'
+
+function manifestPathIn(copy String) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: extensionDirectory), name: extensionManifest)
+end 'manifestPathIn'
+
+// installedPath is the directory that VS Code installs the extension that the copy's manifest names into.
+function installedPath(copy String) returns String throws sys.Failure
+	let manifestPath = manifestPathIn(copy)
 	let text = try sys.readText(manifestPath)
 	let doc = try Json.parse(text) otherwise throw sys.fail("{manifestPath} is no JSON")
 	let publisher = try manifestString(doc, key: publisherKey, path: manifestPath)
 	let name = try manifestString(doc, key: nameKey, path: manifestPath)
 	let version = try manifestString(doc, key: versionKey, path: manifestPath)
-	let installed = FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: extensionsDirectoryName), name: "{publisher}.{name}-{version}")
-	if Directory.isDirectory(try sys.pathOf(installed)) then return Option.none
-	return Option.some("{installed} is missing, so VS Code installed no extension of {manifestPath}")
-end 'installedExtensionFailure'
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: extensionsDirectoryName), name: "{publisher}.{name}-{version}")
+end 'installedPath'
 
 function manifestString(doc JsonDoc, key String, path String) returns String throws sys.Failure
 	return try doc.getString(doc.root, key: key) otherwise throw sys.fail("{path} has no string `{key}`")
@@ -143,9 +184,12 @@ type DriverTree
 		return DriverTree.make(".", directories: directories, seeded: true, proofs: repositoryProofs())
 	end 'repository'
 
-	// copied is a new scratch copy of the tree, without what is built or installed below it.
+	// copied is the one copy that a run works in, which replaces the one an earlier run made: what git lists of the tree, as a commit of
+	// the working tree has it, so that what the tree ignores is not in it. It is at the same place on every run, so that a build in it
+	// meets the build cache's entries of the run before.
 	function copied() returns String throws sys.Failure
-		let copy = try sys.scratchDirectory(scratchPrefix)
+		let copy = try sys.absolute(FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: compilers.binDirectory), name: bindir.driverTasksCopy))
+		sys.removeTree(copy)
 		try self.fill(copy) otherwise (error) 'unfilled'
 			sys.removeTree(copy)
 			throw error
@@ -154,19 +198,20 @@ type DriverTree
 	end 'copied'
 
 	function fill(copy String) throws sys.Failure
-		for name in try sys.sortedNames(root) 'files'
-			let path = FilePath.joinedSpelling(root, name: name)
-			if not Directory.isDirectory(try sys.pathOf(path)) then try sys.writeBytes(FilePath.joinedSpelling(copy, name: name), data: try sys.readBytes(path))
-		end 'files'
 		for dir in directories 'directories'
-			let path = FilePath.joinedSpelling(root, name: dir)
-			if not Directory.isDirectory(try sys.pathOf(path)) then throw sys.fail("{driverTasksStep}: a copy of {root} holds {dir}/, which {root} does not have")
-			try sys.copySources(path, to: FilePath.joinedSpelling(copy, name: dir), leftOut: [nodeModulesDirectory])
+			if not Directory.isDirectory(try sys.pathOf(FilePath.joinedSpelling(root, name: dir))) then throw sys.fail("{driverTasksStep}: a copy of {root} holds {dir}/, which {root} does not have")
 		end 'directories'
+		var held = StringArray.create(0)
+		for path in try sys.gitListed(root) 'listed'
+			if self.copies(path) then held.push(path.clone())
+		end 'listed'
+		try sys.makeDirectories(copy)
+		try sys.copyFiles(root, to: copy, paths: held)
 		if seeded then _ = try compilers.seedFor(copy)
 	end 'fill'
 
-	// copies is whether a copy of the tree holds the driver file, its path from the root with slashes.
+	// copies is whether a copy of the tree holds the file, its path from the root with slashes: the root's own files and what is below
+	// its directories, never what is below bin/, where the copy is.
 	function copies(file String) returns bool
 		if not file.contains("/") then return true
 		for dir in directories 'directories'
@@ -195,27 +240,40 @@ type DriverRuns
 		return DriverRuns{tree: tree, compiler: compiler.clone(), node: node.clone()}
 	end 'make'
 
+	// run does every entry in the tree's one copy, which a pass removes and a failure keeps and names.
 	function run() throws sys.Failure
+		let started = sys.now()
+		let copy = try tree.copied()
+		reportTime("copy", since: started)
+		try self.runIn(copy) otherwise (error) 'failed'
+			throw sys.fail("{error.text()}\n{driverTasksStep}: {keptCopyWords}{copy}")
+		end 'failed'
+		sys.removeTree(copy)
+	end 'run'
+
+	function runIn(copy String) throws sys.Failure
 		var offered = StringArray.create(0)
 		for file in try driverFilesUnder(tree.root) 'files'
 			if not tree.copies(file) then throw sys.fail("{driverTasksStep}: {file} is in no directory that a copy of {tree.root} holds ({tree.directories.joined(separator: ", ")}): add its directory to DriverTree.repository")
+			// A driver file that git ignores is no file of the commit that the copy stands for.
+			if not File.exists(try sys.pathOf(FilePath.joinedSpelling(copy, name: file))) then continue 'files'
 			if file.endsWith(taskFileExtension) 'taskFile'
-				for task in try self.tasksOf(file) 'tasks'
+				for task in try self.tasksOf(copy, file: file) 'tasks'
 					offered.push("{file} {task}")
-					try self.runTask(file, task: task)
+					try self.runTask(copy, file: file, task: task)
 				end 'tasks'
 			end 'taskFile' else 'project'
-				try self.buildTargets(file)
+				try self.buildTargets(copy, file: file)
 			end 'project'
 		end 'files'
 		for p in tree.proofs 'proofs'
 			if not offered.contains("{p.file} {p.task}") then throw sys.fail("{driverTasksStep}: the step holds the task `{p.task}` of {p.file} to a proof, and {p.file} offers no such task: drop it from repositoryProofs")
 		end 'proofs'
-	end 'run'
+	end 'runIn'
 
-	// tasksOf are the tasks that the file offers, as `maxon run` lists them in its directory of the tree, which it writes nothing to.
-	function tasksOf(file String) returns StringArray throws sys.Failure
-		let dir = try directoryIn(tree.root, file: file)
+	// tasksOf are the tasks that the file offers, as `maxon run` lists them in its directory of the copy, which it writes nothing to.
+	function tasksOf(copy String, file String) returns StringArray throws sys.Failure
+		let dir = try directoryIn(copy, file: file)
 		let args = [runCommand]
 		let out = try sys.ran(dir, env: sys.noEnvironment(), name: compiler, args: args)
 		if not out.succeeded then throw sys.fail("{out.output}\n{driverTasksStep}: {file}: `{sys.commandText(compiler, args: args)}` in {dir} lists no task: {out.ending}")
@@ -227,10 +285,16 @@ type DriverRuns
 		return tasks
 	end 'tasksOf'
 
-	// runTask runs the task in a copy of its own, prepared as its proof calls for, and holds it to the proof.
-	function runTask(file String, task String) throws sys.Failure
+	// runTask runs the task in the copy, which holds none of what its proof reads, prepared as the proof calls for, and holds it to the
+	// proof.
+	function runTask(copy String, file String, task String) throws sys.Failure
+		let started = sys.now()
 		let proof = try tree.proofOf(file, task: task)
-		let copy = try tree.copied()
+		let entry = "the task `{task}`"
+		match try proof.present(copy) 'present'
+			some(path) then throw sys.fail("{driverTasksStep}: {file}: {entry} would start with {path} in its copy, so the proof of what it makes would not show that it made it")
+			none then break
+		end 'present'
 		var env = sys.noEnvironment()
 		var args = [runCommand, task.clone()]
 		match proof 'prepare'
@@ -238,12 +302,12 @@ type DriverRuns
 			extensionPackaged then preferOffline(env)
 			extensionInstalled then try self.prepareInstall(copy, env: env, args: args)
 		end 'prepare'
-		let entry = "the task `{task}`"
 		_ = try self.succeeded(copy, file: file, entry: entry, args: args, env: env)
 		match try proof.failure(copy) 'failure'
-			some(why) then throw sys.fail("{driverTasksStep}: {file}: {entry} exited with 0 and {why}; its copy is kept at {copy}")
-			none then sys.removeTree(copy)
+			some(why) then throw sys.fail("{driverTasksStep}: {file}: {entry} exited with 0 and {why}")
+			none then try proof.removeArtifacts(copy)
 		end 'failure'
+		reportTime("{file} {task}", since: started)
 	end 'runTask'
 
 	// prepareInstall has the task find the pinned VS Code as `code` and install into the copy's extensions directory.
@@ -263,60 +327,64 @@ type DriverRuns
 		return "{dir}{sys.pathListSeparator}{inherited}"
 	end 'pathWithVSCode'
 
-	// buildTargets builds the project file's target in a copy of its own, or each target in one, when it declares several.
-	function buildTargets(file String) throws sys.Failure
-		let copy = try tree.copied()
+	// buildTargets builds the project file's target in the copy, or each target, when it declares several.
+	function buildTargets(copy String, file String) throws sys.Failure
+		let started = sys.now()
 		let dir = try directoryIn(copy, file: file)
 		let args = [buildCommand]
 		let out = try sys.ran(dir, env: sys.noEnvironment(), name: compiler, args: args)
 		if out.succeeded 'built'
-			try requireOutput(out, file: file, entry: "its target", dir: dir, copy: copy)
-			sys.removeTree(copy)
+			try requireOutput(out, file: file, entry: "its target", dir: dir)
+			reportTime("{file} {buildCommand}", since: started)
 			return
 		end 'built'
 		let targets = targetsListed(out.output, standardOutput: out.standardOutput)
-		if targets.count() == 0 then throw runFailure(out, file: file, entry: "its target", args: args, dir: dir, copy: copy, compiler: compiler)
-		sys.removeTree(copy)
+		if targets.count() == 0 then throw runFailure(out, file: file, entry: "its target", args: args, dir: dir, compiler: compiler)
 		for target in targets 'targets'
-			try self.buildTarget(file, target: target)
+			try self.buildTarget(copy, file: file, target: target)
 		end 'targets'
 	end 'buildTargets'
 
-	function buildTarget(file String, target String) throws sys.Failure
-		let copy = try tree.copied()
+	function buildTarget(copy String, file String, target String) throws sys.Failure
+		let started = sys.now()
 		let entry = "the target `{target}`"
 		let out = try self.succeeded(copy, file: file, entry: entry, args: [buildCommand, target.clone()], env: sys.noEnvironment())
-		try requireOutput(out, file: file, entry: entry, dir: try directoryIn(copy, file: file), copy: copy)
-		sys.removeTree(copy)
+		try requireOutput(out, file: file, entry: entry, dir: try directoryIn(copy, file: file))
+		reportTime("{file} {target}", since: started)
 	end 'buildTarget'
 
 	// succeeded runs the compiler with the arguments in the file's directory of the copy, and fails unless it exits with 0.
 	function succeeded(copy String, file String, entry String, args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
 		let dir = try directoryIn(copy, file: file)
 		let out = try sys.ran(dir, env: env, name: compiler, args: args)
-		if not out.succeeded then throw runFailure(out, file: file, entry: entry, args: args, dir: dir, copy: copy, compiler: compiler)
+		if not out.succeeded then throw runFailure(out, file: file, entry: entry, args: args, dir: dir, compiler: compiler)
 		return out
 	end 'succeeded'
 end 'DriverRuns'
+
+// reportTime says how long the copy or an entry took, as the gate's lines of times write a span.
+function reportTime(what String, since sys.Nanos)
+	print("{driverTasksStep}: {what} {secondsText(sys.since(since)).trim()}\n")
+end 'reportTime'
 
 function preferOffline(mutates env EnvMap)
 	env.upsert(preferOfflineVariable.clone(), value: "true")
 end 'preferOffline'
 
 // runFailure is the failure of a run of an entry of the file: what it wrote, then the file, the entry, the command and how it ended.
-function runFailure(out sys.Ran, file String, entry String, args StringArray, dir String, copy String, compiler String) returns sys.Failure
-	return sys.fail("{out.output}\n{driverTasksStep}: {file}: {entry}: `{sys.commandText(compiler, args: args)}` in {dir}: {out.ending}; its copy is kept at {copy}")
+function runFailure(out sys.Ran, file String, entry String, args StringArray, dir String, compiler String) returns sys.Failure
+	return sys.fail("{out.output}\n{driverTasksStep}: {file}: {entry}: `{sys.commandText(compiler, args: args)}` in {dir}: {out.ending}")
 end 'runFailure'
 
 // requireOutput fails unless the program that the build says it wrote, from the directory it ran in, is there.
-function requireOutput(out sys.Ran, file String, entry String, dir String, copy String) throws sys.Failure
+function requireOutput(out sys.Ran, file String, entry String, dir String) throws sys.Failure
 	for line in out.output.lines() 'lines'
 		let named = try line.cutPrefix(compiledReport) otherwise continue 'lines'
 		let output = (try sys.pathOf(named.trim())).anchoredAt(try sys.pathOf(dir)).path.clone()
 		if File.exists(try sys.pathOf(output)) then return
-		throw sys.fail("{driverTasksStep}: {file}: {entry} was built to {output}, which is missing; its copy is kept at {copy}")
+		throw sys.fail("{driverTasksStep}: {file}: {entry} was built to {output}, which is missing")
 	end 'lines'
-	throw sys.fail("{out.output}\n{driverTasksStep}: {file}: the build of {entry} names no program it wrote (`{compiledReport}<path>`); its copy is kept at {copy}")
+	throw sys.fail("{out.output}\n{driverTasksStep}: {file}: the build of {entry} names no program it wrote (`{compiledReport}<path>`)")
 end 'requireOutput'
 
 // targetsListed are the targets that `maxon build` lists, a line each on its standard output, when it refuses a project file that

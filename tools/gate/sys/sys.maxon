@@ -271,44 +271,53 @@ end 'processTag'
 
 // copyTree copies every file below from to the same place below to, as Go's os.CopyFS does.
 export function copyTree(from String, to String) throws Failure
-	try copyBelow(from, to: to, kept: Kept.everything)
-end 'copyTree'
-
-// copySources copies as copyTree does, but no directory that a source walk leaves out (isLeftOutDirectoryName) or that leftOut
-// names: what is built or installed below a tree, which a fresh clone of it does not hold.
-export function copySources(from String, to String, leftOut StringArray) throws Failure
-	try copyBelow(from, to: to, kept: Kept.sources(leftOut.clone()))
-end 'copySources'
-
-// Kept is what a copy of a tree takes of its directories.
-union Kept
-	everything
-	sources(leftOut StringArray)
-
-	function keeps(name String) returns bool
-		return match self 'kept'
-			everything gives true
-			sources(leftOut) gives not isLeftOutDirectoryName(name) and not leftOut.contains(name)
-		end 'kept'
-	end 'keeps'
-end 'Kept'
-
-function copyBelow(from String, to String, kept Kept) throws Failure
 	try makeDirectories(to)
-	let filePath = try pathOf(from)
-	let listed = try Directory.list(filePath) otherwise throw fail("cannot list {from}")
+	let fromPath = try pathOf(from)
+	let listed = try Directory.list(fromPath) otherwise throw fail("cannot list {from}")
 	for entry in listed 'each'
 		let name = entry.filename()
 		let source = FilePath.joinedSpelling(from, name: name)
+		let target = FilePath.joinedSpelling(to, name: name)
 		if Directory.isDirectory(try pathOf(source)) 'directory'
-			if kept.keeps(name) then try copyBelow(source, to: FilePath.joinedSpelling(to, name: name), kept: kept)
+			try copyTree(source, to: target)
 		end 'directory' else 'file'
-			let data = try readBytes(source)
-			let filePath = try pathOf(FilePath.joinedSpelling(to, name: name))
-			try File.writeBinary(filePath, content: data) otherwise throw fail("cannot write {FilePath.joinedSpelling(to, name: name)}")
+			try copyContent(source, to: target)
 		end 'file'
 	end 'each'
-end 'copyBelow'
+end 'copyTree'
+
+// copyContent writes the content of the file from to the file to, in the directory that to has.
+function copyContent(from String, to String) throws Failure
+	try writeBytes(to, data: try readBytes(from))
+end 'copyContent'
+
+// copyFiles copies each of the paths, the directory's from its root with slashes, from the directory from to the same place below
+// to, making the directories that are missing, as git's checkout makes them.
+export function copyFiles(from String, to String, paths StringArray) throws Failure
+	for path in paths 'paths'
+		let target = FilePath.joinedSpelling(to, name: path)
+		try makeDirectories(try directoryOf(target))
+		try copyContent(FilePath.joinedSpelling(from, name: path), to: target)
+	end 'paths'
+end 'copyFiles'
+
+// gitListed are the files of the working tree at dir that git lists, the tracked ones and those it does not ignore, as paths from dir
+// with slashes, sorted, but those that the working tree no longer holds: what a commit of the working tree has. It fails where dir
+// is no git working tree.
+export function gitListed(dir String) returns StringArray throws Failure
+	let args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+	let out = try ran(dir, env: noEnvironment(), name: "git", args: args)
+	if not out.succeeded then throw fail("{dir} is not a git working tree that git can list: {commandText("git", args: args)}: {out.ending}\n{out.output}")
+	var listed = out.standardOutput.split("\0")
+	listed.sort()
+	var held = StringArray.create(0)
+	for path in listed 'paths'
+		if path == "" or not File.exists(try pathOf(FilePath.joinedSpelling(dir, name: path))) then continue 'paths'
+		if held.count() > 0 and held.last() == path then continue 'paths'
+		held.push(path.clone())
+	end 'paths'
+	return held
+end 'gitListed'
 
 // sortedNames are the names of the directory's entries, sorted.
 export function sortedNames(dir String) returns StringArray throws Failure

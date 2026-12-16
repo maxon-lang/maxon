@@ -184,10 +184,12 @@ function changesAfter(recorded ReleaseRank, release CompilerRelease) returns Bre
 	return changes
 end 'changesAfter'
 
-// RecordPlace is where a project's record is: nowhere where there is no cache, silently, or where the project's directory has
-// no physical identity, which a write warns of.
+// RecordPlace is where a project's record is: nowhere where there is no cache, silently, nowhere where the project's place is
+// unkept (keptPlace) by the root that holds records, as no later build would read it, or where the project's directory has no
+// physical identity, which a write warns of.
 union RecordPlace
 	none
+	unkept
 	unidentified(reason String)
 	at(path String)
 end 'RecordPlace'
@@ -200,7 +202,8 @@ end 'recordPlaceOf'
 
 // placeByIdentity is where the file of the place at path is in the directory folder, with extension: named by the digest of the
 // place's physical identity, so that every spelling of it, through every link, has one file. A project's record and an output's
-// build record are both found by it.
+// build record are both found by it, and both obey the keeping of the cache root that holds folder (keptPlace): the file of an
+// unkept place is neither written nor read.
 function placeByIdentity(consumes folder CacheFolder, path String, extension String) returns RecordPlace
 	var dir as String
 	match consumes folder 'folder'
@@ -209,6 +212,10 @@ function placeByIdentity(consumes folder CacheFolder, path String, extension Str
 		absent or
 		unmade then return RecordPlace.none
 	end 'folder'
+	match keptPlace(path, keeping: CacheKeeping.of(dir)) 'keeping'
+		unkept then return RecordPlace.unkept
+		kept then break
+	end 'keeping'
 	var places = project.Places.new()
 	let identity = try places.physicalIdentityOf(project.absolutePath(path)) otherwise (e) 'unresolved'
 		return RecordPlace.unidentified(e.text())
@@ -229,6 +236,7 @@ function recordedReleaseOf(projectDir String) returns RecordedRelease throws Rec
 	return match consumes recordPlaceOf(projectDir, mode: CacheRootMode.find) 'place'
 		at(path) gives try recordedReleaseIn(path, content: readCacheFile(path, extent: CacheRead.whole))
 		none or
+		unkept or
 		unidentified gives RecordedRelease.absent
 	end 'place'
 end 'recordedReleaseOf'
@@ -357,7 +365,8 @@ end 'noticesOf'
 function recordCompilerRelease(projectDir String)
 	match consumes recordPlaceOf(projectDir, mode: CacheRootMode.make) 'place'
 		at(path) then keepRecord(path)
-		none then return
+		none or
+		unkept then return
 		unidentified(reason) then printError("warning: no compiler-version record was kept for {projectDir}: {reason}\n")
 	end 'place'
 end 'recordCompilerRelease'

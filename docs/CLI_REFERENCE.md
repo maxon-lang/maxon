@@ -1015,7 +1015,8 @@ directory the build cache lives under (`<value>/maxon` for `MAXON_RUN_CACHE_ROOT
 spelling of the project reaches one record. A record is written whole and renamed into place, only when its line changes, and
 the directory keeps about 4,096 records, the least recently written going first. `maxon cache clear` deletes the records, and a
 trim never does. With the cache off, or a root that cannot be made (which the command's one `warning: the build cache is off`
-names), nothing is read or recorded; a project directory whose physical path cannot be resolved
+names), nothing is read or recorded, and a project in the system's directory of temporary files has no record, read or
+written, when the cache root lies outside it, as no later build would read one; a project directory whose physical path cannot be resolved
 keeps no record, which a build that succeeded says in a `warning:` without changing its exit code.
 
 A record that cannot be read, or that names no release, refuses the command with exit 1, naming the record and the cure:

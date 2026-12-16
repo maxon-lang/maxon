@@ -195,8 +195,8 @@ and the command that installs it, on a host without it: it never passes there; a
 directory's `node_modules/` holds another version of a package than `package-lock.json` locks (an install from before a pull that moved
 a dependency). A driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`), `tools/gate.ps1`, `tools/gate.sh`,
 `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the repository's files of tasks
-(`maxon run build` among them, through the launcher and the chain) and builds every target of its project files, each in a scratch copy
-of the repository; a change of `maxon-bin/`, `runtime/` or `stdlib/` alone does not, since the chain builds the compiler as the task
+(`maxon run build` among them, through the launcher and the chain) and builds every target of its project files, all in one copy
+of the repository that git lists, at `bin/driver-tasks`; a change of `maxon-bin/`, `runtime/` or `stdlib/` alone does not, since the chain builds the compiler as the task
 `build` does. It needs `node` on `PATH` for the extension's tasks, and fails naming it on a host without.
 
 **On a rebased tip** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
