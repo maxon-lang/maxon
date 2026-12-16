@@ -1,0 +1,58 @@
+// SharedSegment.withdraw removes a published name that no segment of this process holds. On POSIX a section outlives the
+// process that published it, so a name an ended process left refuses every later publish until it is withdrawn; the leftover
+// is planted by publishing through the row and never releasing it, as a killed publisher leaves it. On Windows a section goes
+// with its last handle, so an ended process leaves no name: withdraw has nothing to remove, and a name that is free stays
+// free. A name withdraw would refuse, publish refuses alike.
+// native-only
+//> the left name refuses a publish where a host keeps it: true
+//> after the withdraw: published
+//> withdraw of a name nothing published: returned
+//> an empty name: invalidName
+//> a name with a slash: invalidName
+//> a name of 32 bytes: invalidName
+let sectionBytes = 4096
+
+let tooLongName = "0123456789012345678901234567890x"
+
+#if os(Windows)
+	let leavesNamesBehind = false
+#else
+	let leavesNamesBehind = true
+#endif
+
+function leave(name String)
+	if leavesNamesBehind then _ = __Builtins.sharedMemoryCreate(name.cstr(), sectionBytes)
+end 'leave'
+
+// publishes is whether the name is free to publish: the probe it publishes is dropped as the function returns.
+function publishes(name String) returns bool
+	let probe = try SharedSegment.publish(name, bytes: sectionBytes) otherwise return false
+	return probe.segmentName().byteLength() > 0
+end 'publishes'
+
+function refusalOfWithdrawing(name String) returns String
+	try SharedSegment.withdraw(name) otherwise (e) 'refused'
+		return match e 'e'
+			createFailed gives "createFailed"
+			mapFailed gives "mapFailed"
+			invalidName gives "invalidName"
+			outOfBounds gives "outOfBounds"
+		end 'e'
+	end 'refused'
+	return "returned"
+end 'refusalOfWithdrawing'
+
+function main() returns ExitCode
+	let name = "mm-wd-{Process.id()}"
+	leave(name)
+	let refused = not publishes(name)
+	print("the left name refuses a publish where a host keeps it: {refused == leavesNamesBehind}\n")
+	try SharedSegment.withdraw(name) otherwise return 1
+	let fresh = try SharedSegment.publish(name, bytes: sectionBytes) otherwise return 2
+	print("after the withdraw: {"published" if fresh.segmentName() == name else "wrong name"}\n")
+	print("withdraw of a name nothing published: {refusalOfWithdrawing("mm-wd-none-{Process.id()}")}\n")
+	print("an empty name: {refusalOfWithdrawing("")}\n")
+	print("a name with a slash: {refusalOfWithdrawing("mm/wd")}\n")
+	print("a name of 32 bytes: {refusalOfWithdrawing(tooLongName)}\n")
+	return 0
+end 'main'

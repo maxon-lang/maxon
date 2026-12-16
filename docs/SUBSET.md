@@ -2491,7 +2491,8 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   section takes its name with its last handle and view, and for an adopter, which leaves the name to its publisher). A map that
   fails throws with the segment dropped. maxon's `SharedMemoryError.closed` is gone with the close. The rows under it are
   `__Builtins.sharedMemoryCreate`, `sharedMemoryAdopt`, `sharedMemoryMap`, `sharedMemoryReadWord`, `sharedMemoryWriteWord`,
-  `sharedMemoryCopyOut`, `sharedMemoryHoldName`, and maxon's `sharedMemoryClose` and `sharedMemoryRelease`, which only a program
+  `sharedMemoryCopyOut`, `sharedMemoryHoldName`, `sharedMemoryWithdraw` (`SharedSegment.withdraw`: the name of a section no
+  segment holds, as `shm_unlink` or the unlink of the file of `/dev/shm` removes it; nothing on Windows), and maxon's `sharedMemoryClose` and `sharedMemoryRelease`, which only a program
   of the rows calls (`runtime/sharedmemory.maxon`: a Win32 section object on Windows, `shm_open` on macOS and the file of
   `/dev/shm` on Linux), and the interpreter stops at each of them.
 - **`FilePath`** is a record holding the path's `String` (`path`), which every `File` and `Directory` function takes. It

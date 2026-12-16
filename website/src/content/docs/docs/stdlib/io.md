@@ -2040,6 +2040,7 @@ refused at compile time elsewhere.
 |--------|---------|--------|-------------|
 | `SharedSegment.create(name String, bytes SegmentByteCount)` | `SharedSegment` | `SharedMemoryError` | Publish a section of `bytes` bytes under `name` and map it, adopting one already published under that name. |
 | `SharedSegment.publish(name String, bytes SegmentByteCount)` | `SharedSegment` | `SharedMemoryError` | Publish a NEW section of `bytes` bytes under `name` and map it; a name already published is refused with `createFailed`. |
+| `SharedSegment.withdraw(name String)` | — | `SharedMemoryError` | Remove `name`, so that a `publish` of it is a fresh section: for a name that a publisher that ended without its drop left behind, which a POSIX system keeps (`publish` of it is `createFailed`). Nothing on Windows, where a section goes with its last handle. Call it only for a name no live process publishes; an invalid name is `invalidName`, as for `publish`. |
 | `segmentName()` | `borrowed String` | — | The name another process maps it by. |
 | `readWord(offset SegmentOffset)` | `SegmentWord` | `SharedMemoryError` | The 64-bit word `offset` bytes in. |
 | `writeWord(offset SegmentOffset, value SegmentWord)` | — | `SharedMemoryError` | Write a 64-bit word `offset` bytes in. |
