@@ -39,10 +39,36 @@ export service Registry
 	var heldExit as PendingExit
 	// orderHold is the hold of the trace's compile at its order, a testing aid (OrderHold), where its compile asked for it.
 	var orderHold as Option with OrderHold
+	// holds are the files by which this process holds what a sweep of another must keep (the build cache's holders), which
+	// every end of the process that runs Maxon code removes: its own (release, releaseThenExit) and an order's (removeAll). A
+	// hold that a killed process leaves is swept by a later one, which finds its process ended.
+	var holds as StringArray
 
 	export static function create() returns Self
-		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0), trace: TraceSlot.none, unclaimed: TraceClaims.create(0), unstarted: TraceStarts.create(0), closeWaits: Registrations.create(0), heldExit: Option.none, orderHold: Option.none}
+		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0), trace: TraceSlot.none, unclaimed: TraceClaims.create(0), unstarted: TraceStarts.create(0), closeWaits: Registrations.create(0), heldExit: Option.none, orderHold: Option.none, holds: StringArray.create(0)}
 	end 'create'
+
+	// keepHold keeps path, the file of a hold that its maker sends before it makes it, until the process ends.
+	export function keepHold(mutates self, path String)
+		if not self.holds.contains(path) then self.holds.push(path.clone())
+	end 'keepHold'
+
+	// release removes every hold, naming after lead each that stayed: the end of a process whose command returned.
+	export function release(mutates self, lead String)
+		printUnremoved(removedEvery(exchange(holds, value: StringArray.create(0))), lead: lead)
+	end 'release'
+
+	// releaseThenExit is the end of a process whose compile exits as it finishes, from a service's green thread, which can await
+	// no reply: it releases and exits with code. An order that closed the registry first makes the process's exit instead.
+	export function releaseThenExit(mutates self, code ExitCode, lead String)
+		match state 'state'
+			ordered then return
+			open or
+			finished then break
+		end 'state'
+		self.release(lead)
+		Process.exit(code)
+	end 'releaseThenExit'
 
 	// startTrace turns the run log on for a compile traced to path and holds its trace, begun, answering the clock it began at;
 	// the log and the trace of a compile before it that is done again are dropped. Once the registry is closed it never answers,
@@ -179,10 +205,12 @@ export service Registry
 		return
 	end 'finish'
 
-	// removeAll closes the registry, removes every path that is registered and is the entries that stayed.
+	// removeAll closes the registry, removes every path that is registered and every hold, and is the entries that stayed.
 	export function removeAll(mutates self) returns StringArray
 		self.close()
-		return removedEvery(exchange(paths, value: StringArray.create(0)))
+		var stuck = removedEvery(exchange(paths, value: StringArray.create(0)))
+		stuck.append(removedEvery(exchange(holds, value: StringArray.create(0))))
+		return stuck
 	end 'removeAll'
 
 	// removeAllThenExit is the last message of a process that an order closed (close): it writes the trace that no one claimed,
@@ -236,9 +264,7 @@ export service Registry
 	end 'writtenExiting'
 
 	function removeAllExiting(mutates self, code ExitCode, lead String)
-		for entry in self.removeAll() 'stuck'
-			printError("{lead}: could not remove {entry}, which this process made, at its exit\n")
-		end 'stuck'
+		printUnremoved(self.removeAll(), lead: lead)
 		Process.exit(code)
 	end 'removeAllExiting'
 end 'Registry'
@@ -374,6 +400,17 @@ function removedEvery(consumes paths StringArray) returns StringArray
 	end 'paths'
 	return stuck
 end 'removedEvery'
+
+function printUnremoved(stuck StringArray, lead String)
+	for entry in stuck 'stuck'
+		printError("{lead}: could not remove {entry}, which this process made, at its exit\n")
+	end 'stuck'
+end 'printUnremoved'
+
+// released removes the holds of registry (Registry.release), before its owner shuts it down at the process's own end.
+export function released(registry Registry.handle, lead String)
+	try registry.release(lead.clone()) otherwise panic("scratch: the registry ended before the process")
+end 'released'
 
 // finished is a command's own end, which returns only where no order has closed registry first (Registry.finish).
 export function finished(registry Registry.handle)

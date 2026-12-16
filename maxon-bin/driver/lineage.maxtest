@@ -1,0 +1,148 @@
+// identityNumbered is a compiler's identity for a test, by n.
+function identityNumbered(n Count) returns String
+	return "{n:032}"
+end 'identityNumbered'
+
+function imageNumbered(n Count) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling("compilers", name: "{n}"), name: "maxon")
+end 'imageNumbered'
+
+// withEntry makes identity's directory in modules with an entry in it, as a compile of that compiler leaves it.
+function withEntry(modules String, identity String)
+	let dir = FilePath.joinedSpelling(modules, name: identity)
+	makeTestDirectory(dir)
+	try File.writeText(FilePath.init(FilePath.joinedSpelling(dir, name: "m.entry")), content: "entry") otherwise panic("test: the entry of {identity} could not be written")
+end 'withEntry'
+
+function expectKept(modules String, identity String, why String)
+	if not project.isDirectoryPath(FilePath.joinedSpelling(modules, name: identity)) then panic("the directory of {identity} was deleted: {why}")
+end 'expectKept'
+
+function expectDeleted(modules String, identity String, why String)
+	if project.isOnDisk(FilePath.joinedSpelling(modules, name: identity)) then panic("the directory of {identity} stayed: {why}")
+end 'expectDeleted'
+
+// lineageTo records identity as what the compiler at image last ran, with its entry, at stamp.
+function lineageTo(modules String, image String, identity String, stamp Count)
+	withEntry(modules, identity: identity)
+	recordLineage(modules, image: image, identity: identity, now: Option.none, stamp: stamp)
+end 'lineageTo'
+
+// keptAfterMove records the compiler at image running replaced at stamp, and then by, and expects replaced kept for why.
+function keptAfterMove(modules String, image String, replaced String, by String, stamp Count, why String)
+	lineageTo(modules, image: image, identity: replaced, stamp: stamp)
+	let next = try stamp + 1 otherwise panic("test: the stamp {stamp} has none after it")
+	lineageTo(modules, image: image, identity: by, stamp: next)
+	expectKept(modules, identity: replaced, why: why)
+end 'keptAfterMove'
+
+test 'a compiler that starts at one path with a new identity deletes the identity it replaced, and a compiler at another path keeps its own'
+	var made = TestDirectory.make("lineage-replace", of: "cache")
+	let modules = made.madeBelow("modules")
+	let first = identityNumbered(1)
+	let other = identityNumbered(2)
+	let second = identityNumbered(3)
+	lineageTo(modules, image: imageNumbered(1), identity: first, stamp: 1)
+	lineageTo(modules, image: imageNumbered(2), identity: other, stamp: 2)
+	lineageTo(modules, image: imageNumbered(1), identity: first, stamp: 3)
+	expectKept(modules, identity: first, why: "its own compiler started again with it")
+	lineageTo(modules, image: imageNumbered(1), identity: second, stamp: 4)
+	expectDeleted(modules, identity: first, why: "the compiler at its path started with another identity")
+	expectKept(modules, identity: other, why: "it is the identity of a compiler at another path")
+	expectKept(modules, identity: second, why: "it is the identity its compiler runs")
+	let recorded = match readLineage(lineagePath(FilePath.joinedSpelling(modules, name: lineagesFolder), image: imageNumbered(1))) 'record'
+		some(record) gives record.identity.clone()
+		none gives "no record"
+	end 'record'
+	if recorded != second then panic("the lineage of the replaced compiler names {recorded}, not {second}")
+	made.ended()
+end 'a compiler that starts at one path with a new identity deletes the identity it replaced, and a compiler at another path keeps its own'
+
+test 'an identity two lineages name stays when one of them moves on'
+	var made = TestDirectory.make("lineage-shared", of: "cache")
+	let modules = made.madeBelow("modules")
+	lineageTo(modules, image: imageNumbered(2), identity: identityNumbered(1), stamp: 1)
+	keptAfterMove(modules, image: imageNumbered(1), replaced: identityNumbered(1), by: identityNumbered(2), stamp: 2, why: "the lineage at another path still names it")
+	made.ended()
+end 'an identity two lineages name stays when one of them moves on'
+
+test 'a lineage past the sixteen newest drops the oldest, and the identity only it named'
+	var made = TestDirectory.make("lineage-bound", of: "cache")
+	let modules = made.madeBelow("modules")
+	for n in 0 upto mostLineages + 1 'lineages'
+		lineageTo(modules, image: imageNumbered(n), identity: identityNumbered(n), stamp: n + 1)
+	end 'lineages'
+	expectDeleted(modules, identity: identityNumbered(0), why: "its lineage is the oldest of {mostLineages + 1}")
+	for n in 1 upto mostLineages + 1 'kept'
+		expectKept(modules, identity: identityNumbered(n), why: "its lineage is among the {mostLineages} newest")
+	end 'kept'
+	let left = lineagesIn(modules).count()
+	if left != mostLineages then panic("{left} lineages are recorded after {mostLineages + 1} compilers ran, not {mostLineages}")
+	made.ended()
+end 'a lineage past the sixteen newest drops the oldest, and the identity only it named'
+
+test 'an identity a running process holds is never deleted, and the next sweep deletes it once the hold is gone'
+	var made = TestDirectory.make("lineage-held", of: "cache")
+	let modules = made.madeBelow("modules")
+	let held = identityNumbered(1)
+	holdIdentity(modules, identity: held, scratches: made.process.scratches())
+	keptAfterMove(modules, image: imageNumbered(1), replaced: held, by: identityNumbered(2), stamp: 1, why: "this running process holds it")
+	let own = sweptHolders(FilePath.joinedSpelling(modules, name: holdersFolder), identity: held)
+	try File.delete(own) otherwise panic("test: this process's hold of {held} could not be deleted")
+	lineageTo(modules, image: imageNumbered(1), identity: identityNumbered(3), stamp: 3)
+	expectDeleted(modules, identity: held, why: "no lineage names it and no process holds it")
+	made.ended()
+end 'an identity a running process holds is never deleted, and the next sweep deletes it once the hold is gone'
+
+test 'a process whose compile took an identity leaves no hold of its pid once it ends'
+	var made = TestDirectory.make("lineage-released", of: "cache")
+	let modules = made.madeBelow("modules")
+	let held = identityNumbered(1)
+	var compiling = TestProcess.start()
+	let holders = tookIdentity(modules, identity: held, scratches: compiling.scratches())
+	compiling.ended()
+	expectReleased(holders, identity: held, why: "its process ended")
+	made.ended()
+end 'a process whose compile took an identity leaves no hold of its pid once it ends'
+
+test 'the exit of an order removes the holds of its process'
+	expectOrderReleases("lineage-ordered", exitsAtFinish: false, why: "an order's exit")
+end 'the exit of an order removes the holds of its process'
+
+test 'a compile that exits as it finishes after an order leaves the exit and the holds to the order'
+	expectOrderReleases("lineage-finished-after-order", exitsAtFinish: true, why: "the order's exit that the compile's exit left it to")
+end 'a compile that exits as it finishes after an order leaves the exit and the holds to the order'
+
+// expectOrderReleases takes an identity for a compile in a process of its own, which an order then ends (removeAll), and panics
+// where a hold of the compile stays. Where exitsAtFinish, the compile's exit at its finish (releaseThenExit) comes after the
+// order's close, which must leave both the exit and the holds to the order.
+function expectOrderReleases(name String, exitsAtFinish bool, why String)
+	var made = TestDirectory.make(name, of: "cache")
+	let modules = made.madeBelow("modules")
+	let held = identityNumbered(1)
+	var compiling = TestProcess.start()
+	let scratches = compiling.scratches()
+	let holders = tookIdentity(modules, identity: held, scratches: scratches)
+	if exitsAtFinish 'exits'
+		try scratches.close() otherwise panic("lineage test: the registry ended before the order")
+		try scratches.releaseThenExit(1, lead: "lineage test") otherwise panic("lineage test: the registry ended before the compile's exit")
+	end 'exits'
+	let stuck = await (try scratches.removeAll() otherwise panic("lineage test: the registry ended before the order"))
+	if stuck.count() != 0 then panic("an order's exit left {stuck.count()} entries its process made")
+	expectReleased(holders, identity: held, why: why)
+	compiling.ended()
+	made.ended()
+end 'expectOrderReleases'
+
+// tookIdentity takes identity for a compile in the process of scratches and is the directory of its holders, where it holds it.
+function tookIdentity(modules String, identity String, scratches scratch.Registry.handle) returns String
+	_ = takeIdentity(modules, identity: identity, scratches: scratches)
+	let holders = FilePath.joinedSpelling(modules, name: holdersFolder)
+	if not File.exists(sweptHolders(holders, identity: identity)) then panic("the compile's process holds no entry of {identity} while it runs")
+	return holders
+end 'tookIdentity'
+
+function expectReleased(holders String, identity String, why String)
+	let own = sweptHolders(holders, identity: identity)
+	if File.exists(own) then panic("{own.path} stayed after {why}")
+end 'expectReleased'

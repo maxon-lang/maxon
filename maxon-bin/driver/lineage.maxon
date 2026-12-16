@@ -1,0 +1,206 @@
+// A compiler's entries live in a directory of the build cache named for its identity (compilerIdentity), so a compile reads its
+// own compiler's directory alone. A lineage is a compiler's executable path: a record in lineagesFolder names the identity the
+// compiler at that path last ran, and a process that starts with another identity writes it again and deletes every identity's
+// directory that no record names, since no compiler that is left can hit it. Go keys its cache by the toolchain's content ID
+// too and never drops a superseded toolchain's entries; maxon's compiler is rebuilt hundreds of times a day, so its cache drops
+// them. mostLineages bound the records, the newest first, as the old compiler's discardSupersededLibraryCaches bound its
+// library caches.
+let lineagesFolder = "lineages"
+
+let lineageExtension = ".lineage"
+
+let lineageMagic = "maxon compiler lineage 1"
+
+let mostLineages = 16 as Count
+
+// holdersFolder holds an entry for each process that uses an identity's directory (pidspace's ownEntryAfterSweep, named
+// `<identity>-<space>-<pid>-held`), so that no process deletes the directory of an identity another process still uses. The
+// process's end removes its entry (scratch.Registry's holds); one that a killed process left is swept by the next process
+// that looks.
+let holdersFolder = "holders"
+
+let heldTail = "held"
+
+let heldEnding = "-held"
+
+let holderSeparator = "-"
+
+// identityDigits is the length of an identity's directory's name, the hexadecimal digits of a table.Digest.
+let identityDigits = 32 as Count
+
+// Lineage is a record of lineagesFolder: the identity its compiler last ran, and the record's file and when it was written, by
+// the file system's seconds and then by the clock's nanoseconds of the process that wrote it.
+type Lineage
+	let identity as String
+	let path as String
+	let written as Count
+	let stamp as Count
+
+	static function make(consumes identity String, consumes path String, written Count, stamp Count) returns Lineage
+		return Lineage{identity: identity, path: path, written: written, stamp: stamp}
+	end 'make'
+
+	// isNewerThan is whether this record was written after other, the record's path deciding a tie so the order is one.
+	function isNewerThan(other Lineage) returns bool
+		if written != other.written then return written > other.written
+		if stamp != other.stamp then return stamp > other.stamp
+		return path > other.path
+	end 'isNewerThan'
+end 'Lineage'
+
+typealias Lineages = Array with Lineage
+
+// takeIdentity is the directory of identity's entries in modules, the build cache's directory, made, with this process's hold on
+// it and its lineage's record written (recordLineage), or none where it cannot be made. The hold comes first, so that a process
+// that sweeps between the two finds it held. A compiler whose executable lies in the directory of temporary files, as the copy
+// a run of `test` or `corpus` makes of its compiler, records no lineage: it goes with that directory, and its identity is
+// its original's.
+function takeIdentity(modules String, identity String, scratches scratch.Registry.handle) returns Option with String
+	let dir = FilePath.joinedSpelling(modules, name: identity)
+	try project.makeDirectories(dir) otherwise return Option.none
+	holdIdentity(modules, identity: identity, scratches: scratches)
+	let image = checkout.runningImage().path.clone()
+	if not CacheKeeping.of(image).keepsAll then recordLineage(modules, image: image, identity: identity, now: fileSystemNow(modules), stamp: Clock.nowNanos() as Count)
+	return Option.some(dir)
+end 'takeIdentity'
+
+// holdIdentity makes this process's entry in holdersFolder for identity, where it has none yet, kept by scratches until the
+// process ends. It is kept before it is made, so that no end of the process leaves it; an entry of this pid that the sweep
+// keeps, since this process runs, is kept too, as one a killed process of the same pid left.
+function holdIdentity(modules String, identity String, scratches scratch.Registry.handle)
+	let holders = FilePath.joinedSpelling(modules, name: holdersFolder)
+	try project.makeDirectories(holders) otherwise return
+	let own = sweptHolders(holders, identity: identity)
+	try scratches.keepHold(own.path.clone()) otherwise panic("driver: the registry ended before the process")
+	if File.exists(own) then return
+	try File.writeText(own, content: "") otherwise ignore
+end 'holdIdentity'
+
+// sweptHolders removes the entries of identity in holders whose process has ended, and is this process's entry's path.
+function sweptHolders(holders String, identity String) returns FilePath
+	var unremoved = StringArray.create(0)
+	return ownEntryAfterSweep(FilePath.init(holders), prefix: holderPrefix(identity), problems: unremoved, tail: Option.some(heldTail.clone()))
+end 'sweptHolders'
+
+function holderPrefix(identity String) returns String
+	return "{identity}{holderSeparator}"
+end 'holderPrefix'
+
+// isHeld is whether a process that has not ended, or one of another pid space, whose end this one cannot judge, holds
+// identity: an entry an ended process left that the sweep could not remove holds it until a later sweep removes it.
+function isHeld(modules String, identity String) returns bool
+	let holders = FilePath.joinedSpelling(modules, name: holdersFolder)
+	if not project.isDirectoryPath(holders) then return false
+	_ = sweptHolders(holders, identity: identity)
+	let prefix = holderPrefix(identity)
+	let listed = try Directory.list(FilePath.init(holders)) otherwise return true
+	for entry in listed 'entries'
+		if entry.filename().startsWith(prefix) then return true
+	end 'entries'
+	return false
+end 'isHeld'
+
+// recordLineage writes the record of the lineage of the compiler at image, which runs identity, at now on the file system's
+// clock and stamp on its process's: where the record names identity, only a use the refresh allows (markUsed), so that the
+// lineages in use stay the newest; where it names another or none, the record anew, then the sweep (sweepSuperseded).
+function recordLineage(modules String, image String, identity String, now Option with Count, stamp Count)
+	let lineages = FilePath.joinedSpelling(modules, name: lineagesFolder)
+	try project.makeDirectories(lineages) otherwise return
+	let path = lineagePath(lineages, image: image)
+	let text = lineageText(identity, stamp: stamp, image: image)
+	let same = match readLineage(path) 'recorded'
+		some(found) gives found.identity == identity
+		none gives false
+	end 'recorded'
+	if same 'same'
+		markUsed(now, path: path, bytes: text)
+		return
+	end 'same'
+	replaceFile(path, bytes: text.toByteArray())
+	sweepSuperseded(modules)
+end 'recordLineage'
+
+// lineagePath is the record of the lineage of the compiler at image in the directory lineages, named by the digest of its path.
+function lineagePath(lineages String, image String) returns String
+	var h = table.Hasher.new()
+	h.addText(image)
+	return FilePath.joinedSpelling(lineages, name: "{h.digest().hex()}{lineageExtension}")
+end 'lineagePath'
+
+function lineageText(identity String, stamp Count, image String) returns String
+	return "{lineageMagic}\n{identity}\n{stamp}\n{image}\n"
+end 'lineageText'
+
+// readLineage is the record at path, none where there is none or it is not one.
+function readLineage(path String) returns Option with Lineage
+	let text = try File.readText(FilePath.init(path)) otherwise return Option.none
+	let lines = text.split("\n")
+	if lines.count() < 4 then return Option.none
+	if lines.get(0) != lineageMagic then return Option.none
+	let identity = lines.get(1)
+	if not isIdentityName(identity) then return Option.none
+	let stamp = try int.fromString(lines.get(2)) otherwise return Option.none
+	if stamp < 0 then return Option.none
+	var written = 0 as Count
+	match fileTime(path) 'time'
+		some(t) then written = t
+		none then return Option.none
+	end 'time'
+	return Option.some(Lineage.make(identity.clone(), path: path.clone(), written: written, stamp: stamp as Count))
+end 'readLineage'
+
+// isIdentityName is whether name is the name of an identity's directory: identityDigits lowercase hexadecimal digits.
+function isIdentityName(name String) returns bool
+	if name.byteLength() != identityDigits then return false
+	for i in 0 upto name.byteLength() 'digits'
+		let c = name.byteAt(i)
+		if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) then return false
+	end 'digits'
+	return true
+end 'isIdentityName'
+
+// lineagesIn are the records of modules, the newest first.
+function lineagesIn(modules String) returns Lineages
+	var found = Lineages.create(0)
+	let lineages = FilePath.joinedSpelling(modules, name: lineagesFolder)
+	let listed = try Directory.list(FilePath.init(lineages)) otherwise return found
+	for entry in listed 'entries'
+		if not entry.path.endsWith(lineageExtension) then continue 'entries'
+		match consumes readLineage(entry.path) 'record'
+			some(record) then insertNewestFirst(found, record: record)
+			none then continue 'entries'
+		end 'record'
+	end 'entries'
+	return found
+end 'lineagesIn'
+
+function insertNewestFirst(mutates found Lineages, consumes record Lineage)
+	var at = 0 as Count
+	while at < found.count() and found.get(at).isNewerThan(record) 'older'
+		at = at + 1
+	end 'older'
+	found.insert(at, value: record)
+end 'insertNewestFirst'
+
+// sweepSuperseded deletes the records past the mostLineages newest, then the directory of every identity of modules that no
+// record left names and no process holds (isHeld). A file another process holds open is asked again for as long as a read of
+// the cache waits (readRetryMilliseconds); one still held then, as a directory a held identity keeps, stays for the next sweep,
+// which any process's new lineage starts.
+function sweepSuperseded(modules String)
+	let lineages = lineagesIn(modules)
+	var named = ast.StringList.create(0)
+	for i in 0 upto lineages.count() 'lineages'
+		if i < mostLineages 'kept'
+			named.push(lineages.get(i).identity.clone())
+			continue 'lineages'
+		end 'kept'
+		_ = removalOf(lineages.get(i).path)
+	end 'lineages'
+	let listed = try Directory.list(FilePath.init(modules)) otherwise return
+	for entry in listed 'entries'
+		let name = entry.filename()
+		if not isIdentityName(name) or named.contains(name) then continue 'entries'
+		if isHeld(modules, identity: name) then continue 'entries'
+		_ = Directory.removeTree(entry.clone(), waitForBusy: WaitDeadline.within(readRetryMilliseconds))
+	end 'entries'
+end 'sweepSuperseded'

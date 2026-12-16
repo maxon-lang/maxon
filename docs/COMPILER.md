@@ -2448,8 +2448,28 @@ the same words where a file is at the root or a directory above it.
 `MAXON_RUN_CACHE_ROOT=off`, a value that names no root, compiles without the cache, for the compiler's development (the gate,
 `selfab` and CI's cross-builds set it; `selftouch` and the cache's test name a root of their own). A frozen compiler never reads or writes a build cache: the seed is frozen at an older commit, so its keys can miss a change that a later compiler's keys cover, and a cache shared between the trees and edits it builds could then restore a checked state that does not belong to the compile, which panics or gives a wrong compiler. Every build the gate runs with the seed sets `MAXON_RUN_CACHE_ROOT=off`. One directory serves every project, since a key names what made its entry. `check`'s own compile, `execute`, the corpus runner and a compile with `--emit-ir`, which needs every module's IR, use none. A compile with `--verify-ir` has entries of its own (its key holds the flag), each written only after the verifier passed every function of the module, since the program stage, which verifies the optimized IR, runs before every emit: a module it takes from the cache was verified when it was made. The spec runner keeps a cache of its own in the run's directory (`.spec-run-<space>-<pid>/.build-cache`, emptied at the run's start and removed at its end, `MAXON_RUN_CACHE_ROOT=off` turns it off), for the compiles that the run's shared library does not serve (see "Tests").
 
+**Each compiler's entries are a directory of their own, and a superseded compiler's are deleted** (`maxon-bin/driver/lineage.maxon`).
+Every key holds the compiler's identity (its build ID, or the digest of its executable), so a compiler hits only what a compiler of
+its identity wrote, and each edit of `maxon-bin/` and each landing gives new identities (the gate's C1 and C2), each writing a full
+set of modules for each configuration. A compile therefore keeps its entries, checked states, summaries and names indexes in
+`modules/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
+compiler's executable path: `modules/lineages/<digest of the path>.lineage` records the identity the compiler there last ran
+(`maxon compiler lineage 1`, the identity, the writer's clock in nanoseconds and the path, one a line), written again at most once
+an hour while it is used, so the lineages in use are the newest. A compile that starts with an identity its lineage's record does
+not name writes the record anew and sweeps: it keeps the 16 newest records, deletes the older ones, and then deletes the directory
+of every identity that no kept record names and no running process holds. A process holds its identity with an entry of
+`modules/holders/`, `<identity>-<space>-<pid>-held`, made through the pid space door (`ownEntryAfterSweep`), so a sweep never
+deletes the entries of a compiler another process still runs, of any lineage. The process's own end removes its entry (`scratch.Registry`'s holds:
+its command's return, a build's exit as it finishes, an order's exit), and an entry a killed or crashed process left goes at the next
+look; a file another process holds open is asked again for two seconds, and what stays is the next sweep's. A compiler that runs
+from the directory of temporary files, as the copy a run of `test` or `corpus` makes of its compiler, records no lineage: its
+identity is its original's. Go keys its cache by the toolchain's content ID as well and never drops a superseded toolchain's
+entries; maxon's compiler is rebuilt hundreds of times a day, so its cache drops them, as the old compiler's
+`discardSupersededLibraryCaches` dropped its library caches past 16 lineages.
+
 **The cache's directories are one table** (`cacheFolderRows`), each with the kinds of file the cache writes there and what a trim does
-to each: `modules` (entries, checked states, summaries and the library's names index, and `trim.txt`, the stamp of the trims),
+to each: `modules` (`trim.txt`, the stamp of the trims, and the files of a layout that kept every compiler's entries there),
+`modules/<identity>` (entries, checked states, summaries and the library's names index), `modules/lineages`, `modules/holders`,
 `projects/v1` (each project's record of the compiler release, `<hex>.mxpv`) and `builds` (the outputs' build records, `<hex>.mxbr`,
 which a build that finds its output up to date marks used), and in each the files beside another that a stopped write left
 (`besideOf`). A trim deletes every file of the root unused for five days, in whatever directory, and every file beside another
