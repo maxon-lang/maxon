@@ -54,5 +54,17 @@ test 'a unit is compiled as its tests or as its program'
 		if ["maxon-bin", "runtime", "stdlib", "tools/gate", "tests/servers"].contains(u.root) then commands.push(u.args("x64-linux").joined(separator: " "))
 	end 'units'
 	let got = commands.joined(separator: "; ")
-	if got != "selftest --compile-only --verify-ir --target=x64-linux; check runtime --target=x64-linux; check stdlib --codegen --verify-ir --target=x64-linux; test tools/gate --compile-only --target=x64-linux; test tests/servers --compile-only --target=x64-linux" then panic("the units are compiled by \"{got}\"")
+	if got != "selftest --compile-only --verify-ir --target=x64-linux; check runtime --target=x64-linux; check stdlib --tests --codegen --verify-ir --target=x64-linux; test tools/gate --compile-only --target=x64-linux; test tests/servers --compile-only --target=x64-linux" then panic("the units are compiled by \"{got}\"")
 end 'a unit is compiled as its tests or as its program'
+
+// A `#if os` branch of a file of tests meets the targets the host does not build only through its unit's command, so a command that
+// leaves the unit's files of tests out lets such a branch reach main uncompiled.
+test 'every unit that holds a file of tests compiles them for the target'
+	for u in try targetUnits(repositoryRoot) otherwise panic("the units cannot be found") 'units'
+		if not (try holdsTestFile(repositoryRoot, dir: u.root) otherwise panic("the files of tests of {u.root} cannot be found")) then continue 'units'
+		let command = u.command()
+		let verb = command.get(0)
+		let compilesTests = (command.contains("--compile-only") if verb == "test" or verb == "selftest" else (verb == "check" and command.contains("--tests")))
+		if not compilesTests then panic("{u.root} holds files of tests and is compiled for a target by \"{command.joined(separator: " ")}\", which leaves them out")
+	end 'units'
+end 'every unit that holds a file of tests compiles them for the target'
