@@ -2404,10 +2404,7 @@ outside the space that gave it and one directory can be shared by several (Windo
 mount); an entry of another space is left to the sweeps of its own. A process whose `Process.namespace()` is empty judges no
 entry. A shared-memory segment of the debug stream is named by the same rule (`segmentName`, `md<space>-<pid>-<serial>`), its
 serial a `SegmentSerial`, `int(0 to 99999)`, so that every such name fits in the 31 bytes of a segment's name that every
-system takes. A build by the seed, whose library has no `pidspace`, compiles the copy of it in `ast/pidspace.maxon` under
-`#if bootstrap(true)` (see "Building and testing" in `maxon-bin/AGENTS.md`), and the gate, which the seed builds, keeps its own
-copy and name there (`sys.copyFile`, `selftime`), the library's being what its tests compile; the commit that renews the seed
-deletes them. A file replaced whole is not rewritten in place because macOS kills (SIGKILL) a signed Mach-O whose bytes were rewritten in place at its next exec, and Linux
+system takes. A file replaced whole is not rewritten in place because macOS kills (SIGKILL) a signed Mach-O whose bytes were rewritten in place at its next exec, and Linux
 refuses to rewrite an executable that is running (`text file busy`), and a reader never meets half of a file. A command's edit of a user's file (`fmt`, `fix`, `rename`, `rewrite`) is made in place, which keeps the
 file's mode, owner and hard links.
 
