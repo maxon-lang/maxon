@@ -976,6 +976,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | 6bb0e922 | A closure parameter written without a type takes its type and its convention from the expected function type | 274710 | 4557 | 4438 | 4257 | 12405860 | 1126.4 | 1174.0 | desky x64-windows |  | 2367 | 80639 | 7.7 | 5.1 | 1.2 |
 | 2026-12-16 | 692895ec | E2013's text follows the kind of change: a let that is rebound cannot be reassigned, a let changed in place says to declare it var, a match binding says it borrows, a plain for variable says to write for mutates | 274762 | 4363 | 4279 | 4146 | 12408100 | 1123.4 | 1173.1 | desky x64-windows |  | 2444 | 80639 | 3.7 | 6.2 | 1.1 |
 | 2026-12-16 | 9e00b61e | The monitor's first take of the event queue is a stale gap after the scheduler is made, as Go's sysmon's first netpoll is | 274762 | 4760 | 4903 | 4839 | 12408100 | 1116.3 | 1165.4 | eric-pc x64-windows |  | 2964 | 80638 | 0.9 | 19.5 | 1.6 |
+| 2026-12-16 | f4d7c3fa | Only the command entry ends the process: an output the compiler cannot write is a refusal the compile hands back, and a host keeps running | 274917 | 4759 | 4892 | 4817 | 12421732 | 1121.2 | 1169.1 | eric-pc x64-windows |  | 2953 | 80638 | 0.8 | 20.2 | 1.0 |
 
 ## Growth with the size of a program
 
@@ -1109,6 +1110,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | 6bb0e922 | desky x64-windows | 6 | 64235970 | 10318.6 | 8859 | 1122.1 | 1.999 | 2.76 | 1.97 | — | 167520426 | 2.015 |
 | 2026-12-16 | 692895ec | desky x64-windows | 6 | 64235970 | 10318.6 | 8453 | 1116.1 | 1.999 | 2.07 | 1.88 | — | 167520426 | 2.015 |
 | 2026-12-16 | 9e00b61e | eric-pc x64-windows | 6 | 64233280 | 10317.0 | 10562 | 1123.6 | 1.999 | 2.03 | 1.85 | — | 167518437 | 2.015 |
+| 2026-12-16 | f4d7c3fa | eric-pc x64-windows | 6 | 64233264 | 10316.8 | 10546 | 1123.4 | 1.999 | 2.09 | 1.85 | — | 167518425 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
