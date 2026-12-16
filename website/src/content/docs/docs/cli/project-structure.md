@@ -401,7 +401,9 @@ error E6002: could not replace the build output at <output>: <step> was refused 
 ```
 
 A directory at the path of a file of the set is never moved or replaced: its rename is refused with the reason `a directory is at
-that path, which a file cannot replace`, on every system.
+that path, which a file cannot replace`, on every system. A build whose output path names a directory (an `--output=` that
+is one, or the `<name>/<name>` that a directory is built into, on a system whose executables have no extension, where it holds
+a directory of that name) is refused before it compiles, with the step `placing <output>`, and makes no staging directory.
 
 A build whose lock cannot be made or opened is refused the same way before it compiles, with the step `locking the output
 with <staging>/lock` and the system's reason, and the output is left as it was; no build places its output unlocked.
