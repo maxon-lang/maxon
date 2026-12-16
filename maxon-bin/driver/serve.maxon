@@ -82,17 +82,18 @@ type LspGenerator implements lsp.Generator
 	end 'make'
 
 	// generate tests stop before each message, and is stopped where stop was asked for while the gate held the compile.
-	function generate(path String, text String, serial Count, stop projectfile.StopRequest.handle) returns lsp.IrAnswer
+	function generate(path String, text String, settings projectfile.Settings, serial Count, stop projectfile.StopRequest.handle) returns lsp.IrAnswer
 		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone()))
 		let entry = try temporaryEntry(lspIrPrefix, tail: "{serial}{executableExtension(hostTarget())}", command: commandline.lspCommandName) otherwise (refusal) 'unnamed'
 			return lsp.IrAnswer.refused([refusal.diagnostic()])
 		end 'unnamed'
 		let output = entry.path.clone()
 		scratch.registered(options.scratches, path: output)
+		let settled = options.settledBy(settings)
 		let work = spawn BuildWork.create()
 		var answer = lsp.IrAnswer.stopped
 		while not stopAsked(hold) 'held'
-			match consumes await (try work.handle.generateIr(path.clone(), text: text.clone(), output: output.clone(), options: options.clone(), hold: hold.clone()) otherwise panic("LspGenerator.generate: the build's service ended before its generate")) 'step'
+			match consumes await (try work.handle.generateIr(path.clone(), text: text.clone(), output: output.clone(), options: settled.clone(), hold: hold.clone()) otherwise panic("LspGenerator.generate: the build's service ended before its generate")) 'step'
 				held then continue 'held'
 				answered(given) then answer = given
 			end 'step'
@@ -122,8 +123,8 @@ type LspResolver implements lsp.Resolver
 		let step = projectfile.sourcesStep(projectFile, target: target, dir: project.parentDir(projectFile))
 		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone()))
 		return match consumes describedThroughSteps(step, options: options, streams: projectfile.ProgramStreams.captured(stop.clone()), hold: hold) 'end'
-			resolved(described) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), basis: projectfile.basisOf(described)))
-			rooted(directory, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(directory), basis: basis))
+			resolved(described, settings) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), settings: settings, basis: projectfile.basisOf(described)))
+			rooted(directory, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(directory), settings: projectfile.Settings.undescribed(), basis: basis))
 			refused(refusal, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.refused(refusal, basis: basis))
 			stopped gives lsp.ResolveEnd.stopped
 			ended panic("LspResolver.resolve: a run for a build's sources ends only in a build or a refusal")

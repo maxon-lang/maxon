@@ -441,9 +441,9 @@ union Readiness
 end 'Readiness'
 
 // generatedEvent runs the generate the request id asks for beside the session, which waits for its compile's service.
-function generatedEvent(consumes id jsonrpc.RequestId, consumes path String, consumes text String, serial Count, consumes generator Generator, consumes stop projectfile.StopRequest.owner) returns SessionEvent
+function generatedEvent(consumes id jsonrpc.RequestId, consumes path String, consumes text String, consumes settings projectfile.Settings, serial Count, consumes generator Generator, consumes stop projectfile.StopRequest.owner) returns SessionEvent
 	var request = stop
-	let answer = generator.generate(path, text: text, serial: serial, stop: request.handle)
+	let answer = generator.generate(path, text: text, settings: settings, serial: serial, stop: request.handle)
 	request.handle.shutdown()
 	request.wait()
 	return SessionEvent.generated(id, answer: answer)
@@ -475,7 +475,7 @@ function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline, muta
 	paths.push(path.clone())
 	for outcome in outcomes 'outcomes'
 		let basis = match outcome.resolution 'basis'
-			described(_, rested) gives rested.clone()
+			described(_, _, rested) gives rested.clone()
 			refused(_, rested) gives rested.clone()
 		end 'basis'
 		paths.append(basis.projectFiles)
@@ -483,7 +483,7 @@ function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline, muta
 	end 'outcomes'
 	var moved as bool
 	let kept = baseline.restedOn(paths, walk: walk, moved: moved)
-	var roots = ast.StringList.create(0)
+	var roots = projectfile.DescribedRoots.new()
 	var refusals = PlacedRefusals.create(0)
 	for outcome in outcomes 'settled'
 		addOutcome(outcome, roots: roots, refusals: refusals, places: walk.places)
@@ -559,6 +559,26 @@ export type Session
 		if i >= documents.count() then panic("Session.placementAt: no document is at the place")
 		return placementOf(documents.get(i), climb: climb, files: projectFiles, trusted: trusted, places: places)
 	end 'placementAt'
+
+	// placementOfFile is the placement of the file at path, an open document's or, where none is open at it, the one a document
+	// opened there would have, read through the record's service.
+	function placementOfFile(mutates self, path String) returns Placement
+		let named = try FilePath.from(path) otherwise return Placement.checked(ProjectRoot.program(path.clone()))
+		let uri = fileUriOf(named)
+		match self.documentPlace(uri) 'open'
+			some(at) then return self.placementAt(at)
+			none then break 'open'
+		end 'open'
+		let document = Document.opened(uri, text: "", version: 0 as JsonInt)
+		var asked = ClimbsAsked.create(0)
+		asked.push(ClimbAsked.make(uri.clone(), path: document.path.clone()))
+		let found = await (try records.climbs(asked, folders: folders.clone(), event: eventNumber) otherwise panic("Session.placementOfFile: the record of the disk ended before its question"))
+		let climbed = match consumes climbIn(found, uri: uri) 'climbed'
+			some(placed) gives placed.climb.clone()
+			none panic("Session.placementOfFile: the record's service climbed no document of the uri")
+		end 'climbed'
+		return placementOf(document, climb: climbed, files: projectFiles, trusted: trusted, places: places)
+	end 'placementOfFile'
 
 	function climbAt(mutates self, i Count) returns Climb
 		return match consumes self.placedClimbAt(i) 'placed'
@@ -664,7 +684,7 @@ export type Session
 		// The store's check of the project file runs first, so that a project file whose code is refused is not built to run its
 		// targets: the build would refuse it again, as a refusal the check's diagnostics already show.
 		projectFiles.get(at).run = Option.some(ProjectFileRun.awaitingCheck)
-		_ = self.projectAtRoot(ProjectRoot.single(projectFiles.get(at).path.clone()))
+		_ = self.projectAtRoot(ProjectRoot.program(projectFiles.get(at).path.clone()))
 		self.announceLoads()
 	end 'awaitProjectFileCheck'
 
@@ -692,7 +712,7 @@ export type Session
 	function advanceRun(mutates self, at Count)
 		let path = (try projectFiles.get(at) otherwise panic("Session.advanceRun: no project file is at the place")).path.clone()
 		// Held again: a close of the project file's document drops the project of its check where nothing else holds it.
-		let checked = self.projectAtRoot(ProjectRoot.single(path.clone()))
+		let checked = self.projectAtRoot(ProjectRoot.program(path.clone()))
 		if not self.settled(checked) then return
 		let built = match (try projects.get(checked) otherwise panic("Session.advanceRun: the project was just settled")).snapshot 'snapshot'
 			some(snapshot) gives snapshot.errors.isEmpty()
@@ -720,7 +740,7 @@ export type Session
 			none then break 'refusal'
 		end 'refusal'
 		let baseline = self.baselineOf(path, rested: freeze(project.DiskRecord.new()))
-		self.settleProjectFile(at, settled: Option.some(Settlement.make(ast.StringList.create(0), refusals: refusals, kept: share(baseline.kept))), again: false)
+		self.settleProjectFile(at, settled: Option.some(Settlement.make(projectfile.DescribedRoots.new(), refusals: refusals, kept: share(baseline.kept))), again: false)
 	end 'settleRefused'
 
 	// baselineOf is the baseline, read in the record's service within this event, of a run about to begin of the project file at
@@ -860,7 +880,7 @@ export type Session
 
 	// projectFileSnapshot is the snapshot of the store's last check of the project file at path, where one ran.
 	function projectFileSnapshot(mutates self, path String) returns Option with frozen with Snapshot
-		let root = ProjectRoot.single(path.clone())
+		let root = ProjectRoot.program(path.clone())
 		for entry in projects 'projects'
 			if not entry.root.sameAs(root, places: places) then continue 'projects'
 			return match entry.snapshot 'snapshot'
@@ -960,7 +980,7 @@ export type Session
 		recordWatches = still
 		for path in moved 'moved'
 			if isOpenPath(documents, path: path, places: places) 'open'
-				self.supersedeAt(ProjectRoot.single(path.clone()))
+				self.supersedeAt(ProjectRoot.program(path.clone()))
 				continue 'moved'
 			end 'open'
 			if projectFileAt(projectFiles, path: path, places: places).isSome() then self.publishProjectFileAlone(path)
@@ -989,8 +1009,8 @@ export type Session
 		let path = (try documents.get(i) otherwise panic("Session.answeringRootAt: no document is at the place")).path.clone()
 		return match consumes self.placementAt(i) 'placement'
 			checked(root) gives Option.some(root)
-			projectFile(projectFile, _) gives Option.some(ProjectRoot.single(projectFile))
-			cleared gives Option.some(ProjectRoot.single(path))
+			projectFile(projectFile, _) gives Option.some(ProjectRoot.program(projectFile))
+			cleared gives Option.some(ProjectRoot.program(path))
 			waiting(projectFile) gives self.awaitedRun(projectFile)
 		end 'placement'
 	end 'answeringRootAt'
@@ -1292,13 +1312,34 @@ export type Session
 	end 'takeIn'
 
 	// startGenerate begins the generate the request id asks for, beside the session, as an event it awaits.
-	function startGenerate(mutates self, consumes id jsonrpc.RequestId, consumes path String, consumes text String)
+	function startGenerate(mutates self, consumes id jsonrpc.RequestId, consumes path String, consumes text String, consumes settings projectfile.Settings)
 		let serial = self.newIdent()
 		let request = spawn projectfile.StopRequest.create()
 		let stop = request.handle.clone()
-		events.push(async generatedEvent(id, path: path, text: text, serial: serial as Count, generator: compiler.generator(), stop: request))
+		events.push(async generatedEvent(id, path: path, text: text, settings: settings, serial: serial as Count, generator: compiler.generator(), stop: request))
 		sources.push(EventSource.generate(stop))
 	end 'startGenerate'
+
+	// generateUnder begins the generate the request call asks for, of the text of the file at path compiled with the settings of
+	// the root the file lies in (placementOfFile), the one a check of a document at path is made in; it is parked while the first
+	// run of the project file above the path decides that root.
+	function generateUnder(mutates self, call jsonrpc.Call, path String, text String) returns jsonrpc.Reply
+		self.refreshProjectFiles()
+		let placement = self.placementOfFile(path)
+		let awaited = placement.awaited()
+		if awaited.isSome() 'awaiting'
+			self.ensureRun(awaited.unwrap())
+			self.park(call, on: ParkedOn.session)
+			return jsonrpc.Reply.deferred
+		end 'awaiting'
+		var settings = projectfile.Settings.undescribed()
+		match consumes placement.root() 'root'
+			some(root) then settings = root.settings()
+			none then break 'root'
+		end 'root'
+		self.startGenerate(call.id.clone(), path: path.clone(), text: text.clone(), settings: settings)
+		return jsonrpc.Reply.deferred
+	end 'generateUnder'
 
 	// stopWork answers every request still parked or speculating as cancelled, asks every generate, running check and run of a
 	// project file to stop, and takes in the end of every event the session awaits, the check of a project it dropped among
@@ -1367,7 +1408,7 @@ export type Session
 	end 'arrived'
 
 	function projectFileArrived(mutates self, path String, consumes described Option with ProjectRoot)
-		self.supersedeAt(ProjectRoot.single(path.clone()))
+		self.supersedeAt(ProjectRoot.program(path.clone()))
 		match consumes described 'described'
 			some(root) then self.loadProject(root)
 			none then return
@@ -1512,9 +1553,9 @@ end 'Session'
 
 // addOutcome adds what the run of one target gave to its project file's settlement: the root it describes, once, or its
 // refusal.
-function addOutcome(outcome TargetOutcome, mutates roots ast.StringList, mutates refusals PlacedRefusals, mutates places project.Places)
+function addOutcome(outcome TargetOutcome, mutates roots projectfile.DescribedRoots, mutates refusals PlacedRefusals, mutates places project.Places)
 	match outcome.resolution 'resolution'
-		described(source, _) then addRoot(roots, root: source, places: places)
+		described(source, settings, _) then roots.add(source, read: settings.clone(), places: places)
 		refused(refusal, _) then refusals.push(PlacedRefusal.make(outcome.at, refusal: refusal.clone()))
 	end 'resolution'
 end 'addOutcome'
@@ -1791,8 +1832,7 @@ end 'filesBelow'
 function generatedIrOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
 	let source = try call.doc.getString(call.params, key: SourceKey)
 	let filename = try call.doc.getString(call.params, key: FilenameKey)
-	session.startGenerate(call.id.clone(), path: FilePath.joinedSpelling(Directory.currentPath().path, name: filename), text: source.clone())
-	return jsonrpc.Reply.deferred
+	return session.generateUnder(call, path: FilePath.joinedSpelling(Directory.currentPath().path, name: filename), text: source)
 end 'generatedIrOf'
 
 // answerGenerated writes the response to the generate request id.

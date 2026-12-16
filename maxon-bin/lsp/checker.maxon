@@ -85,19 +85,32 @@ end 'Checker'
 
 // ProjectRoot is what a check reads: the production selection of a directory, as `maxon check <directory>` reads it, the
 // selection with its files of tests, as `maxon check --tests <directory>` reads it, or one file that is a program of its own,
-// as `maxon check <file>` reads it.
+// as `maxon check <file>` reads it; each with the settings of the target that describes it, as the root's build compiles it.
 export union ProjectRoot
-	directory(path String)
-	withTests(path String)
-	single(path String)
+	directory(path String, settings projectfile.Settings)
+	withTests(path String, settings projectfile.Settings)
+	single(path String, settings projectfile.Settings)
+
+	// program is the root of the file at path checked as a program of its own that no project file describes.
+	export static function program(consumes path String) returns ProjectRoot
+		return ProjectRoot.single(path, settings: projectfile.Settings.undescribed())
+	end 'program'
 
 	export function path() returns String
 		return match self 'root'
-			directory(path) gives path.clone()
-			withTests(path) gives path.clone()
-			single(path) gives path.clone()
+			directory(path, _) gives path.clone()
+			withTests(path, _) gives path.clone()
+			single(path, _) gives path.clone()
 		end 'root'
 	end 'path'
+
+	export function settings() returns projectfile.Settings
+		return match self 'root'
+			directory(_, settings) gives settings.clone()
+			withTests(_, settings) gives settings.clone()
+			single(_, settings) gives settings.clone()
+		end 'root'
+	end 'settings'
 
 	export function isSingleFile() returns bool
 		return match self 'root'
@@ -116,8 +129,10 @@ export union ProjectRoot
 		end 'root'
 	end 'readsTests'
 
+	// sameAs is whether other is this root compiled with the same settings: a root whose project file's settings changed is
+	// another project, with a checker of its own.
 	export function sameAs(other ProjectRoot, mutates places project.Places) returns bool
-		return self.isSingleFile() == other.isSingleFile() and self.readsTests() == other.readsTests() and places.samePlace(self.path(), b: other.path())
+		return self.isSingleFile() == other.isSingleFile() and self.readsTests() == other.readsTests() and places.samePlace(self.path(), b: other.path()) and self.settings().sameAs(other.settings())
 	end 'sameAs'
 
 	// reads is whether a check of this root reads the documents of other: its own, and, for the selection with tests, those of
@@ -136,16 +151,17 @@ export union IrAnswer
 	stopped
 end 'IrAnswer'
 
-// Generator compiles a program to its IR beside the session, and stops before the compile once stop is. No two generates of a
-// session share a serial, so that their compiles, which may run at once, write no file of the other's.
+// Generator compiles the program that is the one file text, named path, to its IR beside the session with the settings of the
+// root the file lies in, and stops before the compile once stop is. No two generates of a session share a serial, so that their
+// compiles, which may run at once, write no file of the other's.
 export interface Generator
-	function generate(path String, text String, serial Count, stop projectfile.StopRequest.handle) returns IrAnswer
+	function generate(path String, text String, settings projectfile.Settings, serial Count, stop projectfile.StopRequest.handle) returns IrAnswer
 end 'Generator'
 
-// Resolution is what the run of a project file's target gave the server: the one source root its build describes, or the
-// refusal, each with what it rested on.
+// Resolution is what the run of a project file's target gave the server: the one source root its build describes, with the
+// settings it is compiled with (projectfile.settingsOf), or the refusal, each with what it rested on.
 export union Resolution
-	described(source String, basis projectfile.Basis)
+	described(source String, settings projectfile.Settings, basis projectfile.Basis)
 	refused(refusal projectfile.Refusal, basis projectfile.Basis)
 end 'Resolution'
 

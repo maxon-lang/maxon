@@ -112,13 +112,23 @@ function addOutsideFile(mutates files ast.StringList, path String, documents Doc
 	files.push(path.clone())
 end 'addOutsideFile'
 
-// isTextless is whether error lies where nothing is (Snapshot.liesNowhere), as a walk's refusal at a dangling link or a link loop
-// does. No document can place it, so every document of the project shows it at its start. A directory on disk is not textless
-// although it may hold no source the check read (a misnamed one): its finding shows only below it.
+// isTextless is whether error is of the program as a whole and has no place (a define that names no constant), or lies where
+// nothing is (Snapshot.liesNowhere), as a walk's refusal at a dangling link or a link loop does. No document can place it, so
+// every document of the project shows it at its start. A directory on disk is not textless although it may hold no source the
+// check read (a misnamed one): its finding shows only below it.
 function isTextless(snapshot Snapshot, error diag.CompileError) returns bool
-	if not error.placed or not error.located or error.consequence then return false
+	if error.consequence then return false
+	if not error.placed then return not claimsNoEntry(error)
+	if not error.located then return false
 	return snapshot.liesNowhere(error.file)
 end 'isTextless'
+
+// claimsNoEntry is whether error is the claim that the program declares no entry function, which the server withholds: a
+// project it checks is often one file or a library's directory, whose program has its entry elsewhere, and the claim would stand
+// on the first line of every library file an editor opens.
+function claimsNoEntry(error diag.CompileError) returns bool
+	return error.code == diag.errNoMainFunction
+end 'claimsNoEntry'
 
 // unreadFindingsOf are the snapshot's findings on the file at path, which its check read no text of. A parse keeps the text it
 // read even where it refuses it (syntax.ParseResult), so only discovery finds an error there (a nested project file, an
@@ -163,7 +173,7 @@ end 'shownFinding'
 // read is no document's text, so every document of the project shows it at its start, as it does a textless error
 // (isTextless); a finding of a directory, as a module's name is, shows at the start of every document below that directory.
 function shownAt(error diag.CompileError, document Document, lines LineIndex, textless bool, mutates places project.Places) returns Option with Count
-	if leavesUnloadable(error) then return Option.some(0)
+	if leavesUnloadable(error) or (textless and not error.placed) then return Option.some(0)
 	if not error.placed or not error.located or error.consequence then return Option.none
 	if places.samePlace(error.file, b: document.path) 'inFile'
 		let line = (error.line - 1) if error.line > 0 else 0

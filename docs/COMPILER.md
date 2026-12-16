@@ -1909,7 +1909,8 @@ index. The message of an error about a bare name that was not found names the ot
 project as a whole knows, so it is written when the error is located (`ast.locateError`). A `panic` that is not a
 `diag.CompileError` is an internal compiler error.
 
-`interp` runs the same stages through lower, with no runtime module (`lowerForInterpreter` in `maxon-bin/driver/interp.maxon`), and
+`interp` runs the same stages from the parse through lower, with the defines of its root's settings and no runtime module (`interpAt` in
+`maxon-bin/driver/interp.maxon`), and
 gives the IR to the interpreter instead of the backend.
 
 ### The modules phase
@@ -2748,7 +2749,9 @@ after it and whether one moved are read in the record's service (`DiskRecords`),
   (`BuildHold`), which the server's tests hold with a file named as the project file's last element followed by `.build` in
   the directory `MAXON_LSP_GATES` names.
 - **A request whose answer is made outside the session's state is answered later.** `maxon/generateIR` is the one such request:
-  its handler answers `jsonrpc.Reply.deferred` and begins a generate beside the session, through `lsp.Generator`
+  its handler places the file the request names as a document there would be placed (`Session.placementOfFile`), parks the
+  request while that file's project file has no settled run, and answers `jsonrpc.Reply.deferred` and begins a generate beside the
+  session, with the settings of the root it placed the file in, through `lsp.Generator`
   (`LspGenerator` in `driver/serve.maxon`), whose whole compile is one message of a build's service (`BuildWork.generateIr`);
   the session takes in its end (`SessionEvent.generated`) and writes the response by the request's id, so the answer may come
   after those of later requests. A generate's gate is the generated file's last element followed by `.build`, and the

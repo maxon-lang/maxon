@@ -492,15 +492,60 @@ export function projectDirOf(described DescribedBuild) returns String
 	return project.parentDir(project.absolutePath(described.description.manifest))
 end 'projectDirOf'
 
-// firstRootHolding is the first of the roots that a project file's targets describe, in their order, that holds path: a root
-// that is a source file holds itself alone, and a directory what lies at or below it.
-export function firstRootHolding(roots ast.StringList, path String, mutates places project.Places) returns Option with String
-	for root in roots 'roots'
-		let holds = places.samePlace(root, b: path) if project.endsWithMaxon(root) else places.placeBelow(path, dir: root).isSome()
-		if holds then return Option.some(root.clone())
-	end 'roots'
-	return Option.none
-end 'firstRootHolding'
+// DescribedRoots are the roots that a project file's targets describe, each once, in the order of the first target that describes
+// it, and beside each the settings of that target, which every compile of the root takes.
+export type DescribedRoots
+	export var roots as ast.StringList
+	var settings as SettingsList
+
+	export static function new() returns DescribedRoots
+		return DescribedRoots{roots: ast.StringList.create(0), settings: SettingsList.create(0)}
+	end 'new'
+
+	// add adds root, compiled with read, where no earlier target described it.
+	export function add(mutates self, root String, consumes read Settings, mutates places project.Places)
+		if places.holdsPlace(roots, path: root) then return
+		roots.push(root.clone())
+		settings.push(read)
+	end 'add'
+
+	// holderOf is the place of the first root that holds path: a root that is a source file holds itself alone, and a directory
+	// what lies at or below it.
+	export function holderOf(path String, mutates places project.Places) returns Option with Count
+		for i in 0 upto roots.count() 'roots'
+			let root = roots.get(i)
+			let holds = places.samePlace(root, b: path) if project.endsWithMaxon(root) else places.placeBelow(path, dir: root).isSome()
+			if holds then return Option.some(i)
+		end 'roots'
+		return Option.none
+	end 'holderOf'
+
+	export function rootAt(at Count) returns DescribedRoot
+		let path = try roots.get(at) otherwise panic("DescribedRoots.rootAt: no root is at the place")
+		let read = try settings.get(at) otherwise panic("DescribedRoots.rootAt: no settings are at the place")
+		return DescribedRoot.make(path.clone(), settings: read.clone())
+	end 'rootAt'
+
+	// settingsOfRoot is how the root that is path is compiled, and as an undescribed root where path is none of the roots.
+	export function settingsOfRoot(path String, mutates places project.Places) returns Settings
+		for i in 0 upto roots.count() 'roots'
+			if places.samePlace(roots.get(i), b: path) then return self.rootAt(i).settings.clone()
+		end 'roots'
+		return Settings.undescribed()
+	end 'settingsOfRoot'
+end 'DescribedRoots'
+
+// DescribedRoot is a root that a project file's target describes, and the settings that target compiles it with.
+export type DescribedRoot
+	export var path as String
+	export var settings as Settings
+
+	static function make(consumes path String, consumes settings Settings) returns DescribedRoot
+		return DescribedRoot{path: path, settings: settings}
+	end 'make'
+end 'DescribedRoot'
+
+typealias SettingsList = Array with Settings
 
 // outsideRoots is the refusal of a path that no root of the project file holds, naming the roots its targets describe.
 export function outsideRoots(path String, projectFile String, roots ast.StringList) returns Refusal
@@ -1278,11 +1323,18 @@ function directoryTargetStep(projectFile String, targets DeclaredTargets, word D
 	end 'chosen'
 end 'directoryTargetStep'
 
-// Settings is what a described build says of how it is compiled.
-type Settings
-	var debugInfo as bool
-	var version as project.CountList
-	var defines as Defines
+// Settings is what a root is compiled with by build, check, test and the language server alike: whether the project file lets
+// a build write the debug info, the components of the version its executable is stamped with (none for an unversioned build)
+// and the defines it states, in order, which come before those of the command line.
+export type Settings
+	export var debugInfo as bool
+	export var version as project.CountList
+	export var defines as Defines
+
+	// undescribed is how a root that no project file describes is compiled.
+	export static function undescribed() returns Settings
+		return Settings{debugInfo: debugInfoWhenUnstated, version: project.CountList.create(0), defines: Defines.create(0)}
+	end 'undescribed'
 
 	// of reads the settings of description for target, whose executable's version field holds the version's components.
 	static function of(description Description, target ast.Target) returns Settings throws FieldFault
@@ -1303,25 +1355,50 @@ type Settings
 		end 'pairs'
 		return Settings{debugInfo: debugInfo, version: checked.components(), defines: defines}
 	end 'of'
+
+	// sameAs is whether other compiles a root as these settings do.
+	export function sameAs(other Settings) returns bool
+		if debugInfo != other.debugInfo or version.count() != other.version.count() or defines.count() != other.defines.count() then return false
+		for i in 0 upto version.count() 'version'
+			if version.get(i) != other.version.get(i) then return false
+		end 'version'
+		for i in 0 upto defines.count() 'defines'
+			let define = defines.get(i)
+			let otherDefine = other.defines.get(i)
+			if define.name != otherDefine.name or define.value != otherDefine.value then return false
+		end 'defines'
+		return true
+	end 'sameAs'
 end 'Settings'
 
-// Build is what the driver compiles of a described build: the source root, the executable it writes, and whether the project
-// file lets it write the debug info, whether the program is then to build again (repeatedWithOutput), the components of the
-// version its executable is stamped with (none for an unversioned build) and the defines it states, in order; or its refusal.
+// DescribedSettings is how the described build's root is compiled, or the refusal of a setting.
+export union DescribedSettings
+	read(settings Settings)
+	refused(refusal Refusal)
+end 'DescribedSettings'
+
+// settingsOf is the one reading of how the described build's root is compiled for target, which every command that compiles a
+// described root takes, so that none of them accepts a setting another refuses.
+export function settingsOf(described DescribedBuild, target ast.Target) returns DescribedSettings
+	let settings = try Settings.of(described.description, target: target) otherwise (fault) 'malformed'
+		return DescribedSettings.refused(malformedField(fault, manifest: described.description.manifest))
+	end 'malformed'
+	return DescribedSettings.read(settings)
+end 'settingsOf'
+
+// Build is what the driver compiles of a described build: the source root, the executable it writes and whether the program is
+// then to build again (repeatedWithOutput); or its refusal.
 export union Build
-	ready(source String, output String, debugInfo bool, rebuild bool, version project.CountList, defines Defines)
+	ready(source String, output String, rebuild bool)
 	refused(refusal Refusal)
 end 'Build'
 
-// buildOf is the compile of the described build for target: to requested, the output that --output= names or "", which answers a
-// narrower question than the project file does, or else to the one it states, or to its default; the directory it is to be
-// in is made.
+// buildOf is the compile of the described build: to requested, the output that --output= names or "", which answers a narrower
+// question than the project file does, or else to the one it states, or to its default, with the extension of target; the
+// directory it is to be in is made.
 export function buildOf(described DescribedBuild, requested String, target ast.Target) returns Build
 	var output = requested.clone()
 	if output == "" then output = rebasedOnManifest(statedOrDefaultOutput(described.output, manifest: described.description.manifest), base: described.description.base)
-	let settings = try Settings.of(described.description, target: target) otherwise (fault) 'malformed'
-		return Build.refused(malformedField(fault, manifest: described.description.manifest))
-	end 'malformed'
 	var executable as String
 	match consumes executableOutput(output, target: target, naming: OutputNaming.given) 'spelled'
 		named(exe) then executable = exe
@@ -1330,7 +1407,7 @@ export function buildOf(described DescribedBuild, requested String, target ast.T
 	try project.makeDirectories(project.parentDir(executable)) otherwise (refusal) 'unmade'
 		return Build.refused(Refusal.saying("error: the directory of the output {executable} cannot be made: {refusal.reason()}\n"))
 	end 'unmade'
-	return Build.ready(described.source.clone(), output: executable, debugInfo: settings.debugInfo, rebuild: described.rebuild, version: settings.version.clone(), defines: settings.defines.clone())
+	return Build.ready(described.source.clone(), output: executable, rebuild: described.rebuild)
 end 'buildOf'
 
 // statedOrDefaultOutput is the output the description states, or else the name of its project file under projectProductsDir.

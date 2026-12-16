@@ -1,0 +1,65 @@
+let UnboundDefineDirName = "diagnostics-project-maxproj-define-naming-no-constant"
+
+let AmbiguousDefineDirName = "diagnostics-project-maxproj-define-naming-two-constants"
+
+let UnboundDefineManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", defines: [\"NoSuchConstant=x\"])\n\treturn 0\nend 'build'\n"
+
+let GreetingDefineManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", defines: [\"Greeting=x\"])\n\treturn 0\nend 'build'\n"
+
+let UnboundDefineMessage = "--define named 'NoSuchConstant', which no file declares as a top-level constant. Nothing was overridden."
+
+test 'project diagnostics: a define of the project file that names no constant is published on the root it describes, as build and check refuse it'
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: UnboundDefineManifestSource), harness.TreeFile.make(harness.StagedProgramFileName, content: harness.greetingSource(harness.DefaultGreeting))]
+	let only = try onlyDefineDiagnostic(UnboundDefineDirName, files: files, note: "The project file defines `NoSuchConstant`, which no file of the root declares, so `maxon build` and `maxon check` of the root refuse it with E3149, and so must the server's check of it.")
+	let note = "E3149 is of the program as a whole, so it is shown at the start of every document of the project."
+	try Expect.equal(only.code.describe(), expected: harness.DefineNamesNoConstantCode, message: "{note} {only.message}")
+	try Expect.equal(only.message, expected: UnboundDefineMessage, message: note)
+	try expectAtTheStart(only, note: note)
+end 'project diagnostics: a define of the project file that names no constant is published on the root it describes, as build and check refuse it'
+
+test 'project diagnostics: a define of the project file is applied to the check of the root it describes'
+	var files = [harness.TreeFile.make(harness.StagedProjectFileName, content: GreetingDefineManifestSource)]
+	files.append(harness.rootAndSubGreetings())
+	let only = try onlyDefineDiagnostic(AmbiguousDefineDirName, files: files, note: "The root declares `Greeting` in a root-level file and in `sub`, which is clean with no define; the project file defines `Greeting`, which then names both, so `maxon build` and `maxon check` of the root refuse it with E3150, and so must the server's check of it.")
+	let note = "E3150 is of the program as a whole, so it is shown at the start of every document of the project."
+	try Expect.equal(only.code.describe(), expected: harness.DefineAmbiguousCode, message: "{note} {only.message}")
+	try expectAtTheStart(only, note: note)
+end 'project diagnostics: a define of the project file is applied to the check of the root it describes'
+
+// onlyDefineDiagnostic is the one diagnostic the server publishes on the root program of the tree of files, staged in the directory
+// its project file describes, once the project file has run and the check of the root settled.
+function onlyDefineDiagnostic(caseDirName String, files harness.TreeFileArray, note String) returns PublishedDiagnostic throws TestFailure
+	let staged = harness.freshOutsideCheckoutDir(caseDirName)
+	let project = staged.join(harness.StagedProjectDirName)
+	harness.stageTree(project, files: files)
+	let program = programOf(files)
+	var client = LspClient.start()
+	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
+	if let published = try rootProgramPublishes(client, project: project, uri: uri, program: program) 'answered'
+		client.release()
+		harness.discardStagedDir(staged)
+		return try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(published), note: note)
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: staged, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+	panic("onlyDefineDiagnostic: an abandoned session fails the test")
+end 'onlyDefineDiagnostic'
+
+function rootProgramPublishes(mutates client LspClient, project FilePath, uri String, program String) returns PublishedDiagnosticArray throws LspClientError
+	_ = try client.initializeAtRoot(project)
+	try client.initialized()
+	try client.openDocument(uri, content: program)
+	return (try client.awaitSettledProjectCheckSet(uri)).items.clone()
+end 'rootProgramPublishes'
+
+function programOf(files harness.TreeFileArray) returns String
+	for file in files 'files'
+		if file.path == harness.StagedProgramFileName then return file.content.clone()
+	end 'files'
+	panic("programOf: the tree holds no {harness.StagedProgramFileName}")
+end 'programOf'
+
+function expectAtTheStart(diagnostic PublishedDiagnostic, note String) throws TestFailure
+	try Expect.equal(diagnostic.range.startLine, expected: 0 as LspCoordinate, message: "{note} It is on line {diagnostic.range.startLine}.")
+	try Expect.equal(diagnostic.range.startCharacter, expected: 0 as LspCoordinate, message: "{note} It is at character {diagnostic.range.startCharacter}.")
+end 'expectAtTheStart'

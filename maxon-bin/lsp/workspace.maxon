@@ -277,7 +277,7 @@ export union Placement
 	export function root() returns Option with ProjectRoot
 		return match self 'placement'
 			checked(root) gives Option.some(root.clone())
-			projectFile(path, _) gives Option.some(ProjectRoot.single(path.clone()))
+			projectFile(path, _) gives Option.some(ProjectRoot.program(path.clone()))
 			waiting or
 			cleared gives Option.none
 		end 'placement'
@@ -322,11 +322,11 @@ end 'heldBy'
 // `maxon check <directory>` reads it, where the workspace is untrusted or the project file runs no target (runsTargets); any
 // other is a program of its own.
 export function placementOf(document Document, consumes climb Climb, files ProjectFiles, trusted bool, mutates places project.Places) returns Placement
-	if not document.isFile then return Placement.checked(ProjectRoot.single(document.path.clone()))
+	if not document.isFile then return Placement.checked(ProjectRoot.program(document.path.clone()))
 	return match consumes climb 'climb'
-		tier(dir) gives Placement.checked(directoryRootOf(document, dir: dir))
+		tier(dir) gives Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed()))
 		projectFile(dir, path) gives placementUnder(document, dir: dir, projectFile: path, files: files, trusted: trusted, places: places)
-		unrooted gives Placement.checked(ProjectRoot.single(document.path.clone()))
+		unrooted gives Placement.checked(ProjectRoot.program(document.path.clone()))
 	end 'climb'
 end 'placementOf'
 
@@ -342,14 +342,14 @@ function describedIn(placed Placement, dir String) returns Option with ProjectRo
 	return match placed 'placed'
 		checked(root) gives Option.some(root.clone())
 		waiting gives Option.none
-		cleared gives Option.some(ProjectRoot.directory(dir.clone()))
+		cleared gives Option.some(ProjectRoot.directory(dir.clone(), settings: projectfile.Settings.undescribed()))
 		projectFile panic("describedIn: a resolution placed a project file as a project file")
 	end 'placed'
 end 'describedIn'
 
 // resolvedPlacementUnder is where the resolution of the project file places the document under it.
 function resolvedPlacementUnder(document Document, dir String, projectFile String, files ProjectFiles, trusted bool, mutates places project.Places) returns Placement
-	if not trusted then return Placement.checked(directoryRootOf(document, dir: dir))
+	if not trusted then return Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed()))
 	var at = 0 as Count
 	match projectFileAt(files, path: projectFile, places: places) 'held'
 		some(found) then at = found
@@ -377,7 +377,7 @@ function rosterPlacement(roster projectfile.Roster, document Document, dir Strin
 	return match roster 'roster'
 		refused gives Placement.cleared
 		noProjectFile or
-		declared gives Placement.checked(directoryRootOf(document, dir: dir))
+		declared gives Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed()))
 	end 'roster'
 end 'rosterPlacement'
 
@@ -392,9 +392,9 @@ export function runsTargets(roster projectfile.Roster) returns bool
 end 'runsTargets'
 
 // directoryRootOf is the project of dir that a document in it is checked in: the selection with tests for a file of tests.
-function directoryRootOf(document Document, dir String) returns ProjectRoot
-	if project.endsWithMaxtest(document.path) then return ProjectRoot.withTests(dir.clone())
-	return ProjectRoot.directory(dir.clone())
+function directoryRootOf(document Document, dir String, consumes settings projectfile.Settings) returns ProjectRoot
+	if project.endsWithMaxtest(document.path) then return ProjectRoot.withTests(dir.clone(), settings: settings)
+	return ProjectRoot.directory(dir.clone(), settings: settings)
 end 'directoryRootOf'
 
 // PlacedRefusal is a refusal of a project file's run, at the byte of the project file it is shown at: the name of the target
@@ -413,11 +413,11 @@ export typealias PlacedRefusals = Array with PlacedRefusal
 // Settlement is the last resolution of a project file that ended: the root that each of its targets describes, in the
 // roster's order, the refusals, and the readings of the files it rested on (RunBaseline.restedOn).
 export type Settlement
-	export var roots as ast.StringList
+	export var roots as projectfile.DescribedRoots
 	export var refusals as PlacedRefusals
 	export var kept as frozen with project.DiskRecord
 
-	export static function make(consumes roots ast.StringList, consumes refusals PlacedRefusals, consumes kept frozen with project.DiskRecord) returns Settlement
+	export static function make(consumes roots projectfile.DescribedRoots, consumes refusals PlacedRefusals, consumes kept frozen with project.DiskRecord) returns Settlement
 		return Settlement{roots: roots, refusals: refusals, kept: kept}
 	end 'make'
 
@@ -425,19 +425,22 @@ export type Settlement
 	// project of its first root; a document no root holds is a program of its own, and in no project where every target was
 	// refused.
 	export function placementOf(document Document, mutates places project.Places) returns Placement
-		let first = try roots.get(0) otherwise return Placement.cleared
-		if project.isProjectFilePath(document.path) then return Placement.checked(describedRootOf(first))
-		return match consumes projectfile.firstRootHolding(roots, path: document.path, places: places) 'holder'
-			some(root) gives Placement.checked(ProjectRoot.single(root.clone()) if root.endsWith(MaxonExtension) else directoryRootOf(document, dir: root))
-			none gives Placement.checked(ProjectRoot.single(document.path.clone()))
+		if roots.roots.isEmpty() then return Placement.cleared
+		if project.isProjectFilePath(document.path) then return Placement.checked(self.rootAt(0, document: document))
+		return match roots.holderOf(document.path, places: places) 'holder'
+			some(at) gives Placement.checked(self.rootAt(at, document: document))
+			none gives Placement.checked(ProjectRoot.program(document.path.clone()))
 		end 'holder'
 	end 'placementOf'
-end 'Settlement'
 
-function describedRootOf(root String) returns ProjectRoot
-	if root.endsWith(MaxonExtension) then return ProjectRoot.single(root.clone())
-	return ProjectRoot.directory(root.clone())
-end 'describedRootOf'
+	// rootAt is the project of the root at `at` that the document is checked in: the root itself where it is a source file, and
+	// its directory's selection otherwise (directoryRootOf), compiled with the root's settings.
+	function rootAt(at Count, document Document) returns ProjectRoot
+		let root = roots.rootAt(at)
+		if root.path.endsWith(MaxonExtension) then return ProjectRoot.single(root.path.clone(), settings: root.settings.clone())
+		return directoryRootOf(document, dir: root.path, settings: root.settings.clone())
+	end 'rootAt'
+end 'Settlement'
 
 // RunBaseline is what a run of a project file settles against: the moment it began, and the readings of the disk record taken
 // before the run read anything, of the project file and of what its last resolution rested on. A file the run learns of has no
@@ -556,7 +559,7 @@ export type ProjectFileEntry
 	// describes is whether the last settled resolution names root.
 	export function describes(root String, mutates places project.Places) returns bool
 		return match settled 'settled'
-			some(held) gives places.holdsPlace(held.roots, path: root)
+			some(held) gives places.holdsPlace(held.roots.roots, path: root)
 			none gives false
 		end 'settled'
 	end 'describes'

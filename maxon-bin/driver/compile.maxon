@@ -1041,8 +1041,12 @@ end 'checkLoaded'
 // stagesOfLoaded runs the stages of every module of p, which are parsed, from their resolve, as far as goal, with none of
 // options' own options but their process's registry.
 function stagesOfLoaded(mutates p ast.Project, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Run
-	return runStages(p, from: Stage.resolve, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: goal, makesProgram: makesProgram, output: "", options: Options.new(p.home.clone(), scratches: options.scratches), ready: Ready.none(), errs: errs)
+	return stagesOfEvery(p, from: Stage.resolve, memory: project.SourceFiles.disk(), goal: goal, makesProgram: makesProgram, own: Options.new(p.home.clone(), scratches: options.scratches), errs: errs)
 end 'stagesOfLoaded'
+
+function stagesOfEvery(mutates p ast.Project, from Stage, memory project.SourceFiles, goal Goal, makesProgram bool, own Options, mutates errs diag.ErrorList) returns Run
+	return runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: goal, makesProgram: makesProgram, output: "", options: own, ready: Ready.none(), errs: errs)
+end 'stagesOfEvery'
 
 // lowerLoaded checks the modules of p, which are parsed, and lowers their functions, which is nothing when an error stopped
 // the check.
@@ -1050,6 +1054,51 @@ function lowerLoaded(mutates p ast.Project, options Options, mutates errs diag.E
 	var run = stagesOfLoaded(p, goal: Goal.lowered, makesProgram: true, options: options, errs: errs)
 	return run.generated()
 end 'lowerLoaded'
+
+// stagesOfDiscovered runs the stages of every module of p that a discovery added, whose files memory holds, from their parse as
+// far as goal: the parse binds the defines of options, the one of options' own options that it takes besides their process's
+// registry.
+function stagesOfDiscovered(mutates p ast.Project, memory project.SourceFiles, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Run
+	var own = Options.new(p.home.clone(), scratches: options.scratches)
+	own.defines = options.defines.clone()
+	return stagesOfEvery(p, from: Stage.parse, memory: memory, goal: goal, makesProgram: makesProgram, own: own, errs: errs)
+end 'stagesOfDiscovered'
+
+// frontEndDiscovered is frontEnd for modules that a discovery added.
+function frontEndDiscovered(mutates p ast.Project, memory project.SourceFiles, options Options, mutates errs diag.ErrorList) returns check.Checked
+	var run = stagesOfDiscovered(p, memory: memory, goal: Goal.checked, makesProgram: false, options: options, errs: errs)
+	return exchange(run.checked, value: check.Checked.none())
+end 'frontEndDiscovered'
+
+// stagesOfProject adds the project at rootPath to p and runs its stages with options as far as goal. It is none, with the reason
+// in errs, where the path names no file or directory that can be read, or its discovery found errors and no module.
+function stagesOfProject(mutates p ast.Project, rootPath String, testsRoot Option with String, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Option with Run
+	var walk = project.Walk.new()
+	var memory as project.SourceFiles
+	match consumes project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
+		some(found) then memory = found
+		none then return Option.none
+	end 'found'
+	if errs.count() > 0 and p.moduleCount() == 0 then return Option.none
+	return Option.some(stagesOfDiscovered(p, memory: memory, goal: goal, makesProgram: makesProgram, options: options, errs: errs))
+end 'stagesOfProject'
+
+// frontEndOfProject checks the project at rootPath as far as it goes, with options. It is false, with the reason in errs, where
+// stagesOfProject is none.
+function frontEndOfProject(mutates p ast.Project, rootPath String, testsRoot Option with String, options Options, mutates errs diag.ErrorList) returns bool
+	return stagesOfProject(p, rootPath: rootPath, testsRoot: testsRoot, goal: Goal.checked, makesProgram: false, options: options, errs: errs).isSome()
+end 'frontEndOfProject'
+
+// lowerOfProject lowers the project at rootPath as a build does, with options. It is none, with the reason in errs, where
+// stagesOfProject is none.
+function lowerOfProject(mutates p ast.Project, rootPath String, testsRoot Option with String, options Options, mutates errs diag.ErrorList) returns Option with Generated
+	var lowered as Run
+	match consumes stagesOfProject(p, rootPath: rootPath, testsRoot: testsRoot, goal: Goal.lowered, makesProgram: true, options: options, errs: errs) 'run'
+		some(run) then lowered = run
+		none then return Option.none
+	end 'run'
+	return Option.some(lowered.generated())
+end 'lowerOfProject'
 
 function appendErrors(mutates errs diag.ErrorList, found diag.ErrorList)
 	for i in 0 upto found.count() 'each'

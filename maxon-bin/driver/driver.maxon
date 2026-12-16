@@ -182,6 +182,15 @@ type Options
 		return self.atHome(home)
 	end 'blank'
 
+	// settledBy is these options for a compile of a root with settings: the root's defines come before the command line's, so
+	// that the command line's win.
+	function settledBy(settings projectfile.Settings) returns Options
+		var settled = self.clone()
+		settled.defines = settings.defines.clone()
+		settled.defines.append(defines.clone())
+		return settled
+	end 'settledBy'
+
 	// conditions is what the directives of a compile with these options read.
 	function conditions() returns syntax.BuildConditions
 		return syntax.BuildConditions.make(target, debugStream: debugStream, bootstrap: bootstrap)
@@ -538,7 +547,7 @@ end 'buildCommand'
 // to output, the executable that --output= names or "".
 function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
-		resolved(described) gives try buildDescribed(described, output: output, options: options)
+		resolved(described, settings) gives try buildDescribed(described, settings: settings, output: output, options: options)
 		rooted(directory, _) gives try buildRoot(directory, output: output, options: options)
 		ended(code) gives code
 		refused(refusal, _) gives printRefusal(refusal)
@@ -546,11 +555,11 @@ function buildThroughSteps(consumes step projectfile.Step, output String, option
 	end 'step'
 end 'buildThroughSteps'
 
-// StepsEnd is where the steps of a project file end: the build one described, a directory with no project file to build as its
-// own root, an end that is no refusal, the refusal with what the resolution rested on, or the stop of a runner's build that its
-// hold held (BuildEnd.stopped).
+// StepsEnd is where the steps of a project file end: the build one described with the settings its root is compiled with, a
+// directory with no project file to build as its own root, an end that is no refusal, the refusal with what the resolution
+// rested on, a refused setting among them, or the stop of a runner's build that its hold held (BuildEnd.stopped).
 union StepsEnd
-	resolved(described projectfile.DescribedBuild)
+	resolved(described projectfile.DescribedBuild, settings projectfile.Settings)
 	rooted(directory String, basis projectfile.Basis)
 	ended(code ExitCode)
 	refused(refusal projectfile.Refusal, basis projectfile.Basis)
@@ -563,12 +572,21 @@ end 'StepsEnd'
 function describedThroughSteps(consumes step projectfile.Step, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
 	return match consumes step 'step'
 		run(request) gives describedAfterRunner(request, options: options, streams: streams, hold: hold)
-		resolved(described) gives StepsEnd.resolved(described)
+		resolved(described) gives settledEnd(described, target: options.target)
 		rooted(directory, basis) gives StepsEnd.rooted(directory, basis: basis)
 		ended(code) gives StepsEnd.ended(code)
 		refused(refusal, basis) gives StepsEnd.refused(refusal, basis: basis)
 	end 'step'
 end 'describedThroughSteps'
+
+// settledEnd is the end of the steps at the described build, with the settings its root is compiled with for target, or the
+// refusal of one of them, which every command that compiles a described root reports alike.
+function settledEnd(consumes described projectfile.DescribedBuild, target ast.Target) returns StepsEnd
+	return match consumes projectfile.settingsOf(described, target: target) 'settings'
+		read(settings) gives StepsEnd.resolved(described, settings: settings)
+		refused(refusal) gives StepsEnd.refused(refusal, basis: projectfile.basisOf(described))
+	end 'settings'
+end 'settledEnd'
 
 // describedAfterRunner compiles the program of the run, with its target as the function it starts in, runs it, and goes on
 // through the steps after it, or ends stopped where hold stopped the build. The compile gives its errors back, as the
@@ -614,26 +632,24 @@ end 'stoppedWithout'
 
 // buildDescribed compiles the build a project file described, in the project of the directory that holds it. Either side can
 // turn the debug info off and neither can force it on: a project file that says false never wants it.
-function buildDescribed(described projectfile.DescribedBuild, output String, options Options) returns ExitCode throws ast.OutputRefusal
+function buildDescribed(described projectfile.DescribedBuild, settings projectfile.Settings, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	let projectDir = projectfile.projectDirOf(described)
 	return match consumes projectfile.buildOf(described, requested: output, target: options.target) 'build'
-		ready(source, exe, debugInfo, rebuild, version, defines) gives try builtAndRepeated(source, output: exe, debugInfo: debugInfo, rebuild: rebuild, version: version, defines: defines, projectDir: projectDir, options: options)
+		ready(source, exe, rebuild) gives try builtAndRepeated(source, output: exe, settings: settings, rebuild: rebuild, projectDir: projectDir, options: options)
 		refused(refusal) gives printRefusal(refusal)
 	end 'build'
 end 'buildDescribed'
 
-// builtAndRepeated compiles the source root to output, stamped with version and with the described defines before those of the
-// command line, and where the description asks, builds again with the program it wrote. The breaking changes since the release
-// that last built the project at projectDir are reported first, and the compile writes its record once it succeeds.
-function builtAndRepeated(source String, output String, debugInfo bool, rebuild bool, version project.CountList, defines projectfile.Defines, projectDir String, options Options) returns ExitCode throws ast.OutputRefusal
+// builtAndRepeated compiles the source root to output with its settings, stamped with their version, and where the description
+// asks, builds again with the program it wrote. The breaking changes since the release that last built the project at
+// projectDir are reported first, and the compile writes its record once it succeeds.
+function builtAndRepeated(source String, output String, settings projectfile.Settings, rebuild bool, projectDir String, options Options) returns ExitCode throws ast.OutputRefusal
 	if reportBreakingChanges(projectDir) == RecordVerdict.refused then return commandline.refusedExitCode
-	var built = options.clone()
+	var built = options.settledBy(settings)
 	built.recordedProject = ProjectRecord.keptFor(projectDir.clone())
-	built.productVersion = version.clone()
-	built.defines = defines.clone()
-	built.defines.append(options.defines.clone())
-	built.debugInfo = built.debugInfo and debugInfo
-	if built.sidecarFlag.isSome() and not built.debugInfo then return refusedWithoutSidecar(built.sidecarFlag.unwrap(), projectTurnsOff: not debugInfo)
+	built.productVersion = settings.version.clone()
+	built.debugInfo = built.debugInfo and settings.debugInfo
+	if built.sidecarFlag.isSome() and not built.debugInfo then return refusedWithoutSidecar(built.sidecarFlag.unwrap(), projectTurnsOff: not settings.debugInfo)
 	built.keepsRunning = rebuild
 	let code = try deliveredBuild(source, output: output, options: built)
 	if code != 0 or not rebuild then return code
@@ -678,7 +694,7 @@ end 'checkPath'
 
 // checkedAt checks the program at place.
 function checkedAt(place ProgramPlace, options Options) returns ExitCode
-	var checked = options.clone()
+	var checked = place.settled(options)
 	checked.testsRoot = place.testsRoot.clone()
 	checked.entry = projectfile.checkedEntryOf(place.path, files: project.SourceFiles.disk(), conditions: checked.conditions())
 	return buildPath(place.path, output: "", options: checked, hold: Option.none).unstopped().code

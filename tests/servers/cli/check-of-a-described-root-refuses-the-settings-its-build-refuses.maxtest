@@ -1,0 +1,41 @@
+let DescribedDefineCaseDirName = "cli-check-of-a-described-root-refuses-a-define-its-build-refuses"
+
+let DescribedPairCaseDirName = "cli-check-of-a-described-root-refuses-a-define-pair-its-build-refuses"
+
+let DescribedRootDirName = "app"
+
+let UnboundDefineProjectFile = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", defines: [\"NoSuchConstant=x\"])\n\treturn 0\nend 'build'\n"
+
+let UnpairedDefineProjectFile = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", defines: [\"Greeting\"])\n\treturn 0\nend 'build'\n"
+
+let BuildRunnerCompiled = "Compiled the build runner (app.maxproj)\n"
+
+let UnpairedDefineRefusal = "error: app.maxproj's `defines` holds `Greeting`, which is not a `<name>=<value>` pair\n"
+
+test 'a check of a described root refuses a define that names no constant, as its build does'
+	let files = describedGreeting(UnboundDefineProjectFile)
+	let treeCase = harness.TreeCase.staged(DescribedDefineCaseDirName, files: files)
+	treeCase.expectRun([harness.CheckCommandName, DescribedRootDirName], exitCode: 1, stdout: "", stderr: NoSuchConstantRefusal, left: files, what: "`maxon check app` of a root whose project file defines a constant no file declares")
+	treeCase.expectRun([harness.BuildCommandName, DescribedRootDirName, outsideOutput(treeCase)], exitCode: 1, stdout: BuildRunnerCompiled, stderr: NoSuchConstantRefusal, left: files, what: "`maxon build app` of a root whose project file defines a constant no file declares")
+	treeCase.discard()
+end 'a check of a described root refuses a define that names no constant, as its build does'
+
+test 'a check of a described root refuses a define that is no pair, as its build does'
+	let files = describedGreeting(UnpairedDefineProjectFile)
+	let treeCase = harness.TreeCase.staged(DescribedPairCaseDirName, files: files)
+	treeCase.expectRun([harness.CheckCommandName, DescribedRootDirName], exitCode: 1, stdout: "", stderr: UnpairedDefineRefusal, left: files, what: "`maxon check app` of a root whose project file states a define with no `=`")
+	treeCase.expectRun([harness.BuildCommandName, DescribedRootDirName, outsideOutput(treeCase)], exitCode: 1, stdout: BuildRunnerCompiled, stderr: UnpairedDefineRefusal, left: files, what: "`maxon build app` of a root whose project file states a define with no `=`")
+	treeCase.discard()
+end 'a check of a described root refuses a define that is no pair, as its build does'
+
+// describedGreeting is the tree of a project whose file, projectFile, describes the build of its own directory, which holds the
+// greeting program.
+function describedGreeting(projectFile String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("{DescribedRootDirName}/{harness.StagedProjectFileName}", content: projectFile), harness.TreeFile.make("{DescribedRootDirName}/{harness.StagedProgramFileName}", content: harness.greetingSource(harness.DefaultGreeting))]
+end 'describedGreeting'
+
+// outsideOutput is the build's `--output=`, outside the tree, so that the staging directory a build leaves beside its output is no
+// part of the tree the case holds to what it staged.
+function outsideOutput(treeCase harness.TreeCase) returns String
+	return "--output={harness.stagedOutput(treeCase.root, stem: harness.ProgramOutputStem).path}"
+end 'outsideOutput'

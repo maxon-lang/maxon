@@ -1,0 +1,48 @@
+let IrUnboundDefineDirName = "generate-ir-maxproj-define-naming-no-constant"
+
+let IrDefinedDirName = "generate-ir-maxproj-define-of-a-constant"
+
+let DescribedGreetingValue = "described"
+
+let GreetingDescribedManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", defines: [\"Greeting=described\"])\n\treturn 0\nend 'build'\n"
+
+test 'generateIR: a define of the project file that names no constant refuses the compile of a file in the root it describes, as its build does'
+	let answer = try irOfFileInDescribedRoot(IrUnboundDefineDirName, projectFile: UnboundDefineManifestSource)
+	let note = "The project file defines `NoSuchConstant`, which no file declares, so `maxon build` of the root refuses it with E3149, and so must the IR of a file in it."
+	try Expect.isEmpty(answer.ir, message: "{note} The answer holds IR: {answer.ir}")
+	try Expect.equal(answer.errors.count(), expected: 1, message: "{note} The errors were: [{renderedIrErrors(answer)}]")
+	try Expect.equal(answer.errors.get(0).message, expected: UnboundDefineMessage, message: note)
+end 'generateIR: a define of the project file that names no constant refuses the compile of a file in the root it describes, as its build does'
+
+test 'generateIR: a define of the project file is applied to the compile of a file in the root it describes'
+	let answer = try irOfFileInDescribedRoot(IrDefinedDirName, projectFile: GreetingDescribedManifestSource)
+	let note = "The project file defines `Greeting`, which the file declares, so its IR holds the value the build gives it."
+	try Expect.isEmpty(renderedIrErrors(answer), message: "{note} The answer carried errors: [{renderedIrErrors(answer)}]")
+	try Expect.contains(answer.ir, needle: DescribedGreetingValue, message: "{note} The IR is: {answer.ir}")
+	try Expect.isFalse(answer.ir.contains(harness.DefaultGreeting), message: "{note} The IR holds the default: {answer.ir}")
+end 'generateIR: a define of the project file is applied to the compile of a file in the root it describes'
+
+// irOfFileInDescribedRoot is the answer to the IR request for the greeting program as a file of the project that projectFile
+// describes, which the server runs the first time the request names a file below it. The file is named relative to the server's
+// directory, as the request names it.
+function irOfFileInDescribedRoot(caseDirName String, projectFile String) returns GenerateIrResult throws TestFailure
+	let staged = harness.freshOutsideCheckoutDir(caseDirName)
+	let project = staged.join(harness.StagedProjectDirName)
+	harness.stageTree(project, files: [harness.TreeFile.make(harness.StagedProjectFileName, content: projectFile), harness.TreeFile.make(harness.StagedProgramFileName, content: harness.greetingSource(harness.DefaultGreeting))])
+	var client = LspClient.start()
+	let named = "{caseDirName}/{harness.StagedProjectDirName}/{harness.StagedProgramFileName}"
+	if let answer = try generatedIrIn(client, project: project, filename: named) 'answered'
+		client.release()
+		harness.discardStagedDir(staged)
+		return answer
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: staged, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+	panic("irOfFileInDescribedRoot: an abandoned session fails the test")
+end 'irOfFileInDescribedRoot'
+
+function generatedIrIn(mutates client LspClient, project FilePath, filename String) returns GenerateIrResult throws LspClientError
+	_ = try client.initializeAtRoot(project)
+	try client.initialized()
+	return try client.generateIr(harness.greetingSource(harness.DefaultGreeting), filename: filename)
+end 'generatedIrIn'

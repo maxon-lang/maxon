@@ -972,18 +972,18 @@ function textOfModule(m ast.Module, virtualFile String, virtualText String) retu
 	return text
 end 'textOfModule'
 
-// checkProgram compiles the program as far as it goes and notes the edits of what it resolved. virtualText, when the file is
-// the one of a case, is the source that stands in for it; a file of tests named as path is read in the project at testsRoot.
-function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool, testsRoot Option with String)
+// checkProgram compiles the program with options as far as it goes and notes the edits of what it resolved. virtualText, when
+// the file is the one of a case, is the source that stands in for it; a file of tests named as path is read in the project at
+// testsRoot.
+function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool, testsRoot Option with String, options Options)
 	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("", home: r.options.home.clone())
+	var p = ast.Project.new("", home: options.home.clone())
 	if mapped 'case'
-		project.loadSourceInto(p, path: path, text: virtualText, errs: errs)
+		let memory = project.discoverSourceInto(p, path: path, text: virtualText, errs: errs)
+		_ = frontEndDiscovered(p, memory: memory, options: options, errs: errs)
 	end 'case' else 'program'
-		if not project.loadProjectInto(p, rootPath: path, testsRoot: testsRoot, errs: errs) then return
+		if not frontEndOfProject(p, rootPath: path, testsRoot: testsRoot, options: options, errs: errs) then return
 	end 'program'
-	if errs.count() > 0 and p.moduleCount() == 0 then return
-	_ = frontEnd(p, makesProgram: false, options: r.options, errs: errs)
 	let rootIdx = ast.modIndex(p.rootModule)
 	for m in 0 upto p.moduleCount() 'modules'
 		if p.moduleAt(m).tier.isLibrary or not p.moduleAt(m).tier.sharesLayer(p.moduleAt(rootIdx).tier) then continue 'modules'
@@ -1035,7 +1035,7 @@ function renameProgram(mutates r Renamer, path String, preludes StringArray) ret
 	if not isDirectory then text = readText(path)
 	if isDirectory or (not text.contains(caseMarker) and preludes.count() == 0) 'whole'
 		match consumes placedPathOf(path, options: r.options) 'placed'
-			found(place) then checkProgram(r, path: place.path, virtualText: "", segments: Segments.create(0), mapped: false, testsRoot: place.testsRoot)
+			found(place) then checkProgram(r, path: place.path, virtualText: "", segments: Segments.create(0), mapped: false, testsRoot: place.testsRoot, options: place.settled(r.options))
 			refused(refusal) then return printRefusal(refusal)
 		end 'placed'
 		return 0
@@ -1053,7 +1053,7 @@ function renameProgram(mutates r Renamer, path String, preludes StringArray) ret
 		let source = "{head}{text.sliceBytes(cases.get(c).begin, endPos: cases.get(c).until)}"
 		var caseSegments = segments.clone()
 		caseSegments.push(Segment.make(path.clone(), begin: head.byteLength(), length: try cases.get(c).until - cases.get(c).begin otherwise panic("rename: a case that ends before it starts"), origin: cases.get(c).begin))
-		checkProgram(r, path: caseFileName, virtualText: source, segments: caseSegments, mapped: true, testsRoot: Option.none)
+		checkProgram(r, path: caseFileName, virtualText: source, segments: caseSegments, mapped: true, testsRoot: Option.none, options: r.options.clone())
 	end 'cases'
 	return 0
 end 'renameProgram'

@@ -6,27 +6,27 @@
 // PathProject is the project a path is part of: the absolute root it is read from, or the refusal of the project file above it,
 // with that project file's directory.
 union PathProject
-	rooted(root String)
+	rooted(root String, settings projectfile.Settings)
 	refused(refusal projectfile.Refusal, dir String)
 
 	// isSameProject is whether other is the project of the same root, or the refusal of the project file of the same directory.
 	function isSameProject(other PathProject) returns bool
 		return match self 'own'
-			rooted(root) gives other.isRootedAt(root)
+			rooted(root, _) gives other.isRootedAt(root)
 			refused(_, dir) gives other.isRefusedAt(dir)
 		end 'own'
 	end 'isSameProject'
 
 	function isRootedAt(at String) returns bool
 		return match self 'placed'
-			rooted(root) gives project.samePlace(root, b: at)
+			rooted(root, _) gives project.samePlace(root, b: at)
 			refused(_, _) gives false
 		end 'placed'
 	end 'isRootedAt'
 
 	function isRefusedAt(at String) returns bool
 		return match self 'placed'
-			rooted(_) gives false
+			rooted(_, _) gives false
 			refused(_, dir) gives project.samePlace(dir, b: at)
 		end 'placed'
 	end 'isRefusedAt'
@@ -35,7 +35,7 @@ end 'PathProject'
 // ProjectRoots is what a project file decides for every path below it: the roots its targets describe, in the order they are
 // declared (its own directory where it declares no target), or its refusal.
 union ProjectRoots
-	described(projectFile String, roots ast.StringList)
+	described(projectFile String, roots projectfile.DescribedRoots)
 	refused(refusal projectfile.Refusal)
 end 'ProjectRoots'
 
@@ -59,9 +59,9 @@ type RootDecisions
 	function projectOf(mutates self, path String) returns PathProject
 		let full = project.absolutePath(path)
 		return match consumes statementOf(options.home, full: full) 'stated'
-			tier(root) gives PathProject.rooted(root)
+			tier(root) gives PathProject.rooted(root, settings: projectfile.Settings.undescribed())
 			projectFile(file) gives self.placedBelow(path, dir: project.parentDir(file))
-			unstated gives PathProject.rooted(project.directoryAt(full))
+			unstated gives PathProject.rooted(project.directoryAt(full), settings: projectfile.Settings.undescribed())
 		end 'stated'
 	end 'projectOf'
 
@@ -125,12 +125,13 @@ end 'projectRootsIn'
 
 function describedRoots(projectFile String, targets projectfile.DeclaredTargets, options Options) returns ProjectRoots
 	let dir = project.parentDir(projectFile)
-	var roots = ast.StringList.create(0)
-	if targets.isEmpty() then roots.push(dir.clone())
+	var roots = projectfile.DescribedRoots.new()
+	var places = project.Places.new()
+	if targets.isEmpty() then roots.add(dir, read: projectfile.Settings.undescribed(), places: places)
 	for target in targets 'targets'
 		match consumes describedThroughSteps(projectfile.sourcesStep(projectFile, target: target.name, dir: dir), options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
-			resolved(described) then roots.push(project.absolutePath(projectfile.sourceOf(described)))
-			rooted(directory, _) then roots.push(project.absolutePath(directory))
+			resolved(described, read) then roots.add(project.absolutePath(projectfile.sourceOf(described)), read: read, places: places)
+			rooted(directory, _) then roots.add(project.absolutePath(directory), read: projectfile.Settings.undescribed(), places: places)
 			refused(refusal, _) then return ProjectRoots.refused(refusal)
 			ended(_) then panic("projectOfPath: the runs of a build's sources describe a build or are refused, and never end as a task does")
 			stopped then panic("projectOfPath: a command-line build is never stopped")
@@ -147,13 +148,40 @@ function rootOfPath(path String, roots ProjectRoots, dir String) returns PathPro
 	end 'roots'
 end 'rootOfPath'
 
-function rootAmong(path String, projectFile String, roots ast.StringList, dir String) returns PathProject
+function rootAmong(path String, projectFile String, roots projectfile.DescribedRoots, dir String) returns PathProject
 	var places = project.Places.new()
-	return match consumes projectfile.firstRootHolding(roots, path: path, places: places) 'holder'
-		some(root) gives PathProject.rooted(root)
-		none gives PathProject.refused(projectfile.outsideRoots(path, projectFile: projectFile, roots: roots), dir: dir.clone())
+	var holder as projectfile.DescribedRoot
+	match consumes roots.holderOf(path, places: places) 'holder'
+		some(at) then holder = roots.rootAt(at)
+		none then return PathProject.refused(projectfile.outsideRoots(path, projectFile: projectFile, roots: roots.roots), dir: dir.clone())
 	end 'holder'
+	return PathProject.rooted(holder.path.clone(), settings: holder.settings.clone())
 end 'rootAmong'
+
+// programSettings is the settings that a program read from path is compiled with: those of the root that the project file above
+// it describes where path is that root, as `build` compiles it, and none for any other path, a project file or a file of tasks,
+// which is checked alone, among them.
+function programSettings(path String, options Options) returns ProgramSettings
+	if project.isDriverFilePath(path) then return ProgramSettings.read(projectfile.Settings.undescribed())
+	let full = project.absolutePath(path)
+	var file as String
+	match consumes statementOf(options.home, full: full) 'stated'
+		projectFile(stated) then file = stated
+		tier or
+		unstated then return ProgramSettings.read(projectfile.Settings.undescribed())
+	end 'stated'
+	var places = project.Places.new()
+	return match consumes projectRootsIn(project.parentDir(file), options: options) 'roots'
+		described(_, roots) gives ProgramSettings.read(roots.settingsOfRoot(full, places: places))
+		refused(refusal) gives ProgramSettings.refused(refusal)
+	end 'roots'
+end 'programSettings'
+
+// ProgramSettings is what a program read from a path is compiled with, or the refusal of the project file that describes it.
+union ProgramSettings
+	read(settings projectfile.Settings)
+	refused(refusal projectfile.Refusal)
+end 'ProgramSettings'
 
 // ProjectTests are the files of tests below a directory that one project holds: the files of a root, or the refusal of the
 // project file of dir, which roots none of them.
@@ -236,7 +264,7 @@ function testsByProject(files ast.StringList, options Options) returns ProjectTe
 			if (try groupOfFile.get(i) otherwise panic("test: a file past the run's")) == at then held.push(files.get(i).clone())
 		end 'files'
 		match placed 'placed'
-			rooted(root) then groups.push(ProjectTests.rooted(root.clone(), files: held))
+			rooted(root, _) then groups.push(ProjectTests.rooted(root.clone(), files: held))
 			refused(refusal, dir) then groups.push(ProjectTests.refused(dir.clone(), refusal: refusal.clone()))
 		end 'placed'
 		at = table.successor(at)
@@ -291,15 +319,21 @@ function tierRefusal(command String, path String, held project.HeldTier) returns
 end 'tierRefusal'
 
 // ProgramPlace is the program that a command which reads one from a path reads: the path it loads, the path given or the directory of
-// the tier that path lies in, and the root of the project that a file of tests is read in (projectOfPath), none for any other
-// path.
+// the tier that path lies in, the root of the project that a file of tests is read in (projectOfPath), none for any other
+// path, and the settings of the root it is compiled from.
 type ProgramPlace
 	var path as String
 	var testsRoot as Option with String
+	var settings as projectfile.Settings
 
-	static function make(consumes path String, consumes testsRoot Option with String) returns ProgramPlace
-		return ProgramPlace{path: path, testsRoot: testsRoot}
+	static function make(consumes path String, consumes testsRoot Option with String, consumes settings projectfile.Settings) returns ProgramPlace
+		return ProgramPlace{path: path, testsRoot: testsRoot, settings: settings}
 	end 'make'
+
+	// settled is options for a compile of this place, under its root's settings.
+	function settled(options Options) returns Options
+		return options.settledBy(settings)
+	end 'settled'
 end 'ProgramPlace'
 
 // PlacedPath is the program that a command which reads one from a path reads (placedPathOf), or the refusal that stops the
@@ -311,15 +345,22 @@ end 'PlacedPath'
 
 function placedPathOf(path String, options Options) returns PlacedPath
 	return match consumes programPathOf(path, home: options.home) 'path'
-		program gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.none))
+		program gives programPlaced(path, options: options)
 		tests gives testsPlaced(path, options: options)
-		inTier(held) gives PlacedPath.found(ProgramPlace.make(held.dir, testsRoot: Option.none))
+		inTier(held) gives PlacedPath.found(ProgramPlace.make(held.dir, testsRoot: Option.none, settings: projectfile.Settings.undescribed()))
 	end 'path'
 end 'placedPathOf'
 
+function programPlaced(path String, options Options) returns PlacedPath
+	return match consumes programSettings(path, options: options) 'settings'
+		read(settings) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.none, settings: settings))
+		refused(refusal) gives PlacedPath.refused(refusal)
+	end 'settings'
+end 'programPlaced'
+
 function testsPlaced(path String, options Options) returns PlacedPath
 	return match consumes projectOfPath(path, options: options) 'project'
-		rooted(root) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.some(root)))
+		rooted(root, settings) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.some(root), settings: settings))
 		refused(refusal, _) gives PlacedPath.refused(refusal)
 	end 'project'
 end 'testsPlaced'
