@@ -1289,7 +1289,7 @@ end 'SpecRun'
 // tests that passed when the run renews it, and gives the code the run exits with: a run that requires the list fails when a
 // test of it did not pass, any other that does not record fails when a test failed, and any fails when a case left an entry
 // in the run's directory, which is removed once named, or when what a directory of the run held could not be removed.
-function finishSpecs(tally SpecRun) returns ExitCode
+function finishSpecs(tally SpecRun) returns ExitCode throws ast.OutputRefusal
 	print("\n")
 	printSummary(tally)
 	if tally.toolRuns.count() > 0 then print("{toolRunsPrefix}{tally.toolRuns.joined(separator: "; ")}\n")
@@ -1303,8 +1303,8 @@ function finishSpecs(tally SpecRun) returns ExitCode
 	for entry in left 'left'
 		print("{entry}\n")
 	end 'left'
-	if tally.options.record then writePassedList(tally.listPath, tally: tally)
-	if tally.options.saves() then writeResults(tally.options.savePath, lines: tally.saved)
+	if tally.options.record then try writePassedList(tally.listPath, tally: tally)
+	if tally.options.saves() then try writeResults(tally.options.savePath, lines: tally.saved)
 	var code = 0 as ExitCode
 	if tally.options.requirePassed and tally.lost > 0 'lost'
 		print("{counted(tally.lost, one: "test", many: "tests")} of {passedListName} did not pass\n")
@@ -1314,6 +1314,14 @@ function finishSpecs(tally SpecRun) returns ExitCode
 	if left.count() > 0 or stuck.count() > 0 then code = diagnosticsExitCode
 	return code
 end 'finishSpecs'
+
+// specsEnded is finishSpecs for a run whose board ends it on a service, which must not end the process: a list or a file of
+// results it cannot write is printed as the run's error, and is the code the run exits with.
+function specsEnded(tally SpecRun) returns ExitCode
+	return try finishSpecs(tally) otherwise (refusal) 'refused'
+		return refusedOutput(refusal)
+	end 'refused'
+end 'specsEnded'
 
 // RunDirectories are the directories a run of the spec tests made (madeRunDirectory), by the physical paths scratches holds them
 // by. The sanitized builds' directory is made only for a run given --sanitize.
@@ -1401,8 +1409,8 @@ function passedListText(tally SpecRun) returns String
 end 'passedListText'
 
 // writePassedList writes the list of the next run.
-function writePassedList(path String, tally SpecRun)
-	ast.writeOutputText(path, content: passedListText(tally))
+function writePassedList(path String, tally SpecRun) throws ast.OutputRefusal
+	try ast.writeOutputText(path, content: passedListText(tally))
 end 'writePassedList'
 
 // printSummary prints the counts, and the skipped tests by reason, the most first; the reasons past the first ones are
@@ -1495,7 +1503,7 @@ end 'refusedList'
 // files (SpecOptions.selects) holds the host to the rows of that part alone and writes every other row back. A run that leaves no
 // test to compile compiles nothing, not even the runtime. compiling says the target the tests
 // are compiled for and whether they are only compiled; a run that runs them is for the host.
-function runSpecs(path String, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode
+function runSpecs(path String, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
 	let root = project.absolutePath(path)
 	let listPath = FilePath.joinedSpelling(root, name: passedListName)
 	var before = PassedRows.create(0)
@@ -1562,7 +1570,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		if refusal.isSome() then return refusedReplay(refusal.unwrap())
 	end 'replayed'
 	if options.lists then return listSpecs(specsDirectory(root), jobs: jobs, files: files, tally: tally)
-	if leavesNoneToRun(jobs) then return takenWithoutRun(tally, jobs: jobs)
+	if leavesNoneToRun(jobs) then return try takenWithoutRun(tally, jobs: jobs)
 	var runDirectory as String
 	let unmade = madeRunDirectory(compiling.base.scratches, root: root, prefix: specRunPrefix, made: runDirectory)
 	if unmade.isSome() 'unmade'
@@ -1587,7 +1595,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		none then break
 	end 'sanitized'
 	tally.made = Option.some(RunDirectories.make(compiling.base.scratches.clone(), executables: runDirectory.clone(), sanitized: sanitizedDirectory.clone()))
-	let runScratch = Scratch.make(corpus.base.scratches, kind: "spec", suffix: executableExtension(corpus.target))
+	let runScratch = try Scratch.make(corpus.base.scratches, kind: "spec", suffix: executableExtension(corpus.target))
 	let cacheDir = specCacheDirectory(runScratch)
 	var host = SharedRuntime.none(corpus.base.scratches)
 	if corpus.target.name() != hostTarget().name() 'foreign'
@@ -1601,7 +1609,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	if traces then runtimes.traced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: false)
 	if corpus.sanitizes then runtimes.sanitized = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: true)
 	if traces and corpus.sanitizes then runtimes.sanitizedTraced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: true)
-	corpus.honours = probedHonours(compiling, jobs: jobs, shared: runtimes.shared)
+	corpus.honours = try probedHonours(compiling, jobs: jobs, shared: runtimes.shared)
 	tally.honours = corpus.honours.clone()
 	return runJobs(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
 end 'runSpecs'
@@ -1765,12 +1773,12 @@ function leavesNoneToRun(jobs Jobs) returns bool
 end 'leavesNoneToRun'
 
 // takenWithoutRun takes in the result of each test of a run that has none to run, as a run of the tests does, and ends it.
-function takenWithoutRun(consumes tally SpecRun, jobs Jobs) returns ExitCode
+function takenWithoutRun(consumes tally SpecRun, jobs Jobs) returns ExitCode throws ast.OutputRefusal
 	var held = tally
 	for job in jobs 'each'
 		held = takenBySpecs(held, job: job, result: leftOutResult(job))
 	end 'each'
-	return finishSpecs(held)
+	return try finishSpecs(held)
 end 'takenWithoutRun'
 
 // specJobKey is the key of a test of the spec files.

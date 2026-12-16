@@ -147,7 +147,7 @@ type FuzzOptions
 end 'FuzzOptions'
 
 // readFuzzOptions reads the flags after the command, or says why it cannot.
-function readFuzzOptions(args StringArray, given Options) returns Option with FuzzOptions
+function readFuzzOptions(args StringArray, given Options) returns Option with FuzzOptions throws ast.OutputRefusal
 	var options = FuzzOptions.new(given.blank())
 	var counted = false
 	var scheduled = false
@@ -192,15 +192,15 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 	if options.services and not counted then options.count = everyGraph
 	if options.concurrent and not scheduled then options.schedules = concurrentScheduleSeeds
 	if options.services and not scheduled then options.schedules = laneScheduleSeeds
-	if options.proofs and options.keep == "" then options.keep = ast.temporaryPath(proofsKeepDirName)
+	if options.proofs and options.keep == "" then options.keep = try ast.temporaryPath(proofsKeepDirName)
 	return Option.some(options)
 end 'readFuzzOptions'
 
 // fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--proofs] [--concurrent] [--services] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
-function fuzzCommand(args StringArray, given Options) returns ExitCode
-	let read = readFuzzOptions(args, given: given)
+function fuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal
+	let read = try readFuzzOptions(args, given: given)
 	if not read.isSome() 'invalid'
 		printError(commandline.usageBlock(commandline.fuzzCommandName))
 		return commandline.refusedExitCodeOf(commandline.fuzzCommandName)
@@ -217,8 +217,8 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode
 		return 0
 	end 'dump'
 	if options.services then return servicesLane(options, program: library)
-	if options.worker then return fuzzWorker(options, library: library)
-	return fuzzSupervisor(options)
+	if options.worker then return try fuzzWorker(options, library: library)
+	return try fuzzSupervisor(options)
 end 'fuzzCommand'
 
 // isStaticRefusal is whether the code says that the checker knows an access or a division of the program to be wrong whatever
@@ -343,8 +343,8 @@ end 'NativeCheck'
 // runs several times, and a run that ends in a trap may have printed more or
 // less of main's output first than the interpreter did, since a behaviour runs beside main: one output must be the start
 // of the other.
-function compareNative(shared SharedRuntime, source String, outcome GeneratedRun, pins HashPins) returns NativeCheck
-	let exe = temporaryExecutable("fuzz.maxon", suffix: executableExtension(hostTarget()), command: commandline.fuzzCommandName)
+function compareNative(shared SharedRuntime, source String, outcome GeneratedRun, pins HashPins) returns NativeCheck throws ast.OutputRefusal
+	let exe = try temporaryExecutable("fuzz.maxon", suffix: executableExtension(hostTarget()), command: commandline.fuzzCommandName)
 	scratch.registered(shared.scratches, path: exe)
 	var options = testOptions(shared.blankOptions())
 	options.stagesInLibrary = true
@@ -657,7 +657,7 @@ end 'aimedRefusals'
 // a rule its generator aims at is no failure, since most of what the generator writes is written to reach the edges of those
 // rules; a program that is accepted and then breaks a rule is a hole in the checker, and one refused otherwise is a bug in the
 // generator.
-function fuzzWorker(options FuzzOptions, library String) returns ExitCode
+function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws ast.OutputRefusal
 	var tally = FuzzTally.new()
 	var shared = nativeRuntime(options)
 	let libraries = proofLibraries(options)
@@ -702,7 +702,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode
 				end 'plant'
 			end 'planted'
 			if options.native 'native'
-				let check = compareNative(shared, source: source, outcome: outcome, pins: options.pins)
+				let check = try compareNative(shared, source: source, outcome: outcome, pins: options.pins)
 				if check.mismatch != "" 'mismatch'
 					fail(tally, options: options, seed: seed, source: source, message: "the executable and the interpreter differ: {check.mismatch}")
 				end 'mismatch' else if check.ran 'ran'
@@ -721,8 +721,8 @@ end 'fuzzWorker'
 // error, which ends the process it happens in, is only one failed program: the worker's last marker says which, and the rest of
 // its chunk is run again by new workers. Every worker is the run's copy of the compiler (checkout.compilerOfRun), in the run's
 // scratch directory.
-function fuzzSupervisor(options FuzzOptions) returns ExitCode
-	let runScratch = Scratch.make(options.base.scratches, kind: fuzzRunKind, suffix: executableExtension(hostTarget()))
+function fuzzSupervisor(options FuzzOptions) returns ExitCode throws ast.OutputRefusal
+	let runScratch = try Scratch.make(options.base.scratches, kind: fuzzRunKind, suffix: executableExtension(hostTarget()))
 	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
 		_ = runScratch.finish()
 		printError("fuzz: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")

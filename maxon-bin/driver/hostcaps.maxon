@@ -76,10 +76,10 @@ end 'exitVerdict'
 
 // probesPresent is whether the host where the run's cases run has the capability: its probe program is compiled on the run's
 // runtime for target and started once through runner, as the program the run numbers serial, with its pins. A probe that fails
-// stops the run.
-function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins, serial Count) returns bool
+// stops the run, and one with no directory to run in is refused.
+function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins, serial Count) returns bool throws ast.OutputRefusal
 	let what = capability.directiveValue()
-	let root = emptyTemporaryDirectory(shared.scratches, use: "minimaxon-host-probe", of: what)
+	let root = try emptyTemporaryDirectory(shared.scratches, use: "minimaxon-host-probe", of: what)
 	let ran = runSource(shared, dir: root.path, name: what, source: capability.probeSource(), target: target, runner: runner, deadlineMs: hostProbeDeadlineMs, what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial, runEnd: Option.none)
 	let verdict = probeVerdictOf(capability, runner: runner, ran: ran)
 	_ = removeNamingStuck(shared.scratches, directory: root, command: commandline.testCommandName, where: "left by the probe of {hostDirective}: {what}")
@@ -140,11 +140,12 @@ end 'RunHonours'
 
 // probedCapabilities are the capabilities of needed that the host where the run's cases run has, each probed once through the
 // run's runner (probesPresent). A run that only compiles holds every one present, since it runs no program and so probes none.
-function probedCapabilities(needed HostCapabilities, compilesOnly bool, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins) returns HostCapabilities
+function probedCapabilities(needed HostCapabilities, compilesOnly bool, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins) returns HostCapabilities throws ast.OutputRefusal
 	if compilesOnly then return HostCapability.allCases
 	var present = HostCapabilities.create(0)
 	for (serial, capability) in needed.enumerated() 'needed'
-		if probesPresent(capability, shared: shared, runner: runner, target: target, pins: pins, serial: serial as Count) then present.push(capability)
+		let probed = try probesPresent(capability, shared: shared, runner: runner, target: target, pins: pins, serial: serial as Count)
+		if probed then present.push(capability)
 	end 'needed'
 	return present
 end 'probedCapabilities'

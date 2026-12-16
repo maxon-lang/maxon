@@ -1008,7 +1008,7 @@ function printFixSummary(tally FixTally, checkOnly bool, unit String)
 end 'printFixSummary'
 
 // fixCommand is `fix [--check] [--choices] <path>...`: rest holds the command's name, then the paths and the flags in any order.
-function fixCommand(rest StringArray, options Options) returns ExitCode
+function fixCommand(rest StringArray, options Options) returns ExitCode throws ast.OutputRefusal
 	var words as PathWords
 	match consumes pathWords(rest, command: commandline.fixCommandName, known: [commandline.checkFlag, commandline.choicesFlag]) 'words'
 		some(given) then words = given
@@ -1021,11 +1021,11 @@ function fixCommand(rest StringArray, options Options) returns ExitCode
 		if refusesUnreadable(path) then return diagnosticsExitCode
 	end 'readable'
 	for i in 0 upto paths.count() 'specs'
-		if isSpecPath(paths.get(i)) then return runFixes(paths, checkOnly: checkOnly, options: options, choices: choices)
+		if isSpecPath(paths.get(i)) then return try runFixes(paths, checkOnly: checkOnly, options: options, choices: choices)
 	end 'specs'
 	var tally = FixTally.new()
 	for i in 0 upto paths.count() 'paths'
-		takeFixResult(tally, result: fixProgramAt(paths.get(i), libraries: noFixLibraries(), checkOnly: checkOnly, options: options, choices: choices))
+		try takeFixResult(tally, result: fixProgramAt(paths.get(i), libraries: noFixLibraries(), checkOnly: checkOnly, options: options, choices: choices))
 	end 'paths'
 	printFixSummary(tally, checkOnly: checkOnly, unit: "programs")
 	return fixExitCode(tally, checkOnly: checkOnly)
@@ -1068,16 +1068,16 @@ end 'FixResult'
 
 // takeFixResult prints what a fix said, writes the files it fixed, and counts it, as each fix is taken in, in the order of the
 // programs and the tests.
-function takeFixResult(mutates tally FixTally, result FixResult)
+function takeFixResult(mutates tally FixTally, result FixResult) throws ast.OutputRefusal
 	print(result.out)
 	for i in 0 upto result.writes.count() 'writes'
-		writeFixed(result.writes.get(i).path, text: result.writes.get(i).text)
+		try writeFixed(result.writes.get(i).path, text: result.writes.get(i).text)
 	end 'writes'
 	tally.add(result.tally)
 end 'takeFixResult'
 
-function writeFixed(file String, text String)
-	ast.writeOutputText(file, content: text)
+function writeFixed(file String, text String) throws ast.OutputRefusal
+	try ast.writeOutputText(file, content: text)
 end 'writeFixed'
 
 // PlacedProgram is the program that fix reads at a path, or the refusal that keeps it from reading one: of the project file a

@@ -38,7 +38,7 @@ type TestDirectory
 
 	static function make(use String, of String) returns TestDirectory
 		let process = TestProcess.start()
-		let root = emptyTemporaryDirectory(process.scratches(), use: use, of: of)
+		let root = try emptyTemporaryDirectory(process.scratches(), use: use, of: of) otherwise panic("test: the directory of {use} {of} could not be made")
 		let path = root.path.clone()
 		return TestDirectory{process: process, root: root, path: path}
 	end 'make'
@@ -65,7 +65,9 @@ end 'TestDirectory'
 // testCommandIn is the exit code of the test command's words run as mode, at home, in a process of its own.
 function testCommandIn(words StringArray, consumes home ast.Home, mode TestMode) returns ExitCode
 	var process = TestProcess.start()
-	let exit = testCommand(words, given: process.options(home), mode: mode)
+	let exit = try testCommand(words, given: process.options(home), mode: mode) otherwise (refusal) 'refused'
+		panic("test: {refusal.message()}")
+	end 'refused'
 	process.ended()
 	return exit
 end 'testCommandIn'
@@ -74,6 +76,12 @@ function makeTestDirectory(path String)
 	let at = try FilePath.from(path) otherwise panic("{path} is not a path")
 	try Directory.createAll(at) otherwise panic("the directory {path} cannot be made")
 end 'makeTestDirectory'
+
+function writeTestFile(path String, text String)
+	try writeFixed(path, text: text) otherwise (refusal) 'refused'
+		panic("test: {refusal.message()}")
+	end 'refused'
+end 'writeTestFile'
 
 // checkedInTest is frontEnd of p in a process of its own.
 function checkedInTest(mutates p ast.Project, makesProgram bool, mutates errs diag.ErrorList) returns check.Checked

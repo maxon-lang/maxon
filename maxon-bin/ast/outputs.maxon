@@ -1,28 +1,50 @@
 // An output the compiler cannot write or make (an executable, its symbol map or debug info, --emit-ir, a trace, the results
 // of a test run, a file that fmt, fix, rename or rewrite changes, the directory of temporary files) is a property of the
 // environment, not a fault of the program or of the compiler: it is reported as an error that names the path and the
-// system's reason, and the compiler exits with 1, never with a panic.
+// system's reason. The write throws it (OutputRefusal), and the compile that met it hands it back as its error: the command
+// prints it and exits with 1, a server publishes it and goes on.
 
-// unwritableExitCode is the exit code of a run that stops at an output it cannot write, the code of a compile with errors.
-let unwritableExitCode = 1 as ExitCode
+// refusedOutputExitCode is the code of a process that ends at an OutputRefusal, the code of a compile with errors.
+export let refusedOutputExitCode = 1 as ExitCode
 
-// unwritableOutput reports that the compiler cannot write the output at a path, for a reason, and ends the compiler.
-export function unwritableOutput(path String, reason String)
-	printError(unwritableText(path, reason: reason))
-	Process.exit(unwritableExitCode)
-end 'unwritableOutput'
+// refusedCode is the code of a run that ended with code and was refused an output on the way, which fails a run that succeeded.
+export function refusedCode(code ExitCode) returns ExitCode
+	if code == 0 then return refusedOutputExitCode
+	return code
+end 'refusedCode'
 
-// unwritableText is the line that refuses the output at a path, for a reason.
-export function unwritableText(path String, reason String) returns String
-	return "error: cannot write {path}: {reason}\n"
-end 'unwritableText'
+// OutputRefusal is why the compiler wrote no output: the system refused the path for a reason (unwritable), the environment
+// names nothing the compiler can write in, as a system that names no directory of temporary files does (unusable, with the
+// fix), or the door left a delivery's output as it was (delivery).
+export union OutputRefusal implements Error
+	unwritable(path String, reason String)
+	unusable(problem String)
+	delivery(refusal DeliveryRefusal)
 
-// unusableEnvironment reports that the environment names nothing the compiler can write in, as a system that names no
-// directory of temporary files does, with the fix, and ends the compiler.
-export function unusableEnvironment(problem String)
-	printError("error: {problem}\n")
-	Process.exit(unwritableExitCode)
-end 'unusableEnvironment'
+	// message is the text of the refusal's error.
+	export function message() returns String
+		return match self 'refusal'
+			unwritable(path, reason) gives "cannot write {path}: {reason}"
+			unusable(problem) gives problem.clone()
+			delivery(refusal) gives refusal.message()
+		end 'refusal'
+	end 'message'
+
+	// line is the refusal as a process that ends at it prints it.
+	export function line() returns String
+		return "{self.diagnostic().format()}\n"
+	end 'line'
+
+	// diagnostic is the refusal as an error of no place in the program: E6002 of a delivery, and of the rest an error with no
+	// code, which no rule of the program decides.
+	export function diagnostic() returns diag.CompileError
+		return match self 'refusal'
+			unwritable or
+			unusable gives diag.CompileError.withoutCode(self.message())
+			delivery(refusal) gives diag.CompileError.unplaced(diag.errBinaryOutputNotReplaceable, message: refusal.message())
+		end 'refusal'
+	end 'diagnostic'
+end 'OutputRefusal'
 
 // missingDirectory is the reason of a path that runs through a directory that is not there: the gate's step `unwritable output`
 // matches the line it ends.
@@ -208,35 +230,27 @@ end 'deleteRefusal'
 // notAPathReason is the reason of a path that names no file the system can make.
 export let notAPathReason = "it is not a path the system can name"
 
-// unwritablePath reports an output path that names no file the system can make, and ends the compiler.
-export function unwritablePath(path String)
-	unwritableOutput(path, reason: notAPathReason)
-end 'unwritablePath'
+// outputPathOf is the output at a path, which the system must be able to name.
+export function outputPathOf(path String) returns FilePath throws OutputRefusal
+	return try FilePath.from(path) otherwise throw OutputRefusal.unwritable(path.clone(), reason: notAPathReason.clone())
+end 'outputPathOf'
 
 // writeOutputText writes text to the output at a path, as the compiler's outputs are written: a path or a write the system
-// refuses ends the compiler with an error (unwritableOutput).
-export function writeOutputText(path String, content String)
-	let file = outputFilePath(path)
+// refuses is refused.
+export function writeOutputText(path String, content String) throws OutputRefusal
+	let file = try outputPathOf(path)
 	try File.writeText(file, content: content) otherwise (e) 'refused'
-		unwritableOutput(path, reason: writeRefusal(e))
+		throw OutputRefusal.unwritable(path.clone(), reason: writeRefusal(e))
 	end 'refused'
 end 'writeOutputText'
 
 // appendOutputText adds text to the end of the output at a path, made where it is not there, and refuses as writeOutputText does.
-export function appendOutputText(path String, content String)
-	let file = outputFilePath(path)
+export function appendOutputText(path String, content String) throws OutputRefusal
+	let file = try outputPathOf(path)
 	let writer = try FileWriter.openAppend(file) otherwise (e) 'unopened'
-		unwritableOutput(path, reason: writeRefusal(e))
-		return
+		throw OutputRefusal.unwritable(path.clone(), reason: writeRefusal(e))
 	end 'unopened'
 	try writer.writeAllText(content) otherwise (e) 'unwritten'
-		unwritableOutput(path, reason: writeRefusal(e))
+		throw OutputRefusal.unwritable(path.clone(), reason: writeRefusal(e))
 	end 'unwritten'
 end 'appendOutputText'
-
-function outputFilePath(path String) returns FilePath
-	return try FilePath.from(path) otherwise 'unnamed'
-		unwritablePath(path)
-		panic("ast: the compiler went on past an output path the system cannot name: {path}")
-	end 'unnamed'
-end 'outputFilePath'

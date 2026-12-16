@@ -88,6 +88,7 @@ service FixBoard
 	var tally as FixTally
 	var edits as syntax.Edits
 	var scratch as Scratch
+	var writeRefused as bool
 	// code is what the process exits with, once the run has ended.
 	var code as ExitCode
 
@@ -96,7 +97,7 @@ service FixBoard
 		for _ in 0 upto jobs 'slots'
 			results.push(Option.none)
 		end 'slots'
-		return Self{results: results, next: 0, underWay: 0, starts: StartQueue.new(), resting: Resting.new(), taken: 0, ended: false, tally: FixTally.new(), edits: syntax.Edits.create(0), scratch: scratch, code: 0}
+		return Self{results: results, next: 0, underWay: 0, starts: StartQueue.new(), resting: Resting.new(), taken: 0, ended: false, tally: FixTally.new(), edits: syntax.Edits.create(0), scratch: scratch, writeRefused: false, code: 0}
 	end 'create'
 
 	// start starts the first jobs of the run.
@@ -145,37 +146,47 @@ service FixBoard
 	end 'fill'
 
 	// takeReady takes in, in job order, the results that every result before them was taken in before, and ends the run with
-	// the last.
+	// the last. A file it cannot write is printed as the run's error when it is met, since the board is a service, which must
+	// not end the process, and fails the run.
 	function takeReady(mutates self, bench frozen with FixBench)
 		while taken < results.count() and results.get(taken).isSome() 'ready'
 			let index = taken
 			let result = exchange(results.get(index), value: FixSlot.none).unwrap()
 			taken = offsetBy(taken, by: 1)
-			takeFixResult(tally, result: result)
-			match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
-				spec(value) then takeSpecEdits(bench, job: value, result: result)
-				program(_) then break
-			end 'job'
+			try self.takeWrites(bench, index: index, result: result) otherwise (refusal) 'refused'
+				_ = refusedOutput(refusal)
+				writeRefused = true
+			end 'refused'
 		end 'ready'
 		if taken == results.count() and not ended 'last'
 			ended = true
 			printFixSummary(tally, checkOnly: bench.checkOnly, unit: bench.unit)
 			code = fixExitCode(tally, checkOnly: bench.checkOnly)
 			if scratch.finish() > 0 then code = diagnosticsExitCode
+			if writeRefused then code = ast.refusedCode(code)
 			resting.wakeAll()
 		end 'last'
 	end 'takeReady'
 
+	// takeWrites takes in the result of the job at index, writing what it fixed.
+	function takeWrites(mutates self, bench frozen with FixBench, index Count, result FixResult) throws ast.OutputRefusal
+		try takeFixResult(tally, result: result)
+		match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
+			spec(value) then try takeSpecEdits(bench, job: value, result: result)
+			program(_) then return
+		end 'job'
+	end 'takeWrites'
+
 	// takeSpecEdits adds the edits of a test to those of its file, and writes the file with them after its last test, unless
 	// the run only checks.
-	function takeSpecEdits(mutates self, bench frozen with FixBench, job FixSpecJob, result FixResult)
+	function takeSpecEdits(mutates self, bench frozen with FixBench, job FixSpecJob, result FixResult) throws ast.OutputRefusal
 		for i in 0 upto result.edits.count() 'edits'
 			edits.push(result.edits.get(i).clone())
 		end 'edits'
 		if not job.last then return
 		if not bench.checkOnly and edits.count() > 0 'write'
 			let file = (try bench.files.get(job.file) otherwise panic("files: index out of range")).path.clone()
-			writeFixed(file, text: syntax.applyEdits((try bench.files.get(job.file) otherwise panic("files: index out of range")).text, edits: edits))
+			try writeFixed(file, text: syntax.applyEdits((try bench.files.get(job.file) otherwise panic("files: index out of range")).text, edits: edits))
 		end 'write'
 		edits = syntax.Edits.create(0)
 	end 'takeSpecEdits'
@@ -184,7 +195,7 @@ end 'FixBoard'
 // runFixes fixes the programs and the tests of the spec files at paths, in their order, on the lanes of a parallel loop, and
 // gives the code the process exits with, which the last result the board took in left, once every lane and the board have
 // ended.
-function runFixes(paths ast.StringList, checkOnly bool, options Options, choices bool) returns ExitCode
+function runFixes(paths ast.StringList, checkOnly bool, options Options, choices bool) returns ExitCode throws ast.OutputRefusal
 	var files = FixFiles.create(0)
 	var jobs = FixJobs.create(0)
 	var unit = "programs"
@@ -214,7 +225,7 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	end 'paths'
 	var window = 0 as Count
 	window = try runWorkers() * testsPerWorker otherwise panic("fix: more workers than memory")
-	let scratch = Scratch.make(options.scratches, kind: "fix", suffix: executableExtension(hostTarget()))
+	let scratch = try Scratch.make(options.scratches, kind: "fix", suffix: executableExtension(hostTarget()))
 	let board = spawn FixBoard.create(jobs.count(), scratch: scratch.clone())
 	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, given: options), libraries: prepareFixLibraries(checked, given: options), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
 	try board.start(share(bench)) otherwise panic("fix: the board ended before the run")

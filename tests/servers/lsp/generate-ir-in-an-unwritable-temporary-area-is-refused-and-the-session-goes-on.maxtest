@@ -1,0 +1,74 @@
+// generate-ir-in-an-unwritable-temporary-area-is-refused-and-the-session-goes-on.maxtest — a session whose
+// system temporary area lies below a file cannot write the executable a generateIR compiles to. The compile hands the refusal
+// back, the answer carries it as an error, and the server keeps serving: it answers the next request and ends by the protocol.
+
+let UnwritableAreaDirName = "generate-ir-unwritable-area"
+
+// The file where a directory of the temporary area would have to be, so that making it fails on every system.
+let UnwritableAreaBlockerName = "not-a-directory"
+
+let UnwritableAreaName = "area"
+
+let UnwritableAreaBlockerContent = "a file where the system's directory of temporary files goes\n"
+
+// The refusal's own words (ast.makeTemporaryFolder).
+let UnwritableAreaRefusal = "the system cannot make the directory of temporary files"
+
+// UnwritableAreaSession is what a session whose temporary area is unwritable gave: the answer to its first generateIR, to the
+// second, the diagnostics published for a document opened after them, and the server's exit code after `shutdown` and `exit`.
+type UnwritableAreaSession
+	var first as GenerateIrResult
+	var second as GenerateIrResult
+	var published as PublishedDiagnosticArray
+	var exitCode as ProcessExitCode
+
+	static function make(consumes first GenerateIrResult, consumes second GenerateIrResult, published PublishedDiagnosticArray, exitCode ProcessExitCode) returns UnwritableAreaSession
+		return UnwritableAreaSession{first: first, second: second, published: published.clone(), exitCode: exitCode}
+	end 'make'
+end 'UnwritableAreaSession'
+
+test 'generateIR whose temporary area cannot be made is answered the refusal, and the session answers the next request and exits clean'
+	let staged = harness.freshOutsideCheckoutDir(UnwritableAreaDirName)
+	harness.writeCorpusFile(staged, fileName: UnwritableAreaBlockerName, content: UnwritableAreaBlockerContent)
+	var overrides = EnvMap.create()
+	harness.nameTemporaryArea(overrides, dir: staged.join(UnwritableAreaBlockerName).join(UnwritableAreaName))
+	var client = LspClient.start(environment: Environment.inheritUpdating(overrides))
+	if let session = try generateTwiceInUnwritableArea(client) 'answered'
+		client.release()
+		harness.discardStagedDir(staged)
+		requireRefusal(session.first, which: "first")
+		requireRefusal(session.second, which: "second")
+		try Expect.equal(session.published.count(), expected: 1, message: "the document opened after the refused generateIRs, which does not compile, was published {session.published.count()} diagnostics, not its one")
+		try Expect.equal(session.exitCode, expected: 0, message: "the server exited {session.exitCode} after `shutdown` then `exit`, which it answers by the protocol once its compile was refused")
+	end 'answered' else (e) 'failed'
+		let ending = endOfServer(client)
+		abandonedStagedSession(client, staged: staged, failure: e, doing: "the session did not answer a generateIR whose temporary area cannot be made, a second one after it, the check of a document, or did not exit", afterwards: "; the server's end: {ending}")
+	end 'failed'
+end 'generateIR whose temporary area cannot be made is answered the refusal, and the session answers the next request and exits clean'
+
+function generateTwiceInUnwritableArea(mutates client LspClient) returns UnwritableAreaSession throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	let first = try client.generateIr(harness.WellFormedMainSource, filename: ExplorerFilename)
+	let second = try client.generateIr(harness.WellFormedMainSource, filename: ExplorerFilename)
+	try client.openDocument(UntitledDocumentUri, content: brokenDocument())
+	let published = try client.awaitPublishedDiagnostics(UntitledDocumentUri)
+	try client.shutdown()
+	try client.exit()
+	return UnwritableAreaSession.make(first, second: second, published: published.items, exitCode: try client.waitForExit())
+end 'generateTwiceInUnwritableArea'
+
+function requireRefusal(answer GenerateIrResult, which String) throws TestFailure
+	let errors = renderedIrErrors(answer)
+	try Expect.isEmpty(answer.ir, message: "the {which} generateIR, whose compile was refused, was answered IR as well as errors ({errors}).")
+	try Expect.contains(errors, needle: UnwritableAreaRefusal, message: "the {which} generateIR was not answered the refusal of the temporary area. The errors were: [{errors}]")
+end 'requireRefusal'
+
+// endOfServer is how the server ended, for the report of a session that did not answer.
+function endOfServer(mutates client LspClient) returns String
+	if let code = try client.waitForExit() 'ended'
+		return "it exited {code}"
+	end 'ended' else (e) 'unended'
+		return e.explained()
+	end 'unended'
+end 'endOfServer'

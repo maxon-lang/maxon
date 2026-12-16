@@ -659,7 +659,7 @@ end 'CorpusOptions'
 // file instead of running them, while every other test runs (maxon-bin/driver/specresults.maxon): both may name the same file. --sanitize compiles each program that passes again with the
 // sanitizer's checks and runs it again, and fails it only for a report of the sanitizer or a timeout: the plain run's output and
 // exit code are the ones judged.
-function testCommand(rest StringArray, given Options, mode TestMode) returns ExitCode
+function testCommand(rest StringArray, given Options, mode TestMode) returns ExitCode throws ast.OutputRefusal
 	if mode == TestMode.projectTests then return projectTestCommand(rest, given: given)
 	if mode == TestMode.corpus and rest.contains(commandline.testListFlag) then return corpusListCommand(rest, given: given)
 	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
@@ -841,7 +841,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'compileOnlyList'
 		// maxon's spec runner builds every case with --poison-freed, which the spec files' cases of a use after a free expect.
 		corpus.runtimeSwitches.poisonsFreed = true
-		return runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: options, compiling: corpus, width: width)
+		return try runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: options, compiling: corpus, width: width)
 	end 'specs'
 	corpus.verbose = options.verbose
 	if paths.count() == 0 'nearest'
@@ -852,7 +852,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'none'
 		paths.push(nearest.unwrap())
 	end 'nearest'
-	return runTests(paths, options: corpus, width: width)
+	return try runTests(paths, options: corpus, width: width)
 end 'testCommand'
 
 // corpusRootOf is the directory of tests that holds the program at file, the nearest one up from it.
@@ -1018,7 +1018,7 @@ end 'corpusEntriesOf'
 // line for each in the order of the files and the failures and the counts at the end, and give the code the process exits with.
 // A program that is run by hand (runsManualDirective) runs when its own path is given, or with commandline.manualFlag; a run
 // leaves any other out, and the summary names it.
-function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) returns ExitCode
+function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
 	var taken as CorpusEntries
 	match consumes corpusEntriesOf(paths) 'read'
 		entries(value) then taken = value
@@ -1055,9 +1055,9 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 	let tests = jobs.count()
 	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
 	var corpus = options.clone()
-	corpus.honours = probedHonours(options, jobs: jobs, shared: shared)
+	corpus.honours = try probedHonours(options, jobs: jobs, shared: shared)
 	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone(), pins: options.pins.clone())
-	let runScratch = Scratch.make(options.base.scratches, kind: "test", suffix: executableExtension(options.target))
+	let runScratch = try Scratch.make(options.base.scratches, kind: "test", suffix: executableExtension(options.target))
 	if runsCommands 'commands'
 		let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
 			_ = runScratch.finish()

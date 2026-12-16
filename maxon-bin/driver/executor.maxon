@@ -351,18 +351,18 @@ service ProjectStation
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
 			program then _ = holdProgram(ctx.compile, p: p, known: known, ready: ready, failedBefore: failedBefore, errs: found)
-			link then self.linkOrDrop(ctx.compile, known: known)
+			link then self.linkOrDrop(ctx.compile, known: known, found: found)
 			kept then return
 		end 's'
 	end 'projectTask'
 
 	// linkOrDrop links the modules' units into the executable; a compile whose goal is the units, a check that generates code,
 	// has made them only to show that every function compiles, and drops them.
-	function linkOrDrop(mutates self, c Compile, known Known)
+	function linkOrDrop(mutates self, c Compile, known Known, mutates found diag.ErrorList)
 		let made = exchange(units, value: backend.UnitList.create(0))
 		if c.goal == Goal.units then return
 		var placed as Option with ast.Delivery
-		var linked = linkUnits(c, p: p, units: made, ready: ready.units, known: known, delivered: placed)
+		var linked = linkUnits(c, p: p, units: made, ready: ready.units, known: known, delivered: placed, errs: found)
 		self.delivered = placed
 		self.pending = backend.takePending(linked.pending)
 		timings.addLink(linked)
@@ -372,7 +372,7 @@ service ProjectStation
 	function endTimings(mutates self, ctx frozen with Context, shown bool)
 		var own = TimingReports.create(0)
 		if shown and timings.enabled then own.push(timingReportOf(exchange(timings, value: Timings.off()), options: ctx.compile.options, p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled))
-		reportTimings(ready.timed, own: own)
+		reportTimings(ready.timed, own: own, errs: errs)
 	end 'endTimings'
 
 	// finishCompile ends the compile in its last task, a task of the project, before which every task reported: it keeps the
@@ -417,7 +417,7 @@ service ProjectStation
 		if ctx.compile.recheck.isSome() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), effects: everyModuleEffects(ctx.compile, known: known), references: everyModuleReferences(ctx.compile, known: known))
 		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
 		endTimings(ctx, shown: true)
-		placeLinked(ctx.compile, pending: pending)
+		placeLinked(ctx.compile, pending: pending, errs: errs)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 		locateAuthoredErrors(p, errs: errs)
 		if ctx.compile.recheck.isSome() 'checked'

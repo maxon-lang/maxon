@@ -1,0 +1,30 @@
+// A `build` whose output cannot be written is a finished call that answers the refusal, naming the output and the reason, as an
+// error with the command's exit code, and writes nothing: the `check` after it in the same session is answered and the server
+// ends by the protocol.
+
+let UnwritableOutputCaseDirName = "mcp-build-whose-output-cannot-be-written"
+
+let UnwritableOutputMissingDirName = "no-such-directory"
+
+let UnwritableOutputReason = "a directory of the path does not exist"
+
+let UnwritableOutputExit = 1
+
+test 'a build whose output cannot be written is answered the refusal naming it, and the check after it is answered'
+	let program = harness.stagedProgram(UnwritableOutputCaseDirName, source: harness.WellFormedMainSource)
+	let missing = harness.testScratchDir().join(UnwritableOutputCaseDirName).join(UnwritableOutputMissingDirName)
+	let output = harness.executableIn(missing, stem: harness.ProgramOutputStem)
+	var session = McpSession.start()
+	session.handshake()
+	let refused = session.call(2, tool: BuildTool, argumentsJson: argumentsOf([pathMember(program), outputMember(output)]))
+	let checked = session.call(3, tool: CheckTool, argumentsJson: pathArgument(program))
+	let code = session.close()
+	let madeMissing = Directory.isDirectory(missing) or File.exists(missing)
+	harness.discardStagedDir(harness.testScratchDir().join(UnwritableOutputCaseDirName))
+	try Expect.isTrue(toolCallIsError(refused), message: "`{BuildTool}` into a directory that does not exist was answered as a success: {toolCallText(refused)}")
+	try Expect.contains(structuredText(refused, key: StderrKey), needle: "cannot write {output.path}: {UnwritableOutputReason}", message: "`{BuildTool}` did not refuse naming {output.path} and the missing directory: {toolCallText(refused)}")
+	try Expect.equal(structuredInt(refused, key: ExitCodeKey), expected: UnwritableOutputExit, message: "a build that cannot write its output must answer the exit code of the command: {toolCallText(refused)}")
+	try Expect.isFalse(madeMissing, message: "the refused build made {missing.path}.")
+	try Expect.isFalse(toolCallIsError(checked), message: "the `{CheckTool}` after the refused build was answered as an error: {toolCallText(checked)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a build whose output cannot be written is answered the refusal naming it, and the check after it is answered'

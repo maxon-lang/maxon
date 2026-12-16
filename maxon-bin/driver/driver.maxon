@@ -410,31 +410,48 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 	rest.append(words.clone())
 	options.buildsFor(command, writesDebugInfo: writesDebugInfo)
 	if options.sidecarFlag.isSome() and not options.debugInfo then return refusedWithoutSidecar(options.sidecarFlag.unwrap(), projectTurnsOff: false)
-	if options.metrics != "" then ast.writeOutputText(options.metrics, content: "")
+	if options.metrics != "" 'metrics'
+		try ast.writeOutputText(options.metrics, content: "") otherwise (refusal) 'refused'
+			return refusedOutput(refusal)
+		end 'refused'
+	end 'metrics'
 	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
 	if options.usesCache then warnOfUnmadeCache()
-	if not options.ordered then return dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
-	if readsInputAsData(command) then toolchild.exitOnOrder(options.scratches, endedCode: dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options))
+	if not options.ordered then return dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
+	if readsInputAsData(command) then toolchild.exitOnOrder(options.scratches, endedCode: dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options))
 	let watch = toolchild.watchOrder(options.scratches)
-	let code = dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
+	let code = dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
 	scratch.finished(options.scratches)
 	watch.shutdown()
 	return code
 end 'run'
 
+// dispatched is the code that dispatch ends command with, or refusedOutput's where an output could not be written.
+function dispatched(command String, rest StringArray, words StringArray, positionals StringArray, output String, options Options) returns ExitCode
+	return try dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options) otherwise (refusal) 'refused'
+		return refusedOutput(refusal)
+	end 'refused'
+end 'dispatched'
+
+// refusedOutput prints refusal, the error of an output the command could not write, and is the code it ends with.
+function refusedOutput(refusal ast.OutputRefusal) returns ExitCode
+	printError(refusal.line())
+	return ast.refusedOutputExitCode
+end 'refusedOutput'
+
 // dispatch runs command, whose words follow it in rest, the options and program words among them in words and the rest in
 // positionals.
-function dispatch(command String, rest StringArray, words StringArray, positionals StringArray, output String, options Options) returns ExitCode
-	if command == commandline.corpusCommandName then return testCommand(rest, given: options, mode: TestMode.corpus)
-	if command == commandline.specTestCommandName then return testCommand(rest, given: options, mode: TestMode.specs)
-	if command == commandline.testCommandName then return testCommand(rest, given: options, mode: TestMode.projectTests)
+function dispatch(command String, rest StringArray, words StringArray, positionals StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
+	if command == commandline.corpusCommandName then return try testCommand(rest, given: options, mode: TestMode.corpus)
+	if command == commandline.specTestCommandName then return try testCommand(rest, given: options, mode: TestMode.specs)
+	if command == commandline.testCommandName then return try testCommand(rest, given: options, mode: TestMode.projectTests)
 	if command == commandline.selftestCommandName then return selftestCommand(rest, given: options)
-	if command == commandline.fuzzCommandName then return fuzzCommand(rest, given: options)
-	if command == commandline.rewriteCommandName then return rewriteCommand(rest, given: options)
-	if command == commandline.fixCommandName then return fixCommand(rest, options: options)
+	if command == commandline.fuzzCommandName then return try fuzzCommand(rest, given: options)
+	if command == commandline.rewriteCommandName then return try rewriteCommand(rest, given: options)
+	if command == commandline.fixCommandName then return try fixCommand(rest, options: options)
 	if command == commandline.dupescanCommandName then return dupescanCommand(rest)
 	if command == commandline.qualifyCommandName then return qualifyCommand(rest, options: options)
-	if command == commandline.renameCommandName then return renameCommand(rest, options: options)
+	if command == commandline.renameCommandName then return try renameCommand(rest, options: options)
 	if command == commandline.ircountCommandName then return irCountCommand(rest)
 	if command == commandline.cacheCommandName then return cacheCommand(rest)
 	if command == commandline.breakingChangesCommandName then return breakingChangesCommand(rest)
@@ -447,16 +464,16 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	if command == commandline.helpCommandName then return commandline.helpCommand(positionals, targets: targetRoster())
 	if command == commandline.upgradeCommandName then return upgradeCommand(words, home: options.home)
 	if command == commandline.versionCommandName then return commandline.versionCommand(hostTarget().name())
-	if command == commandline.buildCommandName then return buildCommand(rest, output: output, options: options)
-	if command == commandline.runCommandName then return runCommand(rest, output: output, options: options)
+	if command == commandline.buildCommandName then return try buildCommand(rest, output: output, options: options)
+	if command == commandline.runCommandName then return try runCommand(rest, output: output, options: options)
 	if command == commandline.lspCommandName then return lspCommand(words, options: options)
 	if command == commandline.mcpCommandName then return mcp.serve(words, scratches: options.scratches, ordered: options.ordered)
 	if command == commandline.dapCommandName then return dapCommand(words, scratches: options.scratches)
-	if command == commandline.lintCommandName then return lintCommand(rest, options: options)
+	if command == commandline.lintCommandName then return try lintCommand(rest, options: options)
 	let path = (try rest.get(1) otherwise panic("driver: the roster gives {command} a path at least")).clone()
 	if command == commandline.checkCommandName then return checkPath(path, options: options)
-	if command == commandline.executeCommandName then return executeProgram(path, arguments: wordsFrom(rest, first: 2), options: options)
-	if command == commandline.fmtCommandName then return formatCommand(rest)
+	if command == commandline.executeCommandName then return try executeProgram(path, arguments: wordsFrom(rest, first: 2), options: options)
+	if command == commandline.fmtCommandName then return try formatCommand(rest)
 	if command == commandline.interpCommandName then return interpCommand(rest, honoursHashEnvironment: options.honoursHashEnvironment, given: options)
 	panic("driver: the command {command} has no dispatch")
 end 'dispatch'
@@ -503,26 +520,26 @@ end 'refusedSourceOrder'
 
 // buildCommand is `build`: the path it names, or with none the one target of the project file of the working directory, or
 // the target that a lone word names (maxon-bin/projectfile), to output, the executable that --output= names or "".
-function buildCommand(rest StringArray, output String, options Options) returns ExitCode
+function buildCommand(rest StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	var words = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		words.push(rest.get(i).clone())
 	end 'arguments'
 	let dir = Directory.currentPath().path.clone()
 	return match consumes projectfile.buildNamingOf(words, dir: dir) 'naming'
-		byProject gives buildThroughSteps(projectfile.directoryStep(dir, command: projectfile.DirectoryCommand.build, words: words), output: output, options: options)
-		byTarget(projectFile, name) gives buildThroughSteps(projectfile.targetStep(projectFile, target: name), output: output, options: options)
-		byPaths gives buildPaths(wordsFrom(rest, first: 1), output: output, options: options)
+		byProject gives try buildThroughSteps(projectfile.directoryStep(dir, command: projectfile.DirectoryCommand.build, words: words), output: output, options: options)
+		byTarget(projectFile, name) gives try buildThroughSteps(projectfile.targetStep(projectFile, target: name), output: output, options: options)
+		byPaths gives try buildPaths(wordsFrom(rest, first: 1), output: output, options: options)
 		refused(refusal) gives printRefusal(refusal)
 	end 'naming'
 end 'buildCommand'
 
 // buildThroughSteps compiles and runs the program of each run of a project file until one describes the build, and builds it
 // to output, the executable that --output= names or "".
-function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode
+function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
-		resolved(described) gives buildDescribed(described, output: output, options: options)
-		rooted(directory, _) gives buildRoot(directory, output: output, options: options)
+		resolved(described) gives try buildDescribed(described, output: output, options: options)
+		rooted(directory, _) gives try buildRoot(directory, output: output, options: options)
 		ended(code) gives code
 		refused(refusal, _) gives printRefusal(refusal)
 		stopped panic("buildThroughSteps: a command-line build is never stopped")
@@ -558,7 +575,10 @@ end 'describedThroughSteps'
 // refusal of a program that could not be built.
 function describedAfterRunner(request projectfile.RunRequest, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
 	var swept = StringArray.create(0)
-	let runner = projectfile.runnerPath(request, extension: executableExtension(hostTarget()), swept: swept)
+	let runner = try projectfile.runnerPath(request, extension: executableExtension(hostTarget()), swept: swept) otherwise (refusal) 'unplaced'
+		reportSwept(swept, command: commandline.programName)
+		return describedThroughSteps(projectfile.unplacedRunner(request, refusal: refusal), options: options, streams: streams, hold: hold)
+	end 'unplaced'
 	reportSwept(swept, command: commandline.programName)
 	var runnerOptions = options.blank()
 	let conditions = projectfile.runnerConditions()
@@ -594,10 +614,10 @@ end 'stoppedWithout'
 
 // buildDescribed compiles the build a project file described, in the project of the directory that holds it. Either side can
 // turn the debug info off and neither can force it on: a project file that says false never wants it.
-function buildDescribed(described projectfile.DescribedBuild, output String, options Options) returns ExitCode
+function buildDescribed(described projectfile.DescribedBuild, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	let projectDir = projectfile.projectDirOf(described)
 	return match consumes projectfile.buildOf(described, requested: output, target: options.target) 'build'
-		ready(source, exe, debugInfo, rebuild, version, defines) gives builtAndRepeated(source, output: exe, debugInfo: debugInfo, rebuild: rebuild, version: version, defines: defines, projectDir: projectDir, options: options)
+		ready(source, exe, debugInfo, rebuild, version, defines) gives try builtAndRepeated(source, output: exe, debugInfo: debugInfo, rebuild: rebuild, version: version, defines: defines, projectDir: projectDir, options: options)
 		refused(refusal) gives printRefusal(refusal)
 	end 'build'
 end 'buildDescribed'
@@ -605,7 +625,7 @@ end 'buildDescribed'
 // builtAndRepeated compiles the source root to output, stamped with version and with the described defines before those of the
 // command line, and where the description asks, builds again with the program it wrote. The breaking changes since the release
 // that last built the project at projectDir are reported first, and the compile writes its record once it succeeds.
-function builtAndRepeated(source String, output String, debugInfo bool, rebuild bool, version project.CountList, defines projectfile.Defines, projectDir String, options Options) returns ExitCode
+function builtAndRepeated(source String, output String, debugInfo bool, rebuild bool, version project.CountList, defines projectfile.Defines, projectDir String, options Options) returns ExitCode throws ast.OutputRefusal
 	if reportBreakingChanges(projectDir) == RecordVerdict.refused then return commandline.refusedExitCode
 	var built = options.clone()
 	built.recordedProject = ProjectRecord.keptFor(projectDir.clone())
@@ -615,7 +635,7 @@ function builtAndRepeated(source String, output String, debugInfo bool, rebuild 
 	built.debugInfo = built.debugInfo and debugInfo
 	if built.sidecarFlag.isSome() and not built.debugInfo then return refusedWithoutSidecar(built.sidecarFlag.unwrap(), projectTurnsOff: not debugInfo)
 	built.keepsRunning = rebuild
-	let code = deliveredBuild(source, output: output, options: built)
+	let code = try deliveredBuild(source, output: output, options: built)
 	if code != 0 or not rebuild then return code
 	return exitOf(projectfile.repeatedWithOutput(output, target: options.target, input: options.programInput()))
 end 'builtAndRepeated'
@@ -633,7 +653,7 @@ end 'refusedWithoutSidecar'
 
 // runCommand is `run`: the task of the working directory's file of tasks that the first word names, with the words after it
 // as its arguments, or with none the list of its tasks (maxon-bin/projectfile). The first commandline.programArgumentsMark only ends the flags.
-function runCommand(rest StringArray, output String, options Options) returns ExitCode
+function runCommand(rest StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	var words = ast.StringList.create(0)
 	var marked = false
 	for i in 1 upto rest.count() 'arguments'
@@ -644,7 +664,7 @@ function runCommand(rest StringArray, output String, options Options) returns Ex
 			words.push(arg.clone())
 		end 'word'
 	end 'arguments'
-	return buildThroughSteps(projectfile.directoryStep(Directory.currentPath().path, command: projectfile.DirectoryCommand.run, words: words), output: output, options: options)
+	return try buildThroughSteps(projectfile.directoryStep(Directory.currentPath().path, command: projectfile.DirectoryCommand.run, words: words), output: output, options: options)
 end 'runCommand'
 
 // checkPath is `check` of the program at path, which holds a project file to the shape of its targets, reads a file of tests in
@@ -683,21 +703,21 @@ end 'printedRefusal'
 // projectfile.directoryBuildStep builds it, the target of its project file or, with none, itself as its own root. A program is
 // one source root (docs/DIFFERENCES.md, "Where it differs from Maxon"), so a second path is refused, naming the fix, where maxon
 // compiles every path given as one program.
-function buildPaths(paths StringArray, output String, options Options) returns ExitCode
+function buildPaths(paths StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	let path = try paths.first() otherwise panic("driver: a build of paths names none")
 	match consumes refusedProgramPath(commandline.buildCommandName, path: path, home: options.home) 'refused'
 		some(code) then return code
 		none then break
 	end 'refused'
-	if project.isDirectoryPath(path) then return buildThroughSteps(projectfile.directoryBuildStep(path, word: projectfile.DirectoryWord.sole, depth: 0, kind: projectfile.RunKind.built, basis: projectfile.Basis.none()), output: output, options: options)
-	return buildRoot(path, output: output, options: options)
+	if project.isDirectoryPath(path) then return try buildThroughSteps(projectfile.directoryBuildStep(path, word: projectfile.DirectoryWord.sole, depth: 0, kind: projectfile.RunKind.built, basis: projectfile.Basis.none()), output: output, options: options)
+	return try buildRoot(path, output: output, options: options)
 end 'buildPaths'
 
 // buildRoot compiles the source root at path, a file or a directory, as one program, to output or else to the executable
 // named for the path.
-function buildRoot(path String, output String, options Options) returns ExitCode
+function buildRoot(path String, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	return match consumes projectfile.pathOutput(path, requested: output, target: options.target) 'output'
-		named(exe) gives deliveredBuild(path, output: exe, options: options)
+		named(exe) gives try deliveredBuild(path, output: exe, options: options)
 		refused(refusal) gives printRefusal(refusal)
 	end 'output'
 end 'buildRoot'
@@ -724,12 +744,12 @@ end 'executableName'
 let dotByte = 46 as Byte
 
 // executeProgram builds the program to a temporary executable, runs it and passes on what it wrote and its exit code.
-function executeProgram(path String, arguments StringArray, options Options) returns ExitCode
+function executeProgram(path String, arguments StringArray, options Options) returns ExitCode throws ast.OutputRefusal
 	match consumes refusedProgramPath(commandline.executeCommandName, path: path, home: options.home) 'refused'
 		some(code) then return code
 		none then break
 	end 'refused'
-	let exe = temporaryExecutable(path, suffix: executableExtension(options.target), command: commandline.executeCommandName)
+	let exe = try temporaryExecutable(path, suffix: executableExtension(options.target), command: commandline.executeCommandName)
 	scratch.registered(options.scratches, path: exe)
 	var code = compilePath(path, output: exe, options: options)
 	if code == 0 then code = exitOf(projectfile.forwarded(exe, arguments: arguments, input: options.programInput()))
@@ -756,9 +776,9 @@ end 'wordsFrom'
 // temporaryExecutable is where command builds the program at path: in the temporary directory, named after the process and the
 // program, so that two compilers running at once never write the same file. The executables that processes which have ended
 // left there are removed first, saying under command's name what could not be.
-function temporaryExecutable(path String, suffix String, command String) returns String
-	let exe = temporaryEntry(temporaryExecutablePrefix, tail: executableName(path, suffix: suffix), command: command)
-	ast.makeTemporaryFolder()
+function temporaryExecutable(path String, suffix String, command String) returns String throws ast.OutputRefusal
+	let exe = try temporaryEntry(temporaryExecutablePrefix, tail: executableName(path, suffix: suffix), command: command)
+	try ast.makeTemporaryFolder()
 	return exe.path.clone()
 end 'temporaryExecutable'
 

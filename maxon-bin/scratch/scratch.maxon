@@ -102,14 +102,18 @@ export service Registry
 		return
 	end 'takeTrace'
 
-	// traceWritten ends the compile's claim of its trace (takeTrace): an order that came meanwhile exits now.
-	export function traceWritten(mutates self)
+	// traceWritten ends the compile's claim of its trace (takeTrace), whose write refused is the refusal of. An order that came
+	// meanwhile exits now, printing the refusal, and never answers; otherwise it answers, and the refusal is the compile's to
+	// give back, so that it is printed once.
+	export function traceWritten(mutates self, consumes refused Option with ast.OutputRefusal) returns bool throws ReplyStopped
+		let asked = reply.later()
 		if not self.trace.isClaimed() then panic("scratch.Registry.traceWritten: the trace was not claimed")
 		self.trace = TraceSlot.none
 		match consumes exchange(self.heldExit, value: PendingExit.none) 'held'
-			some(exit) then self.removeAllExiting(exit.code, lead: exit.lead)
-			none then return
+			some(exit) then self.writtenExiting(exit.code, lead: exit.lead, refused: refused)
+			none then asked.answer(true)
 		end 'held'
+		return
 	end 'traceWritten'
 
 	// ordered answers once an order has closed the registry, which a test's hold of the trace's write waits for.
@@ -204,15 +208,32 @@ export service Registry
 	end 'removeAllThenExit'
 
 	// writeThenExit is the order's exit with a trace held, whose log removeAllThenExit stopped: it writes the trace, then removes
-	// and exits as removeAllThenExit does.
+	// and exits as removeAllThenExit does. A trace it cannot write is printed as its error, and turns a code of success into that
+	// of a compile with errors.
 	export function writeThenExit(mutates self, code ExitCode, lead String)
+		var layout as timeline.TraceLayout
 		match consumes exchange(self.trace, value: TraceSlot.none) 'slot'
-			held(layout) then layout.writeStopped()
+			held(taken) then layout = taken
 			none then panic("scratch.Registry.writeThenExit: the trace held at the order's stop is gone")
 			claimed then panic("scratch.Registry.writeThenExit: the trace was claimed after the order's close")
 		end 'slot'
-		self.removeAllExiting(code, lead: lead)
+		try layout.writeStopped() otherwise (refusal) 'refused'
+			self.writtenExiting(code, lead: lead, refused: Option.some(refusal))
+			return
+		end 'refused'
+		self.writtenExiting(code, lead: lead, refused: Option.none)
 	end 'writeThenExit'
+
+	// writtenExiting removes and exits as removeAllExiting does once the trace's write ended, which refused is the refusal of:
+	// printed as the process's error, it fails a code of success (ast.refusedCode).
+	function writtenExiting(mutates self, code ExitCode, lead String, consumes refused Option with ast.OutputRefusal)
+		var ended = code
+		if refused.isSome() 'refused'
+			printError(refused.unwrap().line())
+			ended = ast.refusedCode(code)
+		end 'refused'
+		self.removeAllExiting(ended, lead: lead)
+	end 'writtenExiting'
 
 	function removeAllExiting(mutates self, code ExitCode, lead String)
 		for entry in self.removeAll() 'stuck'

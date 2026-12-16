@@ -12,14 +12,8 @@ type Scratch
 	// make is the scratch of a run of a kind of tests whose executables' names end with suffix, their target's: an empty
 	// directory of its own, which scratches holds, made after the directories that runs of the kind which have ended left are
 	// removed.
-	static function make(scratches scratch.Registry.handle, kind String, suffix String) returns Scratch
-		let area = ast.temporaryFolderPath()
-		var directory as String
-		let problem = madeAfterSweep(scratches, area: area, prefix: "minimaxon-{kind}-", command: kind, made: directory)
-		if problem.isSome() 'unmade'
-			ast.unwritableOutput(area.path, reason: problem.unwrap())
-			panic("unwritableOutput ends the compiler")
-		end 'unmade'
+	static function make(scratches scratch.Registry.handle, kind String, suffix String) returns Scratch throws ast.OutputRefusal
+		let directory = try madeInTemporaryFolder(scratches, prefix: "minimaxon-{kind}-", command: kind)
 		return Scratch{kind: kind.clone(), directory: directory, suffix: suffix.clone(), made: 0, scratches: scratches.clone()}
 	end 'make'
 
@@ -126,11 +120,21 @@ function madeAfterSweep(scratches scratch.Registry.handle, area FilePath, prefix
 	return problem
 end 'madeAfterSweep'
 
+// madeInTemporaryFolder is the physical path of the directory madeAfterSweep makes in the compiler's directory of temporary
+// files, which refuses a directory it cannot make there as an output it cannot write.
+function madeInTemporaryFolder(scratches scratch.Registry.handle, prefix String, command String, tail Option with String = Option.none) returns String throws ast.OutputRefusal
+	let area = try ast.temporaryFolderPath()
+	var made as String
+	let problem = madeAfterSweep(scratches, area: area, prefix: prefix, command: command, made: made, tail: tail)
+	if problem.isSome() then throw ast.OutputRefusal.unwritable(area.path.clone(), reason: problem.unwrap())
+	return made
+end 'madeInTemporaryFolder'
+
 // temporaryEntry is this process's file of prefix, ended by tail, in the compiler's directory of temporary files, once the files of
 // prefix that processes which have ended left there are removed, saying under command's name what could not be.
-function temporaryEntry(prefix String, tail String, command String) returns FilePath
+function temporaryEntry(prefix String, tail String, command String) returns FilePath throws ast.OutputRefusal
 	var swept = StringArray.create(0)
-	let entry = ast.ownEntryAfterSweep(ast.temporaryFolderPath(), prefix: prefix, problems: swept, tail: Option.some(tail.clone()))
+	let entry = ast.ownEntryAfterSweep(try ast.temporaryFolderPath(), prefix: prefix, problems: swept, tail: Option.some(tail.clone()))
 	reportSwept(swept, command: command)
 	return entry
 end 'temporaryEntry'
@@ -146,10 +150,8 @@ end 'reportSwept'
 // emptyTemporaryDirectory is a directory of the temporary files, made empty and held by scratches until removeMadeTree removes
 // it, whose name is the use's, the process's and the one a use tells its directories apart by, of: the directories of the use
 // that processes which have ended left are removed first.
-function emptyTemporaryDirectory(scratches scratch.Registry.handle, use String, of String) returns FilePath
-	var made as String
-	let problem = madeAfterSweep(scratches, area: ast.temporaryFolderPath(), prefix: "{use}-", command: commandline.programName, made: made, tail: Option.some(of.clone()))
-	if problem.isSome() then panic("{problem.unwrap()}")
+function emptyTemporaryDirectory(scratches scratch.Registry.handle, use String, of String) returns FilePath throws ast.OutputRefusal
+	let made = try madeInTemporaryFolder(scratches, prefix: "{use}-", command: commandline.programName, tail: Option.some(of.clone()))
 	return try FilePath.from(made) otherwise panic("the temporary directory {made} is not a path")
 end 'emptyTemporaryDirectory'
 

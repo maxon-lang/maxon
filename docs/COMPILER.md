@@ -2389,6 +2389,23 @@ rewritten in place because macOS kills (SIGKILL) a signed Mach-O whose bytes wer
 refuses to rewrite an executable that is running (`text file busy`), and a reader never meets half of a file. A command's edit of a user's file (`fmt`, `fix`, `rename`, `rewrite`) is made in place, which keeps the
 file's mode, owner and hard links.
 
+**An output the compiler cannot write is a refusal that goes back to whoever asked for the output, and never ends the process.**
+Every write of an output (the delivery, `--emit-ir`, a trace, a row of `--metrics=`, the results and the list of a test run, a file
+that `fmt`, `fix`, `rename` or `rewrite` changes) and every use of the directory of temporary files throws `ast.OutputRefusal`:
+`unwritable` (a path and the system's reason), `unusable` (an environment that names no directory of temporary files) or `delivery`
+(what the door left as it was). A compile makes it one of its errors, with no place (`OutputRefusal.diagnostic`: `E6002` for a
+delivery, an error with no code otherwise), so the language server publishes it with the compile's other errors (an answer to
+`maxon/generateIR` carries it as an error, and a check of a document is published as before) and goes on, and a project file's run
+that cannot place its program's runner is refused with it. The MCP server and the debug adapter run each compile as a child
+command, which prints the refusal and exits 1: the MCP call answers it as an error with the child's exit code and standard error,
+the adapter's `launch` is refused with it, and both go on. A trace
+refused after the build's errors were settled is one more of them, or is printed and fails the code (`PathBuild.refusedBy`). A
+board that ends a run as a service (`spec-test`, `fix`) prints it and fails the run, and a corpus case whose directory or file
+cannot be written fails. The command entry (`driver.run`, through `dispatch`) prints what reaches it, `error: <message>`, and
+returns 1, which `main` returns. Two other places end the process, both only in a command's own process: the plain build's exit at
+once when it is done (`finishCompile`), which the options a host always sets (`keepsRunning`, `answersErrors`) never take, and the
+tool child's ordered exit (`scratch.Registry`), which prints a trace that its write refused and fails a code of success.
+
 `build` and `test <module dir>` keep each module's code unit on disk under a key that holds everything the unit is made from
 (`maxon-bin/driver/cache.maxon`), so that a module whose key did not change is linked from what an earlier compile made. The cache is
 the directory `modules` of maxon's cache root, which is the first of these whose variable is set and not empty, and the only one

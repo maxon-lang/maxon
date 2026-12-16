@@ -69,15 +69,24 @@ function addedTaskEnded(options Options)
 end 'addedTaskEnded'
 
 // writeTrace is the build's own end of its trace, held by the scratch registry: it claims it, which an order that came first
-// never lets it do, and writes it; an order that comes during the write exits once it is written.
-function writeTrace(options Options)
+// never lets it do, and writes it; an order that comes during the write exits once it is written, and a refused write is
+// thrown only once the claim has ended, since the registry holds that order's exit until then.
+function writeTrace(options Options) throws ast.OutputRefusal
 	let layout = try await options.scratches.takeTrace() otherwise panic("driver: the scratch registry ended before the compile")
 	if traceHeld(options, hold: TraceHold.write) 'held'
 		_ = try await options.scratches.ordered() otherwise panic("driver: the scratch registry ended before the compile")
 	end 'held'
-	layout.write()
-	try options.scratches.traceWritten() otherwise panic("driver: the scratch registry ended before the compile")
+	try layout.write() otherwise (refusal) 'refused'
+		traceClaimEnded(options, refused: Option.some(refusal.clone()))
+		throw refusal
+	end 'refused'
+	traceClaimEnded(options, refused: Option.none)
 end 'writeTrace'
+
+// traceClaimEnded ends the build's claim of its trace (scratch.Registry.traceWritten), once the registry has answered.
+function traceClaimEnded(options Options, consumes refused Option with ast.OutputRefusal)
+	_ = try await options.scratches.traceWritten(refused) otherwise panic("driver: the scratch registry ended before the compile")
+end 'traceClaimEnded'
 
 // traceHoldVariable arms the trace's holds, a testing aid (CLI_REFERENCE.md, "Environment"), which hold a traced compile at a
 // point where an order may come: `prepare` holds the compile once its trace has begun, before its tasks are laid, and `task`

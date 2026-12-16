@@ -597,11 +597,11 @@ end 'DescribedBuild'
 // the delegation depth, so that no two levels of one build, which Windows may keep the first one's executable locked a moment
 // past its end for, share one. The runners that processes which have ended left are removed first, and swept gets a sentence for
 // each that could not be.
-export function runnerPath(request RunRequest, extension String, mutates swept StringArray) returns String
+export function runnerPath(request RunRequest, extension String, mutates swept StringArray) returns String throws ast.OutputRefusal
 	var hasher = table.Hasher.new()
 	hasher.addText(project.absolutePath(request.manifest))
-	let runner = ast.ownEntryAfterSweep(ast.temporaryFolderPath(), prefix: runnerPrefix, problems: swept, tail: Option.some("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"))
-	ast.makeTemporaryFolder()
+	let runner = ast.ownEntryAfterSweep(try ast.temporaryFolderPath(), prefix: runnerPrefix, problems: swept, tail: Option.some("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"))
+	try ast.makeTemporaryFolder()
 	return runner.path.clone()
 end 'runnerPath'
 
@@ -611,6 +611,14 @@ let runnerPrefix = "minimaxon-runner-"
 export function unbuiltRunner(request RunRequest, consumes diagnostics diag.ErrorList) returns Step
 	return Step.refused(Refusal.coded(diagnostics, text: "error: {ast.lastComponent(request.manifest)} could not be built — the reason is above\n"), basis: request.basis.clone())
 end 'unbuiltRunner'
+
+// unplacedRunner is the step after a run whose program has no executable to be compiled to (runnerPath), refused with that
+// output's diagnostic.
+export function unplacedRunner(request RunRequest, refusal ast.OutputRefusal) returns Step
+	var diagnostics = diag.ErrorList.create(0)
+	diagnostics.push(refusal.diagnostic())
+	return Step.refused(Refusal.coded(diagnostics, text: ""), basis: request.basis.clone())
+end 'unplacedRunner'
 
 // stepAfterRun runs the program of the run, which the driver compiled to runner, with its standard streams where streams says,
 // and reads the build it describes.
@@ -1349,7 +1357,9 @@ end 'OutputNaming'
 // target's extension, which a given output that already ends in it keeps as its own, so that `app.exe` and `app` name one file
 // rather than `app.exe.exe`. A spelling that is no path is refused naming it as it was given.
 function executableOutput(output String, target ast.Target, naming OutputNaming) returns PathOutput
-	let path = try FilePath.from(output) otherwise return PathOutput.refused(Refusal.saying(ast.unwritableText(output, reason: ast.notAPathReason)))
+	let path = try ast.outputPathOf(output) otherwise (refusal) 'refused'
+		return PathOutput.refused(Refusal.saying(refusal.line()))
+	end 'refused'
 	let spelled = FilePath.fromSlash(path.path)
 	let suffix = ast.executableSuffix(target.system)
 	let kept = match naming 'naming'

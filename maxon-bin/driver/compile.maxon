@@ -32,6 +32,18 @@ type PathBuild
 		if options.answersErrors then return PathBuild{code: exitCodeOf(found), errors: found}
 		return PathBuild.ended(report(found))
 	end 'settled'
+
+	// refusedBy is this build once an output written after its errors settled (its trace) is refused: one more of its errors
+	// where the options answer them, printed otherwise, failing a build that had none.
+	function refusedBy(refusal ast.OutputRefusal, options Options) returns PathBuild
+		if not options.answersErrors 'printed'
+			_ = refusedOutput(refusal)
+			return PathBuild.ended(ast.refusedCode(self.code))
+		end 'printed'
+		var errs = self.errors.clone()
+		errs.push(refusal.diagnostic())
+		return PathBuild.settled(errs, options: options)
+	end 'refusedBy'
 end 'PathBuild'
 
 // BuildHold is what holds a build of the language server: the gates of its tests, and the stop of the run it builds the
@@ -66,6 +78,16 @@ union BuildEnd
 	built(build PathBuild)
 	stopped
 
+	// refusedBy is this end once its trace's write is refused (PathBuild.refusedBy); a stopped build has no errors to carry it,
+	// so it is printed.
+	function refusedBy(refusal ast.OutputRefusal, options Options) returns BuildEnd
+		match self 'end'
+			built(build) then return BuildEnd.built(build.refusedBy(refusal, options: options))
+			stopped then _ = refusedOutput(refusal)
+		end 'end'
+		return BuildEnd.stopped
+	end 'refusedBy'
+
 	// unstopped is how a build of the command line, which has no hold and so is never stopped, ended.
 	function unstopped() returns PathBuild
 		return match self 'end'
@@ -83,17 +105,41 @@ union BuildStep
 	refused(errs diag.ErrorList)
 	untested
 	prepared(compile PreparedCompile)
-
-	// prepares is whether the step prepared a compile, which reports the runtime's timings with its own.
-	function prepares() returns bool
-		return match self 'step'
-			held gives false
-			untested gives false
-			refused(_) gives false
-			prepared(_) gives true
-		end 'step'
-	end 'prepares'
 end 'BuildStep'
+
+// timingsReported is step once the runtime's timings are reported, which a prepared compile does with its own: a row of
+// --metrics= that cannot be written refuses it.
+function timingsReported(consumes step BuildStep, timed TimingReports) returns BuildStep
+	return match consumes step 'step'
+		prepared(compile) gives BuildStep.prepared(compile)
+		refused(errs) gives BuildStep.refused(withTimings(timed, errs: errs))
+		held gives timingsRefusing(timed, unrefused: UnpreparedStep.held)
+		untested gives timingsRefusing(timed, unrefused: UnpreparedStep.untested)
+	end 'step'
+end 'timingsReported'
+
+// UnpreparedStep is a BuildStep that neither prepared a compile nor refused the build.
+enum UnpreparedStep
+	held
+	untested
+end 'UnpreparedStep'
+
+// timingsRefusing is the step unrefused unless reporting the runtime's timings refuses it.
+function timingsRefusing(timed TimingReports, unrefused UnpreparedStep) returns BuildStep
+	let errs = withTimings(timed, errs: diag.ErrorList.create(0))
+	if not errs.isEmpty() then return BuildStep.refused(errs)
+	return match unrefused 'step'
+		held gives BuildStep.held
+		untested gives BuildStep.untested
+	end 'step'
+end 'timingsRefusing'
+
+// withTimings is errs once the runtime's timings are reported, with the error of a row that cannot be written.
+function withTimings(timed TimingReports, consumes errs diag.ErrorList) returns diag.ErrorList
+	var reported = errs
+	reportTimings(timed, own: TimingReports.create(0), errs: reported)
+	return reported
+end 'withTimings'
 
 // programStep is BuildWork.prepare's step after the runtime, whose code is ready: discovery, the files of tests of a compile of
 // tests, and the compile, prepared.
@@ -148,9 +194,7 @@ service BuildWork
 		var p = projectFor(cached)
 		var walk = discoveryWalk(cached.buildRecord)
 		let ready = runtimeFor(p, path: path, output: output, options: cached, walk: walk, errs: errs)
-		let step = programStep(p, path: path, output: output, options: cached, walk: walk, traced: traced, ready: share(ready), errs: errs)
-		if not step.prepares() then reportTimings(ready.timed, own: TimingReports.create(0))
-		return step
+		return timingsReported(programStep(p, path: path, output: output, options: cached, walk: walk, traced: traced, ready: share(ready), errs: errs), timed: ready.timed)
 	end 'prepare'
 
 	// generateIr is, where the gate of hold does not hold the generate of path, the IR of the program text as
@@ -160,8 +204,11 @@ service BuildWork
 	// (ast.temporaryName): a generate stopped while held leaves nothing there.
 	export function generateIr(path String, text String, output String, options Options, hold Option with BuildHold) returns IrStep
 		if gateHolds(hold, path: path) then return IrStep.held
-		ast.makeTemporaryFolder()
 		var errs = diag.ErrorList.create(0)
+		try ast.makeTemporaryFolder() otherwise (refusal) 'unmade'
+			errs.push(refusal.diagnostic())
+			return IrStep.answered(lsp.IrAnswer.refused(errs))
+		end 'unmade'
 		var irOptions = options.clone()
 		irOptions.keepsIrText = true
 		irOptions.keepsRunning = true
@@ -198,7 +245,10 @@ end 'buildPath'
 // trace (writeTrace), however the build ended.
 function buildWith(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
 	let ended = buildsOf(work, path: path, output: output, options: options, hold: hold)
-	if options.trace != "" then writeTrace(options)
+	if options.trace == "" then return ended
+	try writeTrace(options) otherwise (refusal) 'refused'
+		return ended.refusedBy(refusal, options: options)
+	end 'refused'
 	return ended
 end 'buildWith'
 
@@ -244,10 +294,10 @@ function compileProject(path String, output String, options Options, mutates err
 		let testsRoot = testsRootOf(path, decided: options.testsRoot)
 		match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
 			some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
-			none then reportTimings(ready.timed, own: TimingReports.create(0))
+			none then reportTimings(ready.timed, own: TimingReports.create(0), errs: errs)
 		end 'found'
 	end 'program' else 'refused'
-		reportTimings(ready.timed, own: TimingReports.create(0))
+		reportTimings(ready.timed, own: TimingReports.create(0), errs: errs)
 	end 'refused'
 end 'compileProject'
 
@@ -375,7 +425,7 @@ type SharedRuntime
 				end 'build'
 			end 'staging'
 		end 'shares'
-		reportTimings(timed, own: TimingReports.create(0))
+		reportTimings(timed, own: TimingReports.create(0), errs: errs)
 		let shares = library.compiled
 		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, verifiesIr: options.verifyIr, scratches: options.scratches.clone()}
 	end 'prepare'
@@ -825,8 +875,8 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	var earlier = diag.ErrorList.create(0)
 	if redoes then earlier = errs.clone()
 	var run = runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
-	placeLinked(run.compile, pending: run.pending)
-	reportTimings(ready.timed, own: run.timed)
+	placeLinked(run.compile, pending: run.pending, errs: errs)
+	reportTimings(ready.timed, own: run.timed, errs: errs)
 	var again = Option.none as Option with Options
 	if redoes and run.doneAgain() 'redo'
 		var redone = options.clone()
@@ -1047,7 +1097,7 @@ end 'namesNoIrFunction'
 // written.
 function writeIr(p ast.Project, lowered opt.LoweredLists, path String, names ast.StringList, mutates errs diag.ErrorList)
 	if names.isEmpty() 'every'
-		ast.writeOutputText(path, content: programIrText(p, lowered: lowered))
+		writeCompileOutput(path, content: programIrText(p, lowered: lowered), errs: errs)
 		return
 	end 'every'
 	var found = Array.create(names.count()) as Array with bool
@@ -1065,8 +1115,16 @@ function writeIr(p ast.Project, lowered opt.LoweredLists, path String, names ast
 	for i in 0 upto names.count() 'names'
 		if not (try found.get(i) otherwise panic("driver: a name past the names")) then diag.pushFlagRefusal(errs, message: namesNoIrFunction(names.get(i)))
 	end 'names'
-	if errs.count() == mark then ast.writeOutputText(path, content: String.from(text))
+	if errs.count() == mark then writeCompileOutput(path, content: String.from(text), errs: errs)
 end 'writeIr'
+
+// writeCompileOutput writes content to the output at path that a compile makes beside its program, whose refusal is an error of
+// errs.
+function writeCompileOutput(path String, content String, mutates errs diag.ErrorList)
+	try ast.writeOutputText(path, content: content) otherwise (refusal) 'refused'
+		errs.push(refusal.diagnostic())
+	end 'refused'
+end 'writeCompileOutput'
 
 // namedIr adds the text of f to out where the symbol of its IR header is one of names, and marks the names it finds in found, by
 // their place. A function inside f, a behaviour's or a closure's body, is named on its own too; it is printed with f where f is

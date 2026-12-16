@@ -108,18 +108,11 @@ export union DeliveryRefusal implements Error
 	end 'message'
 end 'DeliveryRefusal'
 
-// refuseDelivery reports refusal as E6002, an error of no place in the program, and ends the compiler with the code of a compile
-// with errors.
-export function refuseDelivery(refusal DeliveryRefusal)
-	printError("{diag.CompileError.unplaced(diag.errBinaryOutputNotReplaceable, message: refusal.message()).format()}\n")
-	Process.exit(unwritableExitCode)
-end 'refuseDelivery'
-
-// refuseDirectoryAtOutput ends a build whose output path names a directory, which no delivery can replace (directoryThere), as
-// the refusal of the E6002 the delivery would end it with once it had compiled, and leaves everything as it was.
-export function refuseDirectoryAtOutput(output FilePath)
+// refuseDirectoryAtOutput refuses a build whose output path names a directory, which no delivery can replace (directoryThere),
+// with the E6002 the delivery would refuse it with once it had compiled, and leaves everything as it was.
+export function refuseDirectoryAtOutput(output FilePath) throws OutputRefusal
 	if not Directory.isDirectory(output) then return
-	refuseDelivery(DeliveryRefusal.refused(output.path.clone(), step: "placing {output.path}", reason: directoryThereReason.clone()))
+	throw OutputRefusal.delivery(DeliveryRefusal.refused(output.path.clone(), step: "placing {output.path}", reason: directoryThereReason.clone()))
 end 'refuseDirectoryAtOutput'
 
 // Placing is a file of a delivery on its way to its target: its bytes, made with mode, and the file of entry they are staged in.
@@ -213,29 +206,29 @@ end 'Placed'
 // not remove, as Windows will not an executable a program runs, stays in the entry for the sweep of a build after this process
 // has ended. The counts a run of the earlier executable left are deleted once the set is placed. Every delivery first sweeps the
 // staging directory (sweepEnded).
-export function deliver(delivery Delivery, consumes contents DeliveredBytes, log Logger) throws DeliveryRefusal
+export function deliver(delivery Delivery, consumes contents DeliveredBytes, log Logger) throws OutputRefusal
 	let staging = delivery.staging()
 	sweepEnded(staging, log: log)
 	let entry = delivery.entry()
 	let placings = placingsOf(delivery, contents: contents, entry: entry)
 	var asides = FilePathArray.create(0)
-	var unstaged = stageAll(placings, output: delivery.executable, entry: entry, staging: staging)
+	var unstaged = try stageAll(placings, output: delivery.executable, entry: entry, staging: staging)
 	if unstaged.isSome() 'unstaged'
 		leave(placings, asides: asides, keep: StringList.create(0), entry: entry)
-		throw refusalOf(delivery.executable, failure: unstaged.unwrap())
+		throw OutputRefusal.delivery(refusalOf(delivery.executable, failure: unstaged.unwrap()))
 	end 'unstaged'
 	var earliers = Earliers.create(0)
 	for (at, placing) in placings.enumerated() 'files'
 		match consumes placeOne(placing, last: table.successor(at as Count) == placings.count(), entry: entry, asides: asides) 'placed'
 			placed(earlier) then earliers.push(earlier)
-			refused(failure) then throw undone(delivery, failure: failure, placings: placings, earliers: earliers, asides: asides, entry: entry)
+			refused(failure) then throw OutputRefusal.delivery(undone(delivery, failure: failure, placings: placings, earliers: earliers, asides: asides, entry: entry))
 		end 'placed'
 	end 'files'
 	leave(placings, asides: asides, keep: StringList.create(0), entry: entry)
 	let counts = deliveredPath(delivery.counts)
 	try File.delete(counts) otherwise (e) 'stale'
 		if e == FileAccessError.notFound then return
-		unwritableOutput(delivery.counts, reason: deleteRefusal(e))
+		throw OutputRefusal.unwritable(delivery.counts.clone(), reason: deleteRefusal(e))
 	end 'stale'
 end 'deliver'
 
@@ -292,14 +285,16 @@ end 'besidePath'
 
 // stageAll writes every placing's bytes to its staged file, making entry where it is missing (makeEntry). An entry that went from
 // under the first pass, as another delivery of this process removes it once it is empty, is made again by a second, whose refusal
-// is final. It is none, or why nothing was staged.
-function stageAll(placings Placings, output String, entry FilePath, staging FilePath) returns Option with Failure
-	match consumes stageOnce(placings, output: output, entry: entry, staging: staging) 'first'
+// is final. It is none, or why nothing was staged; an output whose directory the compiler cannot write in is refused.
+function stageAll(placings Placings, output String, entry FilePath, staging FilePath) returns Option with Failure throws OutputRefusal
+	var first = try stageOnce(placings, output: output, entry: entry, staging: staging)
+	match consumes first 'first'
 		staged then return Option.none
 		refused(failure) then return Option.some(failure)
 		vanished then break
 	end 'first'
-	return match consumes stageOnce(placings, output: output, entry: entry, staging: staging) 'second'
+	var second = try stageOnce(placings, output: output, entry: entry, staging: staging)
+	return match consumes second 'second'
 		staged gives Option.none
 		refused(failure) gives Option.some(failure)
 		vanished(failure) gives Option.some(failure)
@@ -307,13 +302,11 @@ function stageAll(placings Placings, output String, entry FilePath, staging File
 end 'stageAll'
 
 // stageOnce is one pass of stageAll; a refused write removes what the pass wrote.
-function stageOnce(placings Placings, output String, entry FilePath, staging FilePath) returns Staging
-	try makeEntry(output, staging: staging, entry: entry) otherwise (e) 'unmade'
-		let step = "making the staging directory {staging.path}"
-		let failure = Failure.of(step, reason: createRefusal(e))
-		return match e 'why'
-			notADirectory gives Staging.refused(failure)
-			createFailed gives Staging.vanished(failure)
+function stageOnce(placings Placings, output String, entry FilePath, staging FilePath) returns Staging throws OutputRefusal
+	try makeEntry(staging, entry: entry) otherwise (e) 'unmade'
+		match e 'why'
+			unreachable(reason) then throw OutputRefusal.unwritable(output.clone(), reason: reason.clone())
+			refused(error) then return stagingUnmade(staging, error: error)
 		end 'why'
 	end 'unmade'
 	for placing in placings 'files'
@@ -326,6 +319,16 @@ function stageOnce(placings Placings, output String, entry FilePath, staging Fil
 	end 'files'
 	return Staging.staged
 end 'stageOnce'
+
+// stagingUnmade is the refusal of the staging directory, or of its entry, by error, as stageOnce ends: vanished where the
+// directory went from under the pass.
+function stagingUnmade(staging FilePath, error DirectoryCreateError) returns Staging
+	let failure = Failure.of("making the staging directory {staging.path}", reason: createRefusal(error))
+	return match error 'why'
+		notADirectory gives Staging.refused(failure)
+		createFailed gives Staging.vanished(failure)
+	end 'why'
+end 'stagingUnmade'
 
 // stagingRefusal is failure, a refused write of a staged file by error, as stageOnce ends: vanished where the write found no
 // directory to write in.
@@ -470,28 +473,34 @@ function strandedOutOf(path FilePath, staging FilePath) returns FilePath
 	return kept
 end 'strandedOutOf'
 
+// StagingRefusal is why a staging directory, or this process's entry of it, was not made: the output's directory is not there or
+// is one the system will not let the compiler reach (unreachable, for the reason), which refuses the output as one the compiler
+// cannot write, or the system refused the directory itself (refused).
+export union StagingRefusal implements Error
+	unreachable(reason String)
+	refused(error DirectoryCreateError)
+end 'StagingRefusal'
+
 // makeStaging makes staging, the staging directory of the builds of output, and no directory above it: the door makes nothing of
-// the user's but its staging directory. An output whose directory is not there, or is one the system will not let it reach, ends
-// the compiler as an output it cannot write (unwritableOutput), before anything is staged.
-export function makeStaging(output String, staging FilePath) throws DirectoryCreateError
+// the user's but its staging directory.
+export function makeStaging(staging FilePath) throws StagingRefusal
 	match consumes makeOne(staging) 'staging'
 		made then return
-		parentless then unwritableOutput(output, reason: missingDirectory)
-		parentDenied then unwritableOutput(output, reason: deniedDirectory)
-		refused(error) then throw error
+		parentless then throw StagingRefusal.unreachable(missingDirectory.clone())
+		parentDenied then throw StagingRefusal.unreachable(deniedDirectory.clone())
+		refused(error) then throw StagingRefusal.refused(error)
 	end 'staging'
-	panic("ast: the build of {output} went on past an output whose directory is not there")
 end 'makeStaging'
 
 // makeEntry makes entry, this process's entry of staging, and staging where it is missing (makeStaging). An entry whose staging
 // directory is gone is refused as createFailed, which stageAll's second pass makes again.
-function makeEntry(output String, staging FilePath, entry FilePath) throws DirectoryCreateError
-	try makeStaging(output, staging: staging)
+function makeEntry(staging FilePath, entry FilePath) throws StagingRefusal
+	try makeStaging(staging)
 	match consumes makeOne(entry) 'entry'
 		made then return
 		parentless or
-		parentDenied then throw DirectoryCreateError.createFailed(entry.clone())
-		refused(error) then throw error
+		parentDenied then throw StagingRefusal.refused(DirectoryCreateError.createFailed(entry.clone()))
+		refused(error) then throw StagingRefusal.refused(error)
 	end 'entry'
 end 'makeEntry'
 

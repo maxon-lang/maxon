@@ -1739,15 +1739,16 @@ end 'debugStreamNamesOf'
 
 // linkUnits links the modules' units with the ready ones into the executable at the compile's output, with the files its
 // delivery names beside it (ast.Delivery, made here once from the options and the output), sets delivered to that delivery,
-// and gives what the link found of it, with the files to place (backend.LinkFacts, placeLinked). It reads the project whole, which holds the modules' homes. A compile that is done
+// and gives what the link found of it, with the files to place (backend.LinkFacts, placeLinked); an output the system cannot name
+// is an error of errs. It reads the project whole, which holds the modules' homes. A compile that is done
 // again (doneAgain) links nothing, and only the compile that is not writes the executable, so one that then fails leaves the
 // last one where it was.
-function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known, sets delivered Option with ast.Delivery) returns backend.LinkFacts
+function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known, sets delivered Option with ast.Delivery, mutates errs diag.ErrorList) returns backend.LinkFacts
 	delivered = Option.none
 	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
 	if doneAgain(known) then return backend.LinkFacts.none()
-	_ = try FilePath.from(c.output) otherwise 'unnamed'
-		ast.unwritablePath(c.output)
+	_ = try ast.outputPathOf(c.output) otherwise (refusal) 'unnamed'
+		errs.push(refusal.diagnostic())
 		return backend.LinkFacts.none()
 	end 'unnamed'
 	let delivery = ast.Delivery.of(c.output, debugInfo: c.options.debugInfo, mapsSymbols: c.options.emitMap)
@@ -1764,11 +1765,16 @@ end 'linkUnits'
 
 // placeLinked places the files that linkUnits made, which the compile's caller does once the compile's measurements have ended
 // (timingReportOf): the measurements are a function of the program, and not of whether an output is there to be moved aside.
-function placeLinked(c Compile, mutates pending Option with backend.PendingDelivery)
+// A refused place is an error of errs.
+function placeLinked(c Compile, mutates pending Option with backend.PendingDelivery, mutates errs diag.ErrorList)
+	var files as backend.PendingDelivery
 	match consumes backend.takePending(pending) 'pending'
-		some(files) then backend.placeDelivery(files, log: c.options.log.logger(LogCategory.build))
+		some(taken) then files = taken
 		none then return
 	end 'pending'
+	try backend.placeDelivery(files, log: c.options.log.logger(LogCategory.build)) otherwise (refusal) 'refused'
+		errs.push(refusal.diagnostic())
+	end 'refused'
 end 'placeLinked'
 
 typealias ErrorLists = Array with diag.ErrorList

@@ -213,9 +213,9 @@ end 'discoveryWalk'
 // deliveredBuild is the build of path to output, which `build` delivers where the options say so (Options.deliversBuild). Every
 // such build holds the output's lock (heldOutputLock) from before its decision until its set is placed and its record written,
 // so that two builds of one output never place it at once, whether or not the cache keeps a record of it.
-function deliveredBuild(path String, output String, options Options) returns ExitCode
+function deliveredBuild(path String, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	if not options.deliversBuild then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
-	var lock = heldOutputLock(output)
+	var lock = try heldOutputLock(output)
 	let code = lockedBuild(path, output: output, options: options)
 	try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
 	return code
@@ -299,27 +299,26 @@ end 'unrecordedBuild'
 // build with E6002 before it compiles, and the output stays as it was: no build places an output unlocked. An output whose
 // directory is not there is refused before it compiles too, as an output the compiler cannot write (ast.makeStaging), and so is
 // an output that names a directory (ast.refuseDirectoryAtOutput).
-function heldOutputLock(output String) returns FileLock
-	let at = try FilePath.from(output) otherwise 'unnamed'
-		ast.unwritablePath(output)
-		panic("driver: the build went on past an output the system cannot name: {output}")
-	end 'unnamed'
-	ast.refuseDirectoryAtOutput(at)
+function heldOutputLock(output String) returns FileLock throws ast.OutputRefusal
+	let at = try ast.outputPathOf(output)
+	try ast.refuseDirectoryAtOutput(at)
 	let lock = ast.outputLockOf(at)
 	let staging = try lock.parent() otherwise panic("driver: the lock {lock.path} lies in no directory")
-	try ast.makeStaging(output, staging: staging) otherwise (e) 'unmade'
-		refuseLock(output, lock: lock, reason: ast.createRefusal(e))
+	try ast.makeStaging(staging) otherwise (e) 'unmade'
+		match e 'why'
+			unreachable(reason) then throw ast.OutputRefusal.unwritable(output.clone(), reason: reason.clone())
+			refused(error) then throw lockRefusal(output, lock: lock, reason: ast.createRefusal(error))
+		end 'why'
 	end 'unmade'
 	return try FileLock.acquireAnnouncing(lock.clone(), kind: FileLockKind.exclusive, line: "{waitingReport}{output}", stream: LogStream.standardError) otherwise (e) 'unlocked'
-		refuseLock(output, lock: lock, reason: ast.writeRefusal(e))
-		panic("driver: the build went on past the refusal of its lock {lock.path}")
+		throw lockRefusal(output, lock: lock, reason: ast.writeRefusal(e))
 	end 'unlocked'
 end 'heldOutputLock'
 
-// refuseLock ends a build of output whose lock could not be taken, for reason, with E6002.
-function refuseLock(output String, lock FilePath, reason String)
-	ast.refuseDelivery(ast.DeliveryRefusal.refused(output.clone(), step: "locking the output with {lock.path}", reason: reason.clone()))
-end 'refuseLock'
+// lockRefusal is the E6002 of a build of output whose lock could not be taken, for reason.
+function lockRefusal(output String, lock FilePath, reason String) returns ast.OutputRefusal
+	return ast.OutputRefusal.delivery(ast.DeliveryRefusal.refused(output.clone(), step: "locking the output with {lock.path}", reason: reason.clone()))
+end 'lockRefusal'
 
 // compilingMessage and the attribute keys make the line of the build category that says why a delivered build compiles:
 // tests/servers/cli's build cases match it.
