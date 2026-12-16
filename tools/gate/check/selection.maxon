@@ -1,8 +1,8 @@
 // The change's own cases: every changed path is classified by one closed table (PathKind), and the focused gate's case steps run
 // what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). A case is a file
 // the diff itself changes: nothing is inferred from a source file's text, and a change of the compiler, its runtime or its library
-// selects no case, as the build and the chain hold it on the host and CI's lanes hold it everywhere else, but for a source of the
-// spec runner (PathKind.specRunner).
+// selects no case of its own, as the build and the chain hold it on the host and CI's lanes hold it everywhere else, but the cases of
+// what only cases pin: the IR it makes (PathKind.irSource) and the spec runner's reads (PathKind.specRunner).
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
@@ -27,6 +27,8 @@ let specRunnerPrefix = "maxon-bin/driver/spec"
 let specRunnerTestsDirectory = "tests/servers/cli"
 
 let specRunnerTestsPrefix = "spec-test-"
+
+let irSourceDirectories = "maxon-bin/ runtime/ stdlib/"
 
 // PathKind is what a changed path is to the focused gate. A path is of the first kind whose row holds it, in the order of the
 // members.
@@ -53,8 +55,11 @@ export enum PathKind
 	// specRunner is a source of the spec runner, which decides what a spec-test run reads, skips and refuses: it selects the server
 	// tests of the command (addSpecRunnerTests), which the build and the chain never run and the compiler's own tests do not hold.
 	specRunner
-	// noCase is a deleted case of any other kind, and any other path: the compiler's, the runtime's and the library's sources
-	// among them.
+	// irSource is any other path of the compiler, its runtime or its library but a document, a deleted one too: it can move the
+	// optimized IR of any program, which the build and the chain never look at and the corpus's claims about the IR alone hold, so it
+	// selects every program and project of the corpus that claims its IR (addIrClaims).
+	irSource
+	// noCase is a deleted case of any other kind, and any other path.
 	noCase
 end 'PathKind'
 
@@ -89,6 +94,7 @@ export function classify(path String) returns PathKind
 	if specName.endsWith(specExtension) and not specName.contains("/") then return PathKind.specFile
 	if path.startsWith(gateDirectory) then return PathKind.gateSource
 	if path.startsWith(specRunnerPrefix) and path.endsWith(programExtension) then return PathKind.specRunner
+	if startsWithOne(path, prefixes: suites.words(irSourceDirectories)) and not path.endsWith(documentExtension) then return PathKind.irSource
 	return PathKind.noCase
 end 'classify'
 
@@ -150,11 +156,12 @@ export type Selection
 	// specFiles are names of files of specs/.
 	export var specFiles as StringArray
 	export var host as String
+	var irClaimsAdded as bool
 
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
 	// give the rows that changed, read only when the list is a changed path.
 	export static function of(changed StringArray, host String, passedBefore String, passedAfter String) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone()}
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), irClaimsAdded: false}
 		for path in changed 'paths'
 			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter)
 		end 'paths'
@@ -185,6 +192,7 @@ export type Selection
 			specFile then once(specFiles, path: try path.cutPrefix(specsPrefix) otherwise panic("gate: a spec file starts with its directory"))
 			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
 			specRunner then try self.addSpecRunnerTests()
+			irSource then try self.addIrClaims()
 			libraryTest or
 			gateSource or
 			noCase then return
@@ -213,6 +221,17 @@ export type Selection
 			if name.startsWith(specRunnerTestsPrefix) and name.endsWith(suites.testFileExtension) and not name.endsWith(suites.manualTestFileSuffix) then once(testFiles, path: "{specRunnerTestsDirectory}/{name}")
 		end 'names'
 	end 'addSpecRunnerTests'
+
+	// addIrClaims adds every source file of the corpus that claims its IR as a change of it would add it, in the order of their paths,
+	// once however many sources call for them.
+	function addIrClaims(mutates self) throws sys.Failure
+		if irClaimsAdded then return
+		irClaimsAdded = true
+		for listed in try sys.filesBelow(suites.corpusDirectory) 'files'
+			let path = FilePath.toSlash(listed)
+			if path.endsWith(programExtension) and suites.claimsIr(try sys.readText(path)) then try self.add(path, passedBefore: "", passedAfter: "")
+		end 'files'
+	end 'addIrClaims'
 
 	// lines are the cases, each its kind and its path.
 	export function lines() returns StringArray

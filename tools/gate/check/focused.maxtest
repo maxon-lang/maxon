@@ -86,12 +86,23 @@ test 'the focused gate always runs the build, the chain, the layout and the case
 end 'the focused gate always runs the build, the chain, the layout and the case steps'
 
 // A source of the compiler, its runtime or its library is held by the build and the chain on the host and by CI's lanes everywhere
-// else: it selects no case, and of the steps by path the compiler's tests and what reads its source.
-test 'a change of the compiler, its runtime or its library selects no case'
-	expectCases("maxon-bin/check/access.maxon maxon-bin/ir/lower.maxon runtime/sched.maxon runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: "")
+// else, but for the optimized IR of what it compiles, which the corpus's claims about the IR alone hold: it selects every program and
+// project of the corpus that claims its IR, as a change of each would, and of the steps by path the compiler's tests and what reads
+// its source. A document beside the sources selects no case.
+test 'a change of the compiler, its runtime or its library selects the cases that claim the IR'
+	let selection = try Selection.of(changedOf("maxon-bin/opt/buffers.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	for unit in ["tests/runtime/the-word-search-of-a-string-reads-two-proven-words.maxon", "tests/ir/a-swar-loop-over-a-string-reads-one-word-a-trip.maxon", "tests/modules/a-copied-loop-whose-bound-lost-its-check-to-a-covering-sum-is-unrolled"] 'claiming'
+		if not selection.corpus.contains(unit) then panic("a change of the optimizer selected no {unit}")
+	end 'claiming'
+	for unit in selection.corpus 'units'
+		if not suites.claimsIr(try unitText(unit) otherwise panic("no text of {unit}")) then panic("a change of the optimizer selected {unit}, which claims nothing of its IR")
+	end 'units'
+	let claiming = selection.lines().joined(separator: "; ")
+	expectCases("maxon-bin/ir/ops.tsv maxon-bin/check/access.maxon runtime/textops.maxon runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon", host: "x64-windows", want: claiming)
+	expectCases("maxon-bin/AGENTS.md stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: "")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
 	if got != "compiler through C1, selftest, layout, single-line ifs, duplication ledger, compile grows linearly, site pages, {libraryCompiles().joined(separator: ", ")}, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
-end 'a change of the compiler, its runtime or its library selects no case'
+end 'a change of the compiler, its runtime or its library selects the cases that claim the IR'
 
 // libraryCompiles are the steps that carry the library through code generation, one for each target of the table, in its order.
 function libraryCompiles() returns StringArray
@@ -154,7 +165,7 @@ end 'a change of an example or a benchmark compiles them'
 test 'a changed path selects its own case alone'
 	expectCases("tests/servers/lsp/NOTES.md tests/servers/lsp/fixtures/slotcompiler/main.maxon.fixture", host: "x64-windows", want: "")
 	expectCases("tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
-	expectCases("maxon-bin/backend/targets.tsv tools/fuzzshards/main.maxon tools/gen/main.maxon", host: "x64-windows", want: "")
+	expectCases("tools/fuzzshards/main.maxon tools/gen/main.maxon", host: "x64-windows", want: "")
 	expectCases("tests/modules/a-borrowed-place-returned-across-modules/main.maxon", host: "x64-windows", want: "corpus tests/modules/a-borrowed-place-returned-across-modules")
 	expectCases("docs/COMPILER.md README.md tests/run/no-such-program.maxon", host: "x64-windows", want: "")
 end 'a changed path selects its own case alone'
@@ -245,7 +256,8 @@ end 'a spec file is selected, a deleted one too, and a deleted program is not'
 // A spec file is a case when the diff touches it or a row of it: a change of what every spec test compiles against runs no other, which
 // CI's spec step holds.
 test 'the spec cases are the spec files the change touches alone'
-	expectCases("maxon-bin/check/access.maxon runtime/no-such-file.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: "")
+	let compiler = try Selection.of(changedOf("maxon-bin/check/access.maxon runtime/no-such-file.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	if CaseStep.specs.cases(compiler).count() != 0 then panic("a change of the compiler selected the spec files {CaseStep.specs.cases(compiler).joined(separator: ", ")}")
 	let named = try Selection.of(changedOf("specs/abs.md docs/COMPILER.md runtime/sched.maxon tools/gate/check/cases.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
 	let cases = CaseStep.specs.cases(named).joined(separator: ", ")
 	if cases != "abs.md" then panic("the spec cases are \"{cases}\"")
@@ -271,7 +283,8 @@ test 'a source of the spec runner selects the server tests of the spec-test comm
 	end 'runs'
 	let got = ran.joined(separator: "; ")
 	if ran.count() != 1 or not got.startsWith("test tests/servers --filter=") then panic("the spec runner's cases ran \"{got}\"")
-	expectCases("maxon-bin/driver/test.maxon maxon-bin/driver/skips.tsv maxon-bin/driver/spec.maxtest", host: "x64-windows", want: "test maxon-bin/driver/spec.maxtest")
+	let driver = try Selection.of(changedOf("maxon-bin/driver/test.maxon maxon-bin/driver/skips.tsv maxon-bin/driver/spec.maxtest"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	if driver.testFiles.joined(separator: ", ") != "maxon-bin/driver/spec.maxtest" then panic("the driver's other sources selected the test files {driver.testFiles.joined(separator: ", ")}")
 end 'a source of the spec runner selects the server tests of the spec-test command, run as their project'
 
 // A row of the list added, removed or rescoped selects its spec file; the rows that did not change select nothing.

@@ -148,8 +148,9 @@ change to what no later run can fix forward, and runs the change's own cases; ev
 **Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`), `single-line ifs`, the five case steps
 below and the chain (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor:
 C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3. A case is a file the diff itself
-changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case, but
-a source of the spec runner (below).
+changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case of its
+own: it selects the corpus's cases that claim the IR (`// expect-ir:`), which no build or chain holds, and a source of the spec runner
+its server tests (below).
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
 
@@ -163,6 +164,7 @@ a source of the spec runner (below).
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources and the record of the focused gates (`tools/gate/check/record.maxon`) |
 | `maxon-bin/driver/spec*.maxon`, the spec runner, which decides what a spec-test run reads, skips and refuses | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`, one `test tests/servers --filter=...`) |
+| any other path under `maxon-bin/`, `runtime/` or `stdlib/` but a document (`.md`), a deleted one too: its change can move the optimized IR of any program | every program and project of the corpus with an `// expect-ir:` line, as a change of each selects it (`corpus cases`) |
 | a deleted case of any other kind; any other path | no case |
 
 `corpus cases` is one `corpus <cases> --verify-ir` on the host (split where its paths would pass a command line's length on Windows) and

@@ -460,9 +460,10 @@ or its library: C2 is built by the changed back end, linked with the changed run
 The paths are those changed since `--since` (the merge base with `origin/main` unless given) and in the working tree, or, on a tip that a
 landing rebased, those its rebase calls for (`rebasedPaths`, below). **The change's own cases** are chosen by one closed table
 (`Selection` and `classify` in `tools/gate/check/selection.maxon`), a path being of the first row that holds it. A case is a file the
-diff itself changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no
-case, as the build and the chain hold it on the host and CI's lanes everywhere else, but a source of the spec runner, whose reads, skips
-and refusals only the server tests of `spec-test` pin:
+diff itself changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library is held by
+the build and the chain on the host and CI's lanes everywhere else, but for what only cases pin: the optimized IR of what it compiles,
+which only the corpus's `// expect-ir:` claims hold, and the reads, skips and refusals of the spec runner, which only the server tests of
+`spec-test` pin:
 
 | Changed path | Runs |
 |---|---|
@@ -474,6 +475,7 @@ and refusals only the server tests of `spec-test` pin:
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that file (`spec cases`) |
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`) |
 | `maxon-bin/driver/spec*.maxon`, the spec runner | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`) |
+| any other path under `maxon-bin/`, `runtime/` or `stdlib/` but a document (`.md`), a deleted one too | every program and project of the corpus with an `// expect-ir:` line, as a change of each selects it |
 | a deleted case of any other kind; any other path | no case |
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split
