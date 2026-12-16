@@ -441,6 +441,10 @@ release's version as its heading when the release is cut.
   output (OEM) code page. A byte that starts no well-formed UTF-8 sequence shows as U+FFFD. A pipe or a file still gets the
   bytes as written.
   Fix: a program that converted the console's code page itself drops that conversion and reads and writes UTF-8.
+- `maxon test` starts each test process in the source directory of its `.maxtest` file (the module's directory), as Go's
+  `go test` runs a test binary in its package's directory, where 0.6.0 started it in the directory `maxon test` was run from.
+  A test that opens a file or lists a directory by a relative path now meets that path from the module's directory.
+  Fix: spell the path from the directory of the `.maxtest` file.
 
 ### Fixed
 

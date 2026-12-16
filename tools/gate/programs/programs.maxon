@@ -33,23 +33,24 @@ export function binaryName(source String) returns String
 	return names.get(names.count() - 1).clone()
 end 'binaryName'
 
-// inputs are what a build of the program of the source directory below root ("" for the gate's own) by the compiler reads: the
-// compiler, the program's own source, and the runtime and the library that the compiler compiles every program with.
+// inputs are what a build of the program of the source directory of the repository at root by the compiler reads: the compiler, the
+// program's own source, and the runtime and the library that the compiler compiles every program with. The compiler is absolute or
+// from root.
 function inputs(root String, compiler String, source String) returns StringArray throws sys.Failure
 	var all = StringArray.create(0)
 	all.push(compiler.clone())
-	all.push(FilePath.joinedSpelling(root, name: source))
+	all.push(source.clone())
 	for dir in ["runtime", "stdlib"] 'library'
-		all.push(try libraryOf(compiler, name: dir))
+		all.push(try libraryOf(root, compiler: compiler, name: dir))
 	end 'library'
 	return all
 end 'inputs'
 
 // libraryOf is the directory called name nearest the compiler's own, from its directory upward, as the compiler finds its runtime
 // and library (maxon-bin's project.homeFrom): the tree's for a compiler built in it, the release's for the seed staged beside one.
-function libraryOf(compiler String, name String) returns String throws sys.Failure
+function libraryOf(root String, compiler String, name String) returns String throws sys.Failure
 	let missing = "gate: no directory above {compiler} holds a {name}/ to compile with"
-	var dir = try sys.directoryOf(try sys.absolute(compiler))
+	var dir = try sys.directoryOf(try sys.absolute(root, path: compiler))
 	while true 'up'
 		let candidate = FilePath.joinedSpelling(dir, name: name)
 		if Directory.isDirectory(try sys.pathOf(candidate)) then return candidate
@@ -60,48 +61,49 @@ function libraryOf(compiler String, name String) returns String throws sys.Failu
 	panic("libraryOf: the walk up ends only by returning or throwing")
 end 'libraryOf'
 
-// key is what a built program of the source directory below root stands for: the compiler and the source by name, and the
-// content of every input of the build.
+// key is what a built program of the source directory of the repository at root stands for: the compiler and the source by name, and
+// the content of every input of the build.
 export function key(root String, compiler String, source String) returns String throws sys.Failure
-	let digest = try stamp.pathsDigest(try inputs(root, compiler: compiler, source: source), omit: stamp.Omitted.none())
+	let digest = try stamp.pathsDigest(root, paths: try inputs(root, compiler: compiler, source: source), omit: stamp.Omitted.none())
 	return "{compiler}\n{source}\n{digest}"
 end 'key'
 
-// program is the program of the source directory built by a compiler of the tree, in bin/ beside it under the directory's name, built
-// when the stamp beside it is not of its inputs as they are.
-export function program(compiler String, source String) returns String throws sys.Failure
-	return try builtProgram(compiler, source: source, name: binaryName(source), env: sys.noEnvironment(), flags: StringArray.create(0))
+// program is the program of the source directory of the repository at root built by a compiler of the tree, in bin/ beside it under the
+// directory's name, built when the stamp beside it is not of its inputs as they are.
+export function program(root String, compiler String, source String) returns String throws sys.Failure
+	return try builtProgram(root, compiler: compiler, source: source, name: binaryName(source), env: sys.noEnvironment(), flags: StringArray.create(0))
 end 'program'
 
 // seedProgram is program built by the seed, uncached and given compilers.bootstrapFlag, under the name in bin/.
-function seedProgram(seed String, source String, name String) returns String throws sys.Failure
-	return try builtProgram(seed, source: source, name: name, env: compilers.cacheOffEnvironment(), flags: [compilers.bootstrapFlag])
+function seedProgram(root String, seed String, source String, name String) returns String throws sys.Failure
+	return try builtProgram(root, compiler: seed, source: source, name: name, env: compilers.cacheOffEnvironment(), flags: [compilers.bootstrapFlag])
 end 'seedProgram'
 
 // pushedGate is the gate of the sources as they are, built as the launchers build the gate (by the seed, against its release's
 // library), for a landing whose rebase changed what the gate that runs it was built from.
-export function pushedGate(table hosts.Targets) returns String throws sys.Failure
-	return try seedProgram(try compilers.librarySeed(table), source: gateSource, name: pushedGateName)
+export function pushedGate(root String, table hosts.Targets) returns String throws sys.Failure
+	return try seedProgram(root, seed: try compilers.librarySeed(root, table: table), source: gateSource, name: pushedGateName)
 end 'pushedGate'
 
 // builtProgram is the program of the source directory built by the compiler with the flags, in env, under the name in bin/. A build
-// whose inputs changed while it ran leaves no stamp.
-function builtProgram(compiler String, source String, name String, env EnvMap, flags StringArray) returns String throws sys.Failure
-	try sys.makeDirectories(compilers.binDirectory)
-	let exe = try sys.absolute(compilers.named(name))
+// whose inputs changed while it ran leaves no stamp. The build runs in root, so the program is an absolute path.
+function builtProgram(root String, compiler String, source String, name String, env EnvMap, flags StringArray) returns String throws sys.Failure
+	try sys.makeDirectories(sys.inRoot(root, path: compilers.binDirectory))
+	let exe = try sys.absolute(root, path: compilers.named(name))
 	let stampPath = FilePath.joinedSpelling(compilers.binDirectory, name: "{name}{stampSuffix}")
-	let before = try key("", compiler: compiler, source: source)
-	if File.exists(try sys.pathOf(exe)) and stamp.stampHolds(stampPath, stamp: before) then return exe
-	sys.remove(stampPath)
+	let before = try key(root, compiler: compiler, source: source)
+	if File.exists(try sys.pathOf(exe)) and stamp.stampHolds(root, file: stampPath, stamp: before) then return exe
+	sys.remove(sys.inRoot(root, path: stampPath))
 	var sourceArgs = StringArray.create(0)
 	sourceArgs.push(source.clone())
 	sourceArgs.push(hosts.noDebugInfoFlag.clone())
 	sourceArgs.append(flags.clone())
-	let args = try compilers.buildArgs(compiler, path: exe, args: sourceArgs)
-	let out = try sys.ran("", env: env, name: compiler, args: args)
-	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}")
-	let after = try key("", compiler: compiler, source: source)
-	if after == before then try sys.writeText(stampPath, text: before)
+	let compilerExe = try sys.absolute(root, path: compiler)
+	let args = try compilers.buildArgs(root, compiler: compilerExe, path: exe, args: sourceArgs)
+	let out = try sys.ran(root, env: env, name: compilerExe, args: args)
+	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compilerExe, args: args)}: {out.ending}")
+	let after = try key(root, compiler: compiler, source: source)
+	if after == before then try sys.writeText(sys.inRoot(root, path: stampPath), text: before)
 	return exe
 end 'builtProgram'
 
@@ -110,9 +112,9 @@ end 'builtProgram'
 // compiler of the sources as they are is built from maxon-bin/'s generated files, which are what is written again: after a rebase
 // that kept main's copy of one, maxon-bin/ names what only the merged tables give, and no compiler of the sources can be built until
 // the generators ran.
-export function generate(table hosts.Targets) throws sys.Failure
-	let seed = try compilers.librarySeed(table)
-	let gen = try seedProgram(seed, source: generatorsSource, name: binaryName(generatorsSource))
-	let out = try sys.ran("", env: sys.noEnvironment(), name: gen, args: StringArray.create(0))
+export function generate(root String, table hosts.Targets) throws sys.Failure
+	let seed = try compilers.librarySeed(root, table: table)
+	let gen = try seedProgram(root, seed: seed, source: generatorsSource, name: binaryName(generatorsSource))
+	let out = try sys.ran(root, env: sys.noEnvironment(), name: gen, args: StringArray.create(0))
 	if not out.succeeded then throw sys.fail("{out.output}{gen}: {out.ending}")
 end 'generate'

@@ -56,27 +56,27 @@ end 'ExampleProgram'
 
 export typealias ExamplePrograms = Array with ExampleProgram
 
-// examplePrograms are the programs of the trees, in the order of their paths.
-export function examplePrograms() returns ExamplePrograms throws sys.Failure
+// examplePrograms are the programs of the trees of the repository at root, in the order of their paths, each a path from root.
+export function examplePrograms(root String) returns ExamplePrograms throws sys.Failure
 	var all = ExamplePrograms.create(0)
 	for tree in words(exampleTrees) 'trees'
-		try addExamplePrograms(tree, programs: all)
+		try addExamplePrograms(root, dir: tree, programs: all)
 	end 'trees'
 	return all
 end 'examplePrograms'
 
 // addExamplePrograms adds the programs below the directory: the directory itself where it holds a projectEntry, and else
 // each source file of it and the programs of each directory below it, but a directory that a source walk leaves out.
-function addExamplePrograms(dir String, mutates programs ExamplePrograms) throws sys.Failure
-	if dir == companionDirectory or File.exists(try sys.pathOf("{dir}/{ignoreMarker}")) then return
-	if File.exists(try sys.pathOf("{dir}/{projectEntry}")) 'project'
+function addExamplePrograms(root String, dir String, mutates programs ExamplePrograms) throws sys.Failure
+	if dir == companionDirectory or File.exists(try sys.pathOf(sys.inRoot(root, path: "{dir}/{ignoreMarker}"))) then return
+	if File.exists(try sys.pathOf(sys.inRoot(root, path: "{dir}/{projectEntry}"))) 'project'
 		programs.push(ExampleProgram.alone(dir.clone()))
 		return
 	end 'project'
-	for name in try sys.sortedNames(dir) 'names'
+	for name in try sys.sortedNames(sys.inRoot(root, path: dir)) 'names'
 		let path = "{dir}/{name}"
-		if Directory.isDirectory(try sys.pathOf(path)) 'directory'
-			if not sys.isLeftOutDirectoryName(name) then try addExamplePrograms(path, programs: programs)
+		if Directory.isDirectory(try sys.pathOf(sys.inRoot(root, path: path))) 'directory'
+			if not sys.isLeftOutDirectoryName(name) then try addExamplePrograms(root, dir: path, programs: programs)
 		end 'directory' else if name.endsWith(sourceExtension) 'source'
 			programs.push(programAt(path))
 		end 'source'
@@ -93,7 +93,7 @@ end 'programAt'
 
 // compileExamples carries every program of the trees through code generation for every target, and runs none.
 function compileExamples(suite Suite) throws sys.Failure
-	for program in try examplePrograms() 'programs'
+	for program in try examplePrograms(suite.root) 'programs'
 		match program 'program'
 			alone(file) then try compileForEveryTarget(suite, path: file)
 			staged(file, companion) then try compileStaged(suite, file: file, companion: companion)
@@ -119,7 +119,7 @@ end 'compileStaged'
 
 function stageAndCompile(suite Suite, dir String, file String, companion String) throws sys.Failure
 	for source in [file.clone(), companion.clone()] 'sources'
-		try sys.copyFile(source, to: FilePath.joinedSpelling(dir, name: try sys.baseName(source)))
+		try sys.copyFile(sys.inRoot(suite.root, path: source), to: FilePath.joinedSpelling(dir, name: try sys.baseName(source)))
 	end 'sources'
 	try compileForEveryTarget(suite, path: dir)
 end 'stageAndCompile'

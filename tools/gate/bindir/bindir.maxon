@@ -185,10 +185,11 @@ export function verdictOf(name String) returns Verdict
 	end 'owner'
 end 'verdictOf'
 
-// entryOf is the name of the entry of dir that the path is or is inside, none when it is outside dir or dir itself.
-export function entryOf(dir String, path String) returns Option with String
-	let base = try sys.absolutePath(dir) otherwise return Option.none
-	let target = try sys.absolutePath(path) otherwise return Option.none
+// entryOf is the name of the entry of dir that the path is or is inside, none when it is outside dir or dir itself. A path is absolute or
+// from the repository's root.
+export function entryOf(root String, dir String, path String) returns Option with String
+	let base = try sys.absolutePath(root, path: dir) otherwise return Option.none
+	let target = try sys.absolutePath(root, path: path) otherwise return Option.none
 	var entry = try target.relativeTo(base) otherwise return Option.none
 	while true 'ascend'
 		entry = try entry.parent() otherwise break 'ascend'
@@ -198,12 +199,12 @@ export function entryOf(dir String, path String) returns Option with String
 	return Option.some(first)
 end 'entryOf'
 
-// cleanBin removes from dir what no running step needs: the entries that no tool owns and the outputs of steps that did not end,
+// cleanBin removes from dir, absolute or from the repository's root, what no running step needs: the entries that no tool owns and the outputs of steps that did not end,
 // one line naming each. An entry that holds a path of keep, or is one, is a step's input that is not a name here (the compiler
 // that `gate suites` is given), and is left. It never goes outside dir, never removes an owned entry that a later run reads, and
 // never fails a command: an entry that cannot be removed (a program that is running) is named and left.
-export function cleanBin(dir String, keep StringArray)
-	let at = try sys.pathOf(dir) otherwise return
+export function cleanBin(root String, dir String, keep StringArray)
+	let at = try sys.absolutePath(root, path: dir) otherwise return
 	if not Directory.isDirectory(at) then return
 	let listed = try Directory.list(at) otherwise (e) 'unlisted'
 		print("bin: cannot list {dir}: {e.name}\n")
@@ -211,7 +212,7 @@ export function cleanBin(dir String, keep StringArray)
 	end 'unlisted'
 	var kept = StringArray.create(0)
 	for p in keep 'keep'
-		match entryOf(dir, path: p) 'entry'
+		match entryOf(root, dir: dir, path: p) 'entry'
 			some(name) then kept.push(name.clone())
 			none then continue 'keep'
 		end 'entry'
@@ -228,7 +229,7 @@ export function cleanBin(dir String, keep StringArray)
 			kept then continue 'names'
 			removed(reason) then why = reason.clone()
 		end 'verdict'
-		let path = FilePath.joinedSpelling(dir, name: name)
+		let path = FilePath.joinedSpelling(at.path, name: name)
 		let entryPath = try sys.pathOf(path) otherwise continue 'names'
 		if Directory.isDirectory(entryPath) 'directory'
 			_ = Directory.removeTree(entryPath)

@@ -46,20 +46,21 @@ type TestRun
 	end 'args'
 end 'TestRun'
 
-// testFileRuns are the runs of the named files of tests, each a path from the repository's root with slashes: one for each
-// directory that holds one, in the order of the files. declaring are those of them that declare a test (declaringTests).
-export function testFileRuns(files StringArray, declaring StringArray) returns TestRuns throws sys.Failure
+// testFileRuns are the runs of the named files of tests of the repository at root, each a path from the repository's root with
+// slashes: one for each directory that holds one, in the order of the files. declaring are those of them that declare a test
+// (declaringTests).
+export function testFileRuns(root String, files StringArray, declaring StringArray) returns TestRuns throws sys.Failure
 	var dirs = StringArray.create(0)
 	for file in files 'files'
 		if file.contains(filterSeparator) then throw sys.fail("{file}: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it")
-		let dir = runDirectoryOf(file)
+		let dir = runDirectoryOf(root, file: file)
 		if not dirs.contains(dir) then dirs.push(dir)
 	end 'files'
 	var runs = TestRuns.create(0)
 	for dir in dirs 'dirs'
 		var run = TestRun.of(dir)
 		for file in files 'files'
-			if runDirectoryOf(file) != dir then continue 'files'
+			if runDirectoryOf(root, file: file) != dir then continue 'files'
 			run.files.push(file.clone())
 			if file.endsWith(manualTestFileSuffix) then run.manual = true
 			if not declaring.contains(file) then run.whole = true
@@ -69,8 +70,8 @@ export function testFileRuns(files StringArray, declaring StringArray) returns T
 	return runs
 end 'testFileRuns'
 
-function runDirectoryOf(file String) returns String
-	match testProjectOf(file) 'project'
+function runDirectoryOf(root String, file String) returns String
+	match testProjectOf(root, path: file) 'project'
 		some(root) then return root.clone()
 		none then break
 	end 'project'
@@ -83,13 +84,13 @@ end 'runDirectoryOf'
 // declaringTests are the named files that declare a test in any branch of their directives, as the compiler's `test <file>
 // --list --json` lists them, whether or not the host builds it: a test that `#if` leaves out on one target runs on another. Only
 // a file of tests declares one.
-export function declaringTests(compiler String, env EnvMap, files StringArray) returns StringArray throws sys.Failure
+export function declaringTests(root String, compiler String, env EnvMap, files StringArray) returns StringArray throws sys.Failure
 	var declaring = StringArray.create(0)
 	for file in files 'files'
 		if not file.endsWith(testFileExtension) then continue 'files'
 		var args = words("test")
 		args.append([file.clone(), listFlag, jsonFlag])
-		let out = try sys.ran("", env: env, name: compiler, args: args)
+		let out = try sys.ran(root, env: env, name: compiler, args: args)
 		if not out.exitedWith(listedSomeExit) and not out.exitedWith(listedNoneExit) then throw sys.fail("{sys.commandText(compiler, args: args)}: {out.ending}\n{out.output}")
 		let declares = try listsATest(out.standardOutput, file: file)
 		if declares then declaring.push(file.clone())
@@ -104,13 +105,14 @@ export union LibraryModules
 	only(modules StringArray)
 end 'LibraryModules'
 
-// libraryTestFiles are the files of tests but the manual ones of the module of the library, by its directory below stdlib/, each a
-// path from the repository's root with slashes, in the order of their names: none when the directory is not there.
-export function libraryTestFiles(module String) returns StringArray throws sys.Failure
+// libraryTestFiles are the files of tests but the manual ones of the module of the library of the repository at root, by its directory
+// below stdlib/, each a path from the repository's root with slashes, in the order of their names: none when the directory is not there.
+export function libraryTestFiles(root String, module String) returns StringArray throws sys.Failure
 	let dir = "{libraryUnit().root}{pathSeparator}{module}"
+	let listed = sys.inRoot(root, path: dir)
 	var files = StringArray.create(0)
-	if not Directory.isDirectory(try sys.pathOf(dir)) then return files
-	for name in try sys.sortedNames(dir) 'names'
+	if not Directory.isDirectory(try sys.pathOf(listed)) then return files
+	for name in try sys.sortedNames(listed) 'names'
 		if name.endsWith(testFileExtension) and not name.endsWith(manualTestFileSuffix) then files.push("{dir}{pathSeparator}{name}")
 	end 'names'
 	return files

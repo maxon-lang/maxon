@@ -12,25 +12,30 @@ function installedText(version String) returns String
 	return "\{\"packages\": \{\"{toolPackage}\": \{\"version\": \"{version}\"\}\}\}"
 end 'installedText'
 
-// staged is a scratch directory whose lock file locks the tool at 1.0.0, and whose node_modules/ holds the installed version, or
-// nothing when it is "".
+// toolDirectory is the directory of the staged repository that holds the tool.
+let toolDirectory = "tool"
+
+// staged is a scratch directory, the root of a repository whose toolDirectory has a lock file that locks the tool at 1.0.0 and a
+// node_modules/ that holds the installed version, or nothing when it is "".
 function staged(installed String) returns String
-	let directory = try sys.scratchDirectory("nodetool-") otherwise panic("no scratch directory")
+	let root = try sys.scratchDirectory("nodetool-") otherwise panic("no scratch directory")
+	let directory = FilePath.joinedSpelling(root, name: toolDirectory)
+	try sys.makeDirectories(directory) otherwise panic("no tool directory")
 	try sys.writeText(FilePath.joinedSpelling(directory, name: lockFile), text: lockText("1.0.0")) otherwise panic("no lock file")
-	if installed == "" then return directory
+	if installed == "" then return root
 	let modules = FilePath.joinedSpelling(directory, name: nodeModulesDirectory)
 	try sys.makeDirectories(modules) otherwise panic("no modules directory")
 	try sys.writeText(FilePath.joinedSpelling(modules, name: installedLockFile), text: installedText(installed)) otherwise panic("no installed lock file")
-	return directory
+	return root
 end 'staged'
 
 function nodeToolFailure(installed String, node String) returns String
-	let directory = staged(installed)
-	_ = try nodeToolOutput(toolStep, directory: directory, node: node, args: ["tool.js"], progress: Option.none, advice: "") otherwise (error) 'failed'
-		sys.removeTree(directory)
+	let root = staged(installed)
+	_ = try nodeToolOutput(root, step: toolStep, directory: toolDirectory, node: node, args: ["tool.js"], progress: Option.none, advice: "") otherwise (error) 'failed'
+		sys.removeTree(root)
 		return error.text()
 	end 'failed'
-	sys.removeTree(directory)
+	sys.removeTree(root)
 	return ""
 end 'nodeToolFailure'
 
@@ -52,16 +57,16 @@ test 'a node tool step fails without node'
 end 'a node tool step fails without node'
 
 test 'the site pages and extension types steps name themselves when their modules are not installed'
-	let directory = staged("")
+	let root = staged("")
 	var site = ""
-	try checkSitePages(directory, node: nodeProgram) otherwise (error) 'site'
+	try checkSitePages(root, website: toolDirectory, node: nodeProgram) otherwise (error) 'site'
 		site = error.text()
 	end 'site'
 	var types = ""
-	try checkExtensionTypes(directory, node: nodeProgram) otherwise (error) 'types'
+	try checkExtensionTypes(root, directory: toolDirectory, node: nodeProgram) otherwise (error) 'types'
 		types = error.text()
 	end 'types'
-	sys.removeTree(directory)
+	sys.removeTree(root)
 	if not site.startsWith("{sitePagesStep}: ") then panic("the site pages failure says {site}")
 	if not types.startsWith("{extensionTypesStep}: ") then panic("the extension types failure says {types}")
 end 'the site pages and extension types steps name themselves when their modules are not installed'

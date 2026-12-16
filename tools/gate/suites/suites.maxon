@@ -328,8 +328,10 @@ export typealias Steps = Array with Step
 
 export typealias Phases = Array with StringArray
 
-// Suite is one run of the suites: the host, the compiler, the arguments for `maxon corpus`, and how the run goes.
+// Suite is one run of the suites: the repository's root, the host, the compiler, the arguments for `maxon corpus`, and how the run
+// goes. Every program of a run starts in the root, where the repository-relative paths of the steps and of the arguments hold.
 export type Suite
+	export var root as String
 	export var host as Host
 	export var compiler as String
 	export var testArgs as StringArray
@@ -342,8 +344,8 @@ export type Suite
 	// env is what the environment of every program the run starts gains: the pins of the hash's seed and tier, named in WSLENV.
 	var env as EnvMap
 
-	export static function make(consumes host Host, compiler String) returns Suite
-		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, change: Option.none, env: specs.environment()}
+	export static function make(root String, consumes host Host, compiler String) returns Suite
+		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, change: Option.none, env: specs.environment()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
@@ -462,44 +464,44 @@ export type Suite
 		match work 'work'
 			realGit then try self.runTestFiles(words(realGitTests))
 			selftest then try self.compile(words("selftest"))
-			checkRuntime then try self.eachCheckedTarget(try runtimeUnit().command())
+			checkRuntime then try self.eachCheckedTarget(runtimeUnit().command())
 			checkStdlib then try self.eachCheckedTarget(words("check stdlib"))
 			libraryTests then try self.testLibrary()
 			checkSelf then try self.compile(words("check maxon-bin --tests --verify-reads"))
 			driverFiles then try checkDriverFiles(self)
 			driverTasks then try checkDriverTasks(self)
 			converter then try self.compile(words("check {programs.converterSource} --tests"))
-			nightlyFuzz then _ = try programs.program(compiler, source: programs.fuzzShardsSource)
-			benchRunner then _ = try programs.program(compiler, source: programs.benchRunnerSource)
+			nightlyFuzz then _ = try programs.program(root, compiler: compiler, source: programs.fuzzShardsSource)
+			benchRunner then _ = try programs.program(root, compiler: compiler, source: programs.benchRunnerSource)
 			generatorsTests then try self.compile(words("test {programs.generatorsSource}"))
-			gateTests then try timedTests(compiler, env: env, args: words("test {programs.gateSource}"))
+			gateTests then try timedTests(root, compiler: compiler, env: env, args: words("test {programs.gateSource}"))
 			serverTests then try self.compile(words("test {serverTestsSource}"))
 			coverageTests then try self.compile(words("test {coverageTestsSource}"))
 			tmpdirUnset then try self.compilesWithoutTmpdir()
 			unwritableOutput then try self.refusesUnwritableOutput()
 			layout then try self.compile(words("fmt --check ."))
-			samples then try checkSamples(compiler, env: env, documents: samples)
+			samples then try checkSamples(root, compiler: compiler, env: env, documents: samples)
 			singleLineIfs then try self.singleLineIfsAreWritten()
-			duplicationLedger then try dupes.check(compiler, env: env, change: change)
-			growsLinearly then try scale.requireLinearGrowth(compiler)
+			duplicationLedger then try dupes.check(root, compiler: compiler, env: env, change: change)
+			growsLinearly then try scale.requireLinearGrowth(root, compiler: compiler)
 			fuzz then try self.compile(words("fuzz"))
 			fuzzProofs then try self.compile(words("fuzz --proofs --native --count={proofSeeds}"))
 			fuzzServices then try self.compile(words("fuzz --services --count={serviceGraphs}"))
 			fuzzConcurrent then try self.compile(words("fuzz --concurrent --native --count={concurrentSeeds}"))
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)
-			sitePages then try checkSitePages(websiteDirectory, node: nodeProgram)
-			extensionTypes then try checkExtensionTypes(extensionDirectory, node: nodeProgram)
+			sitePages then try checkSitePages(root, website: websiteDirectory, node: nodeProgram)
+			extensionTypes then try checkExtensionTypes(root, directory: extensionDirectory, node: nodeProgram)
 			selfForArm64 then try self.selfCompilesForArm64()
-			cache then try cachetest.run(compiler)
-			cacheRerun then try cachetest.rerun(compiler)
+			cache then try cachetest.run(root, compiler: compiler)
+			cacheRerun then try cachetest.rerun(root, compiler: compiler)
 			debugInfo then try DebugInfoCheck.run(self)
-			specs then try specs.required(compiler, recording: false, sanitize: true, namesScoped: true)
+			specs then try specs.required(root, compiler: compiler, recording: false, sanitize: true, namesScoped: true)
 			specsUnshared then try self.specsUnshared()
 			corpus then try self.compile(self.withTestArgs(words("corpus {compilers.verifyIrFlag}")))
 			behaviours then try self.behaviours("")
 			compilesFor(t) then try self.compilesFor(t)
-			stdlibCompilesFor(t) then try self.compile(try libraryUnit().args(t))
+			stdlibCompilesFor(t) then try self.compile(libraryUnit().args(t))
 			selftestOn(t) then try self.otherSelftest(t)
 			corpusOn(t) then try self.otherCorpus(t)
 			behavioursOn(t) then try self.otherBehaviours(t)
@@ -516,7 +518,7 @@ export type Suite
 
 	// quiet runs a program with the run's environment, and shows what it wrote only when it fails.
 	function quiet(name String, args StringArray) throws sys.Failure
-		_ = try sys.capture("", env: env, name: name, args: args)
+		_ = try sys.capture(root, env: env, name: name, args: args)
 	end 'quiet'
 
 	// compile runs the compiler as quiet does.
@@ -526,7 +528,7 @@ export type Suite
 
 	// output runs the compiler with the run's environment and gives what it wrote on standard output, or fails as compile does.
 	export function output(args StringArray) returns String throws sys.Failure
-		let out = try sys.ran("", env: env, name: compiler, args: args)
+		let out = try sys.ran(root, env: env, name: compiler, args: args)
 		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}")
 		return out.standardOutput.clone()
 	end 'output'
@@ -550,7 +552,7 @@ export type Suite
 	// runTestFiles runs the named files of tests (testFileRuns), each that declares a test in any branch filtered to its own, as
 	// the compiler lists them.
 	export function runTestFiles(files StringArray) throws sys.Failure
-		for args in try testFileRuns(files, declaring: try declaringTests(compiler, env: env, files: files)) 'runs'
+		for args in try testFileRuns(root, files: files, declaring: try declaringTests(root, compiler: compiler, env: env, files: files)) 'runs'
 			try self.compile(args)
 		end 'runs'
 	end 'runTestFiles'
@@ -580,7 +582,7 @@ export type Suite
 		var corpus = words("corpus")
 		corpus.append(flags.clone())
 		try self.compile(self.withTestArgs(corpus))
-		try self.compileUnits(try crossUnits(), t: t)
+		try self.compileUnits(try crossUnits(root), t: t)
 		if not specsCompiledFor(host.target).holds(t) then return
 		var specRun = words("spec-test specs")
 		specRun.append(flags.clone())
@@ -590,7 +592,7 @@ export type Suite
 	// compileUnits compiles each unit for the target, and runs none.
 	function compileUnits(units TargetUnits, t String) throws sys.Failure
 		for u in units 'units'
-			try self.compile(try u.args(t))
+			try self.compile(u.args(t))
 		end 'units'
 	end 'compileUnits'
 
@@ -610,7 +612,7 @@ export type Suite
 	// selfCompilesForArm64 compiles the compiler's own source, the largest program there is, for arm64 as well, uncached, with the
 	// IR and the allocation of every function verified, since only the host's build of it runs in the gate.
 	function selfCompilesForArm64() throws sys.Failure
-		try Arm64SelfBuilds.run(compiler, targets: arm64Targets(host.table), env: self.cacheOffEnvironment())
+		try Arm64SelfBuilds.run(root, compiler: compiler, targets: arm64Targets(host.table), env: self.cacheOffEnvironment())
 	end 'selfCompilesForArm64'
 
 	// testLibrary runs the library's tests: every module's in one run, or each named module's in a run of its own, which `maxon test`
@@ -624,8 +626,8 @@ export type Suite
 
 	function testLibraryModules(modules StringArray) throws sys.Failure
 		for module in modules 'modules'
-			let files = try libraryTestFiles(module)
-			if (try declaringTests(compiler, env: env, files: files)).count() == 0 'helpers'
+			let files = try libraryTestFiles(root, module: module)
+			if (try declaringTests(root, compiler: compiler, env: env, files: files)).count() == 0 'helpers'
 				print("{libraryTestsStep}: {libraryUnit().root}/{module} declares no test: its files of tests are helpers\n")
 				continue 'modules'
 			end 'helpers'
@@ -645,7 +647,7 @@ export type Suite
 		args.push(compiler.clone())
 		args.push("execute")
 		args.push(FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "run"), name: "a-function-with-no-statement-is-allowed.maxon"))
-		let out = try sys.ran("", env: env, name: "env", args: args)
+		let out = try sys.ran(root, env: env, name: "env", args: args)
 		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText("env", args: args)} with TMPDIR unset: {out.ending}")
 		if not Directory.isDirectory(try sys.pathOf("/tmp/minimaxon")) then throw sys.fail("with TMPDIR unset the compiler did not make its directory of temporary files in /tmp")
 	end 'compilesWithoutTmpdir'
@@ -659,8 +661,8 @@ export type Suite
 		let out = FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: "no-such-directory"), name: "program{suffix}")
 		var sources = StringArray.create(0)
 		sources.push(FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "run"), name: "a-function-with-no-statement-is-allowed.maxon"))
-		let args = try compilers.buildArgs(compiler, path: out, args: sources)
-		let built = try sys.ran("", env: env, name: compiler, args: args)
+		let args = try compilers.buildArgs(root, compiler: compiler, path: out, args: sources)
+		let built = try sys.ran(root, env: env, name: compiler, args: args)
 		sys.removeTree(dir)
 		if not built.exitedWith(1) then throw sys.fail("{built.output}{sys.commandText(compiler, args: args)}: want exit code 1, got {built.ending}")
 		let want = "error: cannot write {out}: a directory of the path does not exist\n"
@@ -675,7 +677,7 @@ export type Suite
 		var check = words("rewrite --single-line-if --check")
 		// tests/ is left out: its programs are written to say what they test, in either form.
 		check.append(compilers.compilerTrees())
-		let out = try sys.ran("", env: env, name: compiler, args: check)
+		let out = try sys.ran(root, env: env, name: compiler, args: check)
 		if out.succeeded then return
 		var fix = StringArray.create(0)
 		fix.push(compiler.clone())
@@ -690,10 +692,10 @@ export type Suite
 	function specsUnshared() throws sys.Failure
 		var args = StringArray.create(0)
 		args.push("spec-test")
-		args.push(try sys.absolute("specs"))
+		args.push(try sys.absolute(root, path: "specs"))
 		args.append(words("--require-passed --no-shared-library"))
 		args.push("--only-errors")
-		let out = try specs.inScratch(compiler, args: args, env: env)
+		let out = try specs.inScratch(root, compiler: compiler, args: args, env: env)
 		let counts = try match specs.countsOf(out.output) 'counts'
 			some(c) gives c.clone()
 			none throws specs.noCount(out)
@@ -741,20 +743,21 @@ function arm64Targets(table hosts.Targets) returns StringArray
 end 'arm64Targets'
 
 type Arm64SelfBuilds implements sys.DirectoryWork
+	var repository as String
 	var compiler as String
 	var targets as StringArray
 	var env as EnvMap
 
 	function runIn(mutates self, root String) throws sys.Failure
-		let builder = compilers.Builder.make()
+		let builder = compilers.Builder.make(repository)
 		for t in targets 'targets'
 			let args = try builder.selfBuildArgs(compiler, path: FilePath.joinedSpelling(root, name: "maxon"), extra: words("--target={t} {compilers.verifyIrFlag}"))
-			_ = try sys.capture("", env: env, name: compiler, args: args)
+			_ = try sys.capture(repository, env: env, name: compiler, args: args)
 		end 'targets'
 	end 'runIn'
 
-	static function run(compiler String, consumes targets StringArray, consumes env EnvMap) throws sys.Failure
-		var builds = Arm64SelfBuilds{compiler: compiler.clone(), targets: targets, env: env}
+	static function run(repository String, compiler String, consumes targets StringArray, consumes env EnvMap) throws sys.Failure
+		var builds = Arm64SelfBuilds{repository: repository.clone(), compiler: compiler.clone(), targets: targets, env: env}
 		try sys.inScratch("minimaxon-self-arm64-", work: builds)
 	end 'run'
 end 'Arm64SelfBuilds'
@@ -765,18 +768,19 @@ type OtherSelftest implements sys.DirectoryWork
 
 	function runIn(mutates self, root String) throws sys.Failure
 		let built = FilePath.joinedSpelling(root, name: "maxon")
-		let args = try compilers.Builder.make().selfBuildArgs(suite.compiler, path: built, extra: words("--target={t}"))
+		let args = try compilers.Builder.make(suite.root).selfBuildArgs(suite.compiler, path: built, extra: words("--target={t}"))
 		try suite.compile(args)
 		if suite.host.windows() 'wsl'
-			try suite.quiet(Wsl.executable().displayName(), args: try wslProgram(try sys.absolute(built), arguments: words("selftest")))
+			try suite.quiet(Wsl.executable().displayName(), args: try wslProgram(try sys.absolute(suite.root, path: built), arguments: words("selftest")))
 			return
 		end 'wsl'
-		try suite.quiet(try sys.absolute(built), args: words("selftest"))
+		try suite.quiet(try sys.absolute(suite.root, path: built), args: words("selftest"))
 	end 'runIn'
 
 	static function run(suite Suite, t String) throws sys.Failure
 		var selftest = OtherSelftest{suite: suite.clone(), t: t.clone()}
-		try sys.inDirectory(try sys.temporaryDirectoryIn(compilers.binDirectory, prefix: "selftest-{t}-"), work: selftest)
+		let parent = try sys.absolute(suite.root, path: compilers.binDirectory)
+		try sys.inDirectory(try sys.temporaryDirectoryIn(parent, prefix: "selftest-{t}-"), work: selftest)
 	end 'run'
 end 'OtherSelftest'
 
@@ -822,8 +826,8 @@ type Options
 	end 'take'
 end 'Options'
 
-// run is the command `gate suites`.
-export function run(args StringArray, table hosts.Targets) returns ExitCode
+// run is the command `gate suites`, on the repository at root.
+export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
 	let started = sys.now()
 	let o = try Options.parse(args) otherwise (error) 'refused'
 		print("{error.text()}\n")
@@ -837,11 +841,11 @@ export function run(args StringArray, table hosts.Targets) returns ExitCode
 		print("{error.text()}\n")
 		return 1
 	end 'part'
-	let compiler = try sys.absolute(o.compilers.get(0)) otherwise (error) 'path'
+	let compiler = try sys.absolute(root, path: o.compilers.get(0)) otherwise (error) 'path'
 		print("{error.text()}\n")
 		return 1
 	end 'path'
-	var suite = Suite.make(Host.of(hosts.target(), table: table, hostOnly: o.hostOnly, part: checked), compiler: compiler)
+	var suite = Suite.make(root, host: Host.of(hosts.target(), table: table, hostOnly: o.hostOnly, part: checked), compiler: compiler)
 	suite.testArgs = o.testArgs.clone()
 	var times = Times.create()
 	let verdict = failureOf(suite, times: times)

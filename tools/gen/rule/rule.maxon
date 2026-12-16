@@ -77,28 +77,22 @@ end 'fileOf'
 
 typealias InstructionSets = Array with isa.InstructionSet
 
-// run is every output: the tables first (the IR's, the commutative cases and the backend's source, then the targets',
-// arm64's and x64's), then the generic rules, then each instruction set's.
-export function run() returns output.Outputs throws RuleError
-	let tables = try readTables()
-	let targets = try target.machineTargets() otherwise (error) 'targets'
+// run is every output of the repository at root: the tables first (the IR's, the commutative cases and the backend's
+// source, then the targets', arm64's and x64's), then the generic rules, then each instruction set's.
+export function run(root String) returns output.Outputs throws RuleError
+	let tables = try readTables(root)
+	let targets = try target.machineTargets(root) otherwise (error) 'targets'
 		throw RuleError.target(error)
 	end 'targets'
-	let a = try arm64.instructionSet(fileOf(targets, name: "arm64")) otherwise (problem) 'arm64'
+	let a = try arm64.instructionSet(root, file: fileOf(targets, name: "arm64")) otherwise (problem) 'arm64'
 		throw RuleError.table(problem)
 	end 'arm64'
-	let x = try x64.instructionSet(fileOf(targets, name: "x64")) otherwise (problem) 'x64'
+	let x = try x64.instructionSet(root, file: fileOf(targets, name: "x64")) otherwise (problem) 'x64'
 		throw RuleError.table(problem)
 	end 'x64'
 	var sources = RuleSources.create(0)
-	let genericSrc = try output.readText("{genericDir}{genericRules}") otherwise (error) 'genericUnread'
-		throw RuleError.file(error)
-	end 'genericUnread'
-	sources.push(RuleSource.make(genericRules.clone(), src: genericSrc, raises: false))
-	let pressureSrc = try output.readText("{genericDir}{pressureRules}") otherwise (error) 'pressureUnread'
-		throw RuleError.file(error)
-	end 'pressureUnread'
-	sources.push(RuleSource.make(pressureRules.clone(), src: pressureSrc, raises: true))
+	sources.push(try RuleSource.read(root, file: genericRules, raises: false))
+	sources.push(try RuleSource.read(root, file: pressureRules, raises: true))
 	var outs = output.Outputs.create(0)
 	let code = try generateRuleSets(sources, tables: tables) otherwise (problem) 'generic'
 		throw RuleError.rule(problem)
@@ -109,7 +103,7 @@ export function run() returns output.Outputs throws RuleError
 	machines.push(a)
 	for m in machines 'machines'
 		let file = machineRules(m.name)
-		let src = try output.readText("{machineDir}{file}") otherwise (error) 'unread'
+		let src = try output.readText(root, path: "{machineDir}{file}") otherwise (error) 'unread'
 			throw RuleError.file(error)
 		end 'unread'
 		let selection = try generateMachine(file, src: src, m: m, tables: tables) otherwise (problem) 'machine'
@@ -120,37 +114,37 @@ export function run() returns output.Outputs throws RuleError
 	return outs
 end 'run'
 
-// readMachine is the instruction set of a target's name, of the tables at the repository's root.
-function readMachine(name String) returns isa.InstructionSet throws RuleError
-	let targets = try target.machineTargets() otherwise (error) 'targets'
+// readMachine is the instruction set of a target's name, of the tables of the repository at root.
+function readMachine(root String, name String) returns isa.InstructionSet throws RuleError
+	let targets = try target.machineTargets(root) otherwise (error) 'targets'
 		throw RuleError.target(error)
 	end 'targets'
 	if name == "arm64" 'arm64'
-		return try arm64.instructionSet(fileOf(targets, name: name)) otherwise (problem) 'refused'
+		return try arm64.instructionSet(root, file: fileOf(targets, name: name)) otherwise (problem) 'refused'
 			throw RuleError.table(problem)
 		end 'refused'
 	end 'arm64'
-	return try x64.instructionSet(fileOf(targets, name: name)) otherwise (problem) 'refused'
+	return try x64.instructionSet(root, file: fileOf(targets, name: name)) otherwise (problem) 'refused'
 		throw RuleError.table(problem)
 	end 'refused'
 end 'readMachine'
 
-// readTables are the tables at the repository's root that every file of rules is checked against: the IR's, the commutative
+// readTables are the tables of the repository at root that every file of rules is checked against: the IR's, the commutative
 // cases and the backend's source.
-function readTables() returns Tables throws RuleError
-	let irText = try output.readText(ir.tablePath) otherwise (error) 'irUnread'
+function readTables(root String) returns Tables throws RuleError
+	let irText = try output.readText(root, path: ir.tablePath) otherwise (error) 'irUnread'
 		throw RuleError.file(error)
 	end 'irUnread'
 	let table = try ir.parseTable(irText) otherwise (problem) 'ir'
 		throw RuleError.ir(problem)
 	end 'ir'
-	let commutativeText = try output.readText(commutativePath) otherwise (error) 'commutativeUnread'
+	let commutativeText = try output.readText(root, path: commutativePath) otherwise (error) 'commutativeUnread'
 		throw RuleError.file(error)
 	end 'commutativeUnread'
 	let commutative = try readCommutative(commutativeText) otherwise (problem) 'commutative'
 		throw RuleError.rule(problem)
 	end 'commutative'
-	return Tables.make(table, commutative: commutative, support: try readSupport())
+	return Tables.make(table, commutative: commutative, support: try readSupport(root))
 end 'readTables'
 
 // RuleSource is a file of generic rules: its name, its text, and whether its rules may raise register pressure, which the
@@ -163,6 +157,14 @@ type RuleSource
 	static function make(consumes file String, consumes src String, raises bool) returns RuleSource
 		return RuleSource{file: file, src: src, raises: raises}
 	end 'make'
+
+	// read is the file of generic rules at its place in the repository at root.
+	static function read(root String, file String, raises bool) returns RuleSource throws RuleError
+		let src = try output.readText(root, path: "{genericDir}{file}") otherwise (error) 'unread'
+			throw RuleError.file(error)
+		end 'unread'
+		return RuleSource.make(file.clone(), src: src, raises: raises)
+	end 'read'
 end 'RuleSource'
 
 typealias RuleSources = Array with RuleSource

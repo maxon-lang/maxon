@@ -232,33 +232,33 @@ end 'Change'
 
 // check is the step: the scan by the compiler, then the ledger files held to its groups, every problem in one failure. A run that
 // knows the change (a focused gate's) names the groups it altered as the cause of a problem in an area it did not touch.
-export function check(compiler String, env EnvMap, change Option with Change) throws sys.Failure
-	let report = try scanReport(compiler, env: env, root: "")
+export function check(root String, compiler String, env EnvMap, change Option with Change) throws sys.Failure
+	let report = try scanReport(root, compiler: compiler, env: env)
 	let listing = sys.commandText(compiler, args: scanArgs(StringArray.create(0)))
-	let found = try problems(report, files: try ledgerFiles(), scan: listing, comparison: comparisonOf(change, compiler: compiler, env: env))
+	let found = try problems(report, files: try ledgerFiles(root), scan: listing, comparison: comparisonOf(root, change: change, compiler: compiler, env: env))
 	if found.count() == 0 then return
 	throw sys.fail("the duplication ledger ({ledgerDirectory}/) does not hold what the scan found: a change that takes part in a group folds it, or adds its row with the reason it stays\n\n{found.joined(separator: "\n\n")}")
 end 'check'
 
-// scanReport is the scanner's report of the source trees below root ("" for the gate's own directory).
-function scanReport(compiler String, env EnvMap, root String) returns String throws sys.Failure
+// scanReport is the scanner's report of the source trees below root.
+function scanReport(root String, compiler String, env EnvMap) returns String throws sys.Failure
 	let args = scanArgs([jsonFlag])
 	let out = try sys.ran(root, env: env, name: compiler, args: args)
 	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}")
 	return out.standardOutput.clone()
 end 'scanReport'
 
-function comparisonOf(change Option with Change, compiler String, env EnvMap) returns Option with Comparison
+function comparisonOf(root String, change Option with Change, compiler String, env EnvMap) returns Option with Comparison
 	return match change 'change'
 		none gives Option.none as Option with Comparison
-		some(c) gives Option.some(Comparison.make(c.paths, now: Tree.directory(""), before: Before.revision(c.base.clone(), compiler: compiler.clone(), env: env.clone())))
+		some(c) gives Option.some(Comparison.make(c.paths, now: Tree.directory(root.clone()), before: Before.revision(root.clone(), base: c.base.clone(), compiler: compiler.clone(), env: env.clone())))
 	end 'change'
 end 'comparisonOf'
 
-function ledgerFiles() returns TextFiles throws sys.Failure
+function ledgerFiles(root String) returns TextFiles throws sys.Failure
 	var files = TextFiles.create(0)
-	for name in try sys.sortedNames(ledgerDirectory) 'names'
-		files.push(TextFile.of(name, text: try sys.readText("{ledgerDirectory}/{name}")))
+	for name in try sys.sortedNames(sys.inRoot(root, path: ledgerDirectory)) 'names'
+		files.push(TextFile.of(name, text: try sys.readText(sys.inRoot(root, path: "{ledgerDirectory}/{name}"))))
 	end 'names'
 	return files
 end 'ledgerFiles'
@@ -322,33 +322,28 @@ type Findings
 	end 'add'
 end 'Findings'
 
-// Tree is where a scan's files are read: a directory ("" for the gate's own), or, for a test, the files given.
+// Tree is where a scan's files are read: the repository at a directory, or, for a test, the files given.
 union Tree
 	directory(root String)
 	given(files TextFiles)
 
 	function text(path String) returns String throws sys.Failure
 		match self 'tree'
-			directory(root) then return try sys.readText(rooted(root, path: path))
+			directory(root) then return try sys.readText(sys.inRoot(root, path: path))
 			given(files) then return (try fileNamed(path, files: files)).text.clone()
 		end 'tree'
 	end 'text'
 end 'Tree'
 
-function rooted(root String, path String) returns String
-	if root == "" then return path.clone()
-	return FilePath.joinedSpelling(root, name: path)
-end 'rooted'
-
 // Before is the scan of the trees at the change's base: the revision's, made when a problem needs a cause, or, for a test, the
 // report given and the tree it read.
 union Before
-	revision(base String, compiler String, env EnvMap)
+	revision(root String, base String, compiler String, env EnvMap)
 	given(report String, tree Tree)
 
 	function side(table Areas, paths StringArray) returns Side throws sys.Failure
 		match self 'before'
-			revision(base, compiler, env) then return try revisionSide(base, compiler: compiler, env: env, table: table, paths: paths)
+			revision(root, base, compiler, env) then return try revisionSide(root, base: base, compiler: compiler, env: env, table: table, paths: paths)
 			given(report, tree) then return try Side.read(report, table: table, tree: tree, paths: paths)
 		end 'before'
 	end 'side'
@@ -356,8 +351,8 @@ end 'Before'
 
 // revisionSide is the scan of the trees at the revision, made in a worktree of it that is removed once the scan's changed files
 // are read.
-function revisionSide(base String, compiler String, env EnvMap, table Areas, paths StringArray) returns Side throws sys.Failure
-	let worktree = try sys.Worktree.add("", revision: base, prefix: "dupes-base-")
+function revisionSide(root String, base String, compiler String, env EnvMap, table Areas, paths StringArray) returns Side throws sys.Failure
+	let worktree = try sys.Worktree.add(root, revision: base, prefix: "dupes-base-")
 	let side = try worktreeSide(worktree.tree, compiler: compiler, env: env, table: table, paths: paths) otherwise (error) 'failed'
 		worktree.remove()
 		throw error
@@ -367,7 +362,7 @@ function revisionSide(base String, compiler String, env EnvMap, table Areas, pat
 end 'revisionSide'
 
 function worktreeSide(root String, compiler String, env EnvMap, table Areas, paths StringArray) returns Side throws sys.Failure
-	return try Side.read(try scanReport(compiler, env: env, root: root), table: table, tree: Tree.directory(root.clone()), paths: paths)
+	return try Side.read(try scanReport(root, compiler: compiler, env: env), table: table, tree: Tree.directory(root.clone()), paths: paths)
 end 'worktreeSide'
 
 // Source is a changed file that a group of a scan places in, by its path and its lines in the scanned tree.

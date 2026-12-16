@@ -379,6 +379,13 @@ every gate rather than only after a renewal, and is how CI proves each platform'
 own target (`ownLanes` in `tools/gate/suites`), names each step of the other lanes that it leaves out, compiles for the other targets as the hosts that do not run
 them do, and ends, as every gate does, with the proof that the seed reproduces itself.
 
+**Where a test starts.** `maxon test` starts each test process in the source directory of its file of tests (the module's
+directory), whatever directory the command was run from, as Go's `go test` runs a test binary in its package's directory. A test that
+reads its tree spells each path from its own directory (`".."` for the parent module, `"../../tests/..."` from a module two
+directories below the checkout's root), so the run reads the same files from the checkout root and from any directory below it. A
+test below `tests/servers` that needs the checkout's root takes it from `checkoutRoot()` (`tests/servers/harness/Checkout.maxon`),
+the one walk-up from the project's scratch directory to the checkout.
+
 **The units compiled for every target** (`targetUnits` in `tools/gate/suites/targetunits.maxon`) are one table of the parts of the
 tree that a `#if os` branch can sit in, each a directory and the command that compiles it for a target and runs nothing: `maxon-bin`
 (`selftest --compile-only --verify-ir`: x64's allocator once panicked on a file of tests that arm64 compiled), `runtime` (`check

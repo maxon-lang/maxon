@@ -85,7 +85,7 @@ export function commandText(name String, args StringArray) returns String
 	return "{name} {args.joined(separator: " ")}"
 end 'commandText'
 
-// ran runs the program in the directory ("" for the gate's own) with the gate's environment updated by env, its standard
+// ran runs the program in the directory with the gate's environment updated by env, its standard
 // input empty, and gives what it wrote to both streams and how it ended. Only a program that cannot be started fails.
 export function ran(dir String, env EnvMap, name String, args StringArray) returns Ran throws Failure
 	return try ranWithInput(dir, env: env, name: name, args: args, input: "")
@@ -149,9 +149,9 @@ function childEnvironment(env EnvMap) returns Environment throws Failure
 	return Environment.inheritUpdating(updated)
 end 'childEnvironment'
 
-// childDirectory is the working directory of a program the gate starts in dir, "" naming the gate's own.
+// childDirectory is the working directory of a program the gate starts in dir. It is always named: a program that inherited the gate's
+// would run in whichever directory the gate was started in, which is not the repository's root when a test runs the code.
 function childDirectory(dir String) returns WorkingDirectory throws Failure
-	if dir == "" then return WorkingDirectory.inherit
 	return WorkingDirectory.at(try FilePath.from(dir) otherwise throw fail("{dir} is not a path"))
 end 'childDirectory'
 
@@ -199,19 +199,34 @@ export function capture(dir String, env EnvMap, name String, args StringArray) r
 	return out.output.clone()
 end 'capture'
 
+// gitOutput is what git wrote to its standard output, run in the directory, without the white space around it, throwing where git fails.
+export function gitOutput(dir String, args StringArray) returns String throws Failure
+	let out = try ran(dir, env: noEnvironment(), name: "git", args: args)
+	if not out.succeeded then throw fail("{commandText("git", args: args)}: {out.ending}: {out.output.trim()}")
+	return out.standardOutput.trim().clone()
+end 'gitOutput'
+
 // pathOf is the text as a path.
 export function pathOf(path String) returns FilePath throws Failure
 	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
 end 'pathOf'
 
-// absolutePath is a path made absolute from the gate's working directory.
-export function absolutePath(path String) returns FilePath throws Failure
-	return (try pathOf(path)).resolve(Directory.currentPath())
+// inRoot is the spelling, for the file system or a program's argument, of the repository-relative path under the repository whose
+// root is root. It is the one place a root is joined: every other path of the gate is repository-relative, as git and the
+// generated files spell it.
+export function inRoot(root String, path String) returns String
+	return FilePath.joinedSpelling(root, name: path)
+end 'inRoot'
+
+// absolutePath is the repository-relative path made absolute, the root itself being taken from the gate's working directory.
+export function absolutePath(root String, path String) returns FilePath throws Failure
+	let base = (try pathOf(root)).resolve(Directory.currentPath())
+	return (try pathOf(path)).resolve(base)
 end 'absolutePath'
 
 // absolute is the spelling of absolutePath.
-export function absolute(path String) returns String throws Failure
-	return (try absolutePath(path)).path.clone()
+export function absolute(root String, path String) returns String throws Failure
+	return (try absolutePath(root, path: path)).path.clone()
 end 'absolute'
 
 // directoryOf is the directory that holds path.
@@ -334,16 +349,22 @@ end 'sortedNames'
 // filesBelow are the paths of the files below the directory, each directory's entries taken by name, but none below a directory
 // that a source walk leaves out (isLeftOutDirectoryName), such as `.maxon/`, where `maxon test` stages a copy of the sources it tests.
 export function filesBelow(dir String) returns StringArray throws Failure
-	var files = StringArray.create(0)
-	try addFilesBelow(dir, files: files)
-	return files
+	return try filesBelowRoot("", dir: dir)
 end 'filesBelow'
 
-function addFilesBelow(dir String, mutates files StringArray) throws Failure
-	for name in try sortedNames(dir) 'names'
+// filesBelowRoot are the files below the repository-relative directory of the repository at root, each as a path from root, which an
+// empty root leaves as dir spells it.
+export function filesBelowRoot(root String, dir String) returns StringArray throws Failure
+	var files = StringArray.create(0)
+	try addFilesBelow(root, dir: dir, files: files)
+	return files
+end 'filesBelowRoot'
+
+function addFilesBelow(root String, dir String, mutates files StringArray) throws Failure
+	for name in try sortedNames(inRoot(root, path: dir)) 'names'
 		let path = FilePath.joinedSpelling(dir, name: name)
-		if Directory.isDirectory(try pathOf(path)) 'directory'
-			if not isLeftOutDirectoryName(name) then try addFilesBelow(path, files: files)
+		if Directory.isDirectory(try pathOf(inRoot(root, path: path))) 'directory'
+			if not isLeftOutDirectoryName(name) then try addFilesBelow(root, dir: path, files: files)
 		end 'directory' else 'file'
 			files.push(path)
 		end 'file'

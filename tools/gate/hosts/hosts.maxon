@@ -57,13 +57,13 @@ export let targetColumn = "target"
 // crossBuiltSelector picks the rows of the targets that have no seed: CI runs their lanes on a compiler another host cross-built.
 let crossBuiltSelector = "roles=cross-built-compiler"
 
-// tableColumn is the column's cell of each row of the table of targets that every selector holds, in the table's order
-// (`matrix.sh list`), read with the bash that bashProgram found: each call of bashProgram runs git, so a reader of several columns
-// finds it once.
-export function tableColumn(bash String, column String, selectors StringArray) returns StringArray throws sys.Failure
+// tableColumn is the column's cell of each row of the table of targets of the repository at root that every selector holds, in the
+// table's order (`matrix.sh list`), read with the bash that bashProgram found: each call of bashProgram runs git, so a reader of
+// several columns finds it once.
+export function tableColumn(root String, bash String, column String, selectors StringArray) returns StringArray throws sys.Failure
 	var args = [matrixScript, matrixList, column.clone()]
 	args.append(selectors.clone())
-	let out = try sys.ran("", env: sys.noEnvironment(), name: bash, args: args)
+	let out = try sys.ran(root, env: sys.noEnvironment(), name: bash, args: args)
 	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(bash, args: args)}: {out.ending}")
 	return out.standardOutput.lines()
 end 'tableColumn'
@@ -80,11 +80,11 @@ export type Targets
 		return Targets{all: all.clone(), crossBuilt: crossBuilt.clone()}
 	end 'of'
 
-	export static function read() returns Targets throws sys.Failure
-		let bash = try bashProgram()
+	export static function read(root String) returns Targets throws sys.Failure
+		let bash = try bashProgram(root)
 		var selectors = StringArray.create(0)
 		selectors.push(crossBuiltSelector.clone())
-		return Targets.of(try tableColumn(bash, column: targetColumn, selectors: StringArray.create(0)), crossBuilt: try tableColumn(bash, column: targetColumn, selectors: selectors))
+		return Targets.of(try tableColumn(root, bash: bash, column: targetColumn, selectors: StringArray.create(0)), crossBuilt: try tableColumn(root, bash: bash, column: targetColumn, selectors: selectors))
 	end 'read'
 
 	export function hasSeed(target String) returns bool
@@ -120,12 +120,12 @@ end 'fixtureTargets'
 
 // bashProgram is the bash that runs the repository's shell scripts. On Windows it is Git for Windows' own, found above the
 // installation that git runs from, as tools/scripts/git-bash.ps1 finds it for the launcher: the bash that PATH finds first may be
-// WSL's, which would run them as Linux.
-export function bashProgram() returns String throws sys.Failure
+// WSL's, which would run them as Linux. Git runs in the repository at root.
+export function bashProgram(root String) returns String throws sys.Failure
 	#if os(Windows)
 		var args = StringArray.create(0)
 		args.push("--exec-path")
-		let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: args)
+		let out = try sys.ran(root, env: sys.noEnvironment(), name: "git", args: args)
 		if not out.succeeded then throw sys.fail("gate: git --exec-path: {out.ending}\n{out.output}")
 		let gitDir = out.standardOutput.trim().clone()
 		var dir = gitDir.clone()
@@ -164,12 +164,14 @@ export enum OutputSpelling
 	older
 end 'OutputSpelling'
 
-// outputSpelling asks the compiler to build to an empty --output=, which one that reads it refuses as a bad value of it.
-export function outputSpelling(compiler String) returns OutputSpelling throws sys.Failure
+// outputSpelling asks the compiler, run in the repository at root, to build to an empty --output=, which one that reads it refuses as
+// a bad value of it. The compiler is named by a path that is absolute or found on PATH, since the system looks a relative one up from
+// the gate's directory and not from root.
+export function outputSpelling(root String, compiler String) returns OutputSpelling throws sys.Failure
 	var args = StringArray.create(0)
 	args.push("build")
 	args.push(outputFlag.clone())
-	let said = try sys.ran("", env: sys.noEnvironment(), name: compiler, args: args)
+	let said = try sys.ran(root, env: sys.noEnvironment(), name: compiler, args: args)
 	if said.output.contains("invalid option value: {outputFlag}") then return OutputSpelling.flag
 	return OutputSpelling.older
 end 'outputSpelling'

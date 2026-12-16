@@ -1,6 +1,6 @@
 function unitRoots() returns StringArray
 	var roots = StringArray.create(0)
-	for u in try targetUnits() otherwise panic("the units cannot be found") 'units'
+	for u in try targetUnits(repositoryRoot) otherwise panic("the units cannot be found") 'units'
 		roots.push(u.root.clone())
 	end 'units'
 	return roots
@@ -9,8 +9,8 @@ end 'unitRoots'
 // A file of tests that no unit holds would be compiled for the host alone, and a `#if os` branch of it would meet another target
 // first on main.
 test 'every tracked file of tests is held by a unit of every target or is a case of the corpus'
-	let units = try targetUnits() otherwise panic("the units cannot be found")
-	let listed = try sys.capture("", env: sys.noEnvironment(), name: "git", args: words("ls-files *{testFileExtension}")) otherwise (error) 'unlisted'
+	let units = try targetUnits(repositoryRoot) otherwise panic("the units cannot be found")
+	let listed = try sys.capture(repositoryRoot, env: sys.noEnvironment(), name: "git", args: words("ls-files *{testFileExtension}")) otherwise (error) 'unlisted'
 		panic("git ls-files: {error.text()}")
 	end 'unlisted'
 	let files = listed.splitOn()
@@ -29,7 +29,7 @@ end 'every tracked file of tests is held by a unit of every target or is a case 
 test 'the compiles for a target leave the library to its own step alone'
 	let all = unitRoots()
 	var cross = StringArray.create(0)
-	for u in try crossUnits() otherwise panic("the units cannot be found") 'units'
+	for u in try crossUnits(repositoryRoot) otherwise panic("the units cannot be found") 'units'
 		cross.push(u.root.clone())
 	end 'units'
 	for root in all 'roots'
@@ -44,14 +44,14 @@ test 'the projects of tests of their own are found and the corpus projects are n
 	for root in roots 'roots'
 		if root.startsWith(corpusProjectsDirectory) then panic("{root} is a case of the corpus, and found as a unit")
 	end 'roots'
-	if testProjectOf("tests/modules/a-file-of-tests-is-no-part-of-a-program/main.maxon").isSome() or testProjectOf("tests/run/a-function-with-no-statement-is-allowed.maxon").isSome() then panic("a case of the corpus is in a project of tests of its own")
+	if testProjectOf(repositoryRoot, path: "tests/modules/a-file-of-tests-is-no-part-of-a-program/main.maxon").isSome() or testProjectOf(repositoryRoot, path: "tests/run/a-function-with-no-statement-is-allowed.maxon").isSome() then panic("a case of the corpus is in a project of tests of its own")
 end 'the projects of tests of their own are found and the corpus projects are not'
 
 // A directory of tools or tests is compiled with its tests when it holds a file of them, and as a program when it holds none.
 test 'a unit is compiled as its tests or as its program'
 	var commands = StringArray.create(0)
-	for u in try targetUnits() otherwise panic("the units cannot be found") 'units'
-		if ["maxon-bin", "runtime", "stdlib", "tools/gate", "tests/servers"].contains(u.root) then commands.push((try u.args("x64-linux") otherwise panic("{u.root} has no arguments")).joined(separator: " "))
+	for u in try targetUnits(repositoryRoot) otherwise panic("the units cannot be found") 'units'
+		if ["maxon-bin", "runtime", "stdlib", "tools/gate", "tests/servers"].contains(u.root) then commands.push(u.args("x64-linux").joined(separator: " "))
 	end 'units'
 	let got = commands.joined(separator: "; ")
 	if got != "selftest --compile-only --verify-ir --target=x64-linux; check runtime --target=x64-linux; check stdlib --codegen --verify-ir --target=x64-linux; test tools/gate --compile-only --target=x64-linux; test tests/servers --compile-only --target=x64-linux" then panic("the units are compiled by \"{got}\"")

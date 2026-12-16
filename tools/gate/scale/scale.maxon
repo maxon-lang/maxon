@@ -15,18 +15,18 @@ let exitOK = 0 as ExitCode
 
 let exitFailed = 1 as ExitCode
 
-export function run(args StringArray) returns ExitCode
-	try runCommand(args) otherwise (error) 'failed'
+export function run(root String, args StringArray) returns ExitCode
+	try runCommand(root, args: args) otherwise (error) 'failed'
 		print("scale: {error.text()}\n")
 		return exitFailed
 	end 'failed'
 	return exitOK
 end 'run'
 
-function runCommand(args StringArray) throws sys.Failure
+function runCommand(root String, args StringArray) throws sys.Failure
 	let o = try Options.parse(args)
 	let start = sys.now()
-	let ladder = try measureLadder(o.compiler, rungs: o.rungs, growth: o.growth, log: quiet.Log.printed, way: Way.recorded)
+	let ladder = try measureLadder(root, compiler: o.compiler, rungs: o.rungs, growth: o.growth, log: quiet.Log.printed, way: Way.recorded)
 	print("scale: the ladder took {sys.durationText(sys.since(start))}\n")
 	match ladder.watch 'watch'
 		some(words) then print("scale: {words}\n")
@@ -38,8 +38,8 @@ end 'runCommand'
 
 // requireLinearGrowth is the suites' step: the default ladder judged against the compiler, which fails with the words of what is
 // not linear.
-export function requireLinearGrowth(compiler String) throws sys.Failure
-	let ladder = try measureLadder(compiler, rungs: defaultRungs, growth: Growth.every, log: quiet.Log.printed, way: Way.verdictOnly)
+export function requireLinearGrowth(root String, compiler String) throws sys.Failure
+	let ladder = try measureLadder(root, compiler: compiler, rungs: defaultRungs, growth: Growth.every, log: quiet.Log.printed, way: Way.verdictOnly)
 	try ladder.requireLinear()
 	print("scale: {ladder.verdict.words()}\n")
 end 'requireLinearGrowth'
@@ -113,11 +113,12 @@ export enum Way
 	verdictOnly
 end 'Way'
 
-// measureLadder writes the ladder of rungs that the growth shapes into bin/, has the compiler build and lint each rung twice and
-// runs each built program, saying each rung's figures on log.
-export function measureLadder(compiler String, rungs RungCount, growth Growth, log quiet.Log, way Way) returns Ladder throws sys.Failure
-	let work = try sys.temporaryDirectoryIn(compilers.binDirectory, prefix: workPrefix)
-	let ladder = try measuredIn(work, compiler: compiler, rungs: rungs, growth: growth, log: log, way: way) otherwise (error) 'failed'
+// measureLadder writes the ladder of rungs that the growth shapes into the bin/ of the repository at root, has the compiler, a path
+// from root or an absolute one, build and lint each rung twice and runs each built program, saying each rung's figures on log.
+export function measureLadder(root String, compiler String, rungs RungCount, growth Growth, log quiet.Log, way Way) returns Ladder throws sys.Failure
+	let program = try sys.absolute(root, path: compiler)
+	let work = try ladderWorkDirectory(root)
+	let ladder = try measuredIn(work, compiler: program, rungs: rungs, growth: growth, log: log, way: way) otherwise (error) 'failed'
 		sys.removeTree(work)
 		throw error
 	end 'failed'

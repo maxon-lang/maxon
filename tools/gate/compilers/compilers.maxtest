@@ -1,5 +1,8 @@
 // The environment that every build by the seed is given holds the build cache off, and a tree is built by a seed of its own.
 
+// repositoryRoot is the root of the repository from the directory of this module's tests, which run in it.
+let repositoryRoot = "../../.."
+
 test 'the environment of a seed build has the build cache off'
 	let seedRun = cacheOffEnvironment()
 	let value = try seedRun.get(selftouch.cacheVariable) otherwise panic("the environment does not set {selftouch.cacheVariable}")
@@ -143,7 +146,7 @@ end 'UnpublishedFetch'
 function refusalFor(pinFile String, rootRecord String, target String) returns String
 	let staged = Staged.make(pinFile, rootRecord: rootRecord, ownRecord: "")
 	var fetcher = StagedFetch.make(LibraryStaging.none)
-	_ = try treeSeed(staged.tree, target: target, table: hosts.fixtureTargets(), rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
+	_ = try treeSeed(repositoryRoot, tree: staged.tree, target: target, table: hosts.fixtureTargets(), rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
 		let seeded = File.exists(try sys.pathOf(FilePath.joinedSpelling(staged.tree, name: ".bootstrap")) otherwise panic("no path"))
 		staged.remove()
 		if seeded or fetcher.fetches != 0 then panic("a tree it was refused for was given a seed")
@@ -157,13 +160,13 @@ end 'refusalFor'
 function stagedLibraryOf(staged Staged) returns String
 	let pin = (try sys.readText(FilePath.joinedSpelling(staged.tree, name: seedPinFile)) otherwise "").trim().clone()
 	let library = try hosts.fixtureTargets().librarySeedPath(stagedTarget, release: pin) otherwise panic("{stagedTarget} has no staging")
-	return try sys.absolute(FilePath.joinedSpelling(staged.tree, name: library)) otherwise panic("no absolute path")
+	return try sys.absolute(repositoryRoot, path: FilePath.joinedSpelling(staged.tree, name: library)) otherwise panic("no absolute path")
 end 'stagedLibraryOf'
 
 // seedOf is the staged tree's seed, which must be its own copy beside its release's library after the fetches the fetcher counts; it
 // leaves the tree for the test.
 function seedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
-	let given = try treeSeed(staged.tree, target: stagedTarget, table: hosts.fixtureTargets(), rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
+	let given = try treeSeed(repositoryRoot, tree: staged.tree, target: stagedTarget, table: hosts.fixtureTargets(), rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
 		staged.remove()
 		panic("the tree was refused: {error.text()}")
 	end 'refused'
@@ -195,7 +198,7 @@ end 'a tree that pins the repository seed is given a copy of it and its record, 
 // refusedSeed has the staged tree take its seed through the fetcher, which must be refused with the cause and leave the tree no
 // seed; it removes the tree.
 function refusedSeed(staged Staged, mutates fetcher F, cause String) uses F where F implements SeedFetcher
-	let said = try treeSeed(staged.tree, target: stagedTarget, table: hosts.fixtureTargets(), rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
+	let said = try treeSeed(repositoryRoot, tree: staged.tree, target: stagedTarget, table: hosts.fixtureTargets(), rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
 		let seeded = File.exists(try sys.pathOf(staged.own) otherwise panic("no path"))
 		staged.remove()
 		if seeded then panic("a tree whose seed was refused was given one")
@@ -216,8 +219,8 @@ function endedProcess() returns String
 	var args = StringArray.create(0)
 	args.push("-c")
 	args.push("echo $$")
-	let bash = try hosts.bashProgram() otherwise panic("no bash")
-	return (try sys.capture(".", env: sys.noEnvironment(), name: bash, args: args) otherwise panic("bash did not run")).trim().clone()
+	let bash = try hosts.bashProgram(repositoryRoot) otherwise panic("no bash")
+	return (try sys.capture(repositoryRoot, env: sys.noEnvironment(), name: bash, args: args) otherwise panic("bash did not run")).trim().clone()
 end 'endedProcess'
 
 test 'a copy of the repository seed into a tree goes through the slot lock, and is refused one whose owner has ended'
@@ -300,7 +303,7 @@ end 'noSeedRefusal'
 
 // seedForRefusal is what seedFor says to the tree, which it must refuse.
 function seedForRefusal(tree String) returns String
-	_ = try seedFor(tree, table: hosts.fixtureTargets()) otherwise (error) 'refused'
+	_ = try seedFor(repositoryRoot, tree: tree, table: hosts.fixtureTargets()) otherwise (error) 'refused'
 		return error.text().clone()
 	end 'refused'
 	panic("{tree} was given a seed")
@@ -309,7 +312,7 @@ end 'seedForRefusal'
 // libraryRootOf is the directory whose runtime/ and stdlib/ the compiler at path compiles against: the nearest, from the compiler's
 // own directory upward, that holds both, as the compiler finds its home.
 function libraryRootOf(path String) returns String
-	var dir = try sys.directoryOf(try sys.absolute(path) otherwise panic("no absolute path")) otherwise panic("{path} has no directory")
+	var dir = try sys.directoryOf(try sys.absolute(repositoryRoot, path: path) otherwise panic("no absolute path")) otherwise panic("{path} has no directory")
 	while true 'up'
 		let runtime = File.exists(try sys.pathOf(FilePath.joinedSpelling(dir, name: "runtime")) otherwise panic("no path"))
 		let library = File.exists(try sys.pathOf(FilePath.joinedSpelling(dir, name: "stdlib")) otherwise panic("no path"))
@@ -324,19 +327,19 @@ end 'libraryRootOf'
 test 'the seed builds C1 against the library of its release, and C1 builds C2 against the tree, however its path is spelled'
 	let table = hosts.fixtureTargets()
 	if not table.hasSeed(hosts.target()) 'unseeded'
-		let said = seedForRefusal(".")
+		let said = seedForRefusal(repositoryTree)
 		if said != noSeedRefusal(table, target: hosts.target()) then panic("the repository on a host with no seed is told {said}")
 		return
 	end 'unseeded'
-	let pin = (try sys.readText(seedPinFile) otherwise panic("no {seedPinFile}")).trim().clone()
+	let pin = try pinnedSeedRelease(repositoryRoot) otherwise panic("no {seedPinFile}")
 	let staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
-	let release = try sys.absolute(try sys.directoryOf(staged)) otherwise panic("no absolute path")
-	let byDot = try seedFor(".", table: hosts.fixtureTargets()) otherwise panic("the repository was refused")
-	let byPath = try seedFor(try sys.absolute("."), table: hosts.fixtureTargets()) otherwise panic("the repository was refused by its path")
+	let release = try sys.absolute(repositoryRoot, path: try sys.directoryOf(staged)) otherwise panic("no absolute path")
+	let byDot = try seedFor(repositoryRoot, tree: repositoryTree, table: hosts.fixtureTargets()) otherwise panic("the repository was refused")
+	let byPath = try seedFor(repositoryRoot, tree: try sys.absolute(repositoryRoot, path: repositoryTree), table: hosts.fixtureTargets()) otherwise panic("the repository was refused by its path")
 	if byDot != byPath then panic("the seeds of C1 are {byDot} and {byPath}")
 	let c1Library = libraryRootOf(byDot)
 	if c1Library != release then panic("C1 is built by {byDot}, which compiles against {c1Library}, not the library of {pin} in {release}")
-	let tree = try sys.absolute(".") otherwise panic("no absolute path")
+	let tree = try sys.absolute(repositoryRoot, path: repositoryTree) otherwise panic("no absolute path")
 	let c2Library = libraryRootOf(named("c1"))
 	if c2Library != tree then panic("C2 is built by {named("c1")}, which compiles against {c2Library}, not the tree's {tree}")
 end 'the seed builds C1 against the library of its release, and C1 builds C2 against the tree, however its path is spelled'
@@ -363,7 +366,7 @@ end 'a target with no seed is refused, and no tree is given one for it'
 // stagedSeedOf has the staged tree's copy of its seed beside the library of the release it pins given after the fetches the fetcher
 // counts, with the slot's record of that release; it leaves the tree for the test.
 function stagedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
-	let given = try stagedSeed(staged.tree, target: stagedTarget, table: hosts.fixtureTargets(), fetcher: fetcher) otherwise (error) 'refused'
+	let given = try stagedSeed(repositoryRoot, tree: staged.tree, target: stagedTarget, table: hosts.fixtureTargets(), fetcher: fetcher) otherwise (error) 'refused'
 		staged.remove()
 		panic("the tree was refused: {error.text()}")
 	end 'refused'
@@ -388,7 +391,7 @@ test 'a seed whose release staged no library is refused, naming the renewal'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
 	staged.unstageOwnLibrary()
 	var fetcher = StagedFetch.make(LibraryStaging.recordOnly)
-	_ = try stagedSeed(staged.tree, target: stagedTarget, table: hosts.fixtureTargets(), fetcher: fetcher) otherwise (error) 'refused'
+	_ = try stagedSeed(repositoryRoot, tree: staged.tree, target: stagedTarget, table: hosts.fixtureTargets(), fetcher: fetcher) otherwise (error) 'refused'
 		staged.remove()
 		if fetcher.fetches != 1 or not error.text().contains(seedRenewal) then panic("refused after {fetcher.fetches} fetches with: {error.text()}")
 		return

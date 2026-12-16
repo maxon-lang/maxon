@@ -176,19 +176,19 @@ type DriverTree
 		return DriverTree{root: root.clone(), directories: directories, seed: seed.clone(), proofs: proofs}
 	end 'make'
 
-	// repository is the checkout as a fresh clone of it has what a driver file runs: its own files, the source trees, the extension
-	// and the seed, which the launcher would otherwise download.
-	static function repository(table hosts.Targets) returns DriverTree
+	// repository is the checkout at root as a fresh clone of it has what a driver file runs: its own files, the source trees, the
+	// extension and the seed, which the launcher would otherwise download.
+	static function repository(root String, table hosts.Targets) returns DriverTree
 		var directories = compilers.sourceTrees()
 		directories.push(extensionDirectory.clone())
-		return DriverTree.make(".", directories: directories, seed: Option.some(table.clone()), proofs: repositoryProofs())
+		return DriverTree.make(root, directories: directories, seed: Option.some(table.clone()), proofs: repositoryProofs())
 	end 'repository'
 
 	// copied is the one copy that a run works in, which replaces the one an earlier run made: what git lists of the tree, as a commit of
 	// the working tree has it, so that what the tree ignores is not in it. It is at the same place on every run, so that a build in it
 	// meets the build cache's entries of the run before.
 	function copied() returns String throws sys.Failure
-		let copy = try sys.absolute(FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: compilers.binDirectory), name: bindir.driverTasksCopy))
+		let copy = try sys.absolute(root, path: FilePath.joinedSpelling(compilers.binDirectory, name: bindir.driverTasksCopy))
 		sys.removeTree(copy)
 		try self.fill(copy) otherwise (error) 'unfilled'
 			sys.removeTree(copy)
@@ -199,7 +199,7 @@ type DriverTree
 
 	function fill(copy String) throws sys.Failure
 		for dir in directories 'directories'
-			if not Directory.isDirectory(try sys.pathOf(FilePath.joinedSpelling(root, name: dir))) then throw sys.fail("{driverTasksStep}: a copy of {root} holds {dir}/, which {root} does not have")
+			if not Directory.isDirectory(try sys.pathOf(sys.inRoot(root, path: dir))) then throw sys.fail("{driverTasksStep}: a copy of {root} holds {dir}/, which {root} does not have")
 		end 'directories'
 		var held = StringArray.create(0)
 		for path in try sys.gitListed(root) 'listed'
@@ -208,7 +208,7 @@ type DriverTree
 		try sys.makeDirectories(copy)
 		try sys.copyFiles(root, to: copy, paths: held)
 		match seed.clone() 'seed'
-			some(table) then _ = try compilers.seedFor(copy, table: table)
+			some(table) then _ = try compilers.seedFor(root, tree: copy, table: table)
 			none then break
 		end 'seed'
 	end 'fill'
@@ -322,8 +322,7 @@ type DriverRuns
 
 	// pathWithVSCode is PATH with the directory of the pinned VS Code's command-line launcher first, so that a task finds that `code`.
 	function pathWithVSCode() returns String throws sys.Failure
-		let extensionRoot = FilePath.joinedSpelling(tree.root, name: extensionDirectory)
-		let cli = (try nodeToolOutput(driverTasksStep, directory: extensionRoot, node: node, args: [vscodeCliScript], progress: Option.none, advice: "it finds the VS Code that `{extensionDirectory}`'s end-to-end suite pins, downloading it once")).trim().clone()
+		let cli = (try nodeToolOutput(tree.root, step: driverTasksStep, directory: extensionDirectory, node: node, args: [vscodeCliScript], progress: Option.none, advice: "it finds the VS Code that `{extensionDirectory}`'s end-to-end suite pins, downloading it once")).trim().clone()
 		let dir = try sys.directoryOf(cli)
 		let inherited = try Process.environmentVariable(pathVariable) otherwise ""
 		if inherited == "" then return dir
@@ -417,6 +416,6 @@ function checkDriverTasks(suite Suite) throws sys.Failure
 		skip(driverTasksStep, why: "{suite.host.target} has no seed, and the launcher that the task `build` starts refuses a host without one")
 		return
 	end 'crossBuilt'
-	var runs = DriverRuns.make(DriverTree.repository(suite.host.table), compiler: suite.compiler, node: nodeProgram)
+	var runs = DriverRuns.make(DriverTree.repository(suite.root, table: suite.host.table), compiler: suite.compiler, node: nodeProgram)
 	try runs.run()
 end 'checkDriverTasks'

@@ -97,34 +97,34 @@ export union Documents
 	every
 	only(paths StringArray)
 
-	// paths are the documents' paths from the repository's root, in the order of their names.
-	export function paths() returns StringArray throws sys.Failure
+	// paths are the documents' paths from the root of the repository at root, in the order of their names.
+	export function paths(root String) returns StringArray throws sys.Failure
 		return match self 'documents'
-			every gives try everyDocument()
+			every gives try everyDocument(root)
 			only(paths) gives paths.clone()
 		end 'documents'
 	end 'paths'
 end 'Documents'
 
-function everyDocument() returns StringArray throws sys.Failure
+function everyDocument(root String) returns StringArray throws sys.Failure
 	var paths = StringArray.create(0)
-	for name in try sys.sortedNames(samplesDirectory) 'names'
+	for name in try sys.sortedNames(sys.inRoot(root, path: samplesDirectory)) 'names'
 		if name.endsWith(markdownExtension) then paths.push("{samplesDirectory}/{name}")
 	end 'names'
 	return paths
 end 'everyDocument'
 
-// documentSamples are the samples of the documents.
-function documentSamples(documents Documents) returns Found throws sys.Failure
+// documentSamples are the samples of the documents of the repository at root.
+function documentSamples(root String, documents Documents) returns Found throws sys.Failure
 	var found = Found.create()
-	for path in try documents.paths() 'documents'
-		try addBlocksOf(path, text: try sys.readText(path), found: found)
+	for path in try documents.paths(root) 'documents'
+		try addBlocksOf(path, text: try sys.readText(sys.inRoot(root, path: path)), found: found)
 	end 'documents'
 	return found
 end 'documentSamples'
 
 // failureOfSample writes the sample as a program in a directory of its own below scratch and checks it, giving its verdict.
-function failureOfSample(s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict throws sys.Failure
+function failureOfSample(root String, s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict throws sys.Failure
 	let dir = FilePath.joinedSpelling(scratch, name: "{number}")
 	try sys.makeDirectories(dir)
 	var program = s.lines.clone()
@@ -150,29 +150,29 @@ function failureOfSample(s Sample, number Count, compiler String, env EnvMap, sc
 		try sys.writeText(file, text: "{program.joined(separator: "\n")}\n")
 		args.push(file.clone())
 	end 'program'
-	let out = try sys.ran("", env: env, name: compiler, args: args)
+	let out = try sys.ran(root, env: env, name: compiler, args: args)
 	if out.succeeded then return sys.StepVerdict.passed
 	return sys.StepVerdict.failed("{s.name()}: the sample does not compile ({out.ending}); its lines are counted from the line after the fence:\n{out.output}")
 end 'failureOfSample'
 
 // outcomeOf is the verdict of checking the sample, the gate's own failure to check it included.
-function outcomeOf(s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict
-	return try failureOfSample(s, number: number, compiler: compiler, env: env, scratch: scratch) otherwise (error) 'failed'
+function outcomeOf(root String, s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict
+	return try failureOfSample(root, s: s, number: number, compiler: compiler, env: env, scratch: scratch) otherwise (error) 'failed'
 		return sys.StepVerdict.failed("{s.name()}: {error.text()}")
 	end 'failed'
 end 'outcomeOf'
 
 typealias SampleVerdicts = Array with sys.StepVerdict
 
-// checkSamples checks every sample of the documents with the compiler, and fails naming each one it refused.
-export function checkSamples(compiler String, env EnvMap, documents Documents) throws sys.Failure
-	let found = try documentSamples(documents)
+// checkSamples checks every sample of the documents of the repository at root with the compiler, and fails naming each one it refused.
+export function checkSamples(root String, compiler String, env EnvMap, documents Documents) throws sys.Failure
+	let found = try documentSamples(root, documents: documents)
 	let scratch = try sys.scratchDirectory("samples-")
 	// Each sample is a compile of its own, so they run at once, each writing its verdict into its own element.
 	var outcomes = SampleVerdicts.filled(found.samples.count(), value: sys.StepVerdict.passed)
 	parallel (i, outcome) in outcomes.enumerated() 'samples'
 		let sample = try found.samples.get(i) otherwise panic("gate: an outcome has no sample")
-		outcome = outcomeOf(sample, number: i as Count, compiler: compiler, env: env, scratch: scratch)
+		outcome = outcomeOf(root, s: sample, number: i as Count, compiler: compiler, env: env, scratch: scratch)
 	end 'samples'
 	sys.removeTree(scratch)
 	var failures = StringArray.create(0)

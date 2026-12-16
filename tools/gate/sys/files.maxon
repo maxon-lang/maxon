@@ -1,10 +1,10 @@
-// Files held by their paths, to compare a tree with how it was and to put it back.
+// Files held by their paths, to compare a tree with how it was.
 
 export typealias Contents = Array with ByteArray
 
 export typealias Places = Map with String, Count
 
-// Files are files by their paths, in the system's separators, in the order they were added.
+// Files are files by their paths, in the order they were added.
 export type Files
 	export var paths as StringArray
 	export var contents as Contents
@@ -13,24 +13,6 @@ export type Files
 	export static function create() returns Files
 		return Files{paths: StringArray.create(0), contents: Contents.create(0), places: Places.create()}
 	end 'create'
-
-	// below is every file below the directory.
-	export static function below(dir String) returns Files throws Failure
-		var files = Files.create()
-		try files.addBelow(dir)
-		return files
-	end 'below'
-
-	function addBelow(mutates self, dir String) throws Failure
-		for name in try sortedNames(dir) 'names'
-			let path = FilePath.joinedSpelling(dir, name: name)
-			if Directory.isDirectory(try pathOf(path)) 'directory'
-				try self.addBelow(path)
-			end 'directory' else 'file'
-				self.add(path, data: try readBytes(path))
-			end 'file'
-		end 'names'
-	end 'addBelow'
 
 	// add holds the content of the file at path.
 	export function add(mutates self, path String, data ByteArray)
@@ -55,32 +37,4 @@ export type Files
 	export function dataAt(i Count) returns ByteArray
 		return (try contents.get(i) otherwise panic("gate: no file {i}")).clone()
 	end 'dataAt'
-
-	// restore writes each file again where it differs from what is on disk.
-	export function restore() throws Failure
-		for (i, path) in paths.enumerated() 'files'
-			let data = self.dataAt(i as Count)
-			let filePath = try pathOf(path)
-			let current = try File.readBinary(filePath) otherwise ByteArray.create(0)
-			if current != data or not File.exists(try pathOf(path)) then try writeBytes(path, data: data)
-		end 'files'
-	end 'restore'
-
-	// restoreTree makes the files below dir what these are: files that were rewritten are written back, and files that were added
-	// are removed with the directories they leave empty.
-	export function restoreTree(dir String) throws Failure
-		let now = try Files.below(dir)
-		try self.restore()
-		for path in now.paths 'added'
-			if self.has(path) then continue 'added'
-			let filePath = try pathOf(path)
-			try File.delete(filePath) otherwise throw fail("cannot remove {path}")
-			var parent = try directoryOf(path)
-			while parent != dir 'parents'
-				let parentPath = try pathOf(parent)
-				try Directory.delete(parentPath) otherwise break 'parents'
-				parent = try directoryOf(parent)
-			end 'parents'
-		end 'added'
-	end 'restoreTree'
 end 'Files'

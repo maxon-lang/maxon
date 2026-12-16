@@ -1,3 +1,6 @@
+// repositoryRoot is the repository's root as the tests of this directory reach it: they run in their file's directory.
+let repositoryRoot = "../../.."
+
 // changedOf are the paths of the text, separated by spaces, none for an empty text.
 function changedOf(text String) returns StringArray
 	var paths = StringArray.create(0)
@@ -15,13 +18,13 @@ end 'fixtureIrClaiming'
 
 function focusedOn(changed String) returns Focused
 	let paths = changedOf(changed)
-	return focusedOver(paths, generatorPaths: generatorChange().matching(paths))
+	return focusedOver(paths, generatorPaths: generatorChange().matching(repositoryRoot, changed: paths))
 end 'focusedOn'
 
 // focusedOver is the focused gate over the paths, with the generator change of generatorPaths.
 function focusedOver(paths StringArray, generatorPaths StringArray) returns Focused
-	let selection = try Selection.of(paths, host: hosts.target(), passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
-	return try Focused.make(paths.clone(), since: "HEAD", selection: selection, generatorPaths: generatorPaths, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
+	let selection = try Selection.of(repositoryRoot, changed: paths, host: hosts.target(), passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
+	return try Focused.make(repositoryRoot, changed: paths.clone(), since: "HEAD", selection: selection, generatorPaths: generatorPaths, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
 end 'focusedOver'
 
 // chosen are the names of the steps that a change of the paths, separated by spaces, has the focused gate run.
@@ -57,7 +60,7 @@ end 'expectChosenBy'
 
 // casesOf are the cases that a change of the paths selects on the host, each as its kind and its path.
 function casesOf(changed String, host String) returns String
-	let selection = try Selection.of(changedOf(changed), host: host, passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise (error) 'refused'
+	let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise (error) 'refused'
 		panic("{changed}: {error.text()}")
 	end 'refused'
 	return selection.lines().joined(separator: "; ")
@@ -96,18 +99,18 @@ end 'the focused gate always runs the build, the chain, the layout and the case 
 // project of the corpus that claims its IR, as a change of each would, and of the steps by path the compiler's tests and what reads
 // its source. A document beside the sources selects no case.
 test 'a change of the compiler, its runtime or its library selects the cases that claim the IR'
-	let sources = try irClaimingSources() otherwise (error) 'unread'
+	let sources = try irClaimingSources(repositoryRoot) otherwise (error) 'unread'
 		panic("the corpus was not read: {error.text()}")
 	end 'unread'
 	for path in fixtureIrClaiming() 'fixture'
 		if not sources.contains(path) then panic("the sources that claim their IR hold no {path}")
 	end 'fixture'
-	let selection = try Selection.of(changedOf("maxon-bin/opt/buffers.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: sources) otherwise panic("no selection")
+	let selection = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/opt/buffers.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: sources) otherwise panic("no selection")
 	for unit in ["tests/runtime/the-word-search-of-a-string-reads-two-proven-words.maxon", "tests/ir/a-swar-loop-over-a-string-reads-one-word-a-trip.maxon", "tests/modules/a-copied-loop-whose-bound-lost-its-check-to-a-covering-sum-is-unrolled"] 'claiming'
 		if not selection.corpus.contains(unit) then panic("a change of the optimizer selected no {unit}")
 	end 'claiming'
 	for unit in selection.corpus 'units'
-		if not suites.claimsIr(try unitText(unit) otherwise panic("no text of {unit}")) then panic("a change of the optimizer selected {unit}, which claims nothing of its IR")
+		if not suites.claimsIr(try unitText(repositoryRoot, unit: unit) otherwise panic("no text of {unit}")) then panic("a change of the optimizer selected {unit}, which claims nothing of its IR")
 	end 'units'
 	let claiming = casesOf("maxon-bin/opt/buffers.maxon", host: "x64-windows")
 	if claiming != "corpus tests/ir/a-swar-loop-over-a-string-reads-one-word-a-trip.maxon; corpus tests/modules/a-copied-loop-whose-bound-lost-its-check-to-a-covering-sum-is-unrolled; corpus tests/runtime/the-word-search-of-a-string-reads-two-proven-words.maxon" then panic("a change of the optimizer selected \"{claiming}\" of the fixture")
@@ -221,7 +224,7 @@ end 'a file of tests of the library is held by the stdlib tests step, not by tes
 
 // The step runs each named module once, in the order of the paths, and no other module of the library.
 test 'the stdlib tests step runs the tests of the changed modules that hold them'
-	let modules = testedLibraryModules(changedOf("stdlib/net/tls/TlsClient.maxon stdlib/crypto/curves/Fields.maxtest stdlib/bytes/bytes.maxon stdlib/net/tls/TlsReplay.maxtest stdlib/crypto/curves/Dudect.manual.maxtest stdlib/files.txt"))
+	let modules = testedLibraryModules(repositoryRoot, paths: changedOf("stdlib/net/tls/TlsClient.maxon stdlib/crypto/curves/Fields.maxtest stdlib/bytes/bytes.maxon stdlib/net/tls/TlsReplay.maxtest stdlib/crypto/curves/Dudect.manual.maxtest stdlib/files.txt"))
 	if modules.joined(separator: ", ") != "net/tls, crypto/curves" then panic("the modules are \"{modules.joined(separator: ", ")}\"")
 	let named = match focusedOn("stdlib/text/lineif/LineIf.maxtest docs/COMPILER.md").suite.libraryModules 'modules'
 		only(each) gives each.joined(separator: ", ")
@@ -232,7 +235,7 @@ end 'the stdlib tests step runs the tests of the changed modules that hold them'
 
 // expectTestRuns holds the runs of the named files to want, where the compiler lists a test of each of declaring.
 function expectTestRuns(files String, declaring String, want String)
-	let all = try suites.testFileRuns(changedOf(files), declaring: changedOf(declaring)) otherwise (error) 'refused'
+	let all = try suites.testFileRuns(repositoryRoot, files: changedOf(files), declaring: changedOf(declaring)) otherwise (error) 'refused'
 		panic("{files}: {error.text()}")
 	end 'refused'
 	var runs = StringArray.create(0)
@@ -269,16 +272,16 @@ end 'a spec file is selected, a deleted one too, and a deleted program is not'
 // A spec file is a case when the diff touches it or a row of it: a change of what every spec test compiles against runs no other, which
 // CI's spec step holds.
 test 'the spec cases are the spec files the change touches alone'
-	let compiler = try Selection.of(changedOf("maxon-bin/check/access.maxon runtime/no-such-file.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
+	let compiler = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/check/access.maxon runtime/no-such-file.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
 	if CaseStep.specs.cases(compiler).count() != 0 then panic("a change of the compiler selected the spec files {CaseStep.specs.cases(compiler).joined(separator: ", ")}")
-	let named = try Selection.of(changedOf("specs/abs.md docs/COMPILER.md runtime/sched.maxon tools/gate/check/cases.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
+	let named = try Selection.of(repositoryRoot, changed: changedOf("specs/abs.md docs/COMPILER.md runtime/sched.maxon tools/gate/check/cases.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
 	let cases = CaseStep.specs.cases(named).joined(separator: ", ")
 	if cases != "abs.md" then panic("the spec cases are \"{cases}\"")
 end 'the spec cases are the spec files the change touches alone'
 
 // What a spec-test run reads, skips and refuses is pinned by the server tests of the command alone, which no build or chain runs.
 test 'a source of the spec runner selects the server tests of the spec-test command, run as their project'
-	let selection = try Selection.of(changedOf("maxon-bin/driver/spec.maxon maxon-bin/driver/specread.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
+	let selection = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/driver/spec.maxon maxon-bin/driver/specread.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
 	let selected = selection.testFiles.joined(separator: ", ")
 	if not selection.testFiles.contains("tests/servers/cli/spec-test-refuses-a-spec-its-strict-read-does-not-accept.maxtest") then panic("the spec runner selected {selected}")
 	var seen = StringArray.create(0)
@@ -287,7 +290,7 @@ test 'a source of the spec runner selects the server tests of the spec-test comm
 		if seen.contains(file) then panic("the spec runner selected {file} twice")
 		seen.push(file.clone())
 	end 'files'
-	let runs = try suites.testFileRuns(selection.testFiles, declaring: selection.testFiles) otherwise (error) 'refused'
+	let runs = try suites.testFileRuns(repositoryRoot, files: selection.testFiles, declaring: selection.testFiles) otherwise (error) 'refused'
 		panic("the runs were refused: {error.text()}")
 	end 'refused'
 	var ran = StringArray.create(0)
@@ -296,7 +299,7 @@ test 'a source of the spec runner selects the server tests of the spec-test comm
 	end 'runs'
 	let got = ran.joined(separator: "; ")
 	if ran.count() != 1 or not got.startsWith("test tests/servers --filter=") then panic("the spec runner's cases ran \"{got}\"")
-	let driver = try Selection.of(changedOf("maxon-bin/driver/test.maxon maxon-bin/driver/skips.tsv maxon-bin/driver/spec.maxtest"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
+	let driver = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/driver/test.maxon maxon-bin/driver/skips.tsv maxon-bin/driver/spec.maxtest"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
 	if driver.testFiles.joined(separator: ", ") != "maxon-bin/driver/spec.maxtest" then panic("the driver's other sources selected the test files {driver.testFiles.joined(separator: ", ")}")
 end 'a source of the spec runner selects the server tests of the spec-test command, run as their project'
 
@@ -304,7 +307,7 @@ end 'a source of the spec runner selects the server tests of the spec-test comma
 test 'the changed rows of the list of passes select their spec files'
 	let before = "abs.md: abs.float\nabs.md: abs.rt-float\nbits.md: bits.and\nbytes.md: bytes.len @x64-windows\n"
 	let after = "abs.md: abs.float\nabs.md: abs.rt-float\nbytes.md: bytes.len @x64-windows,x64-linux\ncasts.md: casts.int\n"
-	let selection = try Selection.of(changedOf("specs/passed.txt"), host: "x64-windows", passedBefore: before, passedAfter: after, irClaiming: fixtureIrClaiming()) otherwise (error) 'refused'
+	let selection = try Selection.of(repositoryRoot, changed: changedOf("specs/passed.txt"), host: "x64-windows", passedBefore: before, passedAfter: after, irClaiming: fixtureIrClaiming()) otherwise (error) 'refused'
 		panic("the rows were refused: {error.text()}")
 	end 'refused'
 	let got = selection.lines().joined(separator: "; ")
@@ -339,7 +342,7 @@ test 'the steps whose output is committed are chosen by the paths'
 	end 'extensionTypes'
 	if chooses("README.md docs/COMPILER.md", step: suites.extensionTypesStep) then panic("a change outside vscode-extension/ chose {suites.extensionTypesStep}")
 	if not chooses("docs/COMPILER.md", step: suites.samplesStep) or chooses("README.md website/scripts/sync-docs.mjs", step: suites.samplesStep) then panic("the samples are misread")
-	let samples = (try focusedOn("docs/COMPILER.md docs/no-such-document.md README.md").suite.samples.paths() otherwise panic("no documents")).joined(separator: ", ")
+	let samples = (try focusedOn("docs/COMPILER.md docs/no-such-document.md README.md").suite.samples.paths(repositoryRoot) otherwise panic("no documents")).joined(separator: ", ")
 	if samples != "docs/COMPILER.md" then panic("the samples are of {samples}")
 	for path in suites.words("stdlib/bytes/bytes.maxon maxon-bin/check/check.maxtest tools/gen/.maxonignore tools/dupes/gate.txt") 'ledger'
 		if not chooses(path, step: suites.duplicationLedgerStep) then panic("{path} chose no {suites.duplicationLedgerStep}")
@@ -421,7 +424,7 @@ end 'the targets of a step are generalized'
 // expectRebased holds what a rebase of a landing that changes own over a main that changes over, a tool having resolved the conflicts
 // of resolved (each separated by spaces), calls for to the words of the round, and to whether it writes the generated files again.
 function expectRebased(own String, over String, resolved String, words String, regenerates bool)
-	let r = rebasedPaths(changedOf(own), over: changedOf(over), resolved: changedOf(resolved))
+	let r = rebasedPaths(repositoryRoot, own: changedOf(own), over: changedOf(over), resolved: changedOf(resolved))
 	if r.words() != words or r.regenerates() != regenerates then panic("{own} over {over}, resolved {resolved}: \"{r.words()}\", regenerating {r.regenerates()}; want \"{words}\", regenerating {regenerates}")
 end 'expectRebased'
 
@@ -443,11 +446,11 @@ end 'chosenRebased'
 // A disjoint rebase runs the steps that always run, over no path; one that changes a generator on either side adds the generators
 // alone, and one that both sides change runs what that path calls for.
 test 'the focused gate on a rebased tip runs over the paths its rebase calls for'
-	let disjoint = chosenRebased(rebasedPaths(changedOf("maxon-bin/check/access.maxon tools/gate/check/check.maxon"), over: changedOf("runtime/sched.maxon stdlib/bytes/bytes.maxon"), resolved: StringArray.create(0)))
+	let disjoint = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("maxon-bin/check/access.maxon tools/gate/check/check.maxon"), over: changedOf("runtime/sched.maxon stdlib/bytes/bytes.maxon"), resolved: StringArray.create(0)))
 	if disjoint != coreSteps then panic("a disjoint rebase chose {disjoint}")
-	let generators = chosenRebased(rebasedPaths(changedOf("maxon-bin/check/access.maxon"), over: changedOf("maxon-bin/diag/codes.tsv"), resolved: StringArray.create(0)))
+	let generators = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("maxon-bin/check/access.maxon"), over: changedOf("maxon-bin/diag/codes.tsv"), resolved: StringArray.create(0)))
 	if generators != "compiler through C1, generators, layout, single-line ifs, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a rebase over a generator's input chose {generators}")
-	let overlap = chosenRebased(rebasedPaths(changedOf("tools/gate/check/check.maxon docs/COMPILER.md"), over: changedOf("tools/gate/check/check.maxon"), resolved: StringArray.create(0)))
+	let overlap = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("tools/gate/check/check.maxon docs/COMPILER.md"), over: changedOf("tools/gate/check/check.maxon"), resolved: StringArray.create(0)))
 	if not overlap.contains("gate's tests") or overlap.contains(suites.samplesStep) then panic("a rebase that both sides change in the gate chose {overlap}")
 end 'the focused gate on a rebased tip runs over the paths its rebase calls for'
 

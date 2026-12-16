@@ -39,15 +39,15 @@ union Match
 	// testedLibraryModule is a file of a module of the library whose tests the step `stdlib's tests` runs (testedLibraryModule).
 	testedLibraryModule
 
-	function holds(path String) returns bool
+	function holds(root String, path String) returns bool
 		return match self 'match'
 			prefixed(prefixes) gives startsWithOne(path, prefixes: prefixes)
 			within(prefixes, suffixes) gives startsWithOne(path, prefixes: prefixes) and endsWithOne(path, suffixes: suffixes)
-			classedAs(kind) gives classify(path) == kind
-			sampleDocument gives isSampleDocument(path)
+			classedAs(kind) gives classify(root, path: path) == kind
+			sampleDocument gives isSampleDocument(root, path: path)
 			generated gives generatorInputs().contains(path) or sys.isGeneratedPath(path)
 			driverFile gives suites.isDriverFilePath(path)
-			testedLibraryModule gives testedLibraryModule(path).isSome()
+			testedLibraryModule gives testedLibraryModule(root, path: path).isSome()
 		end 'match'
 	end 'holds'
 end 'Match'
@@ -67,10 +67,10 @@ function endsWithOne(path String, suffixes StringArray) returns bool
 end 'endsWithOne'
 
 // isSampleDocument is whether the path is a document of docs/ itself, not below a directory of it, that is there.
-function isSampleDocument(path String) returns bool
+function isSampleDocument(root String, path String) returns bool
 	let name = try path.cutPrefix(sampleDocumentsPrefix) otherwise return false
 	if not path.endsWith(documentExtension) or name.contains("/") then return false
-	return File.exists(try sys.pathOf(path) otherwise return false)
+	return File.exists(try sys.pathOf(sys.inRoot(root, path: path)) otherwise return false)
 end 'isSampleDocument'
 
 typealias Matches = Array with Match
@@ -104,18 +104,18 @@ type Trigger
 		return Trigger{about: "{about}, {other.about}", matches: kinds}
 	end 'plus'
 
-	function covers(path String) returns bool
+	function covers(root String, path String) returns bool
 		for m in matches 'matches'
-			if m.holds(path) then return true
+			if m.holds(root, path: path) then return true
 		end 'matches'
 		return false
 	end 'covers'
 
 	// matching is the changed paths that the trigger's step reads.
-	function matching(changed StringArray) returns StringArray
+	function matching(root String, changed StringArray) returns StringArray
 		var out = StringArray.create(0)
 		for path in changed 'paths'
-			if self.covers(path) then out.push(path.clone())
+			if self.covers(root, path: path) then out.push(path.clone())
 		end 'paths'
 		return out
 	end 'matching'
@@ -163,7 +163,7 @@ end 'Rebased'
 // rebasedPaths is what the rebase of a landing whose commits change own over main's commits that change over calls for, a tool having
 // resolved the conflicts of resolved: the paths that both sides change, by their exact paths, and those resolved, sorted, and the
 // generator paths of either side, sorted.
-export function rebasedPaths(own StringArray, over StringArray, resolved StringArray) returns Rebased
+export function rebasedPaths(root String, own StringArray, over StringArray, resolved StringArray) returns Rebased
 	var paths = StringArray.create(0)
 	for path in own 'own'
 		if over.contains(path) then once(paths, path: path)
@@ -172,8 +172,8 @@ export function rebasedPaths(own StringArray, over StringArray, resolved StringA
 		once(paths, path: path)
 	end 'resolved'
 	paths.sort()
-	var generators = generatorChange().matching(own)
-	for path in generatorChange().matching(over) 'over'
+	var generators = generatorChange().matching(root, changed: own)
+	for path in generatorChange().matching(root, changed: over) 'over'
 		once(generators, path: path)
 	end 'over'
 	generators.sort()
@@ -273,21 +273,23 @@ export type Focused
 	var selection as Selection
 	// generatorPaths are the paths of a generator change that the run is for, which call for the step `generators`.
 	var generatorPaths as StringArray
+	// root is the root of the repository whose change the run is for.
+	var root as String
 
 	// make is the run for the paths, changed since the revision, the cases they select and the generator change. The other targets'
 	// lanes are CI's: of their executables the focused gate runs only a selected case that the host skips, on a target the host runs
 	// (CaseStep.otherTargets).
-	export static function make(consumes changed StringArray, since String, selection Selection, generatorPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
+	export static function make(root String, consumes changed StringArray, since String, selection Selection, generatorPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
 		let host = suites.Host.of(hosts.target(), table: table, hostOnly: true, part: Option.none)
-		var suite = suites.Suite.make(host.clone(), compiler: try sys.absolute(compilers.compilerPath()))
+		var suite = suites.Suite.make(root, host: host.clone(), compiler: try sys.absolute(root, path: compilers.compilerPath()))
 		var documents = StringArray.create(0)
 		for path in changed 'documents'
-			if isSampleDocument(path) then documents.push(path.clone())
+			if isSampleDocument(root, path: path) then documents.push(path.clone())
 		end 'documents'
 		suite.samples = suites.Documents.only(documents)
-		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(changed))
+		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
 		suite.change = Option.some(dupes.Change.of(changed, base: since))
-		return Focused{gate: Gate.make(host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone()}
+		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), root: root.clone()}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -316,7 +318,7 @@ export type Focused
 			match ruleOf(c.name) 'rule'
 				none then leftOut.push(c.name.clone())
 				always then run.push(Planned.make(c, why: "always{self.alwaysWhy(c)}"))
-				when(t) then choose(c, hit: t.matching(changed), needs: t.about, run: run, notNeeded: notNeeded)
+				when(t) then choose(c, hit: t.matching(root, changed: changed), needs: t.about, run: run, notNeeded: notNeeded)
 				onGeneratorChange then choose(c, hit: generatorPaths, needs: generatorChange().about, run: run, notNeeded: notNeeded)
 			end 'rule'
 		end 'candidates'
@@ -413,9 +415,9 @@ type FocusedOptions
 end 'FocusedOptions'
 
 // runFocused is `gate check --focused`: the note of main's CI, then the steps that the paths that changed call for, each timed.
-export function runFocused(args StringArray, table hosts.Targets) returns ExitCode
-	mainCINote()
-	let verdict = try focusedFailure(args, table: table) otherwise (error) 'failed'
+export function runFocused(root String, args StringArray, table hosts.Targets) returns ExitCode
+	mainCINote(root)
+	let verdict = try focusedFailure(root, args: args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
@@ -427,23 +429,23 @@ end 'runFocused'
 
 // changedRun is the focused gate of the paths changed since the revision (the merge base with origin/main for "", which since is set
 // to).
-export function changedRun(mutates since String, table hosts.Targets) returns Focused throws sys.Failure
-	let changed = try changedPaths(since)
-	let generators = generatorChange().matching(changed)
-	return try pathsRun(changed, since: since, generatorPaths: generators, table: table)
+export function changedRun(root String, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
+	let changed = try changedPaths(root, since: since)
+	let generators = generatorChange().matching(root, changed: changed)
+	return try pathsRun(root, paths: changed, since: since, generatorPaths: generators, table: table)
 end 'changedRun'
 
 // rebasedRun is the focused gate of a rebased tip over the paths that its rebase calls for (rebasedPaths), since the revision (the
 // merge base with origin/main for "", which since is set to).
-export function rebasedRun(r Rebased, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
-	try resolveSince(since)
-	return try pathsRun(r.paths.clone(), since: since, generatorPaths: r.generatorPaths, table: table)
+export function rebasedRun(root String, r Rebased, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
+	try resolveSince(root, since: since)
+	return try pathsRun(root, paths: r.paths.clone(), since: since, generatorPaths: r.generatorPaths, table: table)
 end 'rebasedRun'
 
 // pathsRun is the focused gate of the paths, the cases they select and the generator change.
-function pathsRun(consumes paths StringArray, since String, generatorPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
-	let selection = try Selection.make(paths, since: since)
-	return try Focused.make(paths, since: since, selection: selection, generatorPaths: generatorPaths, table: table)
+function pathsRun(root String, consumes paths StringArray, since String, generatorPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
+	let selection = try Selection.make(root, changed: paths, since: since)
+	return try Focused.make(root, changed: paths, since: since, selection: selection, generatorPaths: generatorPaths, table: table)
 end 'pathsRun'
 
 // planned chooses the steps of the run, and says what it runs and why, what it does not and what it leaves out.
@@ -451,7 +453,7 @@ export function planned(run Focused, since String) returns Candidates
 	var notNeeded = StringArray.create(0)
 	var leftOut = StringArray.create(0)
 	let chosen = run.plan(notNeeded, leftOut: leftOut)
-	print("focused gate on {head()} since {shortRevision(since)}: {run.changed.count()} changed paths\n")
+	print("focused gate on {head(run.root)} since {shortRevision(since)}: {run.changed.count()} changed paths\n")
 	let width = nameWidth(run.candidates())
 	var steps = Candidates.create(0)
 	for p in chosen 'chosen'
@@ -466,15 +468,15 @@ export function planned(run Focused, since String) returns Candidates
 end 'planned'
 
 // focusedFailure runs the focused gate, and gives its verdict, or fails before it runs a step.
-function focusedFailure(args StringArray, table hosts.Targets) returns sys.StepVerdict throws sys.Failure
+function focusedFailure(root String, args StringArray, table hosts.Targets) returns sys.StepVerdict throws sys.Failure
 	let started = sys.now()
 	let o = try FocusedOptions.parse(args)
 	var since = o.since.clone()
-	var run = try changedRun(since, table: table)
-	let before = try cleanKey("", since: since)
+	var run = try changedRun(root, since: since, table: table)
+	let before = try cleanKey(root, since: since)
 	let steps = planned(run, since: since)
 	var times = suites.Times.create()
-	let verdict = failureRecorded("", before: before, since: since, verdict: run.ran(steps, times: times))
+	let verdict = failureRecorded(root, before: before, since: since, verdict: run.ran(steps, times: times))
 	times.printSummary(sys.since(started))
 	if verdict.isPassed() then print("focused gate passed\n")
 	return verdict
@@ -499,21 +501,21 @@ let verdictError = "error"
 
 let verdictNone = "none"
 
-// StatusSource is where the verdict of a commit of main is asked: GitHub, through gh, or, for a test, the lines "<sha>\t<state>\t<url>"
-// that it holds.
+// StatusSource is where the verdict of a commit of main is asked: GitHub, through gh run in the repository at root, or, for a test,
+// the lines "<sha>\t<state>\t<url>" that it holds.
 export union StatusSource
-	github
+	github(root String)
 	listed(lines StringArray)
 end 'StatusSource'
 
 // mainCINote prints main's last decided CI verdict, and for a red one that it is a note and not a stop: a landing goes ahead on a
 // red main whose red has a known cause and an owner. A failure to ask is a note too.
-export function mainCINote()
-	let commits = try gitHub("repos/\{owner\}/\{repo\}/commits?sha=main&per_page={mainVerdictsRead}", jq: ".[].sha") otherwise (error) 'unlisted'
+export function mainCINote(root String)
+	let commits = try gitHub(root, path: "repos/\{owner\}/\{repo\}/commits?sha=main&per_page={mainVerdictsRead}", jq: ".[].sha") otherwise (error) 'unlisted'
 		print(unknownVerdictNote(error.text()))
 		return
 	end 'unlisted'
-	let read = try mainVerdicts(commits.lines(), source: StatusSource.github) otherwise (error) 'unasked'
+	let read = try mainVerdicts(commits.lines(), source: StatusSource.github(root.clone())) otherwise (error) 'unasked'
 		print(unknownVerdictNote(error.text()))
 		return
 	end 'unasked'
@@ -524,12 +526,12 @@ function unknownVerdictNote(why String) returns String
 	return "NOTE: main's last decided CI verdict is not known ({why}): look it up before the report\n"
 end 'unknownVerdictNote'
 
-// gitHub is what `gh api` gives for the path, filtered by the jq expression; gh fills in the owner and the name of the checkout's
-// repository.
-function gitHub(path String, jq String) returns String throws sys.Failure
+// gitHub is what `gh api` gives for the path, filtered by the jq expression; gh fills in the owner and the name of the repository
+// at root.
+function gitHub(root String, path String, jq String) returns String throws sys.Failure
 	var args = StringArray.create(0)
 	args.append(["api", path.clone(), "--jq", jq.clone()])
-	let out = try sys.ran("", env: sys.noEnvironment(), name: "gh", args: args)
+	let out = try sys.ran(root, env: sys.noEnvironment(), name: "gh", args: args)
 	if not out.succeeded then throw sys.fail("gh api {path}: {out.ending}: {out.output.trim()}")
 	return out.standardOutput.clone()
 end 'gitHub'
@@ -549,13 +551,13 @@ end 'mainVerdicts'
 
 function verdictOf(sha String, source StatusSource) returns String throws sys.Failure
 	return match source 'source'
-		github gives try verdictOnGitHub(sha)
+		github(root) gives try verdictOnGitHub(root, sha: sha)
 		listed(lines) gives try listedVerdict(sha, lines: lines)
 	end 'source'
 end 'verdictOf'
 
-function verdictOnGitHub(sha String) returns String throws sys.Failure
-	let status = (try gitHub("repos/\{owner\}/\{repo\}/commits/{sha}/status", jq: ".statuses[] | select(.context == \"{verdictContext}\") | [.state, (.target_url // \"\")] | join(\"\\t\")")).trim().clone()
+function verdictOnGitHub(root String, sha String) returns String throws sys.Failure
+	let status = (try gitHub(root, path: "repos/\{owner\}/\{repo\}/commits/{sha}/status", jq: ".statuses[] | select(.context == \"{verdictContext}\") | [.state, (.target_url // \"\")] | join(\"\\t\")")).trim().clone()
 	if status == "" then return "{sha}\t{verdictNone}\t"
 	return "{sha}\t{status}"
 end 'verdictOnGitHub'
@@ -623,13 +625,13 @@ end 'runLine'
 // changedPaths are the files that the change touches against the revision since: those of its commits, the working tree's
 // uncommitted changes and the files that git does not know yet, as the repository's paths with slashes, sorted. Without a
 // revision it is the merge base with origin/main, which is what a rebased tip adds to main, and since is set to it.
-function changedPaths(mutates since String) returns StringArray throws sys.Failure
-	try resolveSince(since)
+function changedPaths(root String, mutates since String) returns StringArray throws sys.Failure
+	try resolveSince(root, since: since)
 	let none = sys.noEnvironment()
 	var diff = suites.words("diff --name-only --no-renames")
 	diff.push(since.clone())
-	let changed = try sys.capture("", env: none, name: "git", args: diff)
-	let untracked = try sys.capture("", env: none, name: "git", args: suites.words("ls-files --others --exclude-standard"))
+	let changed = try sys.capture(root, env: none, name: "git", args: diff)
+	let untracked = try sys.capture(root, env: none, name: "git", args: suites.words("ls-files --others --exclude-standard"))
 	var paths = StringArray.create(0)
 	for path in "{changed}\n{untracked}".splitOn() 'paths'
 		if not paths.contains(path) then paths.push(path.clone())
@@ -639,16 +641,16 @@ function changedPaths(mutates since String) returns StringArray throws sys.Failu
 end 'changedPaths'
 
 // resolveSince sets since, when it is "", to the merge base of HEAD with origin/main.
-function resolveSince(mutates since String) throws sys.Failure
+function resolveSince(root String, mutates since String) throws sys.Failure
 	if since != "" then return
-	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: suites.words("merge-base origin/main HEAD"))
+	let out = try sys.ran(root, env: sys.noEnvironment(), name: "git", args: suites.words("merge-base origin/main HEAD"))
 	if not out.succeeded then throw sys.fail("{out.output}: name the revision the change is made on with {sinceFlag}<rev>, or fetch origin/main")
 	since = out.standardOutput.trim().clone()
 end 'resolveSince'
 
 // head is HEAD's short name, or HEAD where git cannot say.
-function head() returns String
-	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: suites.words("rev-parse --short=8 HEAD")) otherwise return "HEAD"
+function head(root String) returns String
+	let out = try sys.ran(root, env: sys.noEnvironment(), name: "git", args: suites.words("rev-parse --short=8 HEAD")) otherwise return "HEAD"
 	if not out.succeeded then return "HEAD"
 	return out.standardOutput.trim().clone()
 end 'head'

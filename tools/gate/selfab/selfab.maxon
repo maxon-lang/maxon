@@ -107,7 +107,7 @@ export function parseOptions(args StringArray) returns Parsed
 end 'parseOptions'
 
 // run is the command: it builds the two compilers, measures them, and says what it found.
-export function run(args StringArray, table hosts.Targets) returns ExitCode
+export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
 	var o = Options.defaults()
 	var refusedLine = false
 	match parseOptions(args) 'parsed'
@@ -118,7 +118,7 @@ export function run(args StringArray, table hosts.Targets) returns ExitCode
 		printError("{usageText()}\n")
 		return exitUsage
 	end 'usage'
-	try compare(o, table: table) otherwise (error) 'failed'
+	try compare(root, o: o, table: table) otherwise (error) 'failed'
 		printError("selfab: {error.text()}\n")
 		return exitFailure
 	end 'failed'
@@ -133,13 +133,15 @@ let exitUsage = 2 as ExitCode
 
 // Side is one of the two versions compared: the checkout its sources are in and the C1 that builds them.
 export type Side
+	// root is the root of the repository the gate runs in, which tree may be another checkout of.
+	export var root as String
 	export var name as String
 	export var tree as String
 	export var compiler as String
 	export var spelling as hosts.OutputSpelling
 
-	static function make(name String, tree String) returns Side
-		return Side{name: name.clone(), tree: tree.clone(), compiler: "", spelling: hosts.OutputSpelling.flag}
+	static function make(root String, name String, tree String) returns Side
+		return Side{root: root.clone(), name: name.clone(), tree: tree.clone(), compiler: "", spelling: hosts.OutputSpelling.flag}
 	end 'make'
 
 	// output is where a build of the side writes its executable, inside the checkout, which is where its runtime/ is.
@@ -161,10 +163,10 @@ end 'Side'
 
 // compare builds the two compilers, measures them and says what it found, and removes what it made, whether or not it
 // succeeded.
-function compare(o Options, table hosts.Targets) throws sys.Failure
-	let root = try sys.absolute(o.root)
-	var b = Side.make("B (working tree)", tree: root)
-	try comparedWith(o, root: root, table: table, b: b) otherwise (error) 'failed'
+function compare(root String, o Options, table hosts.Targets) throws sys.Failure
+	let tree = try sys.absolute(root, path: o.root)
+	var b = Side.make(root, name: "B (working tree)", tree: tree)
+	try comparedWith(root, o: o, tree: tree, table: table, b: b) otherwise (error) 'failed'
 		removeBuilt(b)
 		throw error
 	end 'failed'
@@ -172,30 +174,30 @@ function compare(o Options, table hosts.Targets) throws sys.Failure
 end 'compare'
 
 // comparedWith builds B and measures it against A: the compiler given, or one built in a worktree of the base, which it removes,
-// whether or not the measurement succeeded.
-function comparedWith(o Options, root String, table hosts.Targets, mutates b Side) throws sys.Failure
+// whether or not the measurement succeeded. The tree is the absolute one of B, and a compiler given is a path from root.
+function comparedWith(root String, o Options, tree String, table hosts.Targets, mutates b Side) throws sys.Failure
 	try buildC1(b, table: table)
 	if o.baseCompiler != "" 'given'
-		var a = Side.make("A ({o.baseCompiler})", tree: root)
-		try measured(o, root: root, table: table, a: a, b: b, compiler: o.baseCompiler)
+		var a = Side.make(root, name: "A ({o.baseCompiler})", tree: tree)
+		try measured(o, tree: tree, table: table, a: a, b: b, compiler: try sys.absolute(root, path: o.baseCompiler))
 		return
 	end 'given'
-	let worktree = try sys.Worktree.add(root, revision: o.base, prefix: "selfab-")
-	var a = Side.make("A ({o.base})", tree: worktree.tree)
-	try measured(o, root: root, table: table, a: a, b: b, compiler: "") otherwise (error) 'failed'
+	let worktree = try sys.Worktree.add(tree, revision: o.base, prefix: "selfab-")
+	var a = Side.make(root, name: "A ({o.base})", tree: worktree.tree)
+	try measured(o, tree: tree, table: table, a: a, b: b, compiler: "") otherwise (error) 'failed'
 		worktree.remove()
 		throw error
 	end 'failed'
 	worktree.remove()
 end 'comparedWith'
 
-// measured measures the two sides, A's compiler the one given, or built from its tree where none is.
-function measured(o Options, root String, table hosts.Targets, mutates a Side, b Side, compiler String) throws sys.Failure
+// measured measures the two sides, A's compiler the one given, by its absolute path, or built from its tree where none is.
+function measured(o Options, tree String, table hosts.Targets, mutates a Side, b Side, compiler String) throws sys.Failure
 	if compiler == "" 'build'
 		try buildC1(a, table: table)
 	end 'build' else 'given'
-		a.compiler = try sys.absolute(compiler)
-		a.spelling = try hosts.outputSpelling(a.compiler)
+		a.compiler = compiler.clone()
+		a.spelling = try hosts.outputSpelling(a.root, compiler: a.compiler)
 	end 'given'
 	var timesA = Times.create(0)
 	var timesB = Times.create(0)
@@ -208,7 +210,7 @@ function measured(o Options, root String, table hosts.Targets, mutates a Side, b
 	let reportB = try inspect(b, counter: b.compiler)
 	printChecks(a, b: b, reportA: reportA, reportB: reportB)
 	if o.note != "" 'row'
-		let row = try tableRow(root, note: o.note, timesA: timesA, timesB: timesB, b: reportB)
+		let row = try tableRow(tree, note: o.note, timesA: timesA, timesB: timesB, b: reportB)
 		print("\n{row}\n")
 	end 'row'
 end 'measured'
@@ -216,7 +218,7 @@ end 'measured'
 // buildC1 builds maxon-bin/ of the side's checkout with the seed in that checkout's .bootstrap/, against its release's library
 // (compilers.seedFor), into its bin/.
 function buildC1(mutates s Side, table hosts.Targets) throws sys.Failure
-	let seedPath = try compilers.seedFor(s.tree, table: table)
+	let seedPath = try compilers.seedFor(s.root, tree: s.tree, table: table)
 	let bin = FilePath.joinedSpelling(s.tree, name: binName)
 	try sys.makeDirectories(bin)
 	let compiler = FilePath.joinedSpelling(bin, name: "{compilerName}{hosts.executableSuffix()}")
@@ -226,9 +228,9 @@ function buildC1(mutates s Side, table hosts.Targets) throws sys.Failure
 	args.push("maxon-bin")
 	args.push(hosts.noDebugInfoFlag.clone())
 	args.push(compilers.bootstrapFlag)
-	args.append(hosts.outputArgs(try hosts.outputSpelling(seedPath), path: compiler))
+	args.append(hosts.outputArgs(try hosts.outputSpelling(s.root, compiler: seedPath), path: compiler))
 	try compilers.buildDiscarded(s.tree, env: compilers.cacheOffEnvironment(), compiler: seedPath, args: args, what: "selfab: the build of C1 of {s.name}")
-	s.spelling = try hosts.outputSpelling(compiler)
+	s.spelling = try hosts.outputSpelling(s.root, compiler: compiler)
 	s.compiler = compiler
 end 'buildC1'
 
@@ -293,14 +295,13 @@ function touchCases() returns TouchCases
 end 'touchCases'
 
 // newIncremental copies the side's tree and compiler, for touches of each touch case's module, and builds maxon-bin/ there once,
-// newIncremental copies the side's tree and compiler, for touches of each touch case's module, and builds maxon-bin/ there once,
 // which fills the copy's cache.
 function newIncremental(s Side) returns selftouch.Copy throws sys.Failure
 	var modules = StringArray.create(0)
 	for c in touchCases() 'cases'
 		modules.push(c.module.clone())
 	end 'cases'
-	var copied = try selftouch.Copy.make(s.tree, compiler: s.compiler, modules: modules)
+	var copied = try selftouch.Copy.make(s.root, tree: s.tree, compiler: s.compiler, modules: modules)
 	printError("warming the cache of {s.name}\n")
 	var log = ""
 	_ = try copied.build(log) otherwise (error) 'cold'
@@ -376,13 +377,13 @@ end 'printChecks'
 
 // tableRow is the row of docs/self-compile-times.md that the measurement of full builds makes, with the note as its
 // description.
-function tableRow(root String, note String, timesA Times, timesB Times, b Report) returns String throws sys.Failure
+function tableRow(tree String, note String, timesA Times, timesB Times, b Report) returns String throws sys.Failure
 	var revParse = StringArray.create(0)
 	revParse.append(["rev-parse", "--short", "HEAD"])
-	var commit = (try sys.capture(root, env: sys.noEnvironment(), name: "git", args: revParse)).trim().clone()
+	var commit = (try sys.capture(tree, env: sys.noEnvironment(), name: "git", args: revParse)).trim().clone()
 	var status = StringArray.create(0)
 	status.append(["status", "--porcelain", "--untracked-files=no"])
-	let dirty = try sys.capture(root, env: sys.noEnvironment(), name: "git", args: status)
+	let dirty = try sys.capture(tree, env: sys.noEnvironment(), name: "git", args: status)
 	if dirty.trim() != "" then commit = "{commit}+"
 	let medianA = medianMillis(timesA)
 	let medianB = medianMillis(timesB)

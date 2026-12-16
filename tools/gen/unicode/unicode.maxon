@@ -140,14 +140,14 @@ type Table
 	end 'categoryOf'
 end 'Table'
 
-// run is every output: the grapheme table's files, then the category tables'.
-export function run() returns output.Outputs throws Problem
-	let src = try output.readText(tablePath) otherwise (error) 'unread'
+// run is every output of the repository at root: the grapheme table's files, then the category tables'.
+export function run(root String) returns output.Outputs throws Problem
+	let src = try output.readText(root, path: tablePath) otherwise (error) 'unread'
 		throw Problem.file(error)
 	end 'unread'
 	let table = try readTable(src)
-	let text = try graphemeText(table)
-	let ucd = try ucdText(table)
+	let text = try graphemeText(root, table: table)
+	let ucd = try ucdText(root, table: table)
 	var outs = output.Outputs.create(0)
 	for path in ucdOutputPaths() 'ucd'
 		outs.push(output.Output.make(path.clone(), code: "// {header}\n{ucd}"))
@@ -190,9 +190,9 @@ end 'DataLine'
 
 typealias DataLines = Array with DataLine
 
-// dataFile is the data lines of the data file at path.
-function dataFile(path String) returns DataLines throws Problem
-	let src = try output.readText(path) otherwise (error) 'unread'
+// dataFile is the data lines of the data file of the repository at root at path.
+function dataFile(root String, path String) returns DataLines throws Problem
+	let src = try output.readText(root, path: path) otherwise (error) 'unread'
 		throw Problem.file(error)
 	end 'unread'
 	return dataLines(src)
@@ -272,9 +272,9 @@ function fillLine(mutates values ByteArray, path String, d DataLine, v Count) th
 end 'fillLine'
 
 // readProperties sets the class of each code point that a data file gives a property of a class, in the order of the file.
-function readProperties(file String, table Table, mutates class ByteArray) throws Problem
+function readProperties(root String, file String, table Table, mutates class ByteArray) throws Problem
 	let path = "{ucdDir}{file}"
-	for d in try dataFile(path) 'lines'
+	for d in try dataFile(root, path: path) 'lines'
 		let c = table.classOf(d.value)
 		if not c.isSome() then continue 'lines'
 		try fillLine(class, path: path, d: d, v: c.clone().unwrap())
@@ -307,10 +307,10 @@ function pushDigits(mutates out ByteArray, value Count, count Count)
 end 'pushDigits'
 
 // graphemeText is the generated Maxon of the grapheme table.
-function graphemeText(table Table) returns String throws Problem
+function graphemeText(root String, table Table) returns String throws Problem
 	var class = ByteArray.create(codePointCount)
-	try readProperties(graphemeBreakFile, table: table, class: class)
-	try readProperties(emojiDataFile, table: table, class: class)
+	try readProperties(root, file: graphemeBreakFile, table: table, class: class)
+	try readProperties(root, file: emojiDataFile, table: table, class: class)
 	// The runtime computes the Hangul syllables, so the data must agree with the rule it is given.
 	for cp in hangulFirst upto hangulLast + 1 'hangul'
 		if (try class.get(cp) otherwise panic("unicode: a syllable past the table")) as Count != hangulClass(cp, table: table) then throw Problem.hangul(cp)
@@ -359,10 +359,10 @@ end 'graphemeText'
 // ucdText is the text of the two tables that __Builtins.ucdByteAt and __Builtins.ucdI64At read in the runtime
 // (runtime/ucd.maxon), maxon's ucd_bmp.bin and ucd_supp.bin as strings: the General_Category of each code point of the
 // BMP, one character a code point, and the sorted ranges of one assigned category above it, one entry a range.
-function ucdText(table Table) returns String throws Problem
+function ucdText(root String, table Table) returns String throws Problem
 	let path = "{ucdDir}{generalCategoryFile}"
 	var category = ByteArray.create(codePointCount)
-	for d in try dataFile(path) 'lines'
+	for d in try dataFile(root, path: path) 'lines'
 		let n = table.categoryOf(d.value)
 		if not n.isSome() then throw Problem.unknownCategory(path.clone(), line: d.line, name: d.value.clone())
 		try fillLine(category, path: path, d: d, v: n.clone().unwrap())

@@ -1,0 +1,38 @@
+let OwnDirectoryCaseDirName = "cli-test-starts-each-file-of-tests-in-its-own-directory-from-any-directory"
+
+// OwnDirectoryModulePaths are the directories, from the root, of the modules that hold a file of tests, one inside the other,
+// so that a run reading from one directory for both reads the wrong file for one of them.
+let OwnDirectoryModulePaths = ["a", "a/b"]
+
+let OwnDirectoryFileName = "here.txt"
+
+// stagedOwnDirectoryProject stages a project each of whose modules of OwnDirectoryModulePaths holds a file that names the
+// module and a file of one test that reads it by its bare name, and is the root.
+function stagedOwnDirectoryProject() returns FilePath
+	let root = harness.freshOutsideCheckoutDir(OwnDirectoryCaseDirName)
+	harness.writeStagedFile(root.join("own.maxproj"), content: "")
+	harness.writeStagedFile(root.join(harness.StagedProgramFileName), content: harness.WellFormedMainSource)
+	for path in OwnDirectoryModulePaths 'modules'
+		var dir = root.clone()
+		for name in path.split("/") 'names'
+			dir = harness.stagingDir("{dir.join(name).path}")
+		end 'names'
+		let name = path.replace("/", with: "")
+		harness.writeStagedFile(dir.join(OwnDirectoryFileName), content: name)
+		harness.writeStagedFile(dir.join("{name}.maxtest"), content: "test '{name} reads the file beside it'\n\tlet here = try FilePath.from(\"{OwnDirectoryFileName}\") otherwise panic(\"not a path\")\n\tlet text = try File.readText(here) otherwise panic(\"no {OwnDirectoryFileName} in the directory the test started in\")\n\tif text != \"{name}\" then panic(\"read the {OwnDirectoryFileName} of module \{text\}\")\nend '{name} reads the file beside it'\n")
+	end 'modules'
+	return root
+end 'stagedOwnDirectoryProject'
+
+// passesFrom runs the tests of the root from start and holds every one to passing.
+function passesFrom(root FilePath, start FilePath) throws TestFailure
+	let report = jsonReport([TestCommandName, "{root.path}", JsonFlag], dir: start)
+	try Expect.equal(passedCount(report), expected: OwnDirectoryModulePaths.count() as JsonInt, message: "the run of {root.path} started in {start.path} read each test's file from the test's own directory")
+end 'passesFrom'
+
+test 'each file of tests reads its tree from its own directory, whether the run starts at the root or in a module'
+	let root = stagedOwnDirectoryProject()
+	try passesFrom(root, start: root)
+	try passesFrom(root, start: root.join("a").join("b"))
+	harness.discardStagedDir(root)
+end 'each file of tests reads its tree from its own directory, whether the run starts at the root or in a module'

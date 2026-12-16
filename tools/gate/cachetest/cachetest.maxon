@@ -77,10 +77,10 @@ let uncopiedBodyLines = 400
 let copiedBodyLines = 120
 
 // run is the test, on all workers and then on one.
-export function run(compiler String) throws sys.Failure
+export function run(root String, compiler String) throws sys.Failure
 	var failures = StringArray.create(0)
 	for procs in ["", "1"] 'procs'
-		try CaseRun.run(compiler, testCase: casePath(testCase), procs: procs) otherwise (error) 'failed'
+		try CaseRun.run(root, compiler: compiler, testCase: testCase, procs: procs) otherwise (error) 'failed'
 			let workers = "all workers" if procs == "" else "{procs} worker"
 			failures.push("cache ({workers}): {error.text()}")
 		end 'failed'
@@ -88,13 +88,14 @@ export function run(compiler String) throws sys.Failure
 	if failures.count() > 0 then throw sys.fail(failures.joined(separator: "\n"))
 end 'run'
 
-function casePath(name String) returns String
-	return FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "modules"), name: name)
+function casePath(repository String, name String) returns String
+	return sys.inRoot(repository, path: FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "modules"), name: name))
 end 'casePath'
 
 // Run is one run of the test: the copy of the project, its cache, the environments of its builds and the flags every one of
-// them is given.
+// them is given. Its builds run in repository, the root of the repository, and its files are under root, a directory of the run's own.
 type Run
+	var repository as String
 	var compiler as String
 	var root as String
 	var project as String
@@ -102,8 +103,8 @@ type Run
 	var uncachedEnv as EnvMap
 	var everyBuild as StringArray
 
-	static function make(compiler String, root String, project String, consumes env EnvMap, consumes uncachedEnv EnvMap) returns Run
-		return Run{compiler: compiler.clone(), root: root.clone(), project: project.clone(), env: env, uncachedEnv: uncachedEnv, everyBuild: StringArray.create(0)}
+	static function make(repository String, compiler String, root String, project String, consumes env EnvMap, consumes uncachedEnv EnvMap) returns Run
+		return Run{repository: repository.clone(), compiler: compiler.clone(), root: root.clone(), project: project.clone(), env: env, uncachedEnv: uncachedEnv, everyBuild: StringArray.create(0)}
 	end 'make'
 
 	// exeOf is where the build of the name is: every build is under one file name, each in a directory of its own, since a Mach-O
@@ -118,13 +119,13 @@ type Run
 		args.append(everyBuild.clone())
 		args.append(flags.clone())
 		args.push(rebuildFlag)
-		return try compilers.buildArgs(compiler, path: exeOf(name), args: args)
+		return try compilers.buildArgs(repository, compiler: compiler, path: exeOf(name), args: args)
 	end 'buildArgs'
 
 	// attempt is how the build of the project with the flags in the environment, to exeOf(name), ended, failed or not.
 	function attempt(buildEnv EnvMap, name String, flags StringArray) returns sys.Ran throws sys.Failure
 		try sys.makeDirectories(try sys.directoryOf(exeOf(name)))
-		return try sys.ran("", env: buildEnv, name: compiler, args: try self.buildArgs(name, flags: flags))
+		return try sys.ran(repository, env: buildEnv, name: compiler, args: try self.buildArgs(name, flags: flags))
 	end 'attempt'
 
 	// built is what the compiler wrote building the project with the flags in the environment, to exeOf(name).
@@ -201,7 +202,7 @@ type Run
 	function tested() throws sys.Failure
 		var args = StringArray.create(0)
 		args.append(["test", project.clone()])
-		_ = try sys.capture("", env: env, name: compiler, args: args)
+		_ = try sys.capture(repository, env: env, name: compiler, args: args)
 	end 'tested'
 
 	// runtimeNotCompiled holds a warm build to find the runtime's code in the cache under the key its source's digest makes, with
@@ -257,6 +258,7 @@ function modifiedTime(path String) returns String throws sys.Failure
 end 'modifiedTime'
 
 type CaseRun implements sys.DirectoryWork
+	var repository as String
 	var compiler as String
 	var testCase as String
 	var procs as String
@@ -268,7 +270,7 @@ type CaseRun implements sys.DirectoryWork
 		env.upsert(selftouch.cacheVariable.clone(), value: FilePath.joinedSpelling(root, name: cacheDirectory))
 		if procs != "" then env.upsert(maxProcsVariable.clone(), value: procs.clone())
 		let uncachedEnv = compilers.cacheOffIn(env)
-		let r = Run.make(compiler, root: root, project: project, env: env, uncachedEnv: uncachedEnv)
+		let r = Run.make(repository, compiler: compiler, root: root, project: project, env: env, uncachedEnv: uncachedEnv)
 		try r.heldColdAndWarm()
 		try r.runtimeNotCompiled()
 		// The module that inlines a leaf that moved must not keep the rows of its unit.
@@ -280,7 +282,7 @@ type CaseRun implements sys.DirectoryWork
 		_ = try r.uncached("edited-uncached")
 		try r.same("edited", other: "edited-uncached", what: "after a misprediction the build differs from the uncached one")
 		try r.same("edited-warm", other: "edited-uncached", what: "the warm build of the edited source differs from the uncached one")
-		let printed = try sys.capture("", env: sys.noEnvironment(), name: r.exeOf("edited"), args: StringArray.create(0))
+		let printed = try sys.capture(repository, env: sys.noEnvironment(), name: r.exeOf("edited"), args: StringArray.create(0))
 		if printed.trim() == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
 		// Two edits of main's body: the first checks the module main names again and keeps its checked state, the second loads that
 		// state instead.
@@ -294,14 +296,14 @@ type CaseRun implements sys.DirectoryWork
 		end 'edits'
 		if not (try keptCheckedState(selftouch.moduleCacheIn(FilePath.joinedSpelling(root, name: cacheDirectory)))) then throw sys.fail("no checked state was kept")
 		_ = try r.built(r.env, name: "verified", flags: verifyCacheFlags())
-		try runEditCases(FilePath.joinedSpelling(root, name: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
+		try runEditCases(repository, root: FilePath.joinedSpelling(root, name: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
 	end 'runIn'
 
 	// run stages the run inside the checkout, as the tiers case's copy of the compiler finds the standard library and the
 	// runtime by walking up from where it is.
-	static function run(compiler String, testCase String, procs String) throws sys.Failure
-		var staged = CaseRun{compiler: compiler.clone(), testCase: testCase.clone(), procs: procs.clone()}
-		try sys.inDirectory(try sys.temporaryDirectoryIn(try sys.absolute(stagingParent), prefix: stagingPrefix), work: staged)
+	static function run(repository String, compiler String, testCase String, procs String) throws sys.Failure
+		var staged = CaseRun{repository: repository.clone(), compiler: compiler.clone(), testCase: casePath(repository, name: testCase), procs: procs.clone()}
+		try sys.inDirectory(try sys.temporaryDirectoryIn(try sys.absolute(repository, path: stagingParent), prefix: stagingPrefix), work: staged)
 	end 'run'
 end 'CaseRun'
 
@@ -464,26 +466,26 @@ function editCases() returns EditCases
 end 'editCases'
 
 // runEditCases runs every case, so that one failure names every case that fails.
-function runEditCases(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+function runEditCases(repository String, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	var failures = StringArray.create(0)
 	for c in editCases() 'cases'
-		try runEditCase(c, root: FilePath.joinedSpelling(root, name: c.label), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'failed'
+		try runEditCase(repository, c: c, root: FilePath.joinedSpelling(root, name: c.label), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'failed'
 			failures.push("{c.label} ({c.project}): {error.text()}")
 		end 'failed'
 	end 'cases'
-	try runMovedModules(FilePath.joinedSpelling(root, name: movedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'moved'
+	try runMovedModules(repository, root: FilePath.joinedSpelling(root, name: movedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'moved'
 		failures.push("{movedLabel} ({movedProject}): {error.text()}")
 	end 'moved'
-	try runTiers(FilePath.joinedSpelling(root, name: tiersLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'tiers'
+	try runTiers(repository, root: FilePath.joinedSpelling(root, name: tiersLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'tiers'
 		failures.push("{tiersLabel}: {error.text()}")
 	end 'tiers'
-	try runEntry(FilePath.joinedSpelling(root, name: entryLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'entry'
+	try runEntry(repository, root: FilePath.joinedSpelling(root, name: entryLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'entry'
 		failures.push("{entryLabel}: {error.text()}")
 	end 'entry'
-	try runMixed(FilePath.joinedSpelling(root, name: mixedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'mixed'
+	try runMixed(repository, root: FilePath.joinedSpelling(root, name: mixedLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'mixed'
 		failures.push("{mixedLabel}: {error.text()}")
 	end 'mixed'
-	try runBrands(FilePath.joinedSpelling(root, name: brandsLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'brands'
+	try runBrands(repository, root: FilePath.joinedSpelling(root, name: brandsLabel), compiler: compiler, env: env, uncachedEnv: uncachedEnv) otherwise (error) 'brands'
 		failures.push("{brandsLabel}: {error.text()}")
 	end 'brands'
 	if failures.count() > 0 then throw sys.fail("{failures.count()} cases of edits failed:\n{failures.joined(separator: "\n")}")
@@ -513,15 +515,15 @@ let earlyModuleText = "export function first() returns Count\n\treturn 1\nend 'f
 // which gives the modules they share other places among the compile's modules. Those modules' entries serve both compiles, keyed
 // by their text and path alone, so what their summaries hold, the facts their checks inferred from bodies among them, must not
 // depend on a module's place: --verify-cache makes every summary again and holds it to the entry.
-function runMovedModules(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+function runMovedModules(repository String, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let shared = cacheUnder(root, env: env)
 	let firstRoot = FilePath.joinedSpelling(root, name: "first")
-	let first = Run.make(compiler, root: firstRoot, project: FilePath.joinedSpelling(firstRoot, name: projectDirectory), env: shared.clone(), uncachedEnv: uncachedEnv.clone())
-	try sys.copyTree(casePath(movedProject), to: first.project)
+	let first = Run.make(repository, compiler: compiler, root: firstRoot, project: FilePath.joinedSpelling(firstRoot, name: projectDirectory), env: shared.clone(), uncachedEnv: uncachedEnv.clone())
+	try sys.copyTree(casePath(repository, name: movedProject), to: first.project)
 	_ = try first.cached(cachedName)
 	let secondRoot = FilePath.joinedSpelling(root, name: "second")
-	let second = Run.make(compiler, root: secondRoot, project: FilePath.joinedSpelling(secondRoot, name: projectDirectory), env: shared, uncachedEnv: uncachedEnv.clone())
-	try sys.copyTree(casePath(movedProject), to: second.project)
+	let second = Run.make(repository, compiler: compiler, root: secondRoot, project: FilePath.joinedSpelling(secondRoot, name: projectDirectory), env: shared, uncachedEnv: uncachedEnv.clone())
+	try sys.copyTree(casePath(repository, name: movedProject), to: second.project)
 	try writeModule(second.project, module: earlyModule, text: earlyModuleText)
 	try Edit.make(mainFile, before: "\treturn 0\n", after: "\t_ = {earlyModule}.first()\n\treturn 0\n").apply(second.project)
 	_ = try second.built(second.env, name: cachedName, flags: verifyCacheFlags())
@@ -576,15 +578,15 @@ end 'Drafts'
 // it in the compiler's tier, and with compiler, which compiles it in the program's tier and refuses the reader's built-in. The
 // builds in the program's tier must equal the uncached one: after one build in the compiler's tier, whose units the cache holds,
 // and after two more, the second of which keeps the reader's checked state, which a build that finds it restores.
-function runTiers(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+function runTiers(repository String, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let copyDirectory = FilePath.joinedSpelling(root, name: tiersCompilerDirectory)
 	try sys.makeDirectories(copyDirectory)
 	let copy = FilePath.joinedSpelling(copyDirectory, name: try sys.baseName(compiler))
 	try sys.copyFile(compiler, to: copy)
 	let drafts = try Drafts.staged(FilePath.joinedSpelling(root, name: tiersProjectDirectory), module: readerModule, text: readerText, rootText: tiersRootText)
 	let shared = cacheUnder(root, env: env)
-	let compilerTier = Run.make(copy, root: root, project: drafts.project, env: shared.clone(), uncachedEnv: uncachedEnv.clone())
-	let programTier = Run.make(compiler, root: root, project: drafts.project, env: shared, uncachedEnv: uncachedEnv.clone())
+	let compilerTier = Run.make(repository, compiler: copy, root: root, project: drafts.project, env: shared.clone(), uncachedEnv: uncachedEnv.clone())
+	let programTier = Run.make(repository, compiler: compiler, root: root, project: drafts.project, env: shared, uncachedEnv: uncachedEnv.clone())
 	let noFlags = StringArray.create(0)
 	try drafts.draft(0)
 	_ = try compilerTier.built(compilerTier.env, name: "compiler-tier-0", flags: noFlags)
@@ -630,10 +632,10 @@ let entryRootText = "export function used() returns Count\n\treturn zed.code()\n
 // runEntry runs the tests of a project on one cache, three drafts of its root, the last of which keeps the checked state of
 // the module whose main is the program's entry in a build and no entry in those runs. A build on that cache must equal the
 // uncached one, and its program end with what that main returns.
-function runEntry(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+function runEntry(repository String, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let drafts = try Drafts.staged(FilePath.joinedSpelling(root, name: projectDirectory), module: entryModule, text: entryModuleText, rootText: entryRootText)
 	try sys.writeText(FilePath.joinedSpelling(drafts.project, name: entryTestFile), text: entryTestText)
-	let r = Run.make(compiler, root: root, project: drafts.project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
+	let r = Run.make(repository, compiler: compiler, root: root, project: drafts.project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
 	for n in 0 upto lastDraft 'drafts'
 		try drafts.draft(n)
 		try r.tested()
@@ -643,15 +645,15 @@ function runEntry(root String, compiler String, env EnvMap, uncachedEnv EnvMap) 
 	flags.push(countAllocationsFlag)
 	let uncached = try r.attempt(r.uncachedEnv, name: uncachedName, flags: flags)
 	try r.endedAlike(try r.attempt(r.env, name: cachedName, flags: flags), uncached: uncached, what: "runs of the tests")
-	let ran = try sys.ran("", env: sys.noEnvironment(), name: r.exeOf(cachedName), args: StringArray.create(0))
+	let ran = try sys.ran(repository, env: sys.noEnvironment(), name: r.exeOf(cachedName), args: StringArray.create(0))
 	if not ran.exitedWith(entryExit) then throw sys.fail("the program of the cached build, whose entry is {entryModule}'s main, ended with {ran.ending}, not exit code {entryExit}")
 end 'runEntry'
 
-function runEditCase(c EditCase, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+function runEditCase(repository String, c EditCase, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let project = FilePath.joinedSpelling(root, name: projectDirectory)
-	try sys.copyTree(casePath(c.project), to: project)
+	try sys.copyTree(casePath(repository, name: c.project), to: project)
 	try c.grown.apply(project)
-	var r = Run.make(compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
+	var r = Run.make(repository, compiler: compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
 	r.everyBuild = c.flags.clone()
 	_ = try r.cached(cachedName)
 	_ = try r.cached(cachedName)
@@ -665,8 +667,8 @@ end 'runEditCase'
 
 // coldAndWarm builds the project at project, written under root, uncached, then cold and warm on a cache of its own, each held
 // to the uncached build, and gives the run.
-function coldAndWarm(root String, project String, compiler String, env EnvMap, uncachedEnv EnvMap) returns Run throws sys.Failure
-	let r = Run.make(compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
+function coldAndWarm(repository String, root String, project String, compiler String, env EnvMap, uncachedEnv EnvMap) returns Run throws sys.Failure
+	let r = Run.make(repository, compiler: compiler, root: root, project: project, env: cacheUnder(root, env: env), uncachedEnv: uncachedEnv.clone())
 	try r.heldColdAndWarm()
 	return r
 end 'coldAndWarm'
@@ -687,13 +689,13 @@ let mixedRootText = "function main() returns ExitCode\n\tlet h = holder.hold(3 a
 
 // runMixed builds a project whose worker, edited in a body that no other module copies, compiles again while main and holder
 // come from the cache: the debug info must be the uncached build's, the types of the instances made in their bodies included.
-function runMixed(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+function runMixed(repository String, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let project = FilePath.joinedSpelling(root, name: projectDirectory)
 	try writeModule(project, module: holderModule, text: holderText)
 	try writeModule(project, module: workerModule, text: workerText)
 	try sys.writeText(FilePath.joinedSpelling(project, name: mainFile), text: mixedRootText)
 	try grownLine(moduleFile(workerModule), line: noteLine, copies: uncopiedBodyLines).apply(project)
-	let r = try coldAndWarm(root, project: project, compiler: compiler, env: env, uncachedEnv: uncachedEnv)
+	let r = try coldAndWarm(repository, root: root, project: project, compiler: compiler, env: env, uncachedEnv: uncachedEnv)
 	try Edit.make(moduleFile(workerModule), before: "hold(\"work\"", after: "hold(\"worked\"").apply(project)
 	_ = try r.uncached("edited-uncached")
 	try r.same("edited", other: "edited-uncached", what: "the build with worker compiled again differs from the uncached one")
@@ -709,12 +711,12 @@ let brandsTypeNames = ["] Callback ", "] Handler ", "] fn(Count) returns Count "
 
 // runBrands builds a project whose locals have three types of one link name, cold and warm, and holds the warm build's debug info
 // to the uncached build's and to naming the three.
-function runBrands(root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
+function runBrands(repository String, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let project = FilePath.joinedSpelling(root, name: projectDirectory)
 	try sys.makeDirectories(project)
 	try sys.writeText(FilePath.joinedSpelling(project, name: mainFile), text: brandsRootText)
-	let r = try coldAndWarm(root, project: project, compiler: compiler, env: env, uncachedEnv: uncachedEnv)
-	let types = try sys.capture("", env: sys.noEnvironment(), name: compiler, args: ["debug", "--dump-info", r.exeOf("warm"), "types"])
+	let r = try coldAndWarm(repository, root: root, project: project, compiler: compiler, env: env, uncachedEnv: uncachedEnv)
+	let types = try sys.capture(repository, env: sys.noEnvironment(), name: compiler, args: ["debug", "--dump-info", r.exeOf("warm"), "types"])
 	for name in brandsTypeNames 'names'
 		if not types.contains(name) then throw sys.fail("the warm build's debug info names no type \"{name}\": {types}")
 	end 'names'

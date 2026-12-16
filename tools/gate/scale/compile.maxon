@@ -19,6 +19,14 @@ let lintedPrefix = "Linted "
 // workPrefix names the directory of a ladder in bin/, which bindir owns.
 export let workPrefix = "scale-"
 
+// ladderWorkDirectory makes the directory of a ladder in the bin/ of the repository at root, spelled absolute: a compile runs in
+// the directory of a rung, so each path the compile is given must name the same place from there. That directory is the one a
+// compile may run in: the cost of a compile follows the entries of its working directory, and the work directory gains a program
+// with each attempt, which would make the second build of a rung allocate more than the first.
+export function ladderWorkDirectory(root String) returns String throws sys.Failure
+	return try sys.temporaryDirectoryIn(try sys.absolute(root, path: compilers.binDirectory), prefix: workPrefix)
+end 'ladderWorkDirectory'
+
 function buildEnvironment() returns EnvMap
 	var env = compilers.cacheOffEnvironment()
 	env.upsert(maxProcsVariable.clone(), value: oneWorker.clone())
@@ -144,34 +152,34 @@ union Running
 	// direct has the compiler itself run the compile at once, beside others if the caller's are.
 	direct
 
-	function ran(compiler String, job Job, args StringArray) returns Ended throws sys.Failure
+	function ran(compiler String, dir String, job Job, args StringArray) returns Ended throws sys.Failure
 		match self 'running'
-			recorded(baseline, log) then return try recordedCompile(compiler, job: job, args: args, baseline: baseline, log: log)
-			direct then return try directCompile(compiler, args: args)
+			recorded(baseline, log) then return try recordedCompile(compiler, dir: dir, job: job, args: args, baseline: baseline, log: log)
+			direct then return try directCompile(compiler, dir: dir, args: args)
 		end 'running'
 	end 'ran'
 end 'Running'
 
 // recordedCompile waits for a quiet machine only before a build, whose processor time is a figure of the row: a lint is judged by
 // its allocations alone, which nothing beside it changes.
-function recordedCompile(compiler String, job Job, args StringArray, baseline quiet.Baseline, log quiet.Log) returns Ended throws sys.Failure
+function recordedCompile(compiler String, dir String, job Job, args StringArray, baseline quiet.Baseline, log quiet.Log) returns Ended throws sys.Failure
 	match job.series 'series'
-		build then return try settledBuild(compiler, what: job.words(), args: args, baseline: baseline, log: log)
-		lint then return try directCompile(compiler, args: args)
+		build then return try settledBuild(compiler, dir: dir, what: job.words(), args: args, baseline: baseline, log: log)
+		lint then return try directCompile(compiler, dir: dir, args: args)
 	end 'series'
 end 'recordedCompile'
 
-function settledBuild(compiler String, what String, args StringArray, baseline quiet.Baseline, log quiet.Log) returns Ended throws sys.Failure
+function settledBuild(compiler String, dir String, what String, args StringArray, baseline quiet.Baseline, log quiet.Log) returns Ended throws sys.Failure
 	_ = try quiet.settle(what, baseline: baseline, log: log)
 	let bracket = try quiet.Bracket.open()
-	let timed = try selftouch.timedBuild("", env: buildEnvironment(), compiler: compiler, args: args)
+	let timed = try selftouch.timedBuild(dir, env: buildEnvironment(), compiler: compiler, args: args)
 	let cpu = try quiet.childCpu(timed.out.usage)
 	let busy = try bracket.verdict(cpu, baseline: baseline, what: what, log: log)
 	return Ended.make(timed.out.clone(), cpu: cpu, peak: sys.bytesOf(timed.out.usage.peakResident), busy: busy)
 end 'settledBuild'
 
-function directCompile(compiler String, args StringArray) returns Ended throws sys.Failure
-	let out = try sys.ran("", env: buildEnvironment(), name: compiler, args: args)
+function directCompile(compiler String, dir String, args StringArray) returns Ended throws sys.Failure
+	let out = try sys.ran(dir, env: buildEnvironment(), name: compiler, args: args)
 	let cpu = try quiet.childCpu(out.usage)
 	return Ended.make(out.clone(), cpu: cpu, peak: sys.bytesOf(out.usage.peakResident), busy: "")
 end 'directCompile'
@@ -179,7 +187,7 @@ end 'directCompile'
 // compiledOnce runs the job's compile, uncached, on one worker and unpreempted, and reads its --timings report. A build's program
 // must print the rung's witness, and a lint must find nothing.
 function compiledOnce(running Running, compiler String, written WrittenRung, job Job) returns Built throws sys.Failure
-	let ended = try running.ran(compiler, job: job, args: written.args(job))
+	let ended = try running.ran(compiler, dir: written.dir, job: job, args: written.args(job))
 	let out = ended.out
 	if not out.succeeded then throw sys.fail("{job.words()}: {out.ending}\n{out.output}")
 	match job.series 'series'
@@ -199,7 +207,7 @@ end 'checkLintClean'
 // checkWitness runs a rung's program, which must print the witness that the generator computed for it. A driver may print a
 // line of its own before main's witness (the coverage driver does), so the witness is the last line.
 function checkWitness(program String, witness String) throws sys.Failure
-	let out = try sys.ran("", env: sys.noEnvironment(), name: program, args: StringArray.create(0))
+	let out = try sys.ran(try sys.directoryOf(program), env: sys.noEnvironment(), name: program, args: StringArray.create(0))
 	let expected = "{witness}\n"
 	if not out.succeeded or (out.standardOutput != expected and not out.standardOutput.endsWith("\n{expected}")) then throw sys.fail("{program} printed \"{out.standardOutput}\" and {out.endText()}, where the generator computed \"{witness}\"")
 end 'checkWitness'

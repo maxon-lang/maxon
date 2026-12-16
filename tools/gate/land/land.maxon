@@ -449,7 +449,7 @@ export type Landing
 	// recheckRebased writes the generated files again where the rebase calls for it and puts them into the tip, then runs the focused
 	// gate on the rebased tip over the paths the rebase calls for, puts what that wrote again into the tip too, and gives those paths.
 	function recheckRebased(mutates self, own StringArray, over StringArray, resolved StringArray) returns check.Rebased throws sys.Failure
-		let rebased = check.rebasedPaths(own, over: over, resolved: resolved)
+		let rebased = check.rebasedPaths(repo.dir, own: own, over: over, resolved: resolved)
 		if rebased.regenerates() 'regenerate'
 			try self.regenerate() otherwise (error) 'unwritten'
 				throw sys.fail("landing stopped at writing the generated files again after the rebase: {error.text()}")
@@ -500,9 +500,9 @@ export type Landing
 
 	function focusedGate(mutates self, over GateOver, table hosts.Targets) throws sys.Failure
 		let held = try self.underMachine()
-		check.mainCINote()
+		check.mainCINote(repo.dir)
 		var since = ""
-		var run = try over.run(since, table: table) otherwise (error) 'unchanged'
+		var run = try over.run(repo.dir, since: since, table: table) otherwise (error) 'unchanged'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unchanged'
@@ -548,7 +548,7 @@ export type Landing
 
 	function regenerateGate(mutates self, table hosts.Targets) throws sys.Failure
 		let held = try self.underMachine()
-		try programs.generate(table) otherwise (error) 'failed'
+		try programs.generate(repo.dir, table: table) otherwise (error) 'failed'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'failed'
@@ -585,13 +585,13 @@ export type Landing
 		let held = try self.underMachine() otherwise (error) 'unlocked'
 			return Row.unrecorded(sys.firstLine(error.text()))
 		end 'unlocked'
-		let gate = try programs.pushedGate(checks.gateTable()) otherwise (error) 'unbuilt'
+		let gate = try programs.pushedGate(repo.dir, table: checks.gateTable()) otherwise (error) 'unbuilt'
 			sys.releaseMachineLock(held)
 			return Row.unrecorded("the pushed commit's gate is not built: {sys.firstLine(error.text())}")
 		end 'unbuilt'
 		sys.releaseMachineLock(held)
 		let args = [command.clone(), timeRowFlag.clone()]
-		let out = try sys.ran("", env: sys.noEnvironment(), name: gate, args: args) otherwise (error) 'unrun'
+		let out = try sys.ran(repo.dir, env: sys.noEnvironment(), name: gate, args: args) otherwise (error) 'unrun'
 			return Row.unrecorded("the pushed commit's gate did not run: {sys.firstLine(error.text())}")
 		end 'unrun'
 		print(out.output)
@@ -614,19 +614,19 @@ export type Landing
 	// timedRow times the build and puts the row on main. The table is read before the builds, which take minutes to end in a file that
 	// cannot take their row.
 	function timedRow(mutates self, subject String) returns Row
-		try selftime.checkTable(selftime.tablePath) otherwise (error) 'unreadable'
+		try selftime.checkTable(repo.dir, table: selftime.tablePath) otherwise (error) 'unreadable'
 			return Row.unwritten(sys.firstLine(error.text()))
 		end 'unreadable'
 		print("Timing the build of maxon-bin/ on the pushed commit: the Landed line follows, with the row or why there is none\n")
 		let held = try self.underMachine() otherwise (error) 'unlocked'
 			return Row.unrecorded(sys.firstLine(error.text()))
 		end 'unlocked'
-		var record = try selftime.measure(selftime.Options.defaults(), table: checks.gateTable(), log: quiet.Log.printed) otherwise (error) 'unmeasured'
+		var record = try selftime.measure(repo.dir, o: selftime.Options.defaults(), table: checks.gateTable(), log: quiet.Log.printed) otherwise (error) 'unmeasured'
 			sys.releaseMachineLock(held)
 			return Row.unrecorded(sys.firstLine(error.text()))
 		end 'unmeasured'
 		sys.releaseMachineLock(held)
-		let watch = try selftime.recordRow(selftime.tablePath, record: record) otherwise (error) 'unrecorded'
+		let watch = try selftime.recordRow(repo.dir, table: selftime.tablePath, record: record) otherwise (error) 'unrecorded'
 			return Row.unwritten(sys.firstLine(error.text()))
 		end 'unrecorded'
 		let words = selftime.landingWords(record, watch: watch)
@@ -672,10 +672,10 @@ union GateOver
 	end 'named'
 
 	// run is the focused gate over the paths, since the merge base with origin/main, which since is set to.
-	function run(mutates since String, table hosts.Targets) returns check.Focused throws sys.Failure
+	function run(root String, mutates since String, table hosts.Targets) returns check.Focused throws sys.Failure
 		return match self 'over'
-			branch gives try check.changedRun(since, table: table)
-			rebase(paths) gives try check.rebasedRun(paths, since: since, table: table)
+			branch gives try check.changedRun(root, since: since, table: table)
+			rebase(paths) gives try check.rebasedRun(root, r: paths, since: since, table: table)
 		end 'over'
 	end 'run'
 end 'GateOver'
@@ -712,16 +712,16 @@ export function landedLine(subject String, tipName String, gate String, tier Tie
 end 'landedLine'
 
 // run is `gate land`.
-export function run(args StringArray, table hosts.Targets) returns ExitCode
-	try runLanding(args, table: table) otherwise (error) 'failed'
+export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
+	try runLanding(root, args: args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
 	return 0
 end 'run'
 
-function runLanding(args StringArray, table hosts.Targets) throws sys.Failure
+function runLanding(root String, args StringArray, table hosts.Targets) throws sys.Failure
 	let o = try Options.parse(args)
-	var landing = Landing.make(Repo.at(""), opts: o, checks: Checks.gate(table.clone()))
+	var landing = Landing.make(Repo.at(root), opts: o, checks: Checks.gate(table.clone()))
 	try landing.run()
 end 'runLanding'

@@ -31,16 +31,22 @@ export union FileError implements Error
 	end 'text'
 end 'FileError'
 
-// readText is the text of an input, at its path from the repository's root.
-export function readText(path String) returns String throws FileError
-	let at = try FilePath.from(path) otherwise throw FileError.notPath(path.clone())
+// inRepository is the file system's path of a path from the root of the repository, which the caller gives: every read and
+// write of a generator goes through it, and a path stays as the repository spells it in a message and in a generated file.
+function inRepository(root String, path String) returns FilePath throws FileError
+	return try FilePath.from(FilePath.joinedSpelling(root, name: path)) otherwise throw FileError.notPath(path.clone())
+end 'inRepository'
+
+// readText is the text of an input, at its path from the root of the repository.
+export function readText(root String, path String) returns String throws FileError
+	let at = try inRepository(root, path: path)
 	return try File.readText(at) otherwise throw FileError.unreadable(path.clone())
 end 'readText'
 
-// maxonFiles are the names of the Maxon files of a directory, in order. A name that starts with a dot is left out: `.maxon/`,
-// where `maxon test` stages its copy, ends in the suffix.
-export function maxonFiles(dir String) returns StringArray throws FileError
-	let at = try FilePath.from(dir) otherwise throw FileError.notPath(dir.clone())
+// maxonFiles are the names of the Maxon files of a directory of the repository, in order. A name that starts with a dot is
+// left out: `.maxon/`, where `maxon test` stages its copy, ends in the suffix.
+export function maxonFiles(root String, dir String) returns StringArray throws FileError
+	let at = try inRepository(root, path: dir)
 	let listed = try Directory.list(at) otherwise throw FileError.unreadable(dir.clone())
 	var names = StringArray.create(0)
 	for entry in listed 'entries'
@@ -53,13 +59,19 @@ end 'maxonFiles'
 
 // written writes each output whose file does not already hold its text. A file that holds its text is left alone, so that
 // its time does not change and a build that reads it is not redone.
-export function written(outputs Outputs) throws FileError
+export function written(root String, outputs Outputs) throws FileError
 	for o in outputs 'each'
-		let path = try FilePath.from(o.path) otherwise throw FileError.notPath(o.path.clone())
+		let path = try inRepository(root, path: o.path)
 		if holdsText(path, text: o.code) then continue 'each'
 		try File.writeText(path, content: o.code) otherwise throw FileError.unwritable(o.path.clone())
 	end 'each'
 end 'written'
+
+// removed deletes a file of the repository where it exists, as a generator's output that its table no longer makes.
+export function removed(root String, path String) throws FileError
+	let at = try inRepository(root, path: path)
+	if File.exists(at) then try File.delete(at) otherwise throw FileError.unwritable(path.clone())
+end 'removed'
 
 function holdsText(path FilePath, text String) returns bool
 	let current = try File.readText(path) otherwise return false

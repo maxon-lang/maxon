@@ -128,8 +128,8 @@ function passedPath() returns String
 end 'passedPath'
 
 // runSpecs is `gate specs`.
-export function runSpecs(args StringArray, table hosts.Targets) returns ExitCode
-	try specsCommand(args, table: table) otherwise (error) 'failed'
+export function runSpecs(root String, args StringArray, table hosts.Targets) returns ExitCode
+	try specsCommand(root, args: args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
@@ -138,10 +138,10 @@ end 'runSpecs'
 
 // specsCommand records the whole list, or the rows of the named spec files alone: those of an author whose change fixes tests in
 // files that its diff does not touch.
-function specsCommand(args StringArray, table hosts.Targets) throws sys.Failure
+function specsCommand(root String, args StringArray, table hosts.Targets) throws sys.Failure
 	if args.count() == 0 or args.get(0) != recordFlag then throw sys.fail("specs: the spec files are edited by hand, and the command records the list of the tests that pass\n{specsUsage}")
 	if args.count() == 1 'whole'
-		try record(SpecSet.every, table: table)
+		try record(root, set: SpecSet.every, table: table)
 		return
 	end 'whole'
 	var files = StringArray.create(0)
@@ -150,11 +150,11 @@ function specsCommand(args StringArray, table hosts.Targets) throws sys.Failure
 		if not arg.endsWith(".md") or arg.contains("/") or arg.contains("\\") then throw sys.fail("specs: \"{arg}\" is no spec file's name, as specs/ holds it (abs.md)\n{specsUsage}")
 		files.push(arg.clone())
 	end 'files'
-	try record(SpecSet.only(files), table: table)
+	try record(root, set: SpecSet.only(files), table: table)
 end 'specsCommand'
 
 // runStep is `gate specstep`.
-export function runStep(args StringArray) returns ExitCode
+export function runStep(root String, args StringArray) returns ExitCode
 	var recording = false
 	var sanitize = false
 	var namesScoped = false
@@ -174,7 +174,7 @@ export function runStep(args StringArray) returns ExitCode
 		printError("{stepUsage}\n")
 		return 2
 	end 'usage'
-	try required(compilers.get(0), recording: recording, sanitize: sanitize, namesScoped: namesScoped) otherwise (error) 'failed'
+	try required(root, compiler: compilers.get(0), recording: recording, sanitize: sanitize, namesScoped: namesScoped) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
@@ -226,13 +226,13 @@ end 'variable'
 // and finds the runtime and the library beside itself, the spec files, whose skips are lines of them, the sources that every
 // test is compiled with, and the environment. The list of the tests that passed is
 // read again by every run, which is why it is left out.
-function stampOf(compiler String, runFlags StringArray, env EnvMap) returns String throws sys.Failure
-	let compilerDigest = try stamp.fileDigest(compiler)
+function stampOf(root String, compiler String, runFlags StringArray, env EnvMap) returns String throws sys.Failure
+	let compilerDigest = try stamp.fileDigest(root, path: compiler)
 	var inputs = StringArray.create(0)
 	inputs.append(["specs", "runtime", "stdlib"])
 	var passed = StringArray.create(0)
-	passed.push(try sys.absolute(passedPath()))
-	let inputsDigest = try stamp.pathsDigest(inputs, omit: stamp.Omitted.make(passed, suffixes: StringArray.create(0)))
+	passed.push(try sys.absolute(root, path: passedPath()))
+	let inputsDigest = try stamp.pathsDigest(root, paths: inputs, omit: stamp.Omitted.make(passed, suffixes: StringArray.create(0)))
 	var values = StringArray.create(0)
 	for name in stampEnvironment 'names'
 		values.push("{name}={variable(env, name: name)}")
@@ -241,12 +241,12 @@ function stampOf(compiler String, runFlags StringArray, env EnvMap) returns Stri
 end 'stampOf'
 
 // removeTestOutputs removes what the spec tests wrote beside the compiler that ran them, in its directory.
-export function removeTestOutputs()
-	let listed = try Directory.list(try sys.pathOf(compilers.compilerDirectory) otherwise return) otherwise return
+export function removeTestOutputs(root String)
+	let listed = try Directory.list(try sys.pathOf(sys.inRoot(root, path: compilers.compilerDirectory)) otherwise return) otherwise return
 	for entry in listed 'entries'
 		let name = entry.filename()
 		if not name.startsWith(specOutputPrefix) then continue 'entries'
-		let path = FilePath.joinedSpelling(compilers.compilerDirectory, name: name)
+		let path = sys.inRoot(root, path: FilePath.joinedSpelling(compilers.compilerDirectory, name: name))
 		if Directory.isDirectory(try sys.pathOf(path) otherwise continue 'entries') 'directory'
 			sys.removeTree(path)
 		end 'directory' else 'file'
@@ -258,15 +258,15 @@ end 'removeTestOutputs'
 // inScratch runs the compiler with the arguments in a directory of its own, which it removes after: a run acts in the
 // directory it is started in, where the spec tests that write files would leave them, and the tests write beside the compiler,
 // in bin/, what is removed too.
-export function inScratch(compiler String, args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
+export function inScratch(root String, compiler String, args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
 	let dir = try sys.scratchDirectory("minimaxon-specs-")
 	let out = try sys.ran(dir, env: env, name: compiler, args: args) otherwise (error) 'unstarted'
 		sys.removeTree(dir)
-		removeTestOutputs()
+		removeTestOutputs(root)
 		throw error
 	end 'unstarted'
 	sys.removeTree(dir)
-	removeTestOutputs()
+	removeTestOutputs(root)
 	return out
 end 'inScratch'
 
@@ -277,36 +277,36 @@ end 'inScratch'
 // run's, and the verdict on every test that can fail the run is a fresh one. A test that is not on the list is replayed as it
 // was, which fails nothing (the tests that are not supported yet are over a tenth of the run, and would otherwise be compiled
 // again by every gate). The run keeps the results of every test again (--save-results=).
-function specRun(compiler String, sanitize bool, classifying StringArray) returns SpecRun throws sys.Failure
+function specRun(root String, compiler String, sanitize bool, classifying StringArray) returns SpecRun throws sys.Failure
 	let env = environment()
 	var runFlags = StringArray.create(0)
 	if sanitize then runFlags.push(sanitizeFlag.clone())
-	let stampText = try stampOf(compiler, runFlags: runFlags, env: env)
-	let results = try sys.absolute(resultsPath())
+	let stampText = try stampOf(root, compiler: compiler, runFlags: runFlags, env: env)
+	let results = try sys.absolute(root, path: resultsPath())
 	var args = StringArray.create(0)
 	args.push("spec-test")
-	args.push(try sys.absolute(specsDirectory))
+	args.push(try sys.absolute(root, path: specsDirectory))
 	args.append(runFlags.clone())
 	args.push("{saveFlag}{results}")
 	args.append(classifying.clone())
-	if File.exists(try sys.pathOf(resultsPath())) and stamp.stampHolds(resultsStampPath(), stamp: stampText) 'replay'
+	if File.exists(try sys.pathOf(sys.inRoot(root, path: resultsPath()))) and stamp.stampHolds(root, file: resultsStampPath(), stamp: stampText) 'replay'
 		// The stamp goes while the run rewrites the results, so that a run that is killed leaves nothing to replay.
-		sys.remove(resultsStampPath())
+		sys.remove(sys.inRoot(root, path: resultsStampPath()))
 		var replaying = args.clone()
 		replaying.push("{replayFlag}{results}")
-		let out = try inScratch(compiler, args: replaying, env: env)
+		let out = try inScratch(root, compiler: compiler, args: replaying, env: env)
 		if not refusedReplay(out.status) 'replayed'
-			try keepResults(out, compiler: compiler, runFlags: runFlags, env: env, stampText: stampText)
+			try keepResults(root, out: out, compiler: compiler, runFlags: runFlags, env: env, stampText: stampText)
 			let replayed = "replayed: the results of the run that stamp {stamp.stampID(stampText)} was written for, kept in {resultsPath()}, but for the tests of specs/passed.txt that did not pass, which ran again"
 			return SpecRun.make(out, replayed: replayed)
 		end 'replayed'
 		print("the kept results are not of these tests, so every test runs\n")
 	end 'replay'
-	sys.remove(resultsStampPath())
-	sys.remove(resultsPath())
-	try sys.makeDirectories(compilers.binDirectory)
-	let out = try inScratch(compiler, args: args, env: env)
-	try keepResults(out, compiler: compiler, runFlags: runFlags, env: env, stampText: stampText)
+	sys.remove(sys.inRoot(root, path: resultsStampPath()))
+	sys.remove(sys.inRoot(root, path: resultsPath()))
+	try sys.makeDirectories(sys.inRoot(root, path: compilers.binDirectory))
+	let out = try inScratch(root, compiler: compiler, args: args, env: env)
+	try keepResults(root, out: out, compiler: compiler, runFlags: runFlags, env: env, stampText: stampText)
 	return SpecRun.make(out, replayed: "")
 end 'specRun'
 
@@ -320,16 +320,16 @@ end 'refusedReplay'
 
 // keepResults keeps the results that a run of the spec tests wrote under the stamp it began with, when it ended and nothing it
 // depends on changed while it ran. The results of a run that ended hold the tests that failed, and the next run runs them again.
-function keepResults(out sys.Ran, compiler String, runFlags StringArray, env EnvMap, stampText String) throws sys.Failure
-	if endedAsARun(out.status) and File.exists(try sys.pathOf(resultsPath())) 'ended'
-		let after = try stampOf(compiler, runFlags: runFlags, env: env) otherwise ""
+function keepResults(root String, out sys.Ran, compiler String, runFlags StringArray, env EnvMap, stampText String) throws sys.Failure
+	if endedAsARun(out.status) and File.exists(try sys.pathOf(sys.inRoot(root, path: resultsPath()))) 'ended'
+		let after = try stampOf(root, compiler: compiler, runFlags: runFlags, env: env) otherwise ""
 		if after == stampText 'same'
-			try sys.writeText(resultsStampPath(), text: stampText)
+			try sys.writeText(sys.inRoot(root, path: resultsStampPath()), text: stampText)
 			return
 		end 'same'
 	end 'ended'
-	sys.remove(resultsStampPath())
-	sys.remove(resultsPath())
+	sys.remove(sys.inRoot(root, path: resultsStampPath()))
+	sys.remove(sys.inRoot(root, path: resultsPath()))
 end 'keepResults'
 
 // endedAsARun is whether the runner ended its run, all as required or with a test that did not pass, rather than crashed or
@@ -439,8 +439,8 @@ export function failedRun(output String, ending String, counts String) returns s
 end 'failedRun'
 
 // scopedCount is the count of the scoped rows of specs/passed.txt as it is.
-function scopedCount() returns String throws sys.Failure
-	return passedrows.scopedCount(try passedrows.read(passedPath()))
+function scopedCount(root String) returns String throws sys.Failure
+	return passedrows.scopedCount(try passedrows.read(root, path: passedPath()))
 end 'scopedCount'
 
 // required is the spec step: it runs every spec test (or replays the results of an earlier run of the same inputs, specRun), and
@@ -448,19 +448,19 @@ end 'scopedCount'
 // not listed are counted (the line "NEW file.md: test"), so that the list can be extended. A run that records also writes the
 // list again in the same run, as `gate specs --record` does: the new passes are added, a listed test that its spec file now skips is
 // dropped (the line "DROPPED"), and a listed test that fails stays, so the gate fails on it until it is fixed.
-export function required(compiler String, recording bool, sanitize bool, namesScoped bool) throws sys.Failure
+export function required(root String, compiler String, recording bool, sanitize bool, namesScoped bool) throws sys.Failure
 	var flags = StringArray.create(0)
 	flags.push(requireFlag.clone())
 	if recording then flags.push(recordPassedFlag.clone())
-	let run = try specRun(compiler, sanitize: sanitize, classifying: flags)
-	try requiredOf(run, compiler: compiler, set: SpecSet.every, recording: recording, namesScoped: namesScoped) otherwise (error) 'failed'
+	let run = try specRun(root, compiler: compiler, sanitize: sanitize, classifying: flags)
+	try requiredOf(root, run: run, compiler: compiler, set: SpecSet.every, recording: recording, namesScoped: namesScoped) otherwise (error) 'failed'
 		if run.replayed != "" then print("{run.replayed}\n")
 		throw error
 	end 'failed'
 	if run.replayed != "" then print("{run.replayed}\n")
 end 'required'
 
-function requiredOf(run SpecRun, compiler String, set SpecSet, recording bool, namesScoped bool) throws sys.Failure
+function requiredOf(root String, run SpecRun, compiler String, set SpecSet, recording bool, namesScoped bool) throws sys.Failure
 	let out = run.ran.output.clone()
 	match toolsLine(out) 'tools'
 		some(tools) then print("{tools}\n")
@@ -472,8 +472,8 @@ function requiredOf(run SpecRun, compiler String, set SpecSet, recording bool, n
 	end 'counts'
 	if not run.ran.succeeded then throw failedRun(out, ending: run.ran.endText(), counts: counts)
 	let news = recordsStarting(out, prefix: "NEW ").count()
-	if recording then try recordOnLinux(compiler, set: set)
-	let rows = try passedrows.read(passedPath())
+	if recording then try recordOnLinux(root, compiler: compiler, set: set)
+	let rows = try passedrows.read(root, path: passedPath())
 	let scoped = passedrows.scopedCount(rows)
 	if recording 'recording'
 		print("specs: {counts}; {news} added to and {recordsStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {scoped}\n")
@@ -492,50 +492,50 @@ end 'runFailure'
 // selected is the focused gate's spec step: the tests of the named spec files, each compiled as a user's program is, held to the
 // rows of the list that are unscoped or name the host, and recorded, a file that is gone having its rows dropped. Every other row
 // of the list is the runner's to write back as it was.
-export function selected(compiler String, files StringArray) throws sys.Failure
+export function selected(root String, compiler String, files StringArray) throws sys.Failure
 	let set = SpecSet.only(files.clone())
 	var flags = StringArray.create(0)
 	flags.append([requireFlag, recordPassedFlag, noSharedLibraryFlag])
-	let run = try setRun(compiler, set: set, sanitize: true, classifying: flags)
-	try requiredOf(run, compiler: compiler, set: set, recording: true, namesScoped: false)
+	let run = try setRun(root, compiler: compiler, set: set, sanitize: true, classifying: flags)
+	try requiredOf(root, run: run, compiler: compiler, set: set, recording: true, namesScoped: false)
 end 'selected'
 
 // setRun runs the tests of the set: every test, replayed when it can be (specRun), or the named files' alone, run afresh.
-function setRun(compiler String, set SpecSet, sanitize bool, classifying StringArray) returns SpecRun throws sys.Failure
+function setRun(root String, compiler String, set SpecSet, sanitize bool, classifying StringArray) returns SpecRun throws sys.Failure
 	match set 'set'
-		every then return try specRun(compiler, sanitize: sanitize, classifying: classifying)
-		only then return SpecRun.make(try selectedRun(compiler, set: set, sanitize: sanitize, classifying: classifying), replayed: "")
+		every then return try specRun(root, compiler: compiler, sanitize: sanitize, classifying: classifying)
+		only then return SpecRun.make(try selectedRun(root, compiler: compiler, set: set, sanitize: sanitize, classifying: classifying), replayed: "")
 	end 'set'
 end 'setRun'
 
-function selectedRun(compiler String, set SpecSet, sanitize bool, classifying StringArray) returns sys.Ran throws sys.Failure
+function selectedRun(root String, compiler String, set SpecSet, sanitize bool, classifying StringArray) returns sys.Ran throws sys.Failure
 	let env = environment()
 	var args = StringArray.create(0)
 	args.push("spec-test")
-	args.push(try sys.absolute(specsDirectory))
+	args.push(try sys.absolute(root, path: specsDirectory))
 	if sanitize then args.push(sanitizeFlag.clone())
 	args.append(classifying.clone())
 	args.append(set.flags())
-	return try inScratch(compiler, args: args, env: env)
+	return try inScratch(root, compiler: compiler, args: args, env: env)
 end 'selectedRun'
 
 // record writes specs/passed.txt again from a run of the spec tests of the set as specs/ are (`gate specs --record [<file.md>...]`),
 // under the pins of the hash's seed and tier and sanitized, so that what it records is what the gate's spec step
 // requires. A run of `maxon spec-test specs --record-passed` by hand has none of the pins, and records what passes under the
 // processor's own hash tier.
-function record(set SpecSet, table hosts.Targets) throws sys.Failure
-	let compiler = try compilers.Builder.make().current(table)
+function record(root String, set SpecSet, table hosts.Targets) throws sys.Failure
+	let compiler = try compilers.Builder.make(root).current(table)
 	var flags = StringArray.create(0)
 	flags.push(recordPassedFlag.clone())
-	let run = try setRun(compiler, set: set, sanitize: true, classifying: flags)
+	let run = try setRun(root, compiler: compiler, set: set, sanitize: true, classifying: flags)
 	if run.replayed != "" then print("{run.replayed}\n")
 	if not run.ran.succeeded 'failed'
 		print(run.ran.output)
 		throw runFailure(run.ran)
 	end 'failed'
-	try recordOnLinux(compiler, set: set)
+	try recordOnLinux(root, compiler: compiler, set: set)
 	let out = run.ran.output.clone()
-	print("specs: {countsShown(out)}; {recordsStarting(out, prefix: "NEW ").count()} added to and {recordsStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {try scopedCount()}\n")
+	print("specs: {countsShown(out)}; {recordsStarting(out, prefix: "NEW ").count()} added to and {recordsStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {try scopedCount(root)}\n")
 end 'record'
 
 // assertWsl fails unless WSL can run a Linux program: wsl.exe is installed and its default distribution starts one.
@@ -559,10 +559,10 @@ end 'rowsOf'
 // run; this step adds x64-linux to the scope of each that passes, and never adds a row or touches one that every target holds
 // (docs/COMPILER.md, "Tests", scoped rows). Linux and the Mac run every spec test for their own target, and a Windows host without WSL says
 // so in one line and goes on: a recording that is only a later gate's to make is no failure. A run of named files takes theirs alone.
-function recordOnLinux(compiler String, set SpecSet) throws sys.Failure
+function recordOnLinux(root String, compiler String, set SpecSet) throws sys.Failure
 	if hosts.target() != "x64-windows" then return
 	let start = sys.now()
-	let before = try passedrows.read(passedPath())
+	let before = try passedrows.read(root, path: passedPath())
 	let lacking = try rowsOf(set, rows: passedrows.scopedWithout(before, target: linuxTarget))
 	if lacking.count() == 0 'none'
 		print("{linuxStep}: no row of {passedName} is scoped without {linuxTarget}\n")
@@ -575,12 +575,12 @@ function recordOnLinux(compiler String, set SpecSet) throws sys.Failure
 	let env = environment()
 	var args = StringArray.create(0)
 	args.push("spec-test")
-	args.push(try sys.absolute(specsDirectory))
+	args.push(try sys.absolute(root, path: specsDirectory))
 	args.append(["--target={linuxTarget}", recordPassedFlag, onlyScopedElsewhereFlag])
 	args.append(set.flags())
-	let out = try inScratch(compiler, args: args, env: env)
+	let out = try inScratch(root, compiler: compiler, args: args, env: env)
 	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")
-	let after = try passedrows.read(passedPath())
+	let after = try passedrows.read(root, path: passedPath())
 	let gained = passedrows.gainedTarget(before, after: after, target: linuxTarget)
 	let took = sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))
 	print("{linuxStep}: {lacking.count()} rows of {passedName} lacked {linuxTarget}; {countsShown(out.output)}; {gained.count()} gained it, {try lacking.count() - gained.count() otherwise panic("gate: more rows gained the target than lacked it")} did not pass and stay as they were ({took})\n")

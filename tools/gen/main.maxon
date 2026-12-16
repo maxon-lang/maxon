@@ -1,11 +1,15 @@
 // The generators of the repository's *_gen.maxon files, each a module of this program run by its name: `gen` runs every
-// one, `gen <name> [arguments]` the one. Each is run from the repository's root and writes only a file whose text changes.
+// one, `gen <name> [arguments]` the one. Each is run from the repository's root, which it is given as the path "." and joins to
+// every path it reads or writes, and writes only a file whose text changes.
 
 let exitOK = 0 as ExitCode
 
 let exitFailed = 1 as ExitCode
 
 let exitUsage = 2 as ExitCode
+
+// repositoryRoot is the root of the repository as the working directory spells it: the gate runs every generator in it.
+let repositoryRoot = "."
 
 // Generator is a generator by the name `gen` runs it by, in the order `gen` runs every one.
 enum Generator
@@ -80,61 +84,61 @@ function repositoryOf(g Generator, words StringArray) returns Option with String
 	return Option.some(try last.cutPrefix(maxonFlag).clone() otherwise panic("gen: a word that starts with its flag"))
 end 'repositoryOf'
 
-// outputsOf is every output of a generator.
-function outputsOf(g Generator, consumes repository Option with String) returns output.Outputs throws GenError
+// outputsOf is every output of a generator, from the repository at root.
+function outputsOf(root String, g Generator, consumes repository Option with String) returns output.Outputs throws GenError
 	return match g 'generator'
-		diag gives try diag.run(repository) otherwise (error) 'diag'
+		diag gives try diag.run(root, maxon: repository) otherwise (error) 'diag'
 			throw GenError.refused(error.text())
 		end 'diag'
-		grammar gives try grammar.run() otherwise (error) 'grammar'
+		grammar gives try grammar.run(root) otherwise (error) 'grammar'
 			throw GenError.refused(error.text())
 		end 'grammar'
-		ir gives try ir.run() otherwise (error) 'ir'
+		ir gives try ir.run(root) otherwise (error) 'ir'
 			throw GenError.refused(error.text())
 		end 'ir'
-		library gives try library.run() otherwise (error) 'library'
+		library gives try library.run(root) otherwise (error) 'library'
 			throw GenError.refused(error.text())
 		end 'library'
-		target gives try target.run() otherwise (error) 'target'
+		target gives try target.run(root) otherwise (error) 'target'
 			throw GenError.refused(error.text())
 		end 'target'
-		x64 gives try insn.run(insn.Arch.x64, generate: x64.generate) otherwise (error) 'x64'
+		x64 gives try insn.run(root, arch: insn.Arch.x64, generate: x64.generate) otherwise (error) 'x64'
 			throw GenError.refused(error.text())
 		end 'x64'
-		arm64 gives try insn.run(insn.Arch.arm64, generate: arm64.generate) otherwise (error) 'arm64'
+		arm64 gives try insn.run(root, arch: insn.Arch.arm64, generate: arm64.generate) otherwise (error) 'arm64'
 			throw GenError.refused(error.text())
 		end 'arm64'
-		machine gives try machine.run() otherwise (error) 'machine'
+		machine gives try machine.run(root) otherwise (error) 'machine'
 			throw GenError.refused(error.text())
 		end 'machine'
-		rule gives try rule.run() otherwise (error) 'rule'
+		rule gives try rule.run(root) otherwise (error) 'rule'
 			throw GenError.refused(error.text())
 		end 'rule'
-		abi gives try abi.run() otherwise (error) 'abi'
+		abi gives try abi.run(root) otherwise (error) 'abi'
 			throw GenError.refused(error.text())
 		end 'abi'
-		cache gives try cache.run() otherwise (error) 'cache'
+		cache gives try cache.run(root) otherwise (error) 'cache'
 			throw GenError.refused(error.text())
 		end 'cache'
-		unicode gives try unicode.run() otherwise (error) 'unicode'
+		unicode gives try unicode.run(root) otherwise (error) 'unicode'
 			throw GenError.refused(error.text())
 		end 'unicode'
-		builtin gives try builtin.run() otherwise (error) 'builtin'
+		builtin gives try builtin.run(root) otherwise (error) 'builtin'
 			throw GenError.refused(error.text())
 		end 'builtin'
-		instructions gives try instructions.run() otherwise (error) 'instructions'
+		instructions gives try instructions.run(root) otherwise (error) 'instructions'
 			throw GenError.refused(error.text())
 		end 'instructions'
-		releases gives try releases.run() otherwise (error) 'releases'
+		releases gives try releases.run(root) otherwise (error) 'releases'
 			throw GenError.refused(error.text())
 		end 'releases'
 	end 'generator'
 end 'outputsOf'
 
-// generated runs a generator with the words after its name and writes its outputs.
-function generated(g Generator, words StringArray) throws GenError
-	let outs = try outputsOf(g, repository: try repositoryOf(g, words: words))
-	try output.written(outs) otherwise (error) 'unwritten'
+// generated runs a generator with the words after its name and writes its outputs into the repository at root.
+function generated(root String, g Generator, words StringArray) throws GenError
+	let outs = try outputsOf(root, g: g, repository: try repositoryOf(g, words: words))
+	try output.written(root, outputs: outs) otherwise (error) 'unwritten'
 		throw GenError.file(error)
 	end 'unwritten'
 end 'generated'
@@ -156,7 +160,7 @@ function main() returns ExitCode
 		end 'words'
 	end 'named'
 	for g in chosen 'generators'
-		try generated(g, words: words) otherwise (error) 'failed'
+		try generated(repositoryRoot, g: g, words: words) otherwise (error) 'failed'
 			printError("gen {g.name}: {error.text()}\n")
 			return exitFailed
 		end 'failed'

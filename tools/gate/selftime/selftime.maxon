@@ -96,26 +96,28 @@ export type Options
 end 'Options'
 
 // run is `gate selftime`, and `gate selftime union <base> <ours> <theirs> <out>`, the merge of the table's rows in a conflict.
-export function run(args StringArray, table hosts.Targets) returns ExitCode
-	try runCommand(args, table: table) otherwise (error) 'failed'
+export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
+	try runCommand(root, args: args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
 	return 0
 end 'run'
 
-function runCommand(args StringArray, table hosts.Targets) throws sys.Failure
+function runCommand(root String, args StringArray, table hosts.Targets) throws sys.Failure
 	if args.count() > 0 and args.get(0) == "union" 'union'
 		if args.count() != 5 then throw sys.fail("usage: gate selftime union <base> <ours> <theirs> <out>")
-		let merged = try union(try sys.readText(args.get(1)), ours: try sys.readText(args.get(2)), theirs: try sys.readText(args.get(3)))
-		try sys.writeText(args.get(4), text: merged)
+		let base = try sys.readText(try sys.absolute(root, path: args.get(1)))
+		let ours = try sys.readText(try sys.absolute(root, path: args.get(2)))
+		let theirs = try sys.readText(try sys.absolute(root, path: args.get(3)))
+		try sys.writeText(try sys.absolute(root, path: args.get(4)), text: try union(base, ours: ours, theirs: theirs))
 		return
 	end 'union'
 	let o = try Options.parse(args)
 	// The table is read before the builds, which take a while to end in a file that cannot take their row.
-	try checkTable(o.table)
-	var record = try measure(o, table: table, log: quiet.Log.printed)
-	let watch = try recordRow(o.table, record: record)
+	try checkTable(root, table: o.table)
+	var record = try measure(root, o: o, table: table, log: quiet.Log.printed)
+	let watch = try recordRow(root, table: o.table, record: record)
 	print("{record.row()}\n")
 	if watch.text() != "" then print("{watch.text()}\n")
 	if record.growth.words() != "" then print("{record.growth.words()}\n")
@@ -140,17 +142,19 @@ export function commitMessage(record Record) returns String
 	return "{subject}\n\n{growth}"
 end 'commitMessage'
 
-// checkTable fails when the file cannot take the rows: it is missing, has no table of one kind of rows, or has a row that is not read.
-export function checkTable(table String) throws sys.Failure
-	try checkTables(try sys.readText(table)) otherwise (error) 'unread'
+// checkTable fails when the file, a path from the repository's root, cannot take the rows: it is missing, has no table of one kind of
+// rows, or has a row that is not read.
+export function checkTable(root String, table String) throws sys.Failure
+	try checkTables(try sys.readText(try sys.absolute(root, path: table))) otherwise (error) 'unread'
 		throw sys.fail("{table}: {error.text()}")
 	end 'unread'
 end 'checkTable'
 
-// recordRow marks the record by the watch against the table's rows and writes its rows into the table, in the order of the dates and
-// in place of the rows of its commit that a measurement made before.
-export function recordRow(table String, mutates record Record) returns Watch throws sys.Failure
-	let text = try sys.readText(table)
+// recordRow marks the record by the watch against the table's rows and writes its rows into the table, a path from the repository's
+// root, in the order of the dates and in place of the rows of its commit that a measurement made before.
+export function recordRow(root String, table String, mutates record Record) returns Watch throws sys.Failure
+	let file = try sys.absolute(root, path: table)
+	let text = try sys.readText(file)
 	let read = try readRows(text) otherwise (error) 'unread'
 		throw sys.fail("{table}: {error.text()}")
 	end 'unread'
@@ -159,7 +163,7 @@ export function recordRow(table String, mutates record Record) returns Watch thr
 	let updated = try insertRow(text, record: record) otherwise (error) 'refused'
 		throw sys.fail("{table}: {error.text()}")
 	end 'refused'
-	try sys.writeText(table, text: updated)
+	try sys.writeText(file, text: updated)
 	return watch
 end 'recordRow'
 
@@ -182,13 +186,13 @@ function thisMachine() returns String throws sys.Failure
 	return try machine("", hostname: hostname)
 end 'thisMachine'
 
-// measure builds maxon-bin/ of the options' tree with the seed, C1 and C2, and gives the record of the builds: everything but the watch.
-// The caller holds the machine's lock of the heavy commands, which the builds take every core of.
-export function measure(o Options, table hosts.Targets, log quiet.Log) returns Record throws sys.Failure
-	let tree = try sys.absolute(o.tree)
+// measure builds maxon-bin/ of the options' tree, a path from the repository's root, with the seed, C1 and C2, and gives the record of
+// the builds: everything but the watch. The caller holds the machine's lock of the heavy commands, which the builds take every core of.
+export function measure(root String, o Options, table hosts.Targets, log quiet.Log) returns Record throws sys.Failure
+	let tree = try sys.absolute(root, path: o.tree)
 	var info = StringArray.create(0)
-	info.append(["-C", tree.clone(), "log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s", o.commit.clone()])
-	let said = (try sys.capture("", env: sys.noEnvironment(), name: "git", args: info)).lines()
+	info.append(["log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s", o.commit.clone()])
+	let said = (try sys.capture(tree, env: sys.noEnvironment(), name: "git", args: info)).lines()
 	if said.count() < 3 then throw sys.fail("selftime: git does not say the commit {o.commit} of {tree}")
 	var note = o.note.clone()
 	if note == "" then note = said.get(2).clone()
@@ -204,7 +208,7 @@ export function measure(o Options, table hosts.Targets, log quiet.Log) returns R
 	stamped.note = note
 	stamped.host = host
 	stamped.lines = lines
-	return try Timing.timed(tree, table: table, work: work, log: log, stamped: stamped)
+	return try Timing.timed(root, tree: tree, table: table, work: work, log: log, stamped: stamped)
 end 'measure'
 
 // Build is a build of maxon-bin/ as it was measured: its wall time, the most memory it held resident and the most it had committed, each 0
@@ -261,6 +265,8 @@ end 'busyWords'
 // times, so each runs once whatever the machine does beside it; only C2's figures wait for a settled machine and are timed again on a
 // busy one (watchedRun).
 type Timing implements sys.DirectoryWork
+	// repository is the root the gate runs in, whose bin/ holds the ladder's programs, where tree is the checkout measured.
+	var repository as String
 	var tree as String
 	var table as hosts.Targets
 	var log as quiet.Log
@@ -268,7 +274,7 @@ type Timing implements sys.DirectoryWork
 
 	function runIn(mutates self, root String) throws sys.Failure
 		let exe = hosts.executableSuffix()
-		let seed = try compilers.seedFor(tree, table: table)
+		let seed = try compilers.seedFor(repository, tree: tree, table: table)
 		let c1 = FilePath.joinedSpelling(root, name: "c1{exe}")
 		let c2 = FilePath.joinedSpelling(root, name: "c2{exe}")
 		let c3 = FilePath.joinedSpelling(root, name: "c3{exe}")
@@ -298,9 +304,9 @@ type Timing implements sys.DirectoryWork
 		record.textBytes = try codeSize(c2) otherwise (error) 'size'
 			throw sys.fail("selftime: {error.text()}")
 		end 'size'
-		record.growth = measureGrowth(c2, stamped: record, log: log)
+		record.growth = measureGrowth(repository, compiler: c2, stamped: record, log: log)
 		var rebuildLog = ""
-		let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, baseline: baseline, log: rebuildLog, said: log) otherwise (error) 'cached'
+		let cached = try cachedRebuild(repository, tree: tree, compiler: c2, module: cachedModule, baseline: baseline, log: rebuildLog, said: log) otherwise (error) 'cached'
 			quiet.say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
 			return
 		end 'cached'
@@ -310,8 +316,8 @@ type Timing implements sys.DirectoryWork
 	end 'runIn'
 
 	// timed gives the stamped record, which names the commit and the machine, with the builds' figures and the ladder's put in.
-	static function timed(tree String, table hosts.Targets, work String, log quiet.Log, consumes stamped Record) returns Record throws sys.Failure
-		var timing = Timing{tree: tree.clone(), table: table.clone(), log: log, record: stamped}
+	static function timed(root String, tree String, table hosts.Targets, work String, log quiet.Log, consumes stamped Record) returns Record throws sys.Failure
+		var timing = Timing{repository: root.clone(), tree: tree.clone(), table: table.clone(), log: log, record: stamped}
 		try sys.inDirectory(work, work: timing)
 		return timing.record
 	end 'timed'
@@ -323,8 +329,8 @@ let ladderRungs = scale.defaultRungs
 // measureGrowth runs the ladder of programs of `gate scale` with the compiler, and gives it with its row, whatever its verdict: a
 // ladder that bends is a row that says so, and a ladder that cannot be measured is the words of why, which the record's builds do not
 // wait on.
-function measureGrowth(compiler String, stamped Record, log quiet.Log) returns GrowthOutcome
-	let ladder = try scale.measureLadder(compiler, rungs: ladderRungs, growth: scale.Growth.every, log: log, way: scale.Way.recorded) otherwise (error) 'unmeasured'
+function measureGrowth(root String, compiler String, stamped Record, log quiet.Log) returns GrowthOutcome
+	let ladder = try scale.measureLadder(root, compiler: compiler, rungs: ladderRungs, growth: scale.Growth.every, log: log, way: scale.Way.recorded) otherwise (error) 'unmeasured'
 		quiet.say(log, line: "selftime: the growth ladder is not measured: {error.text()}")
 		return GrowthOutcome.failed(sys.firstLine(error.text()))
 	end 'unmeasured'
@@ -356,7 +362,7 @@ end 'countedBuild'
 let timingsFlag = "--timings"
 
 function selfBuild(tree String, compiler String, output String, extra StringArray) returns selftouch.Timed throws sys.Failure
-	let args = try compilers.Builder.make().selfBuildArgs(compiler, path: output, extra: extra)
+	let args = try compilers.Builder.make(tree).selfBuildArgs(compiler, path: output, extra: extra)
 	let timed = try selftouch.timedBuild(tree, env: compilers.cacheOffEnvironment(), compiler: compiler, args: args)
 	if not timed.out.succeeded then throw sys.fail("{compiler} build maxon-bin: {timed.out.ending}\n{timed.out.output}")
 	if not File.exists(try sys.pathOf(output)) then throw sys.fail("{compiler} build maxon-bin wrote no {output}")
@@ -462,10 +468,10 @@ end 'medianRuns'
 // cachedRebuild is the median time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
 // touched, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module and rebuilds,
 // and says each rebuild.
-function cachedRebuild(tree String, compiler String, module String, baseline quiet.Baseline, mutates log String, said quiet.Log) returns Build throws sys.Failure
+function cachedRebuild(root String, tree String, compiler String, module String, baseline quiet.Baseline, mutates log String, said quiet.Log) returns Build throws sys.Failure
 	var modules = StringArray.create(0)
 	modules.push(module.clone())
-	var touching = TouchRun.make(try selftouch.Copy.make(tree, compiler: compiler, modules: modules))
+	var touching = TouchRun.make(try selftouch.Copy.make(root, tree: tree, compiler: compiler, modules: modules))
 	let median = try timedRebuilds(touching, module: module, baseline: baseline, said: said) otherwise (error) 'failed'
 		log = touching.log.clone()
 		touching.copied.remove()

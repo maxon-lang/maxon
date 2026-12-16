@@ -833,7 +833,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 		var programs = StringArray.create(0)
 		for name in debugPrograms 'programs'
 			let at = FilePath.joinedSpelling(root, name: "{name}.maxon")
-			try sys.writeText(at, text: try sys.readText(FilePath.joinedSpelling(checks, name: "{debugProgramPrefix}{name}.maxon")))
+			try sys.writeText(at, text: try sys.readText(sys.inRoot(suite.root, path: FilePath.joinedSpelling(checks, name: "{debugProgramPrefix}{name}.maxon"))))
 			programs.push(at)
 		end 'programs'
 		let localsLines = LocalsLines.of(try sys.readText(FilePath.joinedSpelling(root, name: localsFile)))
@@ -843,10 +843,10 @@ type DebugInfoCheck implements sys.DirectoryWork
 		// A Mach-O image is signed under its file's name, so both builds of a program have one.
 		try sys.makeDirectories(FilePath.joinedSpelling(root, name: "plain"))
 		let compiler = suite.compiler.clone()
-		try sameExecutable(suite, root: root, source: try sys.absolute("maxon-bin"), flags: StringArray.create(0), name: "self")
+		try sameExecutable(suite, root: root, source: try sys.absolute(suite.root, path: "maxon-bin"), flags: StringArray.create(0), name: "self")
 		let selfExe = FilePath.joinedSpelling(root, name: "self.exe")
 		let functionsDump = FilePath.joinedSpelling(root, name: "self-functions.txt")
-		let functions = try sys.ranInto("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
+		let functions = try sys.ranInto(suite.root, env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
 		if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
 		try describedParameters(try sys.readText(functionsDump), what: "self", held: false)
 		let walked = try dumpedPart(suite, exe: selfExe, parts: ["types"])
@@ -913,7 +913,7 @@ end 'debugArgs'
 
 // debugRan runs the compiler's `debug` with the words and the input, and gives what it wrote and how it ended.
 function debugRan(suite Suite, rest Array with String, input String) returns sys.Ran throws sys.Failure
-	return try sys.ranWithInput("", env: suite.env, name: suite.compiler, args: debugArgs(rest), input: input)
+	return try sys.ranWithInput(suite.root, env: suite.env, name: suite.compiler, args: debugArgs(rest), input: input)
 end 'debugRan'
 
 function firstBytes(text String, count Count) returns String
@@ -1327,8 +1327,8 @@ function buildOne(suite Suite, source String, out String, flags StringArray) ret
 	var sources = StringArray.create(0)
 	sources.push(source.clone())
 	sources.append(flags.clone())
-	let args = try compilers.buildArgs(suite.compiler, path: out, args: sources)
-	let built = try sys.ran("", env: suite.cacheOffEnvironment(), name: suite.compiler, args: args)
+	let args = try compilers.buildArgs(suite.root, compiler: suite.compiler, path: out, args: sources)
+	let built = try sys.ran(suite.root, env: suite.cacheOffEnvironment(), name: suite.compiler, args: args)
 	if not built.succeeded then throw sys.fail("debug info: the build of {source} [{flags.joined(separator: " ")}] failed: {built.output}")
 	return try sys.readBytes(out)
 end 'buildOne'
@@ -1358,7 +1358,7 @@ function debuggerSession(suite Suite, session String, lines LocalsLines) throws 
 	var args = StringArray.create(0)
 	args.push("debug")
 	args.push(session.clone())
-	let out = try sys.ranWithInput("", env: suite.env, name: suite.compiler, args: args, input: conversationInput)
+	let out = try sys.ranWithInput(suite.root, env: suite.env, name: suite.compiler, args: args, input: conversationInput)
 	if not out.succeeded then throw sys.fail("debug info: the conversational session of {session} fails ({out.ending}): {out.standardOutput}")
 	for expected in conversationLines(lines) 'lines'
 		if not expected.holds(out.standardOutput) then throw Difference.make("the answer of the conversational session of {session}", expected: expected.text(), actual: noLineHoldsIt).failure(out.standardOutput)
@@ -1418,7 +1418,7 @@ function batchRan(suite Suite, session String, commands String) returns sys.Ran 
 	args.push("--batch")
 	args.push(commands.clone())
 	args.push(session.clone())
-	let out = try sys.ran("", env: suite.env, name: suite.compiler, args: args)
+	let out = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: args)
 	if not out.succeeded then throw sys.fail("debug info: the batch session {commands} of {session} fails ({out.ending}): {out.standardOutput}")
 	return out
 end 'batchRan'
@@ -1660,7 +1660,7 @@ function fedSession(suite Suite, root String, exe String, flags Array with Strin
 	var args = ["--batch", "--commands=-"]
 	args.append(flags.clone())
 	args.append([exe.clone(), "--", go.clone(), written.clone()])
-	var child = try sys.spawned("", env: suite.env, name: suite.compiler, args: debugArgs(args))
+	var child = try sys.spawned(suite.root, env: suite.env, name: suite.compiler, args: debugArgs(args))
 	var pump = try ChildPump.of(child) otherwise (e) 'untaken'
 		_ = child.endTree()
 		child.release()
@@ -1738,7 +1738,7 @@ function launchRan(suite Suite, root String, flags Array with String, said Array
 		args.push(flag.clone())
 	end 'flags'
 	args.push("launch.exe")
-	let out = try sys.ran(root, env: suite.env, name: try sys.absolute(suite.compiler), args: args)
+	let out = try sys.ran(root, env: suite.env, name: try sys.absolute(suite.root, path: suite.compiler), args: args)
 	let session = "the batch session of the launch program from {root} with {flags.joined(separator: " ")}"
 	if not out.succeeded then throw sys.fail("debug info: {session} fails ({out.ending}): {out.output}")
 	let expected = outputEvents(lines(said))
@@ -2387,10 +2387,10 @@ end 'traceSessions'
 // without --debugstream it runs as it would alone, and built with it its events are read by the names of its own table.
 function monitoredMagic(suite Suite, root String) throws sys.Failure
 	let plain = try debugBuilt(suite, root: root, name: "magic-plain", source: streamProgram())
-	let alone = try sys.ran("", env: suite.env, name: suite.compiler, args: ["monitor", plain.clone()])
+	let alone = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: ["monitor", plain.clone()])
 	if not alone.succeeded or alone.output != "{streamMagicLine}\n" then throw sys.fail("debug info: the monitor of a program built without --debugstream whose text holds the magic of the table of names does not run it as it runs alone ({alone.ending}): {alone.output}")
 	let streamed = try debugBuilt(suite, root: root, name: "magic-streamed", source: streamProgram(), flags: [debugStreamFlag])
-	let read = try sys.ran("", env: suite.env, name: suite.compiler, args: ["monitor", streamed.clone()])
+	let read = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: ["monitor", streamed.clone()])
 	if not read.succeeded or not read.standardOutput.contains(" unit=7 hello ring\n") or not read.standardOutput.contains("{streamMagicLine}\n") then throw sys.fail("debug info: the monitor of a program built with --debugstream whose text holds the magic of its table of names does not read its events ({read.ending}): {read.output}")
 end 'monitoredMagic'
 
@@ -2487,7 +2487,7 @@ function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRu
 		args.append(run.programArgs.clone())
 	end 'programArgs'
 	let session = "{commands} of {exe} {run.programArgs.joined(separator: " ")}"
-	let out = try sys.ran("", env: suite.env, name: suite.compiler, args: args)
+	let out = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: args)
 	if out.succeeded != run.succeeds then throw sys.fail("debug info: the batch session {session} {"succeeds" if out.succeeded else "fails"} ({out.ending}): {out.standardOutput}")
 	let difference = sessionDifference(out.standardOutput, session: session, steps: steps, ending: run.ending)
 	if difference.isSome() then throw difference.unwrap().failure(out.standardOutput)
@@ -2621,7 +2621,7 @@ function refusals(suite Suite, root String) throws sys.Failure
 	buildArgs.push("build")
 	buildArgs.push(tests.clone())
 	buildArgs.push("--output={FilePath.joinedSpelling(root, name: "tests.exe")}")
-	let built = try sys.ran("", env: suite.env, name: suite.compiler, args: buildArgs)
+	let built = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: buildArgs)
 	if built.succeeded or not built.output.contains("is a file of tests, not a program") then throw sys.fail("debug info: build of a file of tests is not refused by name: {built.output}")
 	try launchRefusals(suite, root: root)
 	let session = try debugRan(suite, rest: ["--batch", "--commands=help", hostBuilt(suite, root: root, stem: "locals")], input: "")
@@ -2672,11 +2672,11 @@ function launchRefused(suite Suite, root String, option String, said String) thr
 end 'launchRefused'
 
 function checkFaultLine(suite Suite, compiler String, exe String, name String, args StringArray) throws sys.Failure
-	let fault = try sys.ran("", env: suite.env, name: name, args: args)
+	let fault = try sys.ran(suite.root, env: suite.env, name: name, args: args)
 	let found = faultAddresses(fault.output)
 	if not found.isSome() then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
 	let addresses = found.unwrap()
-	let named = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={addresses.rip}", "diag_base={addresses.base}"]))
+	let named = try sys.ran(suite.root, env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={addresses.rip}", "diag_base={addresses.base}"]))
 	if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={addresses.rip} diag_base={addresses.base} of {exe} symbolizes to {named.output}, not {overflowLine}")
 end 'checkFaultLine'
 

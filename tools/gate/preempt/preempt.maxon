@@ -19,7 +19,7 @@ let usage = "usage: gate preempt [--runs=<n>]"
 
 // run is the command: it builds the fast-preemption compiler with maxon-bin/.maxon/maxon and has it build maxon-bin/ the number of times
 // --runs says, uncached, atOnce at once, naming each build that fails by the last line of its output.
-export function run(args StringArray, table hosts.Targets) returns ExitCode
+export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
 	var runs = defaultRuns as Count
 	for arg in args 'args'
 		let value = try arg.cutPrefix(runsFlag) otherwise 'unknown'
@@ -32,27 +32,27 @@ export function run(args StringArray, table hosts.Targets) returns ExitCode
 			return 2
 		end 'none'
 	end 'args'
-	try stress(runs, table: table) otherwise (error) 'failed'
+	try stress(root, runs: runs, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
 	return 0
 end 'run'
 
-function stress(runs Count, table hosts.Targets) throws sys.Failure
-	let builder = compilers.Builder.make()
+function stress(root String, runs Count, table hosts.Targets) throws sys.Failure
+	let builder = compilers.Builder.make(root)
 	let compiler = try builder.current(table)
 	// The compiler finds runtime/ and stdlib/ by walking up from its own executable, so it is built inside the tree.
-	let fast = compilers.named("preempt-fast")
+	let fast = try sys.absolute(root, path: compilers.named("preempt-fast"))
 	var flags = StringArray.create(0)
 	flags.push(fastPreemptionFlag.clone())
 	let fastArgs = try builder.selfBuildArgs(compiler, path: fast, extra: flags)
-	try compilers.buildDiscarded("", env: compilers.cacheOffEnvironment(), compiler: compiler, args: fastArgs, what: "preempt: the build of the fast-preemption compiler")
+	try compilers.buildDiscarded(root, env: compilers.cacheOffEnvironment(), compiler: compiler, args: fastArgs, what: "preempt: the build of the fast-preemption compiler")
 	let dir = try sys.temporaryDirectory("minimaxon-preempt-") otherwise (error) 'noDir'
 		sys.remove(fast)
 		throw error
 	end 'noDir'
-	let failures = builds(builder, fast: fast, dir: dir, runs: runs)
+	let failures = builds(root, builder: builder, fast: fast, dir: dir, runs: runs)
 	sys.remove(fast)
 	sys.removeTree(dir)
 	for failure in failures 'failures'
@@ -68,7 +68,7 @@ typealias Verdicts = Array with sys.StepVerdict
 
 // builds runs the builds, atOnce at once, each of them a coroutine whose wait for its build lets the others run, and gives a
 // line for each that failed, in order.
-function builds(builder compilers.Builder, fast String, dir String, runs Count) returns StringArray
+function builds(root String, builder compilers.Builder, fast String, dir String, runs Count) returns StringArray
 	var failures = StringArray.create(0)
 	var first = 0 as Count
 	while first < runs 'rounds'
@@ -82,7 +82,7 @@ function builds(builder compilers.Builder, fast String, dir String, runs Count) 
 				failures.push("build {number}: {error.text()}")
 				continue 'start'
 			end 'unargued'
-			attempts.push(async attempt(fast.clone(), args: args, number: number))
+			attempts.push(async attempt(root.clone(), fast: fast.clone(), args: args, number: number))
 		end 'start'
 		var verdicts = Verdicts.create(0)
 		while attempts.count() > 0 'finish'
@@ -102,8 +102,8 @@ end 'builds'
 
 // attempt is the build of the number with the arguments: passed where it succeeds and failed with a line that names it by
 // the last line of its output otherwise.
-function attempt(consumes fast String, consumes args StringArray, number Count) returns sys.StepVerdict
-	let out = try sys.ran("", env: compilers.cacheOffEnvironment(), name: fast, args: args) otherwise (error) 'unstarted'
+function attempt(consumes root String, consumes fast String, consumes args StringArray, number Count) returns sys.StepVerdict
+	let out = try sys.ran(root, env: compilers.cacheOffEnvironment(), name: fast, args: args) otherwise (error) 'unstarted'
 		return sys.StepVerdict.failed("build {number}: {error.text()}")
 	end 'unstarted'
 	if out.succeeded then return sys.StepVerdict.passed

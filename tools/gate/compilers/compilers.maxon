@@ -41,65 +41,71 @@ let fetchSeedScript = "tools/scripts/fetch-seed.sh"
 // baseCompilerFix ends the refusal of a tree that selfab or selftime is given no seed for.
 let baseCompilerFix = ": pass a compiler of your own (gate selfab: --base-compiler)"
 
-// librarySeed is the repository's seed for the host as every build by a seed runs it, as an absolute path: the copy that fetch-seed.sh
-// stages beside the runtime/ and stdlib/ of the seed's release, which it finds by walking up from itself. It builds C1, tools/gate/ and
-// tools/gen/, and so the tree's runtime/ and stdlib/ are compiled by the tree's compiler alone and may use what it has the day they land.
-// Every run of the seed asks for it here: a landing's rebase moves the pin under a running gate, after the launcher fetched the seed of
-// the pin before it.
-export function librarySeed(table hosts.Targets) returns String throws sys.Failure
+// repositoryTree is the repository itself as a tree: a tree is named from the repository's root, or by an absolute path.
+export let repositoryTree = "."
+
+// librarySeed is the seed of the repository at root for the host as every build by a seed runs it, as an absolute path: the copy that
+// fetch-seed.sh stages beside the runtime/ and stdlib/ of the seed's release, which it finds by walking up from itself. It builds C1,
+// tools/gate/ and tools/gen/, and so the tree's runtime/ and stdlib/ are compiled by the tree's compiler alone and may use what it has
+// the day they land. Every run of the seed asks for it here: a landing's rebase moves the pin under a running gate, after the launcher
+// fetched the seed of the pin before it.
+export function librarySeed(root String, table hosts.Targets) returns String throws sys.Failure
 	var fetcher = ScriptFetcher.make()
-	return try stagedSeed(".", target: hosts.target(), table: table, fetcher: fetcher)
+	return try stagedSeed(root, tree: repositoryTree, target: hosts.target(), table: table, fetcher: fetcher)
 end 'librarySeed'
 
 // stagedSeed is the tree's copy of its seed beside the library of the seed's release, fetched first unless the tree holds the release
 // it pins; a release that carries no library is refused, naming the renewal.
-function stagedSeed(tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
-	let slot = try currentSlot(tree, target: target, table: table, fetcher: fetcher)
+function stagedSeed(root String, tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
+	let slot = try currentSlot(root, tree: tree, target: target, table: table, fetcher: fetcher)
 	if not File.exists(try sys.pathOf(slot.library)) then throw sys.fail("gate: the seed {slot.pin} carries no runtime/ and stdlib/ ({slot.library} is not staged, only its record), and C1, tools/gate/ and tools/gen/ are built against no other library: renew the seed, {seedRenewal}")
-	return try sys.absolute(slot.library)
+	return slot.library.clone()
 end 'stagedSeed'
 
 // seedRenewal is how a new seed is frozen and published (maxon-bin/AGENTS.md).
 let seedRenewal = ".\\tools\\seed.ps1 (./tools/seed.sh on Linux and macOS)"
 
-// seedFor is the seed that builds C1 of the tree, as an absolute path: the repository's for the repository (the gate's working
-// directory), else the one in the tree's own .bootstrap/; either is the copy staged beside its release's library.
-export function seedFor(tree String, table hosts.Targets) returns String throws sys.Failure
-	if (try physicalPath(tree)) == (try physicalPath(".")) then return try librarySeed(table)
+// seedFor is the seed that builds C1 of the tree, as an absolute path: the repository's at root for the repository, else the one in the
+// tree's own .bootstrap/; either is the copy staged beside its release's library.
+export function seedFor(root String, tree String, table hosts.Targets) returns String throws sys.Failure
+	if (try physicalPath(root, path: tree)) == (try physicalPath(root, path: repositoryTree)) then return try librarySeed(root, table: table)
 	var fetcher = ScriptFetcher.make()
-	return try treeSeed(tree, target: hosts.target(), table: table, rootSeed: try table.seedPath(hosts.target()), fetcher: fetcher)
+	return try treeSeed(root, tree: tree, target: hosts.target(), table: table, rootSeed: try sys.absolute(root, path: try table.seedPath(hosts.target())), fetcher: fetcher)
 end 'seedFor'
 
 // physicalPath is the path of an existing directory with every link followed, so two spellings of one directory are equal.
-function physicalPath(path String) returns String throws sys.Failure
-	let at = try sys.pathOf(path)
+function physicalPath(root String, path String) returns String throws sys.Failure
+	let at = try sys.absolutePath(root, path: path)
 	let physical = try at.resolvedPhysically() otherwise throw sys.fail("gate: {path} is not a directory that exists")
 	return physical.path
 end 'physicalPath'
 
 // treeSeed is the tree's staged seed for the target, in its .bootstrap/, as an absolute path: the one it holds of the release it pins,
-// else a copy of the repository's with its staging when that is the release, else the release fetched into the tree.
-function treeSeed(tree String, target String, table hosts.Targets, rootSeed String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
-	let slot = try SeedSlot.of(tree, target: target, table: table, fix: baseCompilerFix)
-	if not (try slot.holdsParts()) and (try seedHolds(rootSeed, record: slot.expected)) then try copySeed(rootSeed, slot: slot, target: target)
-	return try stagedSeed(tree, target: target, table: table, fetcher: fetcher)
+// else a copy of the absolute rootSeed, the repository's, with its staging when that is the release, else the release fetched into the
+// tree.
+function treeSeed(root String, tree String, target String, table hosts.Targets, rootSeed String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
+	let slot = try SeedSlot.of(root, tree: tree, target: target, table: table, fix: baseCompilerFix)
+	if not (try slot.holdsParts()) and (try seedHolds(rootSeed, record: slot.expected)) then try copySeed(root, seedPath: rootSeed, slot: slot, target: target)
+	return try stagedSeed(root, tree: tree, target: target, table: table, fetcher: fetcher)
 end 'treeSeed'
 
-// copySeed puts the seed into the slot of the target with the slot's record, through the repository's fetch-seed.sh: a slot is
-// installed by one implementation, which stages the copy and renames it in under the slot's lock, so that a concurrent fetch or
-// reader of the slot never meets a seed half written.
-function copySeed(seedPath String, slot SeedSlot, target String) throws sys.Failure
+// copySeed puts the seed, an absolute path, into the slot of the target with the slot's record, through the fetch-seed.sh of the
+// repository at root: a slot is installed by one implementation, which stages the copy and renames it in under the slot's lock, so that
+// a concurrent fetch or reader of the slot never meets a seed half written.
+function copySeed(root String, seedPath String, slot SeedSlot, target String) throws sys.Failure
 	var args = StringArray.create(0)
 	args.push(fetchSeedScript)
 	args.push(slot.pin.clone())
 	args.push(target.clone())
 	args.push("--output={slot.seed}")
 	args.push("--copy-from={seedPath}")
-	_ = try sys.capture(".", env: sys.noEnvironment(), name: try hosts.bashProgram(), args: args)
+	_ = try sys.capture(root, env: sys.noEnvironment(), name: try hosts.bashProgram(root), args: args)
 end 'copySeed'
 
-// SeedSlot is a tree's place for its seed of a target, and the release that the tree's pin names, read when it is made.
+// SeedSlot is a tree's place for its seed of a target, and the release that the tree's pin names, read when it is made. Its paths are
+// absolute, since a script that installs a seed into it runs in the repository's root.
 type SeedSlot
+	var tree as String
 	var seed as String
 	// library is the copy of the seed staged beside its release's runtime/ and stdlib/.
 	var library as String
@@ -108,14 +114,16 @@ type SeedSlot
 	var expected as String
 
 	// of is the tree's slot for the target; fix ends the refusal of a tree that pins no release.
-	static function of(tree String, target String, table hosts.Targets, fix String) returns SeedSlot throws sys.Failure
+	static function of(root String, tree String, target String, table hosts.Targets, fix String) returns SeedSlot throws sys.Failure
 		let pinPath = FilePath.joinedSpelling(tree, name: seedPinFile)
-		if not File.exists(try sys.pathOf(pinPath)) then throw sys.fail("gate: {tree} has no {seedPinFile}, so no seed to build it with (a revision from before the move to tools/ keeps its pin at scripts/seed-tag){fix}")
-		let pin = (try sys.readText(pinPath)).trim().clone()
+		let pinAt = try sys.absolute(root, path: pinPath)
+		if not File.exists(try sys.pathOf(pinAt)) then throw sys.fail("gate: {tree} has no {seedPinFile}, so no seed to build it with (a revision from before the move to tools/ keeps its pin at scripts/seed-tag){fix}")
+		let pin = (try sys.readText(pinAt)).trim().clone()
 		if pin == "" then throw sys.fail("gate: {pinPath} is empty, so there is no seed to build {tree} with{fix}")
 		let expected = "{pin} {target}"
-		let library = FilePath.joinedSpelling(tree, name: try table.librarySeedPath(target, release: pin))
-		return SeedSlot{seed: FilePath.joinedSpelling(tree, name: try table.seedPath(target)), library: library, pin: pin, expected: expected}
+		let library = try sys.absolute(root, path: FilePath.joinedSpelling(tree, name: try table.librarySeedPath(target, release: pin)))
+		let seed = try sys.absolute(root, path: FilePath.joinedSpelling(tree, name: try table.seedPath(target)))
+		return SeedSlot{tree: try sys.absolute(root, path: tree), seed: seed, library: library, pin: pin, expected: expected}
 	end 'of'
 
 	// holdsParts is whether the slot holds a seed of the pinned release and the record of the staging of its release's library, which
@@ -130,7 +138,7 @@ type SeedSlot
 	end 'state'
 end 'SeedSlot'
 
-// SeedFetcher puts the release that the tree's pin names into the tree's .bootstrap/, for the host.
+// SeedFetcher puts the release that the tree's pin names into the tree's .bootstrap/, for the host. The tree is an absolute path.
 interface SeedFetcher
 	function fetch(mutates self, tree String) throws sys.Failure
 end 'SeedFetcher'
@@ -145,16 +153,16 @@ type ScriptFetcher implements SeedFetcher
 	function fetch(mutates self, tree String) throws sys.Failure
 		var args = StringArray.create(0)
 		args.push(fetchSeedScript)
-		try sys.execute(tree, env: sys.noEnvironment(), name: try hosts.bashProgram(), args: args)
+		try sys.execute(tree, env: sys.noEnvironment(), name: try hosts.bashProgram(tree), args: args)
 	end 'fetch'
 end 'ScriptFetcher'
 
 // currentSlot is the tree's slot for the target, fetched first unless it holds the parts of the release that the tree pins now.
-function currentSlot(tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns SeedSlot throws sys.Failure where F implements SeedFetcher
-	let slot = try SeedSlot.of(tree, target: target, table: table, fix: "")
+function currentSlot(root String, tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns SeedSlot throws sys.Failure where F implements SeedFetcher
+	let slot = try SeedSlot.of(root, tree: tree, target: target, table: table, fix: "")
 	if not (try slot.holdsParts()) 'stale'
 		print("gate: {try slot.state()}, not {slot.expected}, which {seedPinFile} names: fetching it\n")
-		try fetcher.fetch(tree)
+		try fetcher.fetch(slot.tree)
 		if not (try slot.holdsParts()) then throw sys.fail("gate: {fetchSeedScript} left {try slot.state()}, not {slot.expected}, which {seedPinFile} names")
 	end 'stale'
 	return slot
@@ -223,49 +231,51 @@ export function sourceTrees() returns StringArray
 end 'sourceTrees'
 
 // compilerSources are what the compiler is built from: its trees and the seed.
-function compilerSources(table hosts.Targets) returns StringArray throws sys.Failure
+function compilerSources(root String, table hosts.Targets) returns StringArray throws sys.Failure
 	var sources = compilerTrees()
-	sources.push(try seedFor(".", table: table))
+	sources.push(try seedFor(root, tree: repositoryTree, table: table))
 	return sources
 end 'compilerSources'
 
-// Builder builds the compilers of a command: the flags of HEAD's version that every build of the compiler takes, asked of git
-// once.
+// Builder builds the compilers of the repository at root: the flags of HEAD's version that every build of the compiler takes, asked
+// of git once.
 export type Builder
+	export var root as String
 	export var defines as StringArray
 
-	export static function make() returns Builder
-		return Builder{defines: versionDefines()}
+	export static function make(root String) returns Builder
+		return Builder{root: root.clone(), defines: versionDefines(root)}
 	end 'make'
 
 	function compilerStamp(table hosts.Targets) returns String throws sys.Failure
-		let sources = try stamp.pathsDigest(try compilerSources(table), omit: stamp.Omitted.none())
+		let sources = try stamp.pathsDigest(root, paths: try compilerSources(root, table: table), omit: stamp.Omitted.none())
 		return "{chainStampLine}\nsources {sources}\ndefines {defines.joined(separator: " ")}"
 	end 'compilerStamp'
 
 	// isCurrent is whether the compiler is there and was built through C1 from the sources as they are.
 	function isCurrent(table hosts.Targets) returns bool throws sys.Failure
-		if not File.exists(try sys.pathOf(compilerPath())) then return false
-		return stamp.stampHolds(compilerStampPath(), stamp: try self.compilerStamp(table))
+		if not File.exists(try sys.pathOf(sys.inRoot(root, path: compilerPath()))) then return false
+		return stamp.stampHolds(root, file: compilerStampPath(), stamp: try self.compilerStamp(table))
 	end 'isCurrent'
 
 	// buildCompiler has the seed build C1 against its release's library and C1 build the compiler against the tree's, and stamps
 	// it. It is the one producer of maxon-bin/.maxon/maxon: a compiler the seed alone built would carry the release's runtime while
 	// every program it builds links the tree's, and the two disagree wherever the runtime changed since the release.
 	export function buildCompiler(table hosts.Targets) throws sys.Failure
-		try sys.makeDirectories(binDirectory)
-		try sys.makeDirectories(compilerDirectory)
+		try sys.makeDirectories(sys.inRoot(root, path: binDirectory))
+		try sys.makeDirectories(sys.inRoot(root, path: compilerDirectory))
 		let before = try self.compilerStamp(table)
-		sys.remove(compilerStampPath())
+		sys.remove(sys.inRoot(root, path: compilerStampPath()))
 		let compiler = compilerPath()
 		let c1 = named("c1")
-		try self.buildBySeed(try seedFor(".", table: table), path: c1)
-		try sys.execute("", env: sys.noEnvironment(), name: c1, args: try self.selfBuildArgs(c1, path: compiler, extra: StringArray.create(0)))
-		sys.remove(c1)
+		let c1Program = try sys.absolute(root, path: c1)
+		try self.buildBySeed(try seedFor(root, tree: repositoryTree, table: table), path: c1)
+		try sys.execute(root, env: sys.noEnvironment(), name: c1Program, args: try self.selfBuildArgs(c1Program, path: compiler, extra: StringArray.create(0)))
+		sys.remove(c1Program)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
 		let after = try self.compilerStamp(table)
 		if after != before then return
-		try sys.writeText(compilerStampPath(), text: after)
+		try sys.writeText(sys.inRoot(root, path: compilerStampPath()), text: after)
 	end 'buildCompiler'
 
 	// build makes the day-to-day compiler, unless it is already built from the sources as they are.
@@ -284,11 +294,12 @@ export type Builder
 	// absolute path.
 	export function current(table hosts.Targets) returns String throws sys.Failure
 		try self.build(table)
-		return try sys.absolute(compilerPath())
+		return try sys.absolute(root, path: compilerPath())
 	end 'current'
 
-	// selfBuildArgs are the arguments that have the compiler build maxon-bin/ to the executable at path, with the flags every build
-	// of the compiler takes and then extra.
+	// selfBuildArgs are the arguments that have the compiler, a program that is absolute or found on PATH, build maxon-bin/ of the
+	// repository at root to the executable at path, with the flags every build of the compiler takes and then extra. A program that
+	// runs them runs in root, so path is spelled from it.
 	export function selfBuildArgs(compiler String, path String, extra StringArray) returns StringArray throws sys.Failure
 		var args = StringArray.create(0)
 		args.push(hashEnvFlag.clone())
@@ -296,7 +307,7 @@ export type Builder
 		args.push("maxon-bin")
 		args.append(defines.clone())
 		args.append(extra.clone())
-		return try buildArgs(compiler, path: path, args: args)
+		return try buildArgs(root, compiler: compiler, path: path, args: args)
 	end 'selfBuildArgs'
 
 	// seedBuildArgs are selfBuildArgs for a build of maxon-bin/ by the seed.
@@ -308,7 +319,7 @@ export type Builder
 	// so its cache keys can miss a change that a later compiler's cover, and a shared cache could restore a state that does not
 	// belong to the compile. A compiler built from the tree takes the cache.
 	function buildBySeed(seed String, path String) throws sys.Failure
-		try buildDiscarded("", env: cacheOffEnvironment(), compiler: seed, args: try self.seedBuildArgs(seed, path: path), what: "the seed's build of C1")
+		try buildDiscarded(root, env: cacheOffEnvironment(), compiler: seed, args: try self.seedBuildArgs(seed, path: path), what: "the seed's build of C1")
 	end 'buildBySeed'
 end 'Builder'
 
@@ -324,12 +335,13 @@ end 'buildDiscarded'
 // do. A build without it reads neither variable (docs/DIFFERENCES.md, "Where it differs from Maxon").
 let hashEnvFlag = "--hash-env"
 
-// buildArgs are the arguments that have the compiler build with args to the executable at path.
-export function buildArgs(compiler String, path String, args StringArray) returns StringArray throws sys.Failure
+// buildArgs are the arguments that have the compiler build with args to the executable at path. The compiler is asked, in the
+// repository at root, how it spells the output flag, so it is a program that is absolute or found on PATH.
+export function buildArgs(root String, compiler String, path String, args StringArray) returns StringArray throws sys.Failure
 	var all = StringArray.create(0)
 	all.push("build")
 	all.append(args.clone())
-	all.append(hosts.outputArgs(try hosts.outputSpelling(compiler), path: path))
+	all.append(hosts.outputArgs(try hosts.outputSpelling(root, compiler: compiler), path: path))
 	return all
 end 'buildArgs'
 
@@ -349,28 +361,26 @@ let releaseBranchPrefix = "release/"
 // versionDefines are the --define flags of every build of the compiler. They are of HEAD alone, never of the time or the
 // machine, so every compiler built of one commit says the same and C2 and C3 stay the same bytes. Where git cannot answer, as in
 // a tree with no repository, a value keeps the source's default.
-function versionDefines() returns StringArray
+function versionDefines(root String) returns StringArray
 	var defines = StringArray.create(0)
-	match releaseVersion() 'version'
+	match releaseVersion(root) 'version'
 		some(v) then defines.push("--define={versionDefineName}={v}")
 		none then break
 	end 'version'
-	try defines.push("--define={commitDefineName}={try git(["rev-parse", "--short", "HEAD"])}") otherwise ignore
-	try defines.push("--define={commitDateDefineName}={try git(["log", "-1", "--format=%cd", "--date=short"])}") otherwise ignore
+	try defines.push("--define={commitDefineName}={try sys.gitOutput(root, args: ["rev-parse", "--short", "HEAD"])}") otherwise ignore
+	try defines.push("--define={commitDateDefineName}={try sys.gitOutput(root, args: ["log", "-1", "--format=%cd", "--date=short"])}") otherwise ignore
 	return defines
 end 'versionDefines'
 
-// git is what git answers to the arguments, without the white space around it, throwing where git fails.
-function git(args StringArray) returns String throws sys.Failure
-	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: args)
-	if not out.succeeded then throw sys.fail("{sys.commandText("git", args: args)}: {out.ending}")
-	return out.output.trim().clone()
-end 'git'
+// pinnedRelease is the release of the seed that the repository at root pins.
+export function pinnedSeedRelease(root String) returns String throws sys.Failure
+	return (try sys.readText(sys.inRoot(root, path: seedPinFile))).trim().clone()
+end 'pinnedSeedRelease'
 
 // releaseVersion is the version that HEAD is a release of, or none: its tag `v<version>`, asked first because CI builds a tag on a
 // detached HEAD, or its branch `release/<version>`.
-function releaseVersion() returns Option with String
-	let tag = try Option.some(try git(["describe", "--exact-match", "--tags"])) otherwise Option.none
+function releaseVersion(root String) returns Option with String
+	let tag = try Option.some(try sys.gitOutput(root, args: ["describe", "--exact-match", "--tags"])) otherwise Option.none
 	let tagged = match tag 'tag'
 		some(t) gives cutPrefixOption(t, prefix: releaseTagPrefix)
 		none gives Option.none as Option with String
@@ -379,7 +389,7 @@ function releaseVersion() returns Option with String
 		some(v) then return Option.some(v)
 		none then break
 	end 'version'
-	let branch = try Option.some(try git(["rev-parse", "--abbrev-ref", "HEAD"])) otherwise Option.none
+	let branch = try Option.some(try sys.gitOutput(root, args: ["rev-parse", "--abbrev-ref", "HEAD"])) otherwise Option.none
 	return match branch 'branch'
 		some(b) gives cutPrefixOption(b, prefix: releaseBranchPrefix)
 		none gives Option.none

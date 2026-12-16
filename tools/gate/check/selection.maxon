@@ -63,30 +63,30 @@ export enum PathKind
 	noCase
 end 'PathKind'
 
-// classify is the kind of the path, from the repository's root with slashes.
-export function classify(path String) returns PathKind
+// classify is the kind of the path, from the root of the repository at root with slashes.
+export function classify(root String, path String) returns PathKind
 	if path.startsWith(debugInfoPrefix) or path == debugInfoStepSource then return PathKind.debugInfo
 	if path.startsWith(suites.corpusProjectsDirectory) 'project'
-		if present(projectOf(path)) then return PathKind.project
+		if present(root, path: projectOf(path)) then return PathKind.project
 		return PathKind.noCase
 	end 'project'
 	if path.startsWith(libraryDirectory) and path.endsWith(suites.testFileExtension) and not path.endsWith(suites.manualTestFileSuffix) then return PathKind.libraryTest
 	if path.endsWith(suites.testFileExtension) 'testFile'
-		if present(path) then return PathKind.testFile
+		if present(root, path: path) then return PathKind.testFile
 		return PathKind.noCase
 	end 'testFile'
 	if path.startsWith(suites.corpusBenchDirectory) and path.endsWith(programExtension) 'benchmark'
-		if present(path) then return PathKind.benchmark
+		if present(root, path: path) then return PathKind.benchmark
 		return PathKind.noCase
 	end 'benchmark'
 	if path.startsWith(suites.corpusDirectory) and (path.endsWith(programExtension) or path.endsWith(fixExtension) or path.endsWith(fixedExtension)) 'program'
 		// The corpus refuses the files of a project of tests of its own as programs (directoryRole in maxon-bin/driver/test.maxon): its
 		// files of tests are its cases.
-		if suites.testProjectOf(path).isSome() 'ownProject'
-			if path.endsWith(programExtension) and present(path) then return PathKind.testFile
+		if suites.testProjectOf(root, path: path).isSome() 'ownProject'
+			if path.endsWith(programExtension) and present(root, path: path) then return PathKind.testFile
 			return PathKind.noCase
 		end 'ownProject'
-		if present(programCase(path)) then return PathKind.program
+		if present(root, path: programCase(path)) then return PathKind.program
 		return PathKind.noCase
 	end 'program'
 	if path == passedListPath then return PathKind.passedRows
@@ -98,8 +98,8 @@ export function classify(path String) returns PathKind
 	return PathKind.noCase
 end 'classify'
 
-function present(path String) returns bool
-	let p = try sys.pathOf(path) otherwise return false
+function present(root String, path String) returns bool
+	let p = try sys.pathOf(sys.inRoot(root, path: path)) otherwise return false
 	return File.exists(p) or Directory.isDirectory(p)
 end 'present'
 
@@ -118,14 +118,14 @@ end 'programCase'
 // testedLibraryModule is the module of the library, by its directory below stdlib/, of a changed .maxon file of it or a file of tests
 // of it but a manual one, a deleted one included, when that directory holds a file of tests that `stdlib's tests` runs: the base of
 // the library (core, _helpers) as any other module. Any other path has none.
-export function testedLibraryModule(path String) returns Option with String
-	if not path.endsWith(programExtension) and classify(path) != PathKind.libraryTest then return Option.none
+export function testedLibraryModule(root String, path String) returns Option with String
+	if not path.endsWith(programExtension) and classify(root, path: path) != PathKind.libraryTest then return Option.none
 	let below = try path.cutPrefix(libraryDirectory) otherwise return Option.none
 	var parts = below.split("/")
 	_ = try parts.pop() otherwise panic("gate: a path of stdlib/ with no name")
 	if parts.count() == 0 then return Option.none
 	let module = parts.joined(separator: "/")
-	let files = try suites.libraryTestFiles(module) otherwise (error) 'unlisted'
+	let files = try suites.libraryTestFiles(root, module: module) otherwise (error) 'unlisted'
 		panic("gate: {error.text()}")
 	end 'unlisted'
 	if files.count() == 0 then return Option.none
@@ -133,10 +133,10 @@ export function testedLibraryModule(path String) returns Option with String
 end 'testedLibraryModule'
 
 // testedLibraryModules are the modules of the paths (testedLibraryModule), each once, in the order of the paths.
-export function testedLibraryModules(paths StringArray) returns StringArray
+export function testedLibraryModules(root String, paths StringArray) returns StringArray
 	var modules = StringArray.create(0)
 	for path in paths 'paths'
-		match testedLibraryModule(path) 'module'
+		match testedLibraryModule(root, path: path) 'module'
 			some(m) then once(modules, path: m)
 			none then continue 'paths'
 		end 'module'
@@ -156,13 +156,15 @@ export type Selection
 	// specFiles are names of files of specs/.
 	export var specFiles as StringArray
 	export var host as String
+	// root is the root of the repository whose files the changed paths name.
+	var root as String
 	var irClaimsAdded as bool
 
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
 	// give the rows that changed, read only when the list is a changed path. irClaiming are the sources of the corpus that claim
 	// their IR (irClaimingSources), which a source of the compiler, its runtime or its library selects.
-	export static function of(changed StringArray, host String, passedBefore String, passedAfter String, irClaiming StringArray) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), irClaimsAdded: false}
+	export static function of(root String, changed StringArray, host String, passedBefore String, passedAfter String, irClaiming StringArray) returns Selection throws sys.Failure
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone(), irClaimsAdded: false}
 		for path in changed 'paths'
 			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter, irClaiming: irClaiming)
 		end 'paths'
@@ -170,21 +172,21 @@ export type Selection
 	end 'of'
 
 	// make is the selection of the paths changed since the revision, on the host.
-	export static function make(changed StringArray, since String) returns Selection throws sys.Failure
+	export static function make(root String, changed StringArray, since String) returns Selection throws sys.Failure
 		var before = ""
 		var after = ""
 		if changed.contains(passedListPath) 'rows'
-			before = match try listAt(since) 'before'
+			before = match try listAt(root, revision: since) 'before'
 				some(text) gives text.clone()
 				none gives ""
 			end 'before'
-			after = try sys.readText(passedListPath) otherwise ""
+			after = try sys.readText(sys.inRoot(root, path: passedListPath)) otherwise ""
 		end 'rows'
-		return try Selection.of(changed, host: hosts.target(), passedBefore: before, passedAfter: after, irClaiming: try irClaimingFor(changed))
+		return try Selection.of(root, changed: changed, host: hosts.target(), passedBefore: before, passedAfter: after, irClaiming: try irClaimingFor(root, changed: changed))
 	end 'make'
 
 	function add(mutates self, path String, passedBefore String, passedAfter String, irClaiming StringArray) throws sys.Failure
-		match classify(path) 'kind'
+		match classify(root, path: path) 'kind'
 			debugInfo then try self.addDebugInfo(path)
 			project then try self.addProgram(projectOf(path))
 			program then try self.addProgram(programCase(path))
@@ -202,13 +204,13 @@ export type Selection
 
 	// addDebugInfo adds a program of the debug info step as a case of the corpus too, since the corpus holds it to compiling clean.
 	function addDebugInfo(mutates self, path String) throws sys.Failure
-		if path.startsWith(debugInfoPrefix) and path.endsWith(programExtension) and present(path) then try self.addProgram(path)
+		if path.startsWith(debugInfoPrefix) and path.endsWith(programExtension) and present(root, path: path) then try self.addProgram(path)
 	end 'addDebugInfo'
 
 	// addProgram adds a program or a project of the corpus: on the host, or for the other targets when it names the host among those it
 	// does not run on.
 	function addProgram(mutates self, unit String) throws sys.Failure
-		let text = try unitText(unit)
+		let text = try unitText(root, unit: unit)
 		if suites.unsupportedOn(text, target: host) 'elsewhere'
 			once(hostSkipped, path: unit)
 			return
@@ -218,7 +220,7 @@ export type Selection
 
 	// addSpecRunnerTests adds the server tests of the spec-test command, in the order of their names, but a manual one.
 	function addSpecRunnerTests(mutates self) throws sys.Failure
-		for name in try sys.sortedNames(specRunnerTestsDirectory) 'names'
+		for name in try sys.sortedNames(sys.inRoot(root, path: specRunnerTestsDirectory)) 'names'
 			if name.startsWith(specRunnerTestsPrefix) and name.endsWith(suites.testFileExtension) and not name.endsWith(suites.manualTestFileSuffix) then once(testFiles, path: "{specRunnerTestsDirectory}/{name}")
 		end 'names'
 	end 'addSpecRunnerTests'
@@ -246,20 +248,20 @@ end 'Selection'
 
 // irClaimingSources are the source files of the corpus that claim their IR (`// expect-ir:`), in the order of their paths. Finding them
 // reads every file of the corpus, so a gate run reads them once and hands them to its selection.
-export function irClaimingSources() returns StringArray throws sys.Failure
+export function irClaimingSources(root String) returns StringArray throws sys.Failure
 	var claiming = StringArray.create(0)
-	for listed in try sys.filesBelow(suites.corpusDirectory) 'files'
+	for listed in try sys.filesBelowRoot(root, dir: suites.corpusDirectory) 'files'
 		let path = FilePath.toSlash(listed)
-		if path.endsWith(programExtension) and suites.claimsIr(try sys.readText(path)) then claiming.push(path.clone())
+		if path.endsWith(programExtension) and suites.claimsIr(try sys.readText(sys.inRoot(root, path: path))) then claiming.push(path.clone())
 	end 'files'
 	return claiming
 end 'irClaimingSources'
 
 // irClaimingFor are the sources that claim their IR when a changed path selects them, and none when no path does, which then reads no
 // file of the corpus.
-function irClaimingFor(changed StringArray) returns StringArray throws sys.Failure
+function irClaimingFor(root String, changed StringArray) returns StringArray throws sys.Failure
 	for path in changed 'paths'
-		if classify(path) == PathKind.irSource then return try irClaimingSources()
+		if classify(root, path: path) == PathKind.irSource then return try irClaimingSources(root)
 	end 'paths'
 	return StringArray.create(0)
 end 'irClaimingFor'
@@ -275,11 +277,11 @@ function once(mutates list StringArray, path String)
 end 'once'
 
 // unitText is the text of a program, or of every source file of a project, which says where it runs.
-function unitText(unit String) returns String throws sys.Failure
-	if not Directory.isDirectory(try sys.pathOf(unit)) then return try sys.readText(unit)
+function unitText(root String, unit String) returns String throws sys.Failure
+	if not Directory.isDirectory(try sys.pathOf(sys.inRoot(root, path: unit))) then return try sys.readText(sys.inRoot(root, path: unit))
 	var texts = StringArray.create(0)
-	for path in try sys.filesBelow(unit) 'files'
-		if path.endsWith(programExtension) then texts.push(try sys.readText(path))
+	for path in try sys.filesBelowRoot(root, dir: unit) 'files'
+		if path.endsWith(programExtension) then texts.push(try sys.readText(sys.inRoot(root, path: path)))
 	end 'files'
 	return texts.joined(separator: "\n")
 end 'unitText'
@@ -317,10 +319,10 @@ function rowTexts(rows passedrows.Rows) returns RowTexts
 end 'rowTexts'
 
 // listAt is the list of passes at the revision, or none where it has none.
-function listAt(revision String) returns Option with String throws sys.Failure
+function listAt(root String, revision String) returns Option with String throws sys.Failure
 	var args = suites.words("show")
 	args.push("{revision}:{passedListPath}")
-	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: args)
+	let out = try sys.ran(root, env: sys.noEnvironment(), name: "git", args: args)
 	if not out.succeeded then return Option.none
 	return Option.some(out.standardOutput.clone())
 end 'listAt'
