@@ -985,6 +985,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | 8fa2397f | WSL's launcher holds a Linux program's deadline from its start inside Linux, and an end of a launcher that has gone is complete | 275109 | 4790 | 4885 | 4823 | 12409572 | 1113.7 | 1158.7 | eric-pc x64-windows |  | 2966 | 80904 | 2.1 | 18.5 | 1.7 |
 | 2026-12-16 | 89eb6c5d | The pid-space door is the library's module pidspace, and the compiler and the tools name and replace files through it | 275334 | 4201 | 4333 | 4195 | 12413220 | 1126.2 | 1173.4 | desky x64-windows |  | 2470 | 81259 | 8.1 | 1.1 | 1.2 |
 | 2026-12-16 | bdb980d2 | The seed is renewed to seed-2026-12-16-67e128315200 and every #if bootstrap(true) branch of maxon-bin/ and tools/gate/ is deleted | 274891 | 4196 | 4082 | 4163 | 12413220 | 1125.3 | 1172.9 | desky x64-windows |  | 2596 | 81259 | 5.9 | 10.6 | 1.1 |
+| 2026-12-16 | 0f618766 | The tls-interop listener cases wait out a cold first start of openssl: the first exchange has its own bound and each case 30 s | 274894 | 4908 | 5017 | 4924 | 12413476 | 1118.9 | 1167.9 | eric-pc x64-windows |  | 2974 | 81259 | 2.2 | 19.6 | 1.2 |
 
 ## Growth with the size of a program
 
@@ -1127,6 +1128,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | 8fa2397f | eric-pc x64-windows | 6 | 64296702 | 10331.1 | 10500 | 1122.3 | 1.999 | 2.07 | 1.84 | — | 167565470 | 2.015 |
 | 2026-12-16 | 89eb6c5d | desky x64-windows | 6 | 64312066 | 10341.5 | 9031 | 1121.1 | 1.999 | 1.99 | 1.90 | — | 167584506 | 2.015 |
 | 2026-12-16 | bdb980d2 | desky x64-windows | 6 | 64312066 | 10341.5 | 8640 | 1115.7 | 1.999 | 1.70 | 1.77 | — | 167584506 | 2.015 |
+| 2026-12-16 | 0f618766 | eric-pc x64-windows | 6 | 64310129 | 10331.8 | 10656 | 1122.8 | 1.999 | 2.11 | 1.86 | — | 167582490 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
