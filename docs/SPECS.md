@@ -634,7 +634,8 @@ What a case must pin:
 - A pin of a size, offset or stack figure must hold on every target, or it carries an
   `<!-- unsupported-targets: … -->` marker naming why.
 - A case at `<!-- procs: 1 -->` still has the system monitor: a loaded host holding the process off a core for
-  10 ms of wall time causes preemptions and retakes no code caused, so such a red is a pure reordering or a
+  10 ms of wall time causes preemptions and retakes no code caused, and a take of the event queue by the monitor (which
+  `preempt: off` leaves on) that readies a network wait before its processor looks, so such a red is a pure reordering or a
   non-zero monitor counter that does not reproduce locally. Attribute it by reading the mechanism, not by
   re-running. Where the monitor is not the subject, add `<!-- preempt: off -->`. Where it is, that marker makes
   the pin vacuous: let one attempt own its disturbance by reading the counters around the window, discarding a

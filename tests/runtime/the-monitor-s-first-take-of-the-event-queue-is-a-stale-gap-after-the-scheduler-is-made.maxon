@@ -1,0 +1,22 @@
+// The scheduler is made with its last take of the event queue at the time it is made, as Go's schedinit sets sched.lastpoll, so
+// the monitor takes no events until a stale gap after the start. A take at the monitor's first round would race the program's
+// first wait on the network: it readies the waiter after the processor's own take found nothing and before the processor idles,
+// and the processor stops while its green thread is ready (async-tcp's trace-send-and-recv pins the order without that stop). The
+// monitor holds a take only after a stall of a stale gap, which the read waits out.
+//> the last take of the event queue is a time no later than main's start
+
+function main() returns ExitCode
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOf(context)
+	var last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
+	while last == takeInHand 'inHand'
+		last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
+	end 'inHand'
+	let now = nanotime(context)
+	if last <= takeInHand or last > now 'unmade'
+		write(standardOutputStream, text: "the last take of the event queue is {last}, not a time no later than {now}\n")
+		return 1
+	end 'unmade'
+	write(standardOutputStream, text: "the last take of the event queue is a time no later than main's start\n")
+	return 0
+end 'main'

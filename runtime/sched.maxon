@@ -39,12 +39,9 @@ let set = 1 as Count
 // then on no thread is given a processor (idleProcGet), so nothing runs and no count changes.
 let drainDecided = 2 as Count
 
-// What schedLastTakeOffset holds, besides the time of the last take: neverTaken from the start until the first take, a time long
-// past, so that the first take is stale; takeInHand while the monitor holds events it has taken and not queued (takeEventsIfStale):
-// no time, so no thread reads it as a take that is stale or fresh. Neither is 0, which says that a thread holds the claim of the
-// event queue and waits there.
-let neverTaken = 1 as Count
-
+// What schedLastTakeOffset holds, besides the time of the last take: takeInHand while the monitor holds events it has taken and not
+// queued (takeEventsIfStale): no time, so no thread reads it as a take that is stale or fresh. It is not 0, which says that a thread
+// holds the claim of the event queue and waits there.
 let takeInHand = 2 as Count
 
 // What a processor is doing (procStatusOffset).
@@ -1985,7 +1982,6 @@ function makeScheduler(mainContext Count) returns Count
 	__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)
 	__Raw.storeWord(scheduler, offset: schedFatalCodeOffset, value: __Raw.codeAddress("fatalTraceback"))
 	__Raw.storeWord(scheduler, offset: schedFatalHoldCodeOffset, value: __Raw.codeAddress("fatalHold"))
-	__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: neverTaken)
 	__Raw.storeWord(scheduler, offset: schedNextGreenIdOffset, value: __Raw.wrappingAdd(noGreenId, right: 1))
 	__Raw.storeWord(scheduler, offset: schedIdleProcCountOffset, value: __Raw.wrappingSub(procs, right: 1))
 	__Raw.storeWord(scheduler, offset: schedPreemptOffOffset, value: set if preemptSwitchedOff() else unset)
@@ -1994,6 +1990,10 @@ function makeScheduler(mainContext Count) returns Count
 	newServiceTable(scheduler)
 	let main = makeProc(scheduler)
 	initThread(scheduler, context: mainContext)
+	// Go's schedinit sets sched.lastpoll: the monitor's first take is a stale gap after the start, since one at its first round
+	// would race the program's first wait on the network and stop the processor before it runs the waiter. After initThread, whose
+	// block the clock reads on Linux.
+	__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: nanotime(mainContext))
 	setThreadIdentity(mainContext)
 	#if os(Linux)
 		reopenStandardFds()
