@@ -973,6 +973,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-15 | c48f3b79 | Programs that declare the library's names, built in either order on one cache, write what each writes cold, and a var refused for a range no alias names says so | 273912 | 4125 | 4084 | 4201 | 12380964 | 1118.1 | 1165.9 | desky x64-windows |  | 2417 | 79309 | 2.2 | 3.4 | 0.7 |
 | 2026-12-16 | 98426fce | A union case's payload names its type: an untyped payload is the parser's E2010, never a panic | 273910 | 4252 | 4238 | 4149 | 12380836 | 1119.3 | 1167.4 | desky x64-windows |  | 2345 | 79309 | 2.8 | 10.3 | 1.5 |
 | 2026-12-16 | 8e198a46 | A program built with --sanitize checks its heap: a record for every box, double free, use after free, a wrong count of owners, a free of no allocation and every leak, each reported with the stacks that freed and allocated it; the runtime's environment variables are one table | 274691 | 4754 | 4888 | 4842 | 12405540 | 1124.5 | 1171.6 | eric-pc x64-windows |  | 2969 | 80639 | 1.1 | 21.5 | 1.9 |
+| 2026-12-16 | 6bb0e922 | A closure parameter written without a type takes its type and its convention from the expected function type | 274710 | 4557 | 4438 | 4257 | 12405860 | 1126.4 | 1174.0 | desky x64-windows |  | 2367 | 80639 | 7.7 | 5.1 | 1.2 |
 
 ## Growth with the size of a program
 
@@ -1103,6 +1104,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-15 | c48f3b79 | desky x64-windows | 6 | 63934112 | 10288.9 | 8562 | 1115.1 | 1.999 | 2.04 | 1.85 | — | 167519115 | 2.015 |
 | 2026-12-16 | 98426fce | desky x64-windows | 6 | 63934112 | 10288.9 | 8812 | 1119.9 | 1.999 | 2.40 | 1.97 | — | 167519115 | 2.015 |
 | 2026-12-16 | 8e198a46 | eric-pc x64-windows | 6 | 64234043 | 10316.9 | 10515 | 1123.4 | 1.999 | 2.07 | 1.84 | — | 167518420 | 2.015 |
+| 2026-12-16 | 6bb0e922 | desky x64-windows | 6 | 64235970 | 10318.6 | 8859 | 1122.1 | 1.999 | 2.76 | 1.97 | — | 167520426 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
