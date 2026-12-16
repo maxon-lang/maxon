@@ -50,7 +50,10 @@ It must be:
   already fixing or rewriting waits behind it (step 4's `Waits on:`). Sharing files is no reason to wait.
 - **for a worker that holds no other open task.** A held task is cleared, or reopened for the next free
   worker, first.
-- **runnable on this worker's host.** An OS-specific defect needs a worker on that OS. Otherwise the host
+- **runnable on this worker's host.** An OS-specific defect needs a worker on that OS. A macOS one goes to the
+  worker on the Mac when one runs there (`fleet.mjs status`). While none does and the Mac is online
+  (`tools/scripts/mac-host.sh status` reaches it), any worker takes it and does its macOS work on the Mac over ssh
+  through `mac-host.sh`. Otherwise the host
   only breaks ties when several workers are free: the heavier task goes to a desktop machine. Nothing a
   landing waits on goes to a host that may go offline. Never make work wait for a particular host.
 

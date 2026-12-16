@@ -15,7 +15,8 @@ Subagents do the work: split the /land into narrow pieces, each one a fresh suba
 they are independent. Sonnet is the default; Opus only where Sonnet is clearly not enough (the fleet-worker skill). Heartbeat with --task {task}.
 Test only what your change touches: `--filter`ed specs while you work, the focused gate (`gate land`) once at the end.
 Every subagent brief says the same, since a subagent does not load the fleet-worker skill. Another host (WSL, the
-shared Mac, a loop over targets) is CI's, except to reproduce a failure that host showed.
+shared Mac, a loop over targets) is CI's, except to reproduce a failure that host showed, and except a task's own
+macOS work while no fleet worker runs on the Mac and it is online: that runs on the Mac over ssh through `tools/scripts/mac-host.sh`.
 The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's.
 No dropped tests: a case is never deleted, skipped, parked or weakened unless what it pins no longer exists; a case you cannot make pass or deterministic is a QUESTION.
 Push to a branch of your own if you cannot push main, then DONE {task} <sha> <branch>.
