@@ -115,11 +115,22 @@ end 'heldAsPayload'
 // for a parameter, an element's room in an array's buffer, or the words of a part. A local holds it in a frame area of its
 // own, a result is written to an area the caller passes, a record holds its words among its own, and any other holder (a
 // payload, a capture, the contents of an interface value, a frozen value or a service) holds it as a managed word, the
-// address of a box of its words, which the holder owns. Only the layout table's holding and resultInPlace ask it: every
-// other question of the way a value is held matches on what holding answers.
+// address of a box of its words, which the holder owns. Only the layout table's holding, resultInPlace and arrayInData ask
+// it: every other question of the way a value is held matches on what holding answers.
 export function heldInPlace(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return inPlaceWithin(tt, reads: reads, t: t, depth: deepestInline)
 end 'heldInPlace'
+
+// arrayInData is whether an array of the type ty can be laid out in the executable's data: an Array, not a map or a list, of
+// elements of a known type that are not held in place, whose words would lie in the buffer. The checker's judgement of a
+// constant (check.datumForm) and the data's layout (ir.datumArrayShape) both ask it: where they differ, the checker lends a
+// constant that the lowering builds and drops at the end of the statement.
+export function arrayInData(tt TypeSlot, reads TypeTable, ty TypeID) returns bool
+	let bt = contentType(tt, reads: reads, t: ty)
+	if typeKind(tt, reads: reads, t: bt) != TypeKind.builtinArray then return false
+	let elem = typeArgAt(tt, reads: reads, t: bt, index: 0)
+	return typeKind(tt, reads: reads, t: elem) != TypeKind.typeParam and not heldInPlace(tt, reads: reads, t: elem)
+end 'arrayInData'
 
 // deepestInline is how many records held in place nest inside one another at most: a record nested deeper is a box. The
 // checker refuses a record that holds itself (E4014), whose nesting would never end; the bound keeps the walk finite

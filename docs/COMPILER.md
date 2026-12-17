@@ -4120,7 +4120,7 @@ A constant whose value is a box built only of what is known before the program r
 raw value of an enum or a union whose raw values are records) is laid out once, at compile time, in the executable's data,
 and read from there (`ir.Datum`, the `datum` instruction). `ir.datumOf` (`maxon-bin/ir/datums.maxon`) is the one place that decides
 it: it lays out integers and floats that the checker knows, `bool`s, enum cases, plain strings, records and tuples (with
-their fields' defaults, and a field held in place as its words among the record's, at any depth), cases of a union with no payload, array literals (a packed one as bytes), `.clone()` of these, the
+their fields' defaults, and a field held in place as its words among the record's, at any depth), cases of a union with no payload, array literals (a packed one as bytes) of elements that are not held in place (`ast.arrayInData`, which the checker asks too), `.clone()` of these, the
 other constants they name (laid out again inside this one) and calls of a literal factory, whose body is read with its
 parameters bound to the arguments. An empty or fixed-length array that a module-level or `static let` makes with `create` of an
 `Array` or a `FixedArray` (`Names.create(0)`, `Nums.create(3)`, `Buf.create(4)`, `Buf.create(3, value: 7)`), or with an empty
@@ -4149,10 +4149,12 @@ field or a collection, given to a `consumes` parameter, moved) is `E3900`, which
 for the element; here the copy is the only change that keeps the meaning, since nothing changes the datum. Any other read that takes the value (a `var`, a `consumes` argument, a box of an interface) takes a copy
 (`settle`), so nothing ever drops, counts or writes a datum, and the strings it holds own nothing, as every literal's word
 says. The checker knows which constants are laid out when it types each one (`ConstValue.laidOut`, `check.datumForm`, the
-walk of `ir.datumWord` over what it knows then: a field's default and a literal factory's body, typed later or in another
-module, are taken as known), so a module that reads another's constant knows it from that module's tables; a constant it
-takes for laid out that lowering builds after all is owned by the let it is bound to, still only read there. A constant
-built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
+walk of `ir.datumWord` over what it knows then), so a module that reads another's constant knows it from that module's
+tables. A field's default and a literal factory's body, typed later or in another module, are taken as known, and the
+constant is marked as assumed (`ConstValue.assumed`): lowering may build it where it is read after all, so a binding keeps
+what a read of it makes until its block ends, as it keeps a built constant's (`check.builtAtRead`, `ir.keepValue`), and a
+let lent one that lowering builds owns it, still only read there. Lowering refuses, as an internal error, a let lent any
+other constant that it builds. A constant built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
 drop of one, a store into one or a move out of one as a violation.
 
 ### The primitives in the IR

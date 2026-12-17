@@ -349,50 +349,71 @@ end 'lends'
 // from, through the calls nested in those, a view among them standing for what it borrows (standsForBorrows). Any other
 // fresh value among the lenders is a temporary of the statement, which nothing else can reach.
 function lentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns AccessPaths
-	var out = AccessPaths.create(0)
-	addLentPaths(o, p: p, ms: ms, e: e, paths: out)
-	return out
+	var reads = Marks.create(0)
+	return markedLentPaths(o, p: p, ms: ms, e: e, reads: reads)
 end 'lentPaths'
 
-function addLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths)
+// markedLentPaths is lentPaths, with each place marked in reads where e reaches it through a borrow it holds
+// (addBorrowedPaths): e only reads such a place, since what a call changes or moves is the place e names or the place a call
+// lends it, never what a view or a value holding a borrow borrows.
+function markedLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates reads Marks) returns AccessPaths
+	var out = AccessPaths.create(0)
+	addLentPaths(o, p: p, ms: ms, e: e, paths: out, reads: reads)
+	return out
+end 'markedLentPaths'
+
+function addLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths, mutates reads Marks)
 	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
 		match base 'base'
-			lent(_, call, _) then addLenderPaths(o, p: p, ms: ms, call: call, paths: paths)
-			own(value, _) then addValuePaths(o, p: p, ms: ms, e: value, paths: paths)
-			held(value, local) then addHeldPaths(o, p: p, ms: ms, e: value, local: local, paths: paths)
+			lent(_, call, _) then addLenderPaths(o, p: p, ms: ms, call: call, paths: paths, reads: reads)
+			own(value, _) then addValuePaths(o, p: p, ms: ms, e: value, paths: paths, reads: reads)
+			held(value, local) then addHeldPaths(o, p: p, ms: ms, e: value, local: local, paths: paths, reads: reads)
 		end 'base'
 	end 'bases'
 end 'addLentPaths'
 
 // addLenderPaths adds what the place a call lends holds: every place it may lend it from, a view among them standing for
 // what it borrows (standsForBorrows).
-function addLenderPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates paths AccessPaths)
+function addLenderPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates paths AccessPaths, mutates reads Marks)
 	let from = lenders(o, p: p, ms: ms, call: call)
 	for i in 0 upto from.count() 'each'
 		if standsForBorrows(o, p: p, ms: ms, call: call, lender: from.get(i)) 'view'
 			addBorrowedPaths(o, p: p, ms: ms, e: from.get(i), paths: paths)
+			markAdded(paths, reads: reads, read: true)
 		end 'view' else 'lender'
-			addLentPaths(o, p: p, ms: ms, e: from.get(i), paths: paths)
+			addLentPaths(o, p: p, ms: ms, e: from.get(i), paths: paths, reads: reads)
 		end 'lender'
 	end 'each'
 end 'addLenderPaths'
 
 // addValuePaths adds what e, which no call lends, holds: the place it names, or what a value made here that holds a borrow
 // borrows.
-function addValuePaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths)
+function addValuePaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths, mutates reads Marks)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if path.isPlace() 'named'
 		paths.push(path)
+		markAdded(paths, reads: reads, read: false)
 		return
 	end 'named'
-	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then addBorrowedPaths(o, p: p, ms: ms, e: e, paths: paths)
+	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) 'borrows'
+		addBorrowedPaths(o, p: p, ms: ms, e: e, paths: paths)
+		markAdded(paths, reads: reads, read: true)
+	end 'borrows'
 end 'addValuePaths'
 
 // addHeldPaths adds what a fallback held in local holds: the local, and what the value in it borrows.
-function addHeldPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, local ast.LocalID, mutates paths AccessPaths)
+function addHeldPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, local ast.LocalID, mutates paths AccessPaths, mutates reads Marks)
 	paths.push(AccessPath.at(local))
-	addValuePaths(o, p: p, ms: ms, e: e, paths: paths)
+	markAdded(paths, reads: reads, read: false)
+	addValuePaths(o, p: p, ms: ms, e: e, paths: paths, reads: reads)
 end 'addHeldPaths'
+
+// markAdded marks read in reads for each place added to paths since reads was last brought level with it.
+function markAdded(paths AccessPaths, mutates reads Marks, read bool)
+	while reads.count() < paths.count() 'each'
+		reads.push(read)
+	end 'each'
+end 'markAdded'
 
 // triedValues are the expressions whose value the try e gives: its expression on a success, and its fallback on a failure
 // unless the fallback panics or never comes back. Every rule that asks what a try's value borrows, holds or is lent from

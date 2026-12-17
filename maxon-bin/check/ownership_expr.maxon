@@ -1673,7 +1673,7 @@ function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		for i in 0 upto j 'earlier'
 			let a = o.accessAt(i).clone()
 			let b = o.accessAt(j).clone()
-			if (not ast.excludesOtherAccess(a.conv) and not ast.excludesOtherAccess(b.conv)) or not a.path.overlaps(b.path) or a.copiedOutOf(b) or b.copiedOutOf(a) 'apart'
+			if a.expr == b.expr or (not ast.excludesOtherAccess(a.conv) and not ast.excludesOtherAccess(b.conv)) or not a.path.overlaps(b.path) or a.copiedOutOf(b) or b.copiedOutOf(a) 'apart'
 				continue 'earlier'
 			end 'apart'
 			let site = offsetOfOwn(o, p: p, ms: ms, node: b.expr)
@@ -1719,10 +1719,12 @@ function requireApartFromClosure(mutates o Ownership, p ast.Project, ms ast.Modu
 end 'requireApartFromClosure'
 
 function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention)
-	let lent = lentPaths(o, p: p, ms: ms, e: e)
+	var reads = Marks.create(0)
+	let lent = markedLentPaths(o, p: p, ms: ms, e: e, reads: reads)
 	let scalar = lent.count() > 0 and readsScalar(o, p: p, ms: ms, e: e)
 	for i in 0 upto lent.count() 'each'
-		var access = CallAccess.make(e, path: lent.get(i).clone(), conv: conv)
+		let read = try reads.get(i) otherwise panic("ownership: a place lentPaths gave without its mark")
+		var access = CallAccess.make(e, path: lent.get(i).clone(), conv: ast.Convention.convLet if read else conv)
 		access.scalar = scalar
 		o.accesses.push(access)
 	end 'each'

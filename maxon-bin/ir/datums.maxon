@@ -530,15 +530,11 @@ function datumArray(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, mod
 end 'datumArray'
 
 // datumArrayShape is how the box of an array of the type ty is laid out, a word or a byte to an element, or false where the
-// array is no datum: a map, a list, an array of a type parameter's elements, or of elements held in place, whose words are
-// in the buffer and which the data lays out as boxes.
+// array is no datum (ast.arrayInData).
 function datumArrayShape(p ast.Project, ms ast.ModuleState, ty ast.TypeID, mutates shape DatumShape) returns bool
-	let bt = ast.contentType(ms.types, reads: p.types, t: ty)
-	if ast.typeKind(ms.types, reads: p.types, t: bt) != ast.TypeKind.builtinArray then return false
-	let elem = ast.typeArgAt(ms.types, reads: p.types, t: bt, index: 0)
-	if ast.typeKind(ms.types, reads: p.types, t: elem) == ast.TypeKind.typeParam then return false
-	match holding(ms.types, reads: p.types, b: p.builtins, t: elem, holder: Holder.inElement) 'way'
-		heldInline(_) then return false
+	if not ast.arrayInData(ms.types, reads: p.types, ty: ty) then return false
+	match datumElementHolding(p, ms: ms, ty: ty) 'way'
+		heldInline(_) panic("ir: an array of elements held in place laid out in the data")
 		heldPacked then shape = DatumShape.bytes
 		heldString or
 		heldWord or
@@ -547,6 +543,12 @@ function datumArrayShape(p ast.Project, ms ast.ModuleState, ty ast.TypeID, mutat
 	end 'way'
 	return true
 end 'datumArrayShape'
+
+// datumElementHolding is how the buffer of an array of the type ty holds an element.
+function datumElementHolding(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns Holding
+	let elem = ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0)
+	return holding(ms.types, reads: p.types, b: p.builtins, t: elem, holder: Holder.inElement)
+end 'datumElementHolding'
 
 // pushDatumElement lays out the element e of an array of the shape and adds its word to parts, or gives false when it is not
 // known before the program runs.
@@ -639,21 +641,6 @@ function datumArrayOf(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, m
 			return false
 		end 'unknown'
 	end 'each'
-	finishDatumArray(b, shape: shape, parts: parts, capacity: capacity, elementBytes: datumElementBytes(p, ms: ms, ty: ty, shape: shape), w: w)
+	finishDatumArray(b, shape: shape, parts: parts, capacity: capacity, elementBytes: holdingBytes(datumElementHolding(p, ms: ms, ty: ty)), w: w)
 	return true
 end 'datumArrayOf'
-
-// datumElementBytes is how many bytes an element of an array of the type ty takes in its buffer: a byte where it packs, a
-// String's two words, or a word.
-function datumElementBytes(p ast.Project, ms ast.ModuleState, ty ast.TypeID, shape DatumShape) returns Count
-	if shape == DatumShape.bytes then return 1
-	let elem = ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0)
-	match holding(ms.types, reads: p.types, b: p.builtins, t: elem, holder: Holder.inElement) 'way'
-		heldString then return stringValueBytes
-		heldWord or
-		heldBox or
-		heldPacked then return wordBytes
-		heldInline(_) then return wordBytes
-		heldAddress(_) then return wordBytes
-	end 'way'
-end 'datumElementBytes'
