@@ -1680,6 +1680,11 @@ function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 			let borrowed = a.clone() if not ast.excludesOtherAccess(a.conv) else b.clone()
 			let changing = b.clone() if not ast.excludesOtherAccess(a.conv) else a.clone()
 			let lead = overlapLead(o, p: p, ms: ms, a: a, b: b, changing: changing)
+			if borrowed.held 'held'
+				// A copy of the argument would still borrow the place: what is copied is the place, before the call.
+				fail(o, p: p, site: site, code: diag.errExclusivity, msg: "{lead}; build the argument from a copy of '{pathText(o, p: p, ms: ms, path: borrowed.path)}' made before the call, or pass separate values")
+				continue 'earlier'
+			end 'held'
 			if not ast.excludesOtherAccess(borrowed.conv) 'copyable'
 				let borrowedText = pathText(o, p: p, ms: ms, path: borrowed.path)
 				failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: lead, e: borrowed.expr, t: ownType(o, node: borrowed.expr), ifCopyable: "pass a copy of the borrowed one: '{borrowedText}.clone()'", fallback: "pass separate values")
@@ -1711,9 +1716,8 @@ function requireApartFromClosure(mutates o Ownership, p ast.Project, ms ast.Modu
 			if (not ast.excludesOtherAccess(a.conv) and not b.mutableAt(r)) or not a.path.overlaps(path) 'apart'
 				continue 'earlier'
 			end 'apart'
-			let text = pathText(o, p: p, ms: ms, path: a.path)
 			let name = o.c.typing.localAt(b.roots.get(r) as Count).name.clone()
-			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errExclusivity, msg: "'{text}' is passed {a.conv.keyword()} to this call, and the closure passed after it borrows '{name}', which overlaps it, so the callee would reach one place through two names; pass separate values")
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errExclusivity, msg: "{callAccessText(o, p: p, ms: ms, a: a)}, and the closure passed after it borrows '{name}', which overlaps it, so the callee would reach one place through two names; pass separate values")
 		end 'earlier'
 	end 'roots'
 end 'requireApartFromClosure'
@@ -1726,6 +1730,7 @@ function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 		let read = try reads.get(i) otherwise panic("ownership: a place lentPaths gave without its mark")
 		var access = CallAccess.make(e, path: lent.get(i).clone(), conv: ast.Convention.convLet if read else conv)
 		access.scalar = scalar
+		access.held = not ast.isStorage(ms.tree(), typing: o.c.typing, node: e)
 		o.accesses.push(access)
 	end 'each'
 end 'addAccess'
@@ -1734,9 +1739,22 @@ end 'addAccess'
 function overlapLead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, a CallAccess, b CallAccess, changing CallAccess) returns String
 	let aText = pathText(o, p: p, ms: ms, path: a.path)
 	let bText = pathText(o, p: p, ms: ms, path: b.path)
+	if a.held or b.held 'held'
+		let borrowed = b.clone() if changing.expr == a.expr else a.clone()
+		return "{callAccessText(o, p: p, ms: ms, a: changing)}, and {callAccessText(o, p: p, ms: ms, a: borrowed)}, which overlaps it, so the callee would reach one place through two names"
+	end 'held'
 	let changingText = pathText(o, p: p, ms: ms, path: changing.path)
 	return "'{aText}' and '{bText}' overlap, and '{changingText}' is passed {changing.conv.keyword()}, so the callee would reach one place through two names"
 end 'overlapLead'
+
+// callAccessText names the place an argument of a call reaches: the argument that holds a borrow of it, or the place passed with
+// its convention.
+function callAccessText(o Ownership, p ast.Project, ms ast.ModuleState, a CallAccess) returns String
+	let text = pathText(o, p: p, ms: ms, path: a.path)
+	if a.held and ast.excludesOtherAccess(a.conv) then return "'{text}' is borrowed by the argument '{exprText(ms.tree(), e: a.expr)}' of this call, passed {a.conv.keyword()}"
+	if a.held then return "'{text}' is borrowed by the argument '{exprText(ms.tree(), e: a.expr)}' of this call"
+	return "'{text}' is passed {a.conv.keyword()} to this call"
+end 'callAccessText'
 
 function memberExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let kind = ownMember(o, node: e).kind

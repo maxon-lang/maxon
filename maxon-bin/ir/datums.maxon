@@ -123,59 +123,44 @@ function rawSymbol(p ast.Project, ms ast.ModuleState, origin ast.TypeID, index C
 	return "raw {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: origin)}.{ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(index).name}"
 end 'rawSymbol'
 
-// constantDatum is the datum of the constant a name stands for, or none when the constant is read as it is lowered: its
-// value is a number, a string or a function, or is not known before the program runs.
+// constantDatum is the datum of the constant a name stands for, or none when its form (ast.constantForm) is no box: a word is
+// a constant of the code or a literal, which the executable holds already, and any other value is built where it is read.
 function constantDatum(p ast.Project, ms ast.ModuleState, name ast.NameInfo) returns Option with Datum
-	if isInstanceConstant(p, ms: ms, ref: name.decl) then return Option.none
-	return datumOf(p, ms: ms, symbol: constantSymbol(p, ref: name.decl), e: constantExpr(p, name: name))
+	if ast.constantForm(p, ms: ms, ref: name.decl) != ast.ConstForm.box then return Option.none
+	return Option.some(datumOf(p, ms: ms, symbol: constantSymbol(p, ref: name.decl), e: constantExpr(p, name: name)))
 end 'constantDatum'
 
-// isInstanceConstant is whether a constant is one for each instance of its generic type, so that its value is built where it
-// is read, with the instance's arguments bound, and never laid out once.
-function isInstanceConstant(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns bool
-	match consumes ast.declConst(p, ms: ms, ref: ref) 'valued'
-		some(value) then return value.instanceOf != ast.noType
-		none then return false
-	end 'valued'
-end 'isInstanceConstant'
+// rawInData is whether the raw values of the cases of an enum or a union are datums of the executable, each a box: else
+// every case's is built where it is read, so a read has one owner whichever case it is.
+function rawInData(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns bool
+	if ast.typeEntry(ms.types, reads: p.types, t: origin).rawKind != ast.RawKind.value then return false
+	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	for case in ast.typeEntry(ms.types, reads: p.types, t: origin).cases 'each'
+		if ast.expressionForm(p, ms: ms, module: module, e: case.rawExpr) != ast.ConstForm.box then return false
+	end 'each'
+	return true
+end 'rawInData'
 
-// rawDatums are the datums of the raw values of the cases of an enum or a union, in the order of the cases, or none when
-// a case's raw value is not one: then every case's is built where it is read, so a read has one owner whichever case it is.
-function rawDatums(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns Option with DatumList
-	if ast.typeEntry(ms.types, reads: p.types, t: origin).rawKind != ast.RawKind.value then return Option.none
+// rawDatums are the datums of the raw values of the cases of an enum or a union whose raw values are in the data (rawInData),
+// in the order of the cases.
+function rawDatums(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns DatumList
 	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	var out = DatumList.create(0)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'each'
 		let e = ExprRef.make(module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr)
-		if not pushFound(out, found: datumOf(p, ms: ms, symbol: rawSymbol(p, ms: ms, origin: origin, index: i), e: e)) 'unknown'
-			return Option.none
-		end 'unknown'
+		out.push(datumOf(p, ms: ms, symbol: rawSymbol(p, ms: ms, origin: origin, index: i), e: e))
 	end 'each'
-	return Option.some(out)
+	return out
 end 'rawDatums'
 
-// pushFound adds a datum that was found to out, and gives whether there was one.
-function pushFound(mutates out DatumList, consumes found Option with Datum) returns bool
-	match consumes found 'found'
-		some(d) then out.push(d)
-		none then return false
-	end 'found'
-	return true
-end 'pushFound'
-
-// datumOf lays out the value of the constant expression e as the datum symbol, or gives none when the value is no box or is
-// not known before the program runs. This is the one place that decides which constants live in the executable's data.
-function datumOf(p ast.Project, ms ast.ModuleState, consumes symbol String, e ExprRef) returns Option with Datum
+// datumOf lays out the value of the constant expression e, whose form is a box (ast.ConstForm), as the datum symbol.
+function datumOf(p ast.Project, ms ast.ModuleState, consumes symbol String, e ExprRef) returns Datum
 	var b = DatumBuild.make(symbol)
 	var w = DatumWord.make(DatumPart.scalar, value: 0 as Word)
 	ast.enterExpr(p, module: e.module, node: e.node)
-	if not datumWord(b, p: p, ms: ms, module: e.module, e: e.node, w: w) then return Option.none
-	if w.part != DatumPart.box 'notBox'
-		// A number is a constant of the code, and a string a literal, which the executable holds already.
-		return Option.none
-	end 'notBox'
+	datumWord(b, p: p, ms: ms, module: e.module, e: e.node, w: w)
 	b.d.root = boxIndex(w)
-	return Option.some(reachedOf(b.d))
+	return reachedOf(b.d)
 end 'datumOf'
 
 typealias BoxesReached = Array with bool
@@ -237,181 +222,168 @@ function wordAt(v Count) returns Word
 	return try v as Word otherwise panic("ir: an index of a datum past a word")
 end 'wordAt'
 
-// datumWord lays out the value of e, of the module, and gives the word that holds it, or false when the value is not known
-// before the program runs, which leaves the constant to be built where it is read.
-function datumWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord) returns bool
+// datumWord lays out the value of e, of the module, whose form is a word or a box (ast.ConstForm), and gives the word that
+// holds it.
+function datumWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
 	let mi = ast.modIndex(module)
-	if ast.boxedTo(p.typingAt(mi), node: e) != ast.noType or p.typingAt(mi).rawReads.has(e as Count) then return false
 	let ty = exprType(p, module: module, node: e)
 	let tk = ast.typeKind(ms.types, reads: p.types, t: ty)
 	let k = p.moduleAt(mi).tree.kindOf(e)
 	if tk == ast.TypeKind.constInt and not isBranching(k) 'constInt'
 		w = DatumWord.make(DatumPart.scalar, value: wordOf(ast.typeEntry(ms.types, reads: p.types, t: ty).minVal))
-		return true
+		return
 	end 'constInt'
 	if tk == ast.TypeKind.constFloat and not isBranching(k) 'constFloat'
 		w = DatumWord.make(DatumPart.scalar, value: floatWord(ast.floatLowBits(ms.types, reads: p.types, t: ty)))
-		return true
+		return
 	end 'constFloat'
 	if k == ast.NodeKind.intLit 'intLit'
 		w = DatumWord.make(DatumPart.scalar, value: wordOf(ast.intLitValue(p.moduleAt(mi).tree, id: e)))
-		return true
+		return
 	end 'intLit'
 	if k == ast.NodeKind.floatLit 'floatLit'
 		w = DatumWord.make(DatumPart.scalar, value: floatWord(ast.floatLitBits(p.moduleAt(mi).tree, id: e)))
-		return true
+		return
 	end 'floatLit'
 	if k == ast.NodeKind.boolLit 'boolLit'
-		if ast.boolLitValue(p.moduleAt(mi).tree, id: e) then w = DatumWord.make(DatumPart.scalar, value: 1 as Word)
-		return true
+		w = DatumWord.make(DatumPart.scalar, value: 1 as Word if ast.boolLitValue(p.moduleAt(mi).tree, id: e) else 0 as Word)
+		return
 	end 'boolLit'
 	if k == ast.NodeKind.strLit 'strLit'
-		let partsRef = ast.strLitPartsRef(p.moduleAt(mi).tree, id: e)
-		if not p.moduleAt(mi).tree.strIsPlain(partsRef) then return false
 		w = DatumWord.make(DatumPart.text, value: wordAt(b.d.texts.count()))
-		b.d.texts.push(ast.strPartsText(p.moduleAt(mi).tree, partsRef: partsRef))
-		return true
+		b.d.texts.push(ast.strPartsText(p.moduleAt(mi).tree, partsRef: ast.strLitPartsRef(p.moduleAt(mi).tree, id: e)))
+		return
 	end 'strLit'
-	if k == ast.NodeKind.nameExpr then return datumName(b, p: p, ms: ms, module: module, e: e, w: w)
+	if k == ast.NodeKind.nameExpr 'name'
+		datumName(b, p: p, ms: ms, module: module, e: e, w: w)
+		return
+	end 'name'
 	if k == ast.NodeKind.memberExpr 'memberExpr'
 		let member = memberInfoAt(p, module: module, node: e)
 		if member.kind == ast.MemberKind.memberEnumCase 'enumCase'
 			w = DatumWord.make(DatumPart.scalar, value: wordAt(member.enumCase))
-			return true
+			return
 		end 'enumCase'
-		if member.kind == ast.MemberKind.memberUnionCase 'unionCase'
-			return datumRecord(b, p: p, ms: ms, t: ty, tag: indexOf(member.enumCase), module: module, values: ExprRefList.create(0), w: w)
-		end 'unionCase'
-		// A field, a raw value or a name read off another value is read where the constant is.
-		return false
+		datumRecord(b, p: p, ms: ms, t: ty, tag: indexOf(member.enumCase), module: module, values: ExprRefList.create(0), w: w)
+		return
 	end 'memberExpr'
-	if k == ast.NodeKind.castExpr then return datumCast(b, p: p, ms: ms, module: module, e: e, w: w)
-	if k == ast.NodeKind.callExpr then return datumCall(b, p: p, ms: ms, module: module, e: e, w: w)
+	if k == ast.NodeKind.castExpr 'cast'
+		datumCast(b, p: p, ms: ms, module: module, e: e, w: w)
+		return
+	end 'cast'
+	if k == ast.NodeKind.callExpr 'call'
+		datumCall(b, p: p, ms: ms, module: module, e: e, w: w)
+		return
+	end 'call'
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'structLitExpr'
 		let lit = structLitInfoAt(p, module: module, node: e)
 		if ast.typeKind(ms.types, reads: p.types, t: lit.ty) == ast.TypeKind.builtinArray 'emptyArray'
-			return datumArrayOf(b, p: p, ms: ms, module: module, ty: lit.ty, count: 0, value: 0 as ast.NodeID, capacity: 0, w: w)
+			datumArrayOf(b, p: p, ms: ms, module: module, ty: lit.ty, count: 0, value: 0 as ast.NodeID, capacity: 0, w: w)
+			return
 		end 'emptyArray'
-		return datumRecord(b, p: p, ms: ms, t: lit.ty, tag: noTag, module: module, values: literalValues(p, ms: ms, lit: lit, module: module), w: w)
+		datumRecord(b, p: p, ms: ms, t: lit.ty, tag: noTag, module: module, values: literalValues(p, ms: ms, lit: lit, module: module), w: w)
+		return
 	end 'structLitExpr'
 	if k == ast.NodeKind.collectionLitExpr 'collectionLitExpr'
-		return datumArray(b, p: p, ms: ms, module: module, tree: p.moduleAt(mi).tree, e: e, ty: ty, w: w)
+		datumArray(b, p: p, ms: ms, module: module, tree: p.moduleAt(mi).tree, e: e, ty: ty, w: w)
+		return
 	end 'collectionLitExpr'
 	if k == ast.NodeKind.fromExpr 'fromExpr'
-		// An array written `Type from [...]` is the literal built as that type (visitFromExpr); any other type is built by
-		// its init, which runs code.
-		if not ast.isLiteralCollection(ms.types, reads: p.types, t: ty) then return false
-		return datumArray(b, p: p, ms: ms, module: module, tree: p.moduleAt(mi).tree, e: ast.fromExprValue(p.moduleAt(mi).tree, id: e), ty: ty, w: w)
+		datumArray(b, p: p, ms: ms, module: module, tree: p.moduleAt(mi).tree, e: ast.fromExprValue(p.moduleAt(mi).tree, id: e), ty: ty, w: w)
+		return
 	end 'fromExpr'
-	if k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit or k == ast.NodeKind.selfExpr or k == ast.NodeKind.binaryExpr or k == ast.NodeKind.unaryExpr or k == ast.NodeKind.asyncExpr or k == ast.NodeKind.awaitExpr or k == ast.NodeKind.spawnExpr or k == ast.NodeKind.condExpr or k == ast.NodeKind.rangeExpr or k == ast.NodeKind.tryExpr or k == ast.NodeKind.panicExpr or k == ast.NodeKind.matchExpr or k == ast.NodeKind.closureExpr or k == ast.NodeKind.typeQueryExpr 'perUse'
-		// Computed where it is read: a byte string is a new byte array each time, and the others run code or compute a
-		// number that the type of the expression does not hold.
-		return false
-	end 'perUse'
-	panic("ir: a constant's value holds the node {e} of kind {k.name}, which no datum lays out")
+	panic("ir: the node {e} of kind {k.name} laid out in the data, which its form says is built where it is read")
 end 'datumWord'
 
 // datumName is the value a name in a constant stands for: another constant, laid out again inside this one, or a parameter
 // of the literal factory being read.
-function datumName(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord) returns bool
+function datumName(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
 	let name = nameInfoAt(p, module: module, node: e)
 	if name.kind == ast.NameKind.nameConst 'const'
 		let value = constantExpr(p, name: name)
 		ast.enterExpr(p, module: value.module, node: value.node)
-		return datumWord(b, p: p, ms: ms, module: value.module, e: value.node, w: w)
+		datumWord(b, p: p, ms: ms, module: value.module, e: value.node, w: w)
+		return
 	end 'const'
-	if name.kind == ast.NameKind.nameLocal 'param'
-		for i in 0 upto b.params.count() 'each'
-			if b.params.get(i) == name.local 'bound'
-				w = b.argAt(i).clone()
-				return true
-			end 'bound'
-		end 'each'
-		return false
-	end 'param'
-	// A function named as a value is a closure, which shares a count; a field of self is no constant.
-	return false
+	for i in 0 upto b.params.count() 'each'
+		if name.kind == ast.NameKind.nameLocal and b.params.get(i) == name.local 'bound'
+			w = b.argAt(i).clone()
+			return
+		end 'bound'
+	end 'each'
+	panic("ir: a name laid out in the data that is neither a constant nor a parameter of the factory being read")
 end 'datumName'
 
 // datumCast is a cast in a constant: one that only renames the type is its operand, and one to an integer type of an
-// integer the checker knows is that integer when it fits, which it does in a constant the checker accepted without a try.
-function datumCast(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord) returns bool
+// integer the checker knows is that integer, which fits in a constant the checker accepted without a try.
+function datumCast(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
 	let mi = ast.modIndex(module)
 	let inner = ast.castExprE(p.moduleAt(mi).tree, id: e)
 	let source = exprType(p, module: module, node: inner)
 	match ast.constantCast(ms.types, reads: p.types, src: source, target: exprType(p, module: module, node: e)) 'cast'
-		operand then return datumWord(b, p: p, ms: ms, module: module, e: inner, w: w)
+		operand then datumWord(b, p: p, ms: ms, module: module, e: inner, w: w)
 		word then w = DatumWord.make(DatumPart.scalar, value: wordOf(ast.typeEntry(ms.types, reads: p.types, t: source).minVal))
-		built then return false
+		built panic("ir: a cast laid out in the data that is computed where it is read")
 	end 'cast'
-	return true
 end 'datumCast'
 
-// datumCall is a call in a constant: a copy is the value it copies, a case of a union with a payload a box, `create` of an
-// array the array it makes, and a literal factory the record literal it returns with the arguments written in.
-function datumCall(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord) returns bool
+// datumCall is a call in a constant: a copy is the value it copies, a case of a union with a payload a box or the word of a
+// union held in no box, `create` of an array the array it makes, and a literal factory the record literal it returns with
+// the arguments written in.
+function datumCall(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
 	let mi = ast.modIndex(module)
 	let info = callInfoAt(p, module: module, node: e)
 	if info.kind == ast.CallKind.callCopy 'copy'
-		return datumWord(b, p: p, ms: ms, module: module, e: ast.callReceiver(p.moduleAt(mi).tree, e: e, kind: info.kind), w: w)
+		datumWord(b, p: p, ms: ms, module: module, e: ast.callReceiver(p.moduleAt(mi).tree, e: e, kind: info.kind), w: w)
+		return
 	end 'copy'
 	if info.kind == ast.CallKind.callUnionCtor 'ctor'
 		var values = ExprRefList.create(0)
-		for i in 0 upto info.ordered.count() 'each'
-			if info.ordered.get(i) == 0 then return false
-			values.push(ExprRef.make(module, node: info.ordered.get(i)))
+		for value in info.ordered 'each'
+			values.push(ExprRef.make(module, node: value))
 		end 'each'
-		return datumRecord(b, p: p, ms: ms, t: exprType(p, module: module, node: e), tag: indexOf(info.unionCase), module: module, values: values, w: w)
+		datumRecord(b, p: p, ms: ms, t: exprType(p, module: module, node: e), tag: indexOf(info.unionCase), module: module, values: values, w: w)
+		return
 	end 'ctor'
-	if info.kind != ast.CallKind.callStatic then return false
 	let fn = info.fn
-	if isArrayCreate(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic) 'create'
-		return datumArrayCreate(b, p: p, ms: ms, module: module, e: e, info: info, op: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic, w: w)
+	if ast.isArrayCreate(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic) 'create'
+		datumArrayCreate(b, p: p, ms: ms, module: module, e: e, info: info, op: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic, w: w)
+		return
 	end 'create'
-	if not ast.bodyReadable(p, ms: ms, f: fn) then return false
 	let fm = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let fmi = ast.modIndex(fm)
 	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bodyRef
-	if p.moduleAt(fmi).tree.listLen(body) != 1 then return false
-	let s = p.moduleAt(fmi).tree.listAt(body, index: 0) as ast.NodeID
-	if p.moduleAt(fmi).tree.kindOf(s) != ast.NodeKind.returnStmt then return false
-	let value = ast.returnStmtValue(p.moduleAt(fmi).tree, id: s)
-	if value == 0 or p.moduleAt(fmi).tree.kindOf(value) != ast.NodeKind.structLitExpr then return false
+	let value = ast.returnStmtValue(p.moduleAt(fmi).tree, id: p.moduleAt(fmi).tree.listAt(body, index: 0) as ast.NodeID)
 	var params = ast.LocalIDList.create(0)
 	var args = DatumWordList.create(0)
 	for i in 0 upto info.ordered.count() 'each'
-		let arg = info.ordered.get(i)
-		if arg == 0 then return false
-		if ast.isFloatType(ms.types, reads: p.types, t: info.paramSpecAt(i).ty) and ast.isIntType(ms.types, reads: p.types, t: exprType(p, module: module, node: arg)) 'converted'
-			return false
-		end 'converted'
 		var a = DatumWord.make(DatumPart.scalar, value: 0 as Word)
-		if not datumWord(b, p: p, ms: ms, module: module, e: arg, w: a) then return false
+		datumWord(b, p: p, ms: ms, module: module, e: info.ordered.get(i), w: a)
 		params.push(ast.paramLocal(p, ms: ms, f: fn, index: i))
 		args.push(a)
 	end 'each'
 	let savedParams = exchange(b.params, value: params)
 	let savedArgs = exchange(b.args, value: args)
-	let known = datumWord(b, p: p, ms: ms, module: fm, e: value, w: w)
+	datumWord(b, p: p, ms: ms, module: fm, e: value, w: w)
 	b.params = savedParams
 	b.args = savedArgs
-	return known
 end 'datumCall'
 
 // datumRecord lays out a box of words of the type t: the case index first when tag is one, then a word for each value (the
 // words of a field held in place), padded to the size lowering gives the box. A union held in no box is its word
 // (datumUnionWord).
-function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t ast.TypeID, tag Index, module diag.ModuleID, values ExprRefList, mutates w DatumWord) returns bool
+function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t ast.TypeID, tag Index, module diag.ModuleID, values ExprRefList, mutates w DatumWord)
 	let tagged = tag != noTag
 	if tagged and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.unionTy and not ast.heldAsBox(ms.types, reads: p.types, t: t) 'union'
-		return datumUnionWord(b, p: p, ms: ms, t: t, caseIndex: try tag as Count otherwise panic("ir: a case index past a word"), values: values, w: w)
+		datumUnionWord(b, p: p, ms: ms, t: t, caseIndex: try tag as Count otherwise panic("ir: a case index past a word"), values: values, w: w)
+		return
 	end 'union'
 	let at = reserveBox(b.d)
 	var parts = DatumWordList.create(0)
 	if tagged then parts.push(DatumWord.make(DatumPart.scalar, value: tag as Word))
 	for i in 0 upto values.count() 'each'
 		var v = DatumWord.make(DatumPart.scalar, value: 0 as Word)
-		if not datumWord(b, p: p, ms: ms, module: values.get(i).module, e: values.get(i).node, w: v) then return false
+		datumWord(b, p: p, ms: ms, module: values.get(i).module, e: values.get(i).node, w: v)
 		if tagged 'payload'
 			parts.push(v)
 			continue 'each'
@@ -428,25 +400,24 @@ function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t 
 	end 'each'
 	finishWordsBox(b.d, at: at, parts: parts, tagged: tagged)
 	w = DatumWord.make(DatumPart.box, value: wordAt(at))
-	return true
 end 'datumRecord'
 
 // datumUnionWord is the word of the case caseIndex of the union t held in no box (ast.UnionForm): its case index, the
-// payload of the case that carries one, or the niche of the other, the String niche among them. The null form's empty case
-// is the word 0, which the data does not hold as a value: it is built where it is read.
-function datumUnionWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList, mutates w DatumWord) returns bool
+// payload of the case that carries one, or the niche of the other: the String niche, or the null form's 0.
+function datumUnionWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList, mutates w DatumWord)
 	if ast.heldAsPayload(ms.types, reads: p.types, t: t) and caseIndex == payloadCase(ms.types, reads: p.types, t: t) 'payload'
 		let payload = try values.get(0) otherwise panic("ir: a payload case without its payload")
-		return datumWord(b, p: p, ms: ms, module: payload.module, e: payload.node, w: w)
+		datumWord(b, p: p, ms: ms, module: payload.module, e: payload.node, w: w)
+		return
 	end 'payload'
+	if values.count() > 0 then panic("ir: a case of a union held in no box that carries a payload and is not its payload case")
 	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionCases then w = DatumWord.make(DatumPart.scalar, value: wordAt(caseIndex))
 		unionNiche then w = DatumWord.make(DatumPart.scalar, value: unionNicheWord(ms.types, reads: p.types, t: t))
-		unionNull then return false
+		unionNull then w = DatumWord.make(DatumPart.scalar, value: 0 as Word)
 		unionString then w = DatumWord.make(DatumPart.stringNiche, value: 0 as Word)
 		unionBoxed panic("ir: a union held in a box is no word")
 	end 'form'
-	return true
 end 'datumUnionWord'
 
 // pushInPlace adds to parts the words of the box that w addresses, a record held in place, which its owner keeps among its
@@ -513,35 +484,30 @@ function finishWordsBox(mutates d Datum, at Count, consumes parts DatumWordList,
 	d.words.append(padded)
 end 'finishWordsBox'
 
-// datumArray lays out an array literal: its elements, a word each or a byte each for an array that packs them. A map and
-// a list are built where they are read. The literal e is of the module, whose tree is tree.
-function datumArray(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, tree ast.Tree, e ast.NodeID, ty ast.TypeID, mutates w DatumWord) returns bool
-	var shape = DatumShape.array
-	if not datumArrayShape(p, ms: ms, ty: ty, shape: shape) then return false
+// datumArray lays out an array literal: its elements, a word each or a byte each for an array that packs them. The literal e
+// is of the module, whose tree is tree.
+function datumArray(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, tree ast.Tree, e ast.NodeID, ty ast.TypeID, mutates w DatumWord)
+	let shape = datumArrayShape(p, ms: ms, ty: ty)
 	let elemsRef = ast.collectionLitExprElemsRef(tree, id: e)
 	var parts = DatumWordList.create(0)
 	for i in 0 upto tree.listLen(elemsRef) 'each'
-		if not pushDatumElement(b, p: p, ms: ms, module: module, e: tree.listAt(elemsRef, index: i) as ast.NodeID, shape: shape, parts: parts) 'unknown'
-			return false
-		end 'unknown'
+		pushDatumElement(b, p: p, ms: ms, module: module, e: tree.listAt(elemsRef, index: i) as ast.NodeID, shape: shape, parts: parts)
 	end 'each'
 	finishDatumArray(b, shape: shape, parts: parts, capacity: 0, elementBytes: 0, w: w)
-	return true
 end 'datumArray'
 
-// datumArrayShape is how the box of an array of the type ty is laid out, a word or a byte to an element, or false where the
-// array is no datum (ast.arrayInData).
-function datumArrayShape(p ast.Project, ms ast.ModuleState, ty ast.TypeID, mutates shape DatumShape) returns bool
-	if not ast.arrayInData(ms.types, reads: p.types, ty: ty) then return false
-	match datumElementHolding(p, ms: ms, ty: ty) 'way'
-		heldInline(_) panic("ir: an array of elements held in place laid out in the data")
-		heldPacked then shape = DatumShape.bytes
+// datumArrayShape is how the box of an array of the type ty, one the data lays out (ast.arrayInData), is laid out: a word or
+// a byte to an element.
+function datumArrayShape(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns DatumShape
+	if not ast.arrayInData(ms.types, reads: p.types, ty: ty) then panic("ir: an array laid out in the data that the data does not hold")
+	return match datumElementHolding(p, ms: ms, ty: ty) 'way'
+		heldInline(_) gives panic("ir: an array of elements held in place laid out in the data")
+		heldPacked gives DatumShape.bytes
 		heldString or
 		heldWord or
-		heldBox then shape = DatumShape.array
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		heldBox gives DatumShape.array
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
-	return true
 end 'datumArrayShape'
 
 // datumElementHolding is how the buffer of an array of the type ty holds an element.
@@ -550,16 +516,14 @@ function datumElementHolding(p ast.Project, ms ast.ModuleState, ty ast.TypeID) r
 	return holding(ms.types, reads: p.types, b: p.builtins, t: elem, holder: Holder.inElement)
 end 'datumElementHolding'
 
-// pushDatumElement lays out the element e of an array of the shape and adds its word to parts, or gives false when it is not
-// known before the program runs.
-function pushDatumElement(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, shape DatumShape, mutates parts DatumWordList) returns bool
+// pushDatumElement lays out the element e of an array of the shape and adds its word to parts.
+function pushDatumElement(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, shape DatumShape, mutates parts DatumWordList)
 	var v = DatumWord.make(DatumPart.scalar, value: 0 as Word)
-	if not datumWord(b, p: p, ms: ms, module: module, e: e, w: v) then return false
+	datumWord(b, p: p, ms: ms, module: module, e: e, w: v)
 	if shape == DatumShape.bytes and v.part != DatumPart.scalar 'notByte'
 		panic("ir: an element of a packed array constant is no number")
 	end 'notByte'
 	parts.push(v)
-	return true
 end 'pushDatumElement'
 
 // finishDatumArray adds the box of an array with the words of its elements, laid out before it, and room for capacity of
@@ -576,26 +540,20 @@ function finishDatumArray(mutates b DatumBuild, shape DatumShape, parts DatumWor
 	w = DatumWord.make(DatumPart.box, value: wordAt(at))
 end 'finishDatumArray'
 
-// isArrayCreate is whether a built-in is a `create` of an Array or a FixedArray.
-function isArrayCreate(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrArrayCreate or op == ast.Intrinsic.intrArrayCreateZeroed or op == ast.Intrinsic.intrArrayFilled or op == ast.Intrinsic.intrFixedArrayCreate or op == ast.Intrinsic.intrFixedArrayFilled or op == ast.Intrinsic.intrFixedArrayCreateCounted
-end 'isArrayCreate'
-
 // datumArrayCreate is the array that a call of `create` of an Array or a FixedArray makes, as lowering makes it (arrayZeroed,
 // arrayFilled): a count of copies of the value it is given, or of zero elements, where the element has a zero, and
 // otherwise none. `create(n, zeroed: false)` is the empty array; the room it reserves is the runtime's buffer, which is no
 // part of the value (the interpreter does not model it). The count is the one the type states or a constant argument.
-function datumArrayCreate(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, info ast.CallInfo, op ast.Intrinsic, mutates w DatumWord) returns bool
+function datumArrayCreate(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, info ast.CallInfo, op ast.Intrinsic, mutates w DatumWord)
 	let ty = exprType(p, module: module, node: e)
 	var count = 0 as Count
 	if op == ast.Intrinsic.intrFixedArrayCreate or op == ast.Intrinsic.intrFixedArrayFilled 'stated'
 		count = ast.statedCount(ms.types, reads: p.types, t: ty)
 	end 'stated' else 'argument'
 		var n = DatumWord.make(DatumPart.scalar, value: 0 as Word)
-		if not datumWord(b, p: p, ms: ms, module: module, e: createArgument(info, index: 0), w: n) or n.part != DatumPart.scalar 'unknown'
-			return false
-		end 'unknown'
-		count = try n.value as Count otherwise return false
+		datumWord(b, p: p, ms: ms, module: module, e: createArgument(info, index: 0), w: n)
+		if n.part != DatumPart.scalar then panic("ir: the count of an array laid out in the data is no number")
+		count = try n.value as Count otherwise panic("ir: the count of an array laid out in the data is no count")
 	end 'argument'
 	var value = 0 as ast.NodeID
 	if op == ast.Intrinsic.intrFixedArrayFilled 'filledStated'
@@ -603,18 +561,18 @@ function datumArrayCreate(mutates b DatumBuild, p ast.Project, ms ast.ModuleStat
 	end 'filledStated' else if op == ast.Intrinsic.intrArrayFilled 'filled'
 		value = createArgument(info, index: 1)
 	end 'filled' else if op == ast.Intrinsic.intrArrayCreateZeroed and not datumFlag(b, p: p, ms: ms, module: module, e: createArgument(info, index: 1)) 'reserved'
-		return datumArrayOf(b, p: p, ms: ms, module: module, ty: ty, count: 0, value: value, capacity: count, w: w)
+		datumArrayOf(b, p: p, ms: ms, module: module, ty: ty, count: 0, value: value, capacity: count, w: w)
+		return
 	end 'reserved'
-	return datumArrayOf(b, p: p, ms: ms, module: module, ty: ty, count: count, value: value, capacity: count, w: w)
+	datumArrayOf(b, p: p, ms: ms, module: module, ty: ty, count: count, value: value, capacity: count, w: w)
 end 'datumArrayCreate'
 
 // datumFlag is the literal `true` or `false` that the checker requires of a flag of a call (`zeroed:`), read as the word
 // it lays out.
 function datumFlag(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns bool
 	var v = DatumWord.make(DatumPart.scalar, value: 0 as Word)
-	if not datumWord(b, p: p, ms: ms, module: module, e: e, w: v) or v.part != DatumPart.scalar 'unknown'
-		panic("ir: a flag of a call that is no literal bool")
-	end 'unknown'
+	datumWord(b, p: p, ms: ms, module: module, e: e, w: v)
+	if v.part != DatumPart.scalar then panic("ir: a flag of a call that is no literal bool")
 	return v.value != 0 as Word
 end 'datumFlag'
 
@@ -626,21 +584,19 @@ end 'createArgument'
 // datumArrayOf lays out an array of the type ty of count elements, with room for capacity of them: each a copy of the value,
 // laid out again for each so that no two share a box, or, where there is no value, a zero, which an element with no zero has
 // none of.
-function datumArrayOf(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, ty ast.TypeID, count Count, value ast.NodeID, capacity Count, mutates w DatumWord) returns bool
-	var shape = DatumShape.array
-	if not datumArrayShape(p, ms: ms, ty: ty, shape: shape) then return false
+function datumArrayOf(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, ty ast.TypeID, count Count, value ast.NodeID, capacity Count, mutates w DatumWord)
+	let shape = datumArrayShape(p, ms: ms, ty: ty)
 	var n = count
-	if value == 0 and not hasZero(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0)) 'noZero'
+	if value == 0 and not ast.hasZero(ms.types, reads: p.types, t: ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0)) 'noZero'
 		n = 0
 	end 'noZero'
 	var parts = DatumWordList.create(0)
 	for _ in 0 upto n 'each'
 		if value == 0 'zero'
 			parts.push(DatumWord.make(DatumPart.scalar, value: 0 as Word))
-		end 'zero' else if not pushDatumElement(b, p: p, ms: ms, module: module, e: value, shape: shape, parts: parts) 'unknown'
-			return false
-		end 'unknown'
+		end 'zero' else 'value'
+			pushDatumElement(b, p: p, ms: ms, module: module, e: value, shape: shape, parts: parts)
+		end 'value'
 	end 'each'
 	finishDatumArray(b, shape: shape, parts: parts, capacity: capacity, elementBytes: holdingBytes(datumElementHolding(p, ms: ms, ty: ty)), w: w)
-	return true
 end 'datumArrayOf'

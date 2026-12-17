@@ -1,15 +1,6 @@
 // constValue is the expression that the value of the constant a name stands for is written as, and the module it is in.
 function constantExpr(p ast.Project, name ast.NameInfo) returns ExprRef
-	return match ast.moduleDecl(p, ref: name.decl) 'decl'
-		constDecl(c) gives ExprRef.make(name.decl.module, node: c.value)
-		funcDecl(_) panic("lower: a name of a constant stands for a function")
-		typeDecl(_) panic("lower: a name of a constant stands for a type")
-		enumDecl(_) panic("lower: a name of a constant stands for an enum")
-		unionDecl(_) panic("lower: a name of a constant stands for a union")
-		aliasDecl(_) panic("lower: a name of a constant stands for a typealias")
-		interfaceDecl(_) panic("lower: a name of a constant stands for an interface")
-		extensionDecl(_) panic("lower: a name of a constant stands for an extension")
-	end 'decl'
+	return ExprRef.make(name.decl.module, node: ast.constantValueNode(p, ref: name.decl))
 end 'constantExpr'
 
 // exprIn lowers an expression that is in another module than the code around it.
@@ -112,7 +103,7 @@ function readsDatum(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.
 	let k = p.moduleAt(l.mi).tree.kindOf(through)
 	if k == ast.NodeKind.nameExpr 'name'
 		let name = nameInfoAt(p, module: l.module, node: through)
-		return name.kind == ast.NameKind.nameConst and name.refit == 0 and constantDatum(p, ms: ms, name: name).isSome()
+		return name.kind == ast.NameKind.nameConst and name.refit == 0 and ast.constantForm(p, ms: ms, ref: name.decl) == ast.ConstForm.box
 	end 'name'
 	if k != ast.NodeKind.memberExpr then return false
 	let member = memberInfoAt(p, module: l.module, node: through)
@@ -122,7 +113,7 @@ function readsDatum(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.
 	end 'raw' else if member.kind != ast.MemberKind.memberCaseRaw 'other'
 		return false
 	end 'other'
-	return rawDatums(p, ms: ms, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin()).isSome()
+	return rawInData(p, ms: ms, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin())
 end 'readsDatum'
 
 // readsBuiltConstant is whether e names a constant that is built where it is read, no datum of the executable.
@@ -132,15 +123,6 @@ function readsBuiltConstant(mutates l Lowerer, p ast.Project, ms ast.ModuleState
 	if nameInfoAt(p, module: l.module, node: through).kind != ast.NameKind.nameConst then return false
 	return not readsDatum(l, p: p, ms: ms, e: e)
 end 'readsBuiltConstant'
-
-// assumedConstant is whether e names a constant that the checker assumed laid out in the data (ast.ConstValue.assumed).
-function assumedConstant(l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	let name = nameInfoAt(p, module: l.module, node: ast.through(p.moduleAt(l.mi).tree, e: e))
-	match consumes ast.declConst(p, ms: ms, ref: name.decl) 'value'
-		some(value) then return value.assumed
-		none then panic("lower: a constant read with no value")
-	end 'value'
-end 'assumedConstant'
 
 // datumReg is the value of a constant of the executable's data, which no one owns.
 function datumReg(mutates l Lowerer, consumes d Datum) returns Reg
@@ -379,7 +361,7 @@ end 'literalValues'
 // its count of zero elements, the count its type states or the one the check found for its own Self (countAt). An instance
 // whose element has no zero value is refused (E3106), in maxon's words for a create of slots of a type parameter.
 function fixedArrayLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, box ArrayBox) returns Reg
-	if not hasZero(p, ms: ms, t: arrayElem(p, ms: ms, box: box)) 'noZero'
+	if not ast.hasZero(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: box)) 'noZero'
 		let name = ast.typeName(ms.types, reads: p.types, t: box.ty)
 		refuse(l, site: siteOf(l, p: p, node: e), code: diag.errZeroOutsideElement, message: "'FixedArray.create' cannot publish slots of a type parameter: '{name}' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'")
 		return arrayNew(l, p: p, ms: ms, box: box)
@@ -1709,7 +1691,7 @@ function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let recordTy = ast.rawTypeOf(p, ms: ms, t: origin)
 	let d = loadField(l, p: p, ms: ms, obj: record, owner: recordTy, index: field, t: ft, moves: false)
-	if not rawDatums(p, ms: ms, origin: origin).isSome() 'built'
+	if not rawInData(p, ms: ms, origin: origin) 'built'
 		// A value held in place is the address of words the record holds, which leave with it.
 		let value = match fieldHeld(l, p: p, ms: ms, owner: recordTy, index: field, t: ft) 'copied'
 			heldInline(words) gives placedCopy(l, words: words, v: d)
@@ -1752,10 +1734,7 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let kind = ast.typeEntry(ms.types, reads: p.types, t: origin).rawKind
 	if kind == ast.RawKind.value 'value'
-		match consumes rawDatums(p, ms: ms, origin: origin) 'data'
-			some(ds) then return datumSelect(l, index: index, ds: ds)
-			none then break
-		end 'data'
+		if rawInData(p, ms: ms, origin: origin) then return datumSelect(l, index: index, ds: rawDatums(p, ms: ms, origin: origin))
 		return builtRawValue(l, p: p, ms: ms, origin: origin, index: index)
 	end 'value'
 	if kind == ast.RawKind.string 'string'

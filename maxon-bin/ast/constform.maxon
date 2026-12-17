@@ -1,0 +1,264 @@
+// ConstForm is how the value of a constant is held before the program runs, the one decision that the checker's ownership
+// pass and the data's layout (ir.datumOf) both read: built where it is read, a word (a number, a bool, a case of an enum, a
+// plain string, a union held in no box as its word), or a box of the executable's data. assumed is a box whose parts include
+// what the checker cannot see when it types the constant, a literal factory's body or a field's default: the checker holds
+// such a constant as either, and lowering resolves it (constantForm) to a box or built.
+export enum ConstForm
+	built
+	word
+	box
+	assumed
+end 'ConstForm'
+
+typealias ConstFormList = Array with ConstForm
+
+// FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and the forms other
+// constants were given, and takes a literal factory's body and a field's default as assumed; whole, it reads every module's
+// typing and body, with the parameters of the literal factory being read bound to the forms of its arguments.
+type FormWalk
+	var whole as bool
+	var params as LocalIDList
+	var args as ConstFormList
+
+	static function make(whole bool) returns FormWalk
+		return FormWalk{whole: whole, params: LocalIDList.create(0), args: ConstFormList.create(0)}
+	end 'make'
+end 'FormWalk'
+
+// checkedForm is the form of e, the value of a constant of the module of ms, as the checker types it with typing.
+export function checkedForm(p Project, ms ModuleState, typing Typing, e NodeID) returns ConstForm
+	var w = FormWalk.make(false)
+	return formOf(w, p: p, ms: ms, typing: typing, tree: ms.tree(), e: e)
+end 'checkedForm'
+
+// constantForm is the form of the constant ref where lowering reads it: the form the checker gave it, an assumed one walked
+// again whole. Since the walk is the same, a form the checker did not assume is the one lowering finds.
+export function constantForm(p Project, ms ModuleState, ref DeclRef) returns ConstForm
+	let form = storedForm(p, ms: ms, ref: ref)
+	if form != ConstForm.assumed then return form
+	let node = constantValueNode(p, ref: ref)
+	enterExpr(p, module: ref.module, node: node)
+	let resolved = expressionForm(p, ms: ms, module: ref.module, e: node)
+	if resolved != ConstForm.box and resolved != ConstForm.built then panic("ast: an assumed constant is neither a box nor built")
+	return resolved
+end 'constantForm'
+
+// expressionForm is the form of e, an expression of the module, walked whole.
+export function expressionForm(p Project, ms ModuleState, module diag.ModuleID, e NodeID) returns ConstForm
+	var w = FormWalk.make(true)
+	return formOf(w, p: p, ms: ms, typing: p.typingAt(modIndex(module)), tree: p.moduleAt(modIndex(module)).tree, e: e)
+end 'expressionForm'
+
+// constantValueNode is the expression that the constant ref is declared with.
+export function constantValueNode(p Project, ref DeclRef) returns NodeID
+	return match moduleDecl(p, ref: ref) 'decl'
+		constDecl(c) gives c.value
+		funcDecl(_) panic("ast: a name of a constant stands for a function")
+		typeDecl(_) panic("ast: a name of a constant stands for a type")
+		enumDecl(_) panic("ast: a name of a constant stands for an enum")
+		unionDecl(_) panic("ast: a name of a constant stands for a union")
+		aliasDecl(_) panic("ast: a name of a constant stands for a typealias")
+		interfaceDecl(_) panic("ast: a name of a constant stands for an interface")
+		extensionDecl(_) panic("ast: a name of a constant stands for an extension")
+	end 'decl'
+end 'constantValueNode'
+
+// isArrayCreate is whether a built-in is a `create` of an Array or a FixedArray.
+export function isArrayCreate(op Intrinsic) returns bool
+	return op == Intrinsic.intrArrayCreate or op == Intrinsic.intrArrayCreateZeroed or op == Intrinsic.intrArrayFilled or op == Intrinsic.intrFixedArrayCreate or op == Intrinsic.intrFixedArrayFilled or op == Intrinsic.intrFixedArrayCreateCounted
+end 'isArrayCreate'
+
+// storedForm is the form the checker gave the constant ref: one of each instance of a generic type is built where it is
+// read, with the instance's arguments bound, and one not typed yet is built.
+function storedForm(p Project, ms ModuleState, ref DeclRef) returns ConstForm
+	match consumes declConst(p, ms: ms, ref: ref) 'value'
+		some(value) then return ConstForm.built if value.instanceOf != noType else value.form
+		none then return ConstForm.built
+	end 'value'
+end 'storedForm'
+
+// boxWith is the form of a box whose parts so far have the form, with one more of the form part: built where any part is,
+// and assumed where any part is assumed.
+function boxWith(form ConstForm, part ConstForm) returns ConstForm
+	if form == ConstForm.built or part == ConstForm.built then return ConstForm.built
+	if form == ConstForm.assumed or part == ConstForm.assumed then return ConstForm.assumed
+	return ConstForm.box
+end 'boxWith'
+
+// formOf is the form of e, of the module whose tree and typing are given.
+function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns ConstForm
+	if e == 0 then return ConstForm.built
+	let ty = nodeType(typing, node: e)
+	if ty == noType or boxedTo(typing, node: e) != noType or typing.rawReads.has(e as Count) then return ConstForm.built
+	let tk = typeKind(ms.types, reads: p.types, t: ty)
+	let k = tree.kindOf(e)
+	let branches = k == NodeKind.condExpr or k == NodeKind.matchExpr
+	if (tk == TypeKind.constInt or tk == TypeKind.constFloat) and not branches then return ConstForm.word
+	if k == NodeKind.intLit or k == NodeKind.floatLit or k == NodeKind.boolLit then return ConstForm.word
+	if k == NodeKind.strLit then return ConstForm.word if tree.strIsPlain(strLitPartsRef(tree, id: e)) else ConstForm.built
+	if k == NodeKind.nameExpr then return nameForm(w, p: p, ms: ms, typing: typing, e: e)
+	if k == NodeKind.memberExpr then return memberForm(p, ms: ms, typing: typing, e: e, ty: ty)
+	if k == NodeKind.castExpr 'cast'
+		let inner = castExprE(tree, id: e)
+		return match constantCast(ms.types, reads: p.types, src: nodeType(typing, node: inner), target: ty) 'kind'
+			operand gives formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: inner)
+			word gives ConstForm.word
+			built gives ConstForm.built
+		end 'kind'
+	end 'cast'
+	if k == NodeKind.callExpr then return callForm(w, p: p, ms: ms, typing: typing, tree: tree, e: e, ty: ty)
+	if k == NodeKind.structLitExpr or k == NodeKind.tupleExpr then return literalForm(w, p: p, ms: ms, typing: typing, tree: tree, e: e)
+	if k == NodeKind.collectionLitExpr then return arrayForm(w, p: p, ms: ms, typing: typing, tree: tree, e: e, ty: ty)
+	if k == NodeKind.fromExpr 'from'
+		// An array written `Type from [...]` is the literal built as that type; any other type is built by its init, which runs
+		// code.
+		if not isLiteralCollection(ms.types, reads: p.types, t: ty) then return ConstForm.built
+		return arrayForm(w, p: p, ms: ms, typing: typing, tree: tree, e: fromExprValue(tree, id: e), ty: ty)
+	end 'from'
+	if k == NodeKind.byteStrLit or k == NodeKind.charLit or k == NodeKind.selfExpr or k == NodeKind.binaryExpr or k == NodeKind.unaryExpr or k == NodeKind.asyncExpr or k == NodeKind.awaitExpr or k == NodeKind.spawnExpr or k == NodeKind.condExpr or k == NodeKind.rangeExpr or k == NodeKind.tryExpr or k == NodeKind.panicExpr or k == NodeKind.matchExpr or k == NodeKind.closureExpr or k == NodeKind.typeQueryExpr 'perUse'
+		// Computed where it is read: a byte string is a new byte array each time, and the others run code or compute a
+		// number that the type of the expression does not hold.
+		return ConstForm.built
+	end 'perUse'
+	panic("ast: a constant's value holds the node {e} of kind {k.name}, which no form describes")
+end 'formOf'
+
+// nameForm is the form of a name in a value: another constant's, or the argument a parameter of the literal factory being
+// read is bound to. A function named as a value is a closure, which shares a count, and a field of self is no constant.
+function nameForm(w FormWalk, p Project, ms ModuleState, typing Typing, e NodeID) returns ConstForm
+	if not typing.names.has(e as Count) then return ConstForm.built
+	let name = typing.names.expect(e as Count, what: "name")
+	if name.kind == NameKind.nameConst then return constantForm(p, ms: ms, ref: name.decl) if w.whole else storedForm(p, ms: ms, ref: name.decl)
+	if name.kind == NameKind.nameLocal 'param'
+		for i in 0 upto w.params.count() 'each'
+			if w.params.get(i) == name.local then return try w.args.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")
+		end 'each'
+	end 'param'
+	return ConstForm.built
+end 'nameForm'
+
+// memberForm is the form of a member read in a value: a case of an enum is a word, and a case of a union with no payload is
+// what unionForm says. A field, a raw value or a name read off another value is read where the constant is.
+function memberForm(p Project, ms ModuleState, typing Typing, e NodeID, ty TypeID) returns ConstForm
+	if not typing.members.has(e as Count) then return ConstForm.built
+	let kind = typing.members.expect(e as Count, what: "member").kind
+	if kind == MemberKind.memberEnumCase then return ConstForm.word
+	if kind == MemberKind.memberUnionCase then return ConstForm.word if inNoBox(p, ms: ms, t: ty) else ConstForm.box
+	return ConstForm.built
+end 'memberForm'
+
+// inNoBox is whether a case of the type t is held in no box (unionForm): its word is its payload, for the case that carries
+// one, or the word that stands for the case, a niche or the null form's 0 among them.
+function inNoBox(p Project, ms ModuleState, t TypeID) returns bool
+	return typeKind(ms.types, reads: p.types, t: t) == TypeKind.unionTy and not heldAsBox(ms.types, reads: p.types, t: t)
+end 'inNoBox'
+
+// callForm is the form of a call in a value: a copy is its receiver's, a case of a union with a payload a box of its values
+// or the word of a union held in no box, `create` of an array a box where what it is given is known, and a literal factory
+// the record literal its body returns.
+function callForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, ty TypeID) returns ConstForm
+	if not typing.calls.has(e as Count) then return ConstForm.built
+	let info = typing.calls.expect(e as Count, what: "call")
+	if info.kind == CallKind.callCopy then return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: callReceiver(tree, e: e, kind: info.kind))
+	if info.kind == CallKind.callUnionCtor 'ctor'
+		var form = ConstForm.box
+		for value in info.ordered 'each'
+			if value == 0 then return ConstForm.built
+			form = boxWith(form, part: formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value))
+		end 'each'
+		if not inNoBox(p, ms: ms, t: ty) then return form
+		if heldAsPayload(ms.types, reads: p.types, t: ty) and info.ordered.count() > 0 then return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: info.ordered.get(0))
+		return ConstForm.word
+	end 'ctor'
+	if info.kind != CallKind.callStatic or info.fn == noFunc then return ConstForm.built
+	let op = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
+	if isArrayCreate(op) then return createForm(w, p: p, ms: ms, typing: typing, tree: tree, info: info, op: op, ty: ty)
+	if op != Intrinsic.intrNone then return ConstForm.built
+	return factoryForm(w, p: p, ms: ms, typing: typing, tree: tree, info: info)
+end 'callForm'
+
+// createForm is the form of a call of `create` of an Array or a FixedArray: a box where the data lays out the array, its count
+// is one the type states or a word, and the value it fills with, if any, is known.
+function createForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo, op Intrinsic, ty TypeID) returns ConstForm
+	if not arrayInData(ms.types, reads: p.types, ty: ty) then return ConstForm.built
+	let stated = op == Intrinsic.intrFixedArrayCreate or op == Intrinsic.intrFixedArrayFilled
+	let first = try info.ordered.get(0) otherwise 0 as NodeID
+	if not stated and (first == 0 or formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: first) != ConstForm.word) then return ConstForm.built
+	var value = 0 as NodeID
+	if op == Intrinsic.intrFixedArrayFilled then value = first
+	if op == Intrinsic.intrArrayFilled then value = try info.ordered.get(1) otherwise 0 as NodeID
+	if value == 0 then return ConstForm.box
+	return boxWith(ConstForm.box, part: formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value))
+end 'createForm'
+
+// factoryForm is the form of a call of a literal factory, a function whose body is one return of a record literal: built
+// where an argument is, or is an integer converted to a float parameter, which the data does not do; at check its body,
+// which the checker types after the constants, is assumed.
+function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo) returns ConstForm
+	var args = ConstFormList.create(0)
+	for i in 0 upto info.ordered.count() 'each'
+		let arg = info.ordered.get(i)
+		if arg == 0 then return ConstForm.built
+		if i < info.paramSpecs.count() and isFloatType(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty) and isIntType(ms.types, reads: p.types, t: nodeType(typing, node: arg)) then return ConstForm.built
+		let form = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: arg)
+		if form == ConstForm.built then return form
+		args.push(form)
+	end 'each'
+	if not w.whole then return ConstForm.assumed
+	let fn = info.fn
+	if not bodyReadable(p, ms: ms, f: fn) then return ConstForm.built
+	let fmi = modIndex(funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module)
+	let body = funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bodyRef
+	if p.moduleAt(fmi).tree.listLen(body) != 1 then return ConstForm.built
+	let s = p.moduleAt(fmi).tree.listAt(body, index: 0) as NodeID
+	if p.moduleAt(fmi).tree.kindOf(s) != NodeKind.returnStmt then return ConstForm.built
+	let value = returnStmtValue(p.moduleAt(fmi).tree, id: s)
+	if value == 0 or p.moduleAt(fmi).tree.kindOf(value) != NodeKind.structLitExpr then return ConstForm.built
+	var params = LocalIDList.create(0)
+	for i in 0 upto args.count() 'bind'
+		params.push(paramLocal(p, ms: ms, f: fn, index: i))
+	end 'bind'
+	let savedParams = exchange(w.params, value: params)
+	let savedArgs = exchange(w.args, value: args)
+	let form = formOf(w, p: p, ms: ms, typing: p.typingAt(fmi), tree: p.moduleAt(fmi).tree, e: value)
+	w.params = savedParams
+	w.args = savedArgs
+	return form
+end 'factoryForm'
+
+// literalForm is the form of a record or tuple literal: a box of its fields, of which one left to its default is read from
+// the record's declaration, perhaps another module's, which the checker has not typed (assumed); an empty array literal is a
+// box where the data lays out the array.
+function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns ConstForm
+	if not typing.structLits.has(e as Count) then return ConstForm.built
+	let lit = typing.structLits.expect(e as Count, what: "record literal")
+	if typeKind(ms.types, reads: p.types, t: lit.ty) == TypeKind.builtinArray then return ConstForm.box if arrayInData(ms.types, reads: p.types, ty: lit.ty) else ConstForm.built
+	var form = ConstForm.box
+	for i in 0 upto lit.ordered.count() 'each'
+		let value = lit.ordered.get(i)
+		var part = ConstForm.assumed
+		if value != 0 'given'
+			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
+		end 'given' else if w.whole 'default'
+			let origin = typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
+			let dmi = modIndex(typeEntry(ms.types, reads: p.types, t: origin).decl.module)
+			part = formOf(w, p: p, ms: ms, typing: p.typingAt(dmi), tree: p.moduleAt(dmi).tree, e: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr)
+		end 'default'
+		form = boxWith(form, part: part)
+		if form == ConstForm.built then return form
+	end 'each'
+	return form
+end 'literalForm'
+
+// arrayForm is the form of an array literal e of the type ty: a box where the data lays out the array and each element is
+// known.
+function arrayForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, ty TypeID) returns ConstForm
+	if not arrayInData(ms.types, reads: p.types, ty: ty) then return ConstForm.built
+	let elemsRef = collectionLitExprElemsRef(tree, id: e)
+	var form = ConstForm.box
+	for i in 0 upto tree.listLen(elemsRef) 'each'
+		form = boxWith(form, part: formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: tree.listAt(elemsRef, index: i) as NodeID))
+		if form == ConstForm.built then return form
+	end 'each'
+	return form
+end 'arrayForm'

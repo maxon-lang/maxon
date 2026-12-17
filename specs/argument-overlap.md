@@ -423,3 +423,400 @@ end 'main'
 ```stdout
 7 6
 ```
+
+### A value that holds a view, beside what it views
+
+<!-- test: a-value-holding-a-view-passed-consumes-beside-the-array-it-views-passed-let -->
+A value passed consumes that holds a view of `long`, beside a read of `long`: newly accepted, must run sound.
+```maxon
+typealias Names = Array with String
+
+type Holder
+	export var v as ArrayView with String
+	export var name as String
+
+	static function make(v ArrayView with String, consumes name String) returns Holder
+		return Holder{v: v, name: name}
+	end 'make'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'each'
+		xs.push("churn and churn again {i}")
+	end 'each'
+	return xs.count()
+end 'churn'
+
+function use(consumes h Holder, other Names) returns String
+	if churn() == 0 then panic("no churn")
+	return "{try h.v.get(0) otherwise "none"} {h.name} {try other.get(1) otherwise "none"}"
+end 'use'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("the first long string of the array")
+	long.push("the second long string of the array")
+	print("{use(Holder.make(long.slice(0, endIndex: 1), name: "name of the holder {1}"), other: long)}\n")
+	print("{use(Holder.make(long, name: "name of the holder {2}"), other: long)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the first long string of the array name of the holder 1 the second long string of the array
+the first long string of the array name of the holder 2 the second long string of the array
+```
+
+<!-- test: error.a-value-holding-a-view-passed-beside-the-array-it-views-passed-mutates -->
+A value that holds a view of `long` passed beside `long` passed mutates: the callee changes `long` while the view lies in it.
+```maxon
+typealias Names = Array with String
+
+type Holder
+	export var v as ArrayView with String
+	export var name as String
+
+	static function make(v ArrayView with String, consumes name String) returns Holder
+		return Holder{v: v, name: name}
+	end 'make'
+end 'Holder'
+
+function grow(consumes h Holder, mutates other Names) returns String
+	for i in 0 upto 50 'each'
+		other.push("grown long string number {i}")
+	end 'each'
+	return "{try h.v.get(0) otherwise "none"} {h.name}"
+end 'grow'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("the first long string of the array")
+	print("{grow(Holder.make(long.slice(0, endIndex: 1), name: "name of the holder {1}"), other: long)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/argument-overlap/error.a-value-holding-a-view-passed-beside-the-array-it-views-passed-mutates.maxon:23:95: 'long' is passed mutates to this call, and 'long' is borrowed by the argument 'Holder.make(long.slice(0, endIndex: 1), name: "name of the holder {1}")' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'long' made before the call, or pass separate values
+```
+
+<!-- test: error.an-element-lent-by-a-view-passed-consumes-beside-the-array-passed-mutates -->
+An element lent out of a view of `long`, passed consumes beside `long` passed mutates.
+```maxon
+typealias Names = Array with String
+
+function take(consumes s String, mutates other Names) returns String
+	for i in 0 upto 50 'each'
+		other.push("grown long string number {i}")
+	end 'each'
+	return s
+end 'take'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("the first long string of the array")
+	let v = long.slice(0, endIndex: 1)
+	print("{take(try v.get(0) otherwise "none", other: long)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3901: specs/argument-overlap/error.an-element-lent-by-a-view-passed-consumes-beside-the-array-passed-mutates.maxon:15:15: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 's'; copy it with '.clone()', or take it out with remove, swapRemove, pop or drain, or keep it in a Slots and take it
+error E3186: specs/argument-overlap/error.an-element-lent-by-a-view-passed-consumes-beside-the-array-passed-mutates.maxon:15:53: 'long' and 'long' overlap, and 'long' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'long.clone()', or pass separate values
+```
+
+<!-- test: error.an-element-lent-by-a-view-is-no-place-to-change-or-move -->
+An element lent out of a view of `long` passed mutates, and passed consumes: the callee would change or move an element of `long` that a view only reads.
+```maxon
+typealias Names = Array with String
+
+function bump(mutates s String)
+	s = "a replaced string long enough for the heap"
+end 'bump'
+
+function take(consumes s String) returns String
+	return s
+end 'take'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("the first long string of the array")
+	let v = long.slice(0, endIndex: 1)
+	bump(try v.get(0) otherwise panic("none"))
+	print("{take(try v.get(0) otherwise panic("none"))}\n")
+	print("{try long.get(0) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/argument-overlap/error.an-element-lent-by-a-view-is-no-place-to-change-or-move.maxon:16:7: 'get' lends from a receiver passed in registers, a copy of the caller's value, so what it gives is no place to change and cannot be passed to the 'mutates' parameter 's'; change the value itself
+error E3901: specs/argument-overlap/error.an-element-lent-by-a-view-is-no-place-to-change-or-move.maxon:17:21: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 's'; copy it with '.clone()', or take it out with remove, swapRemove, pop or drain, or keep it in a Slots and take it
+```
+
+<!-- test: error.a-receiver-passed-mutates-beside-a-value-holding-a-view-of-its-field -->
+A method that mutates self, given a value that holds a view of a field of self.
+```maxon
+typealias Names = Array with String
+
+type Holder
+	export var v as ArrayView with String
+	export var name as String
+
+	static function make(v ArrayView with String, consumes name String) returns Holder
+		return Holder{v: v, name: name}
+	end 'make'
+end 'Holder'
+
+type Bag
+	export var items as Names
+
+	static function make() returns Bag
+		var items = Names.create(0)
+		items.push("the first long string of the bag")
+		return Bag{items: items}
+	end 'make'
+
+	function addHolder(mutates self, consumes h Holder) returns String
+		for i in 0 upto 50 'each'
+			self.items.push("grown long string number {i}")
+		end 'each'
+		return "{try h.v.get(0) otherwise "none"} {h.name}"
+	end 'addHolder'
+
+	function go(mutates self) returns String
+		return self.addHolder(Holder.make(self.items, name: "name of the holder {1}"))
+	end 'go'
+end 'Bag'
+
+function main() returns ExitCode
+	var b = Bag.make()
+	print("{b.go()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/argument-overlap/error.a-receiver-passed-mutates-beside-a-value-holding-a-view-of-its-field.maxon:30:32: 'self' is passed mutates to this call, and 'self' is borrowed by the argument 'Holder.make(self.items, name: "name of the holder {1}")' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'self' made before the call, or pass separate values
+```
+
+<!-- test: error.a-record-may-not-hold-a-view-of-its-own-field -->
+A record that holds a view of a field of itself, passed mutates: the callee grows the field and reads the view.
+```maxon
+typealias Names = Array with String
+
+type Selfish
+	export var items as Names
+	export var v as ArrayView with String
+
+	static function make(v ArrayView with String) returns Selfish
+		var items = Names.create(0)
+		items.push("the first long string of the record")
+		return Selfish{items: items, v: v}
+	end 'make'
+end 'Selfish'
+
+function grow(mutates s Selfish) returns String
+	for i in 0 upto 50 'each'
+		s.items.push("grown long string number {i}")
+	end 'each'
+	return (try s.v.get(0) otherwise "none").clone()
+end 'grow'
+
+function main() returns ExitCode
+	var other = Names.create(0)
+	other.push("another long string of another array")
+	var s = Selfish.make(other)
+	if 1 <= s.items.count() 'some'
+		s.v = s.items.slice(0, endIndex: 1)
+	end 'some'
+	print("{grow(s)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/argument-overlap/error.a-record-may-not-hold-a-view-of-its-own-field.maxon:27:3: this stores a value that borrows 's' in 's', which does not borrow it already and could outlive it; declare a new variable with the value, in the scope of 's'
+```
+
+<!-- test: error.a-record-of-views-lends-no-place-to-change -->
+A method of a record that holds only views lends an element of the array a view borrows; the element is passed mutates beside the array passed let. The callee frees the element the other parameter lends.
+```maxon
+typealias Names = Array with String
+
+type Pair
+	export var a as ArrayView with String
+	export var b as ArrayView with String
+
+	static function make(a ArrayView with String, b ArrayView with String) returns Pair
+		return Pair{a: a, b: b}
+	end 'make'
+
+	function firstMut(mutates self) returns borrowed String
+		return try self.a.get(0) otherwise panic("empty")
+	end 'firstMut'
+
+	function first() returns borrowed String
+		return try self.a.get(0) otherwise panic("empty")
+	end 'first'
+end 'Pair'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'each'
+		xs.push("churn and churn again {i}")
+	end 'each'
+	return xs.count()
+end 'churn'
+
+function swapIn(mutates s String, other Names) returns String
+	let e = try other.get(0) otherwise panic("none")
+	s = "a replaced string long enough for the heap {1}"
+	if churn() == 0 then panic("no churn")
+	return e.clone()
+end 'swapIn'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("the first long string of the array")
+	var p = Pair.make(long, b: long)
+	print("{swapIn(p.firstMut(), other: long)}\n")
+	print("{swapIn(p.first(), other: long)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/argument-overlap/error.a-record-of-views-lends-no-place-to-change.maxon:13:10: 'firstMut' lends a place to be changed, and 'get' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends
+error E2013: specs/argument-overlap/error.a-record-of-views-lends-no-place-to-change.maxon:41:19: 'first' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'; change the place it borrows from instead, or change a copy: 'var x = first(...).clone()'
+```
+
+<!-- test: a-nested-record-of-views-passed-consumes-beside-the-array-it-views-passed-let -->
+Values passed consumes that hold views of `long` (an array of views, a record nested in a record), beside `long` read: newly accepted, must run sound.
+```maxon
+typealias Names = Array with String
+
+type Pair
+	export var a as ArrayView with String
+	export var b as ArrayView with String
+
+	static function make(a ArrayView with String, b ArrayView with String) returns Pair
+		return Pair{a: a, b: b}
+	end 'make'
+end 'Pair'
+
+type Deep
+	export var p as Pair
+	export var tag as String
+
+	static function make(consumes p Pair, consumes tag String) returns Deep
+		return Deep{p: p, tag: tag}
+	end 'make'
+end 'Deep'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'each'
+		xs.push("churn and churn again {i}")
+	end 'each'
+	return xs.count()
+end 'churn'
+
+function useDeep(consumes d Deep, other Names) returns String
+	if churn() == 0 then panic("no churn")
+	return "{try d.p.b.get(0) otherwise "none"} {d.tag} {try other.get(1) otherwise "none"}"
+end 'useDeep'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("the first long string of the array")
+	long.push("the second long string of the array")
+	print("{useDeep(Deep.make(Pair.make(long.slice(0, endIndex: 1), b: long.slice(1, endIndex: 2)), tag: "a tag long enough for the heap {4}"), other: long)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the second long string of the array a tag long enough for the heap 4 the second long string of the array
+```
+
+<!-- test: error.a-record-of-views-passed-beside-the-array-it-views-passed-consumes -->
+A value that holds a view of `long`, passed consumes beside `long` passed consumes: the callee frees `long` while the view lies in it.
+```maxon
+typealias Names = Array with String
+
+type Pair
+	export var a as ArrayView with String
+	export var b as ArrayView with String
+
+	static function make(a ArrayView with String, b ArrayView with String) returns Pair
+		return Pair{a: a, b: b}
+	end 'make'
+end 'Pair'
+
+type Deep
+	export var p as Pair
+	export var tag as String
+
+	static function make(consumes p Pair, consumes tag String) returns Deep
+		return Deep{p: p, tag: tag}
+	end 'make'
+end 'Deep'
+
+function useBoth(consumes d Deep, consumes other Names) returns String
+	var o = other
+	o.clear()
+	return "{try d.p.b.get(0) otherwise "none"} {d.tag}"
+end 'useBoth'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("the first long string of the array")
+	long.push("the second long string of the array")
+	print("{useBoth(Deep.make(Pair.make(long.slice(0, endIndex: 1), b: long.slice(1, endIndex: 2)), tag: "t{4}"), other: long)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/argument-overlap/error.a-record-of-views-passed-beside-the-array-it-views-passed-consumes.maxon:32:119: 'long' is passed consumes to this call, and 'long' is borrowed by the argument 'Deep.make(Pair.make(long.slice(0, endIndex: 1), b: long.slice(1, endIndex: 2)), tag: "t{4}")' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'long' made before the call, or pass separate values
+```
+
+<!-- test: error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it -->
+A closure that changes `long` passed beside a value that holds a view of `long`, in both orders.
+```maxon
+typealias Names = Array with String
+
+typealias Grow = function() mutates captures
+
+type Holder
+	export var v as ArrayView with String
+	export var name as String
+
+	static function make(v ArrayView with String, consumes name String) returns Holder
+		return Holder{v: v, name: name}
+	end 'make'
+end 'Holder'
+
+function runFirst(mutates f Grow, consumes h Holder) returns String
+	f()
+	return "{try h.v.get(0) otherwise "none"} {h.name}"
+end 'runFirst'
+
+function runLast(consumes h Holder, mutates f Grow) returns String
+	f()
+	return "{try h.v.get(0) otherwise "none"} {h.name}"
+end 'runLast'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("the first long string of the array")
+	print("{runLast(Holder.make(long, name: "n{1}"), f: function() gives long.clear())}\n")
+	print("{runFirst(function() gives long.clear(), h: Holder.make(long, name: "n{2}"))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:28:54: 'long' is borrowed by the argument 'Holder.make(long, name: "n{1}")' of this call, and the closure passed after it borrows 'long', which overlaps it, so the callee would reach one place through two names; pass separate values
+error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:28:71: 'long' is borrowed by the argument 'long', which the enclosing call holds while this runs; pass a copy: 'long.clone()', or compute this first into a variable
+error E3186: specs/argument-overlap/error.a-closure-that-changes-an-array-beside-a-value-holding-a-view-of-it.maxon:29:65: 'long' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+```

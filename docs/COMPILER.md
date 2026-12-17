@@ -4148,13 +4148,15 @@ is lent an element (see "Where it differs from Maxon" in DIFFERENCES.md), and ow
 field or a collection, given to a `consumes` parameter, moved) is `E3900`, which `fix` mends with `.clone()` at the use, as
 for the element; here the copy is the only change that keeps the meaning, since nothing changes the datum. Any other read that takes the value (a `var`, a `consumes` argument, a box of an interface) takes a copy
 (`settle`), so nothing ever drops, counts or writes a datum, and the strings it holds own nothing, as every literal's word
-says. The checker knows which constants are laid out when it types each one (`ConstValue.laidOut`, `check.datumForm`, the
-walk of `ir.datumWord` over what it knows then), so a module that reads another's constant knows it from that module's
-tables. A field's default and a literal factory's body, typed later or in another module, are taken as known, and the
-constant is marked as assumed (`ConstValue.assumed`): lowering may build it where it is read after all, so a binding keeps
-what a read of it makes until its block ends, as it keeps a built constant's (`check.builtAtRead`, `ir.keepValue`), and a
-let lent one that lowering builds owns it, still only read there. Lowering refuses, as an internal error, a let lent any
-other constant that it builds. A constant built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
+says. How a constant is held is one decision, `ast.ConstForm` (built where it is read, a word, a box of the data, or
+assumed), made by one walk (`ast.checkedForm`) that the checker runs when it types each constant and keeps in
+`ConstValue.form`, so a module that reads another's constant knows it from that module's tables; lowering lays out a
+datum exactly where that form is a box (`ast.constantForm`), and its layout (`ir.datumWord`) decides nothing. A union held
+in no box is a word, its payload's or the word of its case (a niche, the String niche, the null form's 0). A field's
+default and a literal factory's body, typed later or in another module, are taken as known, and the constant's form is
+assumed: lowering walks it again over every module's typing and body, and may build it where it is read after all, so a
+binding keeps what a read of it makes until its block ends, as it keeps a built constant's (`check.builtAtRead`,
+`ir.keepValue`), and a let lent one that lowering builds owns it, still only read there. A constant built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
 drop of one, a store into one or a move out of one as a violation.
 
 ### The primitives in the IR

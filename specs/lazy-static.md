@@ -669,3 +669,239 @@ end 'main'
 ```maxoncstderr
 error E2001: specs/lazy-static/error.static-field-init-trailing-tokens.maxon:13:30: unexpected token: 'zzz'
 ```
+
+### A constant of a union held in no box, and what reads it
+
+<!-- test: a-let-bound-to-an-option-constant-of-a-string-owns-what-it-reads -->
+A constant of an Option of a String, its empty case: the checker takes it for a box, the data holds a word.
+```maxon
+typealias MaybeText = Option with String
+
+type K
+	static let nothing = MaybeText.none
+	static let something = MaybeText.some("abc")
+end 'K'
+
+function main() returns ExitCode
+	let a = K.nothing
+	let b = K.something
+	match a 'a'
+		some(s) then print("a {s}\n")
+		none then print("a none\n")
+	end 'a'
+	match b 'b'
+		some(s) then print("b {s}\n")
+		none then print("b none\n")
+	end 'b'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+a none
+b abc
+```
+
+<!-- test: a-let-bound-to-an-empty-option-constant-of-an-array-owns-what-it-reads -->
+A constant of an Option of an array, its empty case (the null form): the checker takes it for a box, lowering builds it.
+```maxon
+typealias Nums = Array with Num
+
+typealias Num = int(i64.min to i64.max)
+
+typealias MaybeNums = Option with Nums
+
+type K
+	static let nothing = MaybeNums.none
+end 'K'
+
+function main() returns ExitCode
+	let a = K.nothing
+	match a 'a'
+		some(s) then print("a {s.count()}\n")
+		none then print("a none\n")
+	end 'a'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+a none
+```
+
+<!-- test: a-borrow-from-an-array-constant-of-records-with-an-empty-option-field-keeps-its-owner-alive -->
+A record constant with a field of an Option of an array left empty: the checker takes the record for a box, lowering builds it (the null form's empty case is no datum), so a borrow of its field must keep the built record alive.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+typealias MaybeNums = Option with Nums
+
+type Rec
+	export var n as Num
+	export var tag as String
+	export var more as MaybeNums
+	static let one = Rec{n: 5, tag: "tag", more: MaybeNums.none}
+	static let all = [Rec{n: 6, tag: "tug", more: MaybeNums.none}]
+end 'Rec'
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function main() returns ExitCode
+	let a = try Rec.all.get(0) otherwise panic("a")
+	churn()
+	print("{a.n} {a.tag}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+6 tug
+```
+
+<!-- test: a-let-bound-to-a-record-constant-with-an-empty-option-field-owns-what-it-reads -->
+A let bound whole to a record constant whose field is an Option of an array left empty.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias MaybeNums = Option with Nums
+
+type Rec
+	export var n as Num
+	export var tag as String
+	export var more as MaybeNums
+	static let one = Rec{n: 5, tag: "tag", more: MaybeNums.none}
+end 'Rec'
+
+function main() returns ExitCode
+	let r = Rec.one
+	print("{r.n} {r.tag}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5 tag
+```
+
+<!-- test: borrows-in-every-position-from-an-array-constant-with-an-empty-option-field-keep-its-owner-alive -->
+Borrows in every position from an array constant of records whose Option field is left empty: the checker takes it for a datum, lowering builds it where it is read.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+typealias MaybeNums = Option with Nums
+
+type Rec
+	export var n as Num
+	export var tag as String
+	export var more as MaybeNums
+	static function make(n Num) returns Rec
+		return Rec{n: n, tag: "n{n}", more: MaybeNums.none}
+	end 'make'
+	static let all = [Rec{n: 10, tag: "ten", more: MaybeNums.none}, Rec{n: 20, tag: "twenty", more: MaybeNums.none}]
+end 'Rec'
+
+function firstOf(items Array with Rec) returns borrowed Rec
+	return try items.get(0) otherwise panic("empty")
+end 'firstOf'
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function main() returns ExitCode
+	var p = try Rec.all.get(0) otherwise panic("0")
+	churn()
+	let a = p.n
+	p = try Rec.all.get(1) otherwise panic("1")
+	churn()
+	let b = p.n
+	let q = firstOf(Rec.all)
+	churn()
+	let fallback = Rec.make(99)
+	let r = try Rec.all.get(7) otherwise fallback
+	let s = try Rec.all.get(1) otherwise fallback
+	churn()
+	var total = 0 as Num
+	for x in Rec.all 'each'
+		churn()
+		total = try total + x.n otherwise panic("sum")
+	end 'each'
+	print("{a} {b} {q.n} {r.n} {s.n} {total} {(try Rec.all.get(1) otherwise fallback).tag}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+10 20 10 99 20 30 twenty
+```
+
+<!-- test: error.a-function-returns-no-borrow-of-an-element-of-an-array-constant -->
+A function returns a borrow of an element of an array constant that the checker takes for a datum and lowering builds.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+typealias MaybeNums = Option with Nums
+
+type Rec
+	export var n as Num
+	export var tag as String
+	export var more as MaybeNums
+	static let all = [Rec{n: 10, tag: "ten", more: MaybeNums.none}]
+end 'Rec'
+
+function firstRec() returns borrowed Rec
+	return try Rec.all.get(0) otherwise panic("empty")
+end 'firstRec'
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function main() returns ExitCode
+	let q = firstRec()
+	churn()
+	print("{q.n} {q.tag}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/lazy-static/error.a-function-returns-no-borrow-of-an-element-of-an-array-constant.maxon:18:13: 'firstRec' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
+```

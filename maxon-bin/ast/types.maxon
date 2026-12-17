@@ -3317,7 +3317,7 @@ end 'payloadName'
 
 // enumZeroIsFirstCase is whether the zero word of the enum t, its first case (a slot holds a case's ordinal), is the case
 // maxon fills a zeroed slot with, its case of raw value 0: it has a case, and none writes a raw value or a payload. It is
-// the enum's part of the checker's hasZero and of the lowering's, which agree on what create(n) and resize fill with.
+// the enum's part of hasZero.
 export function enumZeroIsFirstCase(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if typeEntry(tt, reads: reads, t: t).cases.isEmpty() then return false
 	for each in typeEntry(tt, reads: reads, t: t).cases 'cases'
@@ -3330,8 +3330,7 @@ end 'enumZeroIsFirstCase'
 // is a value of it, every field 0 or false: a declared type, not a tuple, that takes no type parameter, is no service and
 // has no destructor, of at least one field, each a let of a bool, a bits(n) typealias or an integer range from 0, whose
 // widths (packedFieldBits) sum to at most 64 bits. A slot of one that nothing wrote holds that zero, as maxon's word of
-// zero bits; minimaxon holds the record in place, so the slot is its words, each 0. It is the record's part of the
-// checker's hasZero and of the lowering's.
+// zero bits; minimaxon holds the record in place, so the slot is its words, each 0. It is the record's part of hasZero.
 export function packedRecordHasZero(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if typeKind(tt, reads: reads, t: t) != TypeKind.record or isTupleType(tt, reads: reads, t: t) then return false
 	let e = typeEntry(tt, reads: reads, t: t)
@@ -3345,6 +3344,23 @@ export function packedRecordHasZero(tt TypeSlot, reads TypeTable, t TypeID) retu
 	end 'fields'
 	return total <= packedRecordBits
 end 'packedRecordHasZero'
+
+// hasZero is whether zero is a value of t, so that a slot nothing wrote holds one, which the checker's refusal of
+// create(n), resize and FixedArray.create and the lowering's zero fill of them both ask: an integer or a float whose range
+// takes 0, a bool, an enum whose 0 is its first case (enumZeroIsFirstCase), and a record that maxon packs into a word, all
+// of its fields zero (packedRecordHasZero). Any other managed value, a slot key and a type parameter have none.
+export function hasZero(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if t == noType then return false
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.primBool then return true
+	if kind == TypeKind.record then return packedRecordHasZero(tt, reads: reads, t: t)
+	if kind == TypeKind.floatRange then return floatRangeHolds(tt, reads: reads, t: t, bits: 0)
+	if kind == TypeKind.enumTy then return enumZeroIsFirstCase(tt, reads: reads, t: t)
+	if kind == TypeKind.intRange 'range'
+		return typeEntry(tt, reads: reads, t: t).minVal.le(I128.zero()) and typeEntry(tt, reads: reads, t: t).maxVal.ge(I128.zero())
+	end 'range'
+	return false
+end 'hasZero'
 
 // packedRecordBits is the word an inline packed record of maxon's fits in.
 let packedRecordBits = 64 as Count
