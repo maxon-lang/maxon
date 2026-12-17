@@ -33,15 +33,17 @@ let hashEndifText = "#endif"
 
 // Resolved is the tokens of a module once its directives are resolved, the text of each directive line in the order of
 // the source, which a formatting parser writes back, the names written in the branches the target leaves out (inactive), and
-// the code lines the lexer read, of every branch (codeLines).
+// the code lines the lexer read, of every branch (codeLines), and where each directive whose condition read the target stands
+// (targetConditionals).
 export type Resolved
 	export var toks as Tokens
 	export var lines as ast.StringList
 	export var inactive as ast.NameUses
 	export var codeLines as ast.LineSpans
+	export var targetConditionals as ast.U32List
 
 	export static function make(consumes toks Tokens, consumes lines ast.StringList) returns Resolved
-		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0), codeLines: ast.LineSpans.create(0)}
+		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0), codeLines: ast.LineSpans.create(0), targetConditionals: ast.U32List.create(0)}
 	end 'make'
 end 'Resolved'
 
@@ -93,6 +95,7 @@ type DirectiveWalker
 	var out as Tokens
 	var lines as ast.StringList
 	var inactive as ast.NameUses
+	var targetConditionals as ast.U32List
 	var frames as DirectiveFrames
 	var pos as Count
 	var file as Count
@@ -101,8 +104,17 @@ type DirectiveWalker
 	var errors as diag.ErrorList
 
 	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0)}
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), targetConditionals: ast.U32List.create(0), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0)}
 	end 'make'
+
+	// targetReadAt is the target the build compiles for, read by the predicate at the token at: the directive's branches may be
+	// chosen otherwise on another target (ast.TargetRead.conditional), which the check of a program reads of its tree, and the
+	// variance of the library of each declaration whose text holds the directive (driver.libraryVariance).
+	function targetReadAt(mutates self, at Count) returns borrowed ast.Target
+		let offset = (try raw.get(at) otherwise panic("raw: index out of range")).start
+		if targetConditionals.isEmpty() or targetConditionals.get(targetConditionals.count() - 1) != offset then targetConditionals.push(offset)
+		return conditions.target
+	end 'targetReadAt'
 
 	function kindAt(at Count) returns TokenKind
 		return (try raw.get(at) otherwise panic("raw: index out of range")).kind
@@ -355,9 +367,9 @@ type DirectiveWalker
 		pos = table.successor(pos)
 		let name = self.textOf(nameAt)
 		if name == predicateOs 'os'
-			return equalsIgnoringCase(argument, b: conditions.target.os())
+			return equalsIgnoringCase(argument, b: self.targetReadAt(nameAt).os())
 		end 'os' else if name == predicateArch 'arch'
-			return equalsIgnoringCase(argument, b: conditions.target.archText())
+			return equalsIgnoringCase(argument, b: self.targetReadAt(nameAt).archText())
 		end 'arch' else if name == predicateDebugstream 'debugstream'
 			// A flag this compiler has: debugstream(true) holds in a build given --debugstream, and debugstream(false) in any other.
 			return equalsIgnoringCase(argument, b: flagOn if conditions.debugStream else flagOff)
@@ -415,5 +427,6 @@ function resolveBuildDirectives(src Source, consumes toks Tokens, conditions Bui
 	if failed then throw SyntaxError.refused
 	var resolved = Resolved.make(exchange(w.out, value: Tokens.create(0)), lines: exchange(w.lines, value: ast.StringList.create(0)))
 	resolved.inactive = exchange(w.inactive, value: ast.NameUses.create(0))
+	resolved.targetConditionals = exchange(w.targetConditionals, value: ast.U32List.create(0))
 	return resolved
 end 'resolveBuildDirectives'
