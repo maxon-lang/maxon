@@ -71,7 +71,7 @@ function main()
 end 'main'
 ```
 ```maxoncstderr
-error E3002: Function 'main' must return ExitCode
+error E3002: specs/basics/main-no-return-type.maxon:2:10: Function 'main' must return ExitCode
 ```
 
 <!-- test: main-takes-a-parameter -->
@@ -81,7 +81,7 @@ function main(code ExitCode) returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3225: Function 'main' must take no parameters
+error E3225: specs/basics/main-takes-a-parameter.maxon:2:10: Function 'main' must take no parameters
 ```
 
 <!-- test: main-takes-a-defaulted-parameter -->
@@ -91,7 +91,7 @@ function main(code ExitCode = 0) returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3225: Function 'main' must take no parameters
+error E3225: specs/basics/main-takes-a-defaulted-parameter.maxon:2:10: Function 'main' must take no parameters
 ```
 
 <!-- test: main-takes-a-parameter-and-returns-nothing -->
@@ -101,6 +101,6 @@ function main(code ExitCode)
 end 'main'
 ```
 ```maxoncstderr
-error E3002: Function 'main' must return ExitCode
-error E3225: Function 'main' must take no parameters
+error E3002: specs/basics/main-takes-a-parameter-and-returns-nothing.maxon:2:10: Function 'main' must return ExitCode
+error E3225: specs/basics/main-takes-a-parameter-and-returns-nothing.maxon:2:10: Function 'main' must take no parameters
 ```

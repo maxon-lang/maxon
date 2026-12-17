@@ -1106,8 +1106,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:13:11: Type 'Opaque' does not satisfy constraint 'Hashable' required by type parameter 'Key' of 'Map'
-error E3017: <fragment>:13:11: Type 'Opaque' does not satisfy constraint 'Equatable' required by type parameter 'Key' of 'Map'
+error E3017: specs/map/error.literal-key-conforming-to-neither.maxon:13:11: 'Opaque' must be Equatable for 'Key': declare 'type Opaque implements stdlib.core.Equatable' and add the method(s) equals
+error E3017: specs/map/error.literal-key-conforming-to-neither.maxon:13:11: 'Opaque' must be Hashable for 'Key': declare 'type Opaque implements stdlib.core.Hashable' and add the method(s) hash
 ```
 
 ### The corpus declaration is what serves a `Map` — pinned by members outside a builtin roster
@@ -1807,7 +1807,6 @@ error E3207: <fragment>:11:3: 'grow' writes 'm' (it calls 'upsert', which writes
 
 <!-- test: error.a-let-map-of-bare-numbers-handed-to-a-function-value-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same for a map of bare numbers, whose columns are what let a read skip the guard.
 ```maxon
 typealias Small = int(0 to 100)

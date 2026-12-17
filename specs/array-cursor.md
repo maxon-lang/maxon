@@ -93,7 +93,7 @@ function main() returns ExitCode
 	let cur = cursor.current()
 	let p1 = try cursor.peek(1) otherwise 0
 	let p2 = try cursor.peek(2) otherwise 0
-	return cur + p1 + p2
+	return try (cur + p1 + p2) as ExitCode otherwise panic("cur + p1 + p2 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -119,7 +119,7 @@ function main() returns ExitCode
 	let afterAdv = cursor.current()
 	try cursor.retreat() otherwise ignore
 	let afterRet = cursor.current()
-	return afterAdv + afterRet
+	return try (afterAdv + afterRet) as ExitCode otherwise panic("afterAdv + afterRet is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -497,7 +497,6 @@ A written negative is therefore refused where it is WRITTEN, by the ordinary ran
 `while i < n` loop that is false on its first test and returns having moved nothing.
 
 <!-- test: error.cursor-advance-by-a-written-negative-step-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -518,7 +517,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/array-cursor/error.cursor-advance-by-a-written-negative-step-is-refused.maxon:15:13: Value -2 is outside the range of 'IterStep' (int(0 to 18446744073709551615))
+error E3005: specs/array-cursor/error.cursor-advance-by-a-written-negative-step-is-refused.maxon:14:13: Value -2 is outside the range of 'IterStep' (int(0 to 18446744073709551615))
 ```
 
 ### And the mirror, so neither door is the one that was remembered
@@ -527,7 +526,6 @@ error E3005: specs/array-cursor/error.cursor-advance-by-a-written-negative-step-
 property of the ALIAS rather than of one call site: a step count is unsigned wherever it is spelled.
 
 <!-- test: error.cursor-retreat-by-a-written-negative-step-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -548,7 +546,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/array-cursor/error.cursor-retreat-by-a-written-negative-step-is-refused.maxon:15:13: Value -2 is outside the range of 'IterStep' (int(0 to 18446744073709551615))
+error E3005: specs/array-cursor/error.cursor-retreat-by-a-written-negative-step-is-refused.maxon:14:13: Value -2 is outside the range of 'IterStep' (int(0 to 18446744073709551615))
 ```
 
 ### The control: refusing the negative step did not break the positive one

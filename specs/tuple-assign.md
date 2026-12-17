@@ -200,7 +200,6 @@ end 'main'
 ```
 
 <!-- test: tuple-assign-error-assign-to-let-decl -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

@@ -342,7 +342,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.non-exported-function-cross-file.maxon:11:9: function 'privateHelper' is not exported
+error E3008: specs/export-keyword/error.non-exported-function-cross-file.maxon:11:9: 'privateHelper' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.typealias-with-unknown-element-type -->
@@ -405,7 +405,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.non-exported-type-cross-file.maxon:15:10: type 'InternalPoint' is not exported
+error E3008: specs/export-keyword/error.non-exported-type-cross-file.maxon:15:10: 'InternalPoint' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-hidden-type-written-in-a-parameter-is-refused-once -->
@@ -435,7 +435,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.a-hidden-type-written-in-a-parameter-is-refused-once.maxon:16:18: type 'InternalPoint' is not exported
+error E3008: specs/export-keyword/error.a-hidden-type-written-in-a-parameter-is-refused-once.maxon:16:18: 'InternalPoint' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-hidden-generic-typealias-written-in-a-parameter-is-refused-once -->
@@ -465,7 +465,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.a-hidden-generic-typealias-written-in-a-parameter-is-refused-once.maxon:15:18: typealias 'StrBox' is not exported
+error E3008: specs/export-keyword/error.a-hidden-generic-typealias-written-in-a-parameter-is-refused-once.maxon:15:18: 'StrBox' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-non-exported-types-static-is-refused-across-files -->
@@ -485,7 +485,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.a-non-exported-types-static-is-refused-across-files.maxon:11:9: type 'InternalPoint' is not exported
+error E3008: specs/export-keyword/error.a-non-exported-types-static-is-refused-across-files.maxon:11:9: 'InternalPoint' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-non-exported-generic-type-field-read-across-files-names-its-visibility -->
@@ -644,7 +644,6 @@ error E3008: <fragment>:30:18: type 'Inner' is not exported
 
 <!-- test: error.a-hidden-enums-method-is-refused-through-a-value -->
 <!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/lib.maxon
 enum Mode
@@ -829,7 +828,6 @@ error E3008: <fragment>:28:10: type 'Point' is not exported
 ```
 
 <!-- test: error.a-hidden-types-equals-is-refused-through-the-equality-operator -->
-<!-- positions: moved -->
 `==` on two values calls their type's `equals`, which is hidden with the type.
 ```maxon
 // --- file: lib/lib.maxon
@@ -866,13 +864,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: lib/<fragment>:18:22: exported field 'lib.Pair.first' names unexported type 'Point' in its type
-error E3167: lib/<fragment>:19:23: exported field 'lib.Pair.second' names unexported type 'Point' in its type
-error E3008: <fragment>:30:16: type 'Point' is not exported
+error E3167: lib/specs/export-keyword/error.a-hidden-types-equals-is-refused-through-the-equality-operator.maxon:18:22: exported field 'lib.Pair.first' names unexported type 'Point' in its type
+error E3167: lib/specs/export-keyword/error.a-hidden-types-equals-is-refused-through-the-equality-operator.maxon:19:23: exported field 'lib.Pair.second' names unexported type 'Point' in its type
+error E3008: specs/export-keyword/error.a-hidden-types-equals-is-refused-through-the-equality-operator.maxon:29:16: 'Point.equals' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-hidden-types-compare-is-refused-through-an-ordering-operator -->
-<!-- positions: moved -->
 `<` on two values calls their type's `compare`, which is hidden with the type.
 ```maxon
 // --- file: lib/lib.maxon
@@ -915,13 +912,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: lib/<fragment>:26:22: exported field 'lib.Pair.first' names unexported type 'Point' in its type
-error E3167: lib/<fragment>:27:23: exported field 'lib.Pair.second' names unexported type 'Point' in its type
-error E3008: <fragment>:38:16: type 'Point' is not exported
+error E3167: lib/specs/export-keyword/error.a-hidden-types-compare-is-refused-through-an-ordering-operator.maxon:24:22: exported field 'lib.Pair.first' names unexported type 'Point' in its type
+error E3167: lib/specs/export-keyword/error.a-hidden-types-compare-is-refused-through-an-ordering-operator.maxon:25:23: exported field 'lib.Pair.second' names unexported type 'Point' in its type
+error E3008: specs/export-keyword/error.a-hidden-types-compare-is-refused-through-an-ordering-operator.maxon:35:16: 'Point.compare' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-hidden-types-iteration-is-refused-through-a-for-loop -->
-<!-- positions: moved -->
 A `for` loop over a value calls its type's `createIterator`, which is hidden with the type.
 ```maxon
 // --- file: lib/lib.maxon
@@ -983,13 +979,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: lib/<fragment>:44:20: exported field 'lib.Holder.seq' names unexported type 'Seq' in its type
-error E3008: <fragment>:56:2: type 'Seq' is not exported
+error E3167: lib/specs/export-keyword/error.a-hidden-types-iteration-is-refused-through-a-for-loop.maxon:43:20: exported field 'lib.Holder.seq' names unexported type 'Seq' in its type
+error E3008: specs/export-keyword/error.a-hidden-types-iteration-is-refused-through-a-for-loop.maxon:54:2: 'Seq.createIterator' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-hidden-enum-is-refused-through-a-match -->
 <!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
-<!-- positions: moved -->
 Matching a value reads its case, which is a member of the enum and hidden with it.
 ```maxon
 // --- file: lib/lib.maxon
@@ -1022,7 +1017,6 @@ error E3008: <fragment>:20:2: type 'Mode' is not exported
 
 <!-- test: error.a-hidden-unions-payload-is-refused-through-a-match-binding -->
 <!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (docs/DIFFERENCES.md: a result may be less visible than its function) -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -1178,7 +1172,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.non-exported-enum-cross-file.maxon:10:10: type 'InternalStatus' is not exported
+error E3008: specs/export-keyword/error.non-exported-enum-cross-file.maxon:10:10: 'InternalStatus' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-non-exported-unions-case-spawned-across-files -->
@@ -1205,7 +1199,6 @@ error E3008: specs/export-keyword/error.a-non-exported-unions-case-spawned-acros
 ```
 
 <!-- test: error.a-non-exported-unions-case-construction-across-files -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/shape.maxon
 typealias Radius = int(0 to 100)
@@ -1225,7 +1218,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.a-non-exported-unions-case-construction-across-files.maxon:12:10: type 'Shape' is not exported
+error E3008: specs/export-keyword/error.a-non-exported-unions-case-construction-across-files.maxon:12:10: 'Shape' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: exported-typealias-cross-file -->
@@ -1261,7 +1254,6 @@ error E3062: types/specs/export-keyword/error.non-exported-typealias-cross-file.
 ```
 
 <!-- test: error.duplicate-typealias-same-file -->
-<!-- positions: moved -->
 ```maxon
 typealias Score = int(0 to 100)
 
@@ -1272,7 +1264,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: specs/export-keyword/error.duplicate-typealias-same-file.maxon:3:11: Duplicate typealias 'Score'
+error E3061: specs/export-keyword/error.duplicate-typealias-same-file.maxon:4:11: Duplicate typealias 'Score'
 ```
 
 <!-- test: non-exported-type-same-file -->
@@ -1331,7 +1323,6 @@ end 'main'
 ```
 
 <!-- test: error.non-exported-var-cross-file -->
-<!-- positions: moved -->
 Non-exported module-level var should not be accessible from another file.
 ```maxon
 // --- file: lib/state.maxon
@@ -1343,7 +1334,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: specs/export-keyword/error.non-exported-var-cross-file.maxon:7:10: Undefined variable 'secret'
+error E2004: specs/export-keyword/error.non-exported-var-cross-file.maxon:7:9: Undefined variable 'secret': a declaration of another module is named with its module, as 'lib.secret'
 ```
 
 <!-- test: non-exported-enum-same-file -->
@@ -1434,7 +1425,6 @@ spelling gets the hidden-name refusal at the name. The declaring file uses its o
 declaration is not unused.
 
 <!-- test: error.hidden-ranged-alias-in-every-type-position -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/probe.maxon
 typealias Score = int(0 to 100)
@@ -1470,13 +1460,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:12:14: typealias 'Score' is not exported
-error E3008: <fragment>:23:17: typealias 'Score' is not exported
-error E3008: <fragment>:23:32: typealias 'Score' is not exported
+error E3008: specs/export-keyword/error.hidden-ranged-alias-in-every-type-position.maxon:12:14: 'Score' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-ranged-alias-in-every-type-position.maxon:23:17: 'Score' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-ranged-alias-in-every-type-position.maxon:23:32: 'Score' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.hidden-generic-alias-in-every-type-position -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/probe.maxon
 typealias Score = int(0 to 100)
@@ -1516,15 +1505,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:14:16: typealias 'ScoreArray' is not exported
-error E3008: <fragment>:17:23: typealias 'ScoreArray' is not exported
-error E3008: <fragment>:25:22: typealias 'ScoreArray' is not exported
-error E3008: <fragment>:25:42: typealias 'ScoreArray' is not exported
-error E3008: <fragment>:31:15: typealias 'ScoreArray' is not exported
+error E3008: specs/export-keyword/error.hidden-generic-alias-in-every-type-position.maxon:15:16: 'ScoreArray' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-generic-alias-in-every-type-position.maxon:18:23: 'ScoreArray' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-generic-alias-in-every-type-position.maxon:26:22: 'ScoreArray' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-generic-alias-in-every-type-position.maxon:26:42: 'ScoreArray' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-generic-alias-in-every-type-position.maxon:32:15: 'ScoreArray' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.hidden-function-alias-in-every-type-position -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/probe.maxon
 typealias Flip = function(bool) returns bool
@@ -1572,13 +1560,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:23:12: typealias 'Flip' is not exported
-error E3008: <fragment>:34:20: typealias 'Flip' is not exported
-error E3008: <fragment>:34:34: typealias 'Flip' is not exported
+error E3008: specs/export-keyword/error.hidden-function-alias-in-every-type-position.maxon:23:12: 'Flip' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-function-alias-in-every-type-position.maxon:34:20: 'Flip' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-function-alias-in-every-type-position.maxon:34:34: 'Flip' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.hidden-tuple-alias-in-every-type-position -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/probe.maxon
 typealias Pair = (bool, bool)
@@ -1619,9 +1606,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:16:14: typealias 'Pair' is not exported
-error E3008: <fragment>:27:20: typealias 'Pair' is not exported
-error E3008: <fragment>:27:34: typealias 'Pair' is not exported
+error E3008: specs/export-keyword/error.hidden-tuple-alias-in-every-type-position.maxon:16:14: 'Pair' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-tuple-alias-in-every-type-position.maxon:27:20: 'Pair' is not exported from module lib: mark it 'export' to use it from the project root
+error E3008: specs/export-keyword/error.hidden-tuple-alias-in-every-type-position.maxon:27:34: 'Pair' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 ### A member the COMPILER wrote crosses a file boundary
@@ -1669,7 +1656,6 @@ file is the same refusal with a different noun — `function 'x' is not exported
 `static 'T.x' is not exported` are one rule.
 
 <!-- test: error.non-exported-static-read-cross-file -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/holder.maxon
 export typealias Count = int(0 to u64.max)
@@ -1686,11 +1672,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.non-exported-static-read-cross-file.maxon:12:17: static 'Holder.cached' is not exported
+error E3008: specs/export-keyword/error.non-exported-static-read-cross-file.maxon:12:21: 'Holder.cached' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.non-exported-static-constant-assign-cross-file -->
-<!-- positions: moved -->
 The write is refused at the same token for the same reason. Assignment reaches the member through the
 same qualified-name lookup a read does, so a refusal that fired only on the read would be a rule
 written once and applied in one of the two places it belongs.
@@ -1713,7 +1698,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.non-exported-static-constant-assign-cross-file.maxon:9:10: static 'Counter.hits' is not exported
+error E3008: specs/export-keyword/error.non-exported-static-constant-assign-cross-file.maxon:9:14: 'Counter.hits' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.hidden-alias-as-a-top-level-container-create -->
@@ -1738,7 +1723,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.hidden-alias-as-a-top-level-container-create.maxon:12:9: typealias 'Smalls' is not exported
+error E3008: specs/export-keyword/error.hidden-alias-as-a-top-level-container-create.maxon:12:9: 'Smalls' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.hidden-alias-as-a-top-level-set-from-head -->
@@ -1763,5 +1748,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/export-keyword/error.hidden-alias-as-a-top-level-set-from-head.maxon:12:9: typealias 'Counts' is not exported
+error E3008: specs/export-keyword/error.hidden-alias-as-a-top-level-set-from-head.maxon:12:9: 'Counts' is not exported from module lib: mark it 'export' to use it from the project root
 ```

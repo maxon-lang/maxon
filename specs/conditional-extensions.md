@@ -113,7 +113,6 @@ end 'main'
 When the associated type does not satisfy the where constraint, calling the method should produce a compile error.
 
 <!-- test: conditional-extensions.constraint-not-met -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -156,7 +155,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: specs/conditional-extensions/conditional-extensions.constraint-not-met.maxon:38:12: Type 'MyHolder' has no field named 'isGreater' ('isGreater' is available as a conditional extension where Item is Comparable, but 'NotComparable' does not implement 'Comparable')
+error E4006: specs/conditional-extensions/conditional-extensions.constraint-not-met.maxon:38:12: Type 'MyHolder' has no field named 'isGreater' ('isGreater' is available as a conditional extension where Item implements Comparable, but 'NotComparable' does not implement 'Comparable')
 ```
 
 ### Conditional extension on a type (not an interface)

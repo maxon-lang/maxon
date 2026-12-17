@@ -510,7 +510,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/enum-struct-backing/error.struct-backing-field-type.maxon:7:2: Unsupported: field 'label' of the `Meta` backing is declared `String`, which has no constant a struct backing can hold — a backing field is an integer, a `bool`, a float, a PAYLOAD-FREE enum, or a declared `type` whose own fields are again those, because the select that reads one field produces a single i64 per case and a nested record is DESCENDED INTO rather than selected. A `String`, a `Character`, an array, an interface, a function, or a payload-bearing union is a heap value that i64 would only be an address of
+error E2015: specs/enum-struct-backing/error.struct-backing-field-type.maxon:7:2: Unsupported: the constant written for field 'label' of the `Meta` backing, which is declared `String` — a backing field takes an INT literal for an integer field, a `true`/`false` for a `bool` field, an int or float literal for a float field, `<ThatEnum>.<case>` of THAT enum for a field of a declared enum, and a nested constant of THAT type (a literal or a factory call) for a field of a declared `type`
 ```
 
 ### Error: a payload-bearing union as a backing field

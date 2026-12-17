@@ -258,7 +258,6 @@ error E3005: <fragment>:6:15: Operator '==' requires type parameter 'T' to be co
 ```
 
 <!-- test: primitive-conformance.error.eq-concrete-self-arg -->
-<!-- positions: moved -->
 `T == <literal>` inside `where T is Equatable` is E3005: `Equatable` only proves equality against another
 `Self` (= `T`), so a concrete literal is not a valid operand. Marshalling it into the `Self` pointer would
 FAULT for a struct `T` (the callee's `equals(other Point)` dereferences the literal as its `other` pointer) —
@@ -297,11 +296,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:20: '==' on type parameter 'T' requires an argument of type 'T' (the `Self` its constraint provides), not a concrete value
+error E3005: specs/primitive-conformance/primitive-conformance.error.eq-concrete-self-arg.maxon:24:20: type mismatch: 'cannot compare T with int'
 ```
 
 <!-- test: primitive-conformance.error.equals-concrete-self-arg -->
-<!-- positions: moved -->
 The method-call twin: `T.equals(<literal>)` inside `where T is Equatable` is the SAME E3005 reject, at the
 SAME shared witness-dispatch arg site — a concrete literal is not the `Self` the constraint provides, and
 would fault for a struct `T`. Target-independent.
@@ -339,11 +337,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:20: 'equals' on type parameter 'T' requires an argument of type 'T' (the `Self` its constraint provides), not a concrete value
+error E3005: specs/primitive-conformance/primitive-conformance.error.equals-concrete-self-arg.maxon:24:20: argument type mismatch for 'other': expected 'T', got 'int': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: primitive-conformance.error.eq-cross-type-param -->
-<!-- positions: moved -->
 `Self` is the RECEIVER'S OWN type parameter, so `self.a == self.b` over two DIFFERENT constrained
 parameters is the same E3005 a concrete literal gets: the dispatch goes through `A`'s witness table, and
 a struct `A`'s `equals(other Point)` would dereference the integer `B` held as its `other` pointer. The
@@ -385,11 +382,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:22:17: '==' on type parameter 'A' requires an argument of type 'A' (the `Self` its constraint provides), not a value of type parameter 'B'
+error E3005: specs/primitive-conformance/primitive-conformance.error.eq-cross-type-param.maxon:27:17: type mismatch: 'cannot compare A with B'
 ```
 
 <!-- test: primitive-conformance.error.non-protocol-equals-result -->
-<!-- positions: moved -->
 A constraint that declares a method NAMED `equals` is not `Equatable` unless it returns `bool`. The
 witness search matches by method name (shared with ordinary `.method()` dispatch), so without this check
 `Weird`'s `Integer` result would BE the value of `a == b` — a comparison evaluating to `7`. It reports
@@ -433,5 +429,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:17: Operator '==' requires type parameter 'T' to be constrained with 'where T is Equatable'
+error E3005: specs/primitive-conformance/primitive-conformance.error.non-protocol-equals-result.maxon:29:17: Operator '==' requires type parameter 'T' to be constrained with 'where T is Equatable'
 ```

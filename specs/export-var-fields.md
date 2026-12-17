@@ -225,7 +225,6 @@ end 'main'
 ```
 
 <!-- test: error.unexported-field-write-from-another-directory -->
-<!-- positions: moved -->
 A write from a file outside the type's directory is refused at the field token.
 ```maxon
 // --- file: lib/value.maxon
@@ -247,7 +246,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3014: <fragment>:16:4: field 'Value.private' is not exported
+error E3014: specs/export-var-fields/error.unexported-field-write-from-another-directory.maxon:16:4: field 'Value.private' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: all-fields-private-by-default -->

@@ -222,7 +222,6 @@ log_event step cat=0 lvl=0 unit=200 a0=2 a1=0
 ```
 
 <!-- test: debugstream-log-events.error.event-arity -->
-<!-- positions: moved -->
 An intrinsic has no declaration for the ordinary arity check to read, so the count is checked at the
 call — the same `builtinArity` every other builtin raises, at the callee's own token.
 ```maxon
@@ -235,7 +234,7 @@ end 'main'
 typealias NameId = int(0 to 65535)
 ```
 ```maxoncstderr
-error E3036: <fragment>:4:16: '__DebugStream.event' takes exactly 6 arguments, but 3 were given
+error E3036: specs/debugstream-log-events/debugstream-log-events.error.event-arity.maxon:4:16: '__DebugStream.event' expects 6 argument(s) but 3 were provided
 ```
 
 <!-- test: debugstream-log-events.error.phase-begin-wants-numbers -->
@@ -265,11 +264,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:16: '__DebugStream.text' requires an argument of type String, but its argument is ByteArray
+error E3005: specs/debugstream-log-events/debugstream-log-events.error.text-wants-a-string.maxon:3:16: '__DebugStream.text' requires an argument of type String, but its argument is Array with Byte
 ```
 
 <!-- test: debugstream-log-events.error.an-emitting-member-answers-nothing -->
-<!-- positions: moved -->
 The four emitting members return nothing, so reading a result is reading a value that is not there —
 the same refusal a void user call gets in value position.
 ```maxon
@@ -286,7 +284,6 @@ error E2004: <fragment>:4:24: Function '__DebugStream.event' does not return a v
 ```
 
 <!-- test: debugstream-log-events.error.a-label-is-refused -->
-<!-- positions: moved -->
 ⚠ **A LABEL IS REFUSED.** The compiler refuses `unitId: 7` here, because it
 has no parameter names for this family and an unchecked label on a positional call is a mis-slot
 waiting to happen. See this spec's documentation.

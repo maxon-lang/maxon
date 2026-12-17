@@ -58,14 +58,12 @@ enum ConversionMark
 	skip
 	manual
 	deadline
-	positions
 
 	function key() returns String
 		return match self 'mark'
 			skip gives skipKey
 			manual gives manualKey
 			deadline gives deadlineKey
-			positions gives positionsKey
 		end 'mark'
 	end 'key'
 end 'ConversionMark'
@@ -445,6 +443,9 @@ function readCase(c SpecCase, doc MarkdownDocument, text String, mutates earlies
 			earliest.note(fault)
 		end 'refused'
 	end 'blocks'
+	try checkRepeatedBlocks(test, text: text) otherwise (fault) 'repeated'
+		earliest.note(fault)
+	end 'repeated'
 	if not test.hasSource then earliest.note(SpecFault.refused(line, reason: "the case has no ```{Markdown.maxonFenceTag()} block"))
 	if not pinsResult(test) then earliest.note(SpecFault.refused(line, reason: "the case has no block that says what its run prints, exits with or is refused with"))
 	try checkTraceFamilies(c, doc: doc) otherwise (fault) 'families'
@@ -561,7 +562,7 @@ end 'addSource'
 
 function addResult(mutates test SpecTest, block FencedBlock, finish Count) throws SpecFault
 	try checkResultFence(test, block: block)
-	test.fences.push(SpecFence.make(block.tag.clone(), start: block.begin, finish: finish))
+	test.fences.push(SpecFence.make(block.tag.clone(), line: block.line, open: block.open, start: block.begin, finish: finish, after: block.after))
 end 'addResult'
 
 // checkResultFence refuses a result block of no kind the table holds, one qualified for no target of the compiler, an
@@ -579,6 +580,14 @@ function checkResultFence(test SpecTest, block FencedBlock) throws SpecFault
 		if lowerText(fence.name) == lowerText(block.tag) then throw SpecFault.refused(block.line, reason: "a second ```{block.tag} block: a case holds one")
 	end 'fences'
 end 'checkResultFence'
+
+// checkRepeatedBlocks refuses a block qualified for a target that has the text of the case's unqualified block of its kind: the
+// unqualified block holds on the target without it.
+function checkRepeatedBlocks(test SpecTest, text String) throws SpecFault
+	for fence in test.fences 'fences'
+		if repeatsUnqualified(test, text: text, fence: fence) then throw SpecFault.refused(fence.line, reason: "the block ```{fence.name} has the text of the case's unqualified block, which holds on that target: delete it")
+	end 'fences'
+end 'checkRepeatedBlocks'
 
 // addComment adds a comment line between a test marker and its first block: a mark of the conversion or a directive.
 function addComment(mutates test SpecTest, comment PlacedComment) throws SpecFault
@@ -598,14 +607,12 @@ function addMark(mutates test SpecTest, kind ConversionMark, value Option with S
 		skip gives false
 		manual gives test.manual
 		deadline gives test.longDeadline
-		positions gives test.positionsMoved
 	end 'mark'
 	if repeated then throw SpecFault.refused(line, reason: "a second {kind.key()} line: a case carries one")
 	match kind 'mark'
 		skip then try addSkip(test, reason: value, line: line)
 		manual then test.manual = true
 		deadline then test.longDeadline = true
-		positions then try markPositions(test, value: value, line: line)
 	end 'mark'
 end 'addMark'
 
@@ -613,11 +620,6 @@ function addSkip(mutates test SpecTest, reason Option with String, line Count) t
 	if not reason.isSome() then throw SpecFault.refused(line, reason: "{skipKey} takes a reason: write {Markdown.commentText("{skipKey}{directiveSeparator} <reason>")}")
 	test.skips.push(reason.clone().unwrap())
 end 'addSkip'
-
-function markPositions(mutates test SpecTest, value Option with String, line Count) throws SpecFault
-	if not value.holds(positionsMoved) then throw SpecFault.refused(line, reason: "{positionsKey} is {positionsMoved}: write {Markdown.commentText("{positionsKey}{directiveSeparator} {positionsMoved}")}")
-	test.positionsMoved = true
-end 'markPositions'
 
 // addDirective adds a directive line, refusing a flag written with a value, a value the directive does not take, a directive
 // the case already carries but env, and an env line that sets a variable a line before it set.

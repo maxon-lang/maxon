@@ -74,7 +74,6 @@ end 'main'
 
 <!-- test: writer-on-frozen-receiver-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `add` writes its receiver, which the call site's frozen table cannot allow.
 
 ```maxon
@@ -111,7 +110,6 @@ error E3207: <fragment>:23:2: 'add' writes its receiver (line 17: `self.rows.pus
 
 <!-- test: transitive-writer-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `stamp` writes `table` only by calling `add`, and the refusal still names the chain.
 
 ```maxon
@@ -152,7 +150,6 @@ error E3207: <fragment>:27:8: 'stamp' writes 'table' (it calls 'add', which writ
 
 <!-- test: immutable-only-param-given-mutable -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `relay` sends `t` to a service whose message takes `immutable Table`, so `t` is immutable only and a mutable argument is refused.
 
 ```maxon
@@ -204,7 +201,6 @@ error E3207: <fragment>:39:8: 'relay' needs 't' frozen (line 32: `try auditor.ch
 
 <!-- test: param-needed-both-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `both` writes `t` and also hands it to a parameter declared `immutable`, so no single capability fits the parameter.
 
 ```maxon
@@ -249,7 +245,6 @@ error E3206: <fragment>:25:17: parameter 't' is used as mutable (it calls 'add',
 
 <!-- test: pick-classes-disagree -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `pick` returns `a` or `b`, so a call must give both the same capability, and `mine` is mutable while `frozen` is not.
 
 ```maxon
@@ -280,7 +275,6 @@ error E3208: <fragment>:18:15: 'pick' returns 'a' or 'b'; they must both be muta
 
 <!-- test: result-path-disagrees -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The declared result is `immutable Row`; the first return gives a fresh mutable row, so that path does not fit it.
 
 ```maxon
@@ -311,7 +305,6 @@ error E3209: <fragment>:12:10: a return does not fit the declared result: 'Row.c
 
 <!-- test: immutable-self-on-mutable-refused -->
 <!-- skip: receiver capability 'immutable self' is not supported in minimaxon -->
-<!-- positions: moved -->
 `reported` is declared `immutable self`, so it exists only on frozen values and `live` is mutable.
 
 ```maxon
@@ -348,7 +341,6 @@ error E3207: <fragment>:23:10: 'reported' is declared `immutable self`; 'live' i
 
 <!-- test: may-yield-call-inside-modify-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `settle` awaits a coroutine, so it may yield, and a yield inside the block could run a sibling that reaches `batch`.
 
 ```maxon
@@ -382,7 +374,6 @@ error E3205: <fragment>:19:11: cannot call 'settle' inside 'fill'; it may yield 
 
 <!-- test: may-wait-call-inside-modify-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `ask` awaits a message reply, so it may wait on another party, which no call inside the block may do.
 
 ```maxon
@@ -421,7 +412,6 @@ error E3205: <fragment>:24:11: cannot call 'ask' inside 'fill'; it may wait (it 
 
 <!-- test: result-of-a-call-returning-its-parameter-keeps-the-argument-capability -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `same` returns its parameter, so `c` is the frozen `b` and the write through it is refused.
 
 ```maxon
@@ -456,7 +446,6 @@ error E3197: <fragment>:18:2: cannot write 'n' through 'c', which is immutable
 
 <!-- test: element-read-of-a-frozen-array-is-frozen -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `rows.get(0)` hands back an element of the frozen array, so `first` is frozen and the write through it is refused.
 
 ```maxon
@@ -487,7 +476,6 @@ error E3197: <fragment>:14:2: cannot write 'text' through 'first', which is immu
 
 <!-- test: writer-through-an-element-read-needs-a-mutable-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `rewrite` writes the element it read from `rows`, so `rows` is mutable only and the frozen array is refused at the call.
 
 ```maxon
@@ -518,7 +506,6 @@ error E3207: <fragment>:19:10: 'rewrite' writes 'rows' (line 14: `first.text = "
 
 <!-- test: writer-through-a-returned-parameter-needs-a-mutable-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `edit` writes the record `same` handed back, which is its own parameter `b`, so `b` is mutable only and the frozen box is refused.
 
 ```maxon
@@ -553,7 +540,6 @@ error E3207: <fragment>:23:7: 'edit' writes 'b'; 'pinned' is immutable
 
 <!-- test: call-that-only-spawns-a-waiting-factory-reports-the-chain -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `start` waits only through the factory it spawns, and no call that may wait runs inside the block. The factory
 is also refused where it is declared, because a factory never waits.
 
@@ -608,7 +594,6 @@ error E3205: <fragment>:37:7: cannot call 'start' inside 'fill'; it may wait (it
 
 <!-- test: write-through-a-returned-parameter-of-a-frozen-local-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `same` returns its parameter, so `c` is the frozen box `pinned` and the write through it is refused.
 
 ```maxon
@@ -639,7 +624,6 @@ error E3197: <fragment>:19:2: cannot write 'n' through 'c', which is immutable
 
 <!-- test: write-through-an-element-of-a-frozen-local-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `frozen.get(0)` hands back an element of the frozen array, so `first` is frozen and the write through it is refused.
 
 ```maxon
@@ -666,7 +650,6 @@ error E3197: <fragment>:15:2: cannot write 'text' through 'first', which is immu
 
 <!-- test: try-otherwise-joining-an-element-of-a-frozen-array-with-a-fresh-value-is-read-only -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 `frozen.get(0)` is data of a frozen array and the `otherwise` value is a fresh mutable box, so the merge is read-only and the write through it is refused.
 
 ```maxon
@@ -695,7 +678,6 @@ error E3197: <fragment>:16:2: cannot write 'n' through 'e', which is read-only, 
 
 <!-- test: ternary-joining-frozen-and-fresh-data-is-read-only -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 `pinned if flag else Box.create(0)` joins frozen data with a fresh mutable box, so the merge is read-only and the write through it is refused.
 
 ```maxon
@@ -726,7 +708,6 @@ error E3197: <fragment>:14:2: cannot write 'n' through 'e', which is read-only, 
 
 <!-- test: match-joining-frozen-and-fresh-data-is-read-only -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 A `match` giving frozen data in one arm and a fresh mutable box in another is read-only afterwards, and the write through its result is refused.
 
 ```maxon
@@ -759,7 +740,6 @@ error E3197: <fragment>:18:2: cannot write 'n' through 'e', which is read-only, 
 ```
 
 <!-- test: ternary-joining-two-frozen-values-stays-immutable -->
-<!-- positions: moved -->
 Both arms of the ternary are frozen, so the merge is frozen and the write through it is refused as a write through immutable data.
 
 ```maxon
@@ -786,12 +766,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:14:2: cannot write 'n' through 'e', which is immutable
+error E3197: specs/regions-inferred/ternary-joining-two-frozen-values-stays-immutable.maxon:14:2: 'e.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
 <!-- test: var-assigned-frozen-data-in-one-branch-is-read-only-after-the-merge -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 `e` holds a fresh box and one branch assigns it frozen data, so after the merge `e` is read-only and the write through it is refused.
 
 ```maxon
@@ -825,7 +804,6 @@ error E3197: <fragment>:19:2: cannot write 'n' through 'e', which is read-only, 
 
 <!-- test: var-reassigned-frozen-data-is-immutable -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 `e = pinned` rebinds `e` to frozen data, so the write through it is refused.
 
 ```maxon
@@ -857,7 +835,6 @@ error E3197: <fragment>:15:2: cannot write 'n' through 'e', which is immutable
 
 <!-- test: ternary-joining-isolated-data-with-mutable-data-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `a` is isolated and `b` is mutable data of this region, so a ternary over them has no one capability.
 
 ```maxon
@@ -997,7 +974,6 @@ end 'main'
 ```
 
 <!-- test: ternary-over-two-isolated-locals-consumes-the-true-arm -->
-<!-- positions: moved -->
 `let c = a if flag else b` moves both isolated locals into the result, exactly as `let c = a` moves `a`, so the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -1025,11 +1001,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/ternary-over-two-isolated-locals-consumes-the-true-arm.maxon:16:14: use of moved value 'a': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: ternary-over-two-isolated-locals-consumes-the-false-arm -->
-<!-- positions: moved -->
 The arm that is not selected is moved as well, so the read of `b` afterwards is a use of a moved value.
 
 ```maxon
@@ -1057,11 +1032,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:14: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/ternary-over-two-isolated-locals-consumes-the-false-arm.maxon:16:14: use of moved value 'b': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: match-over-two-isolated-locals-consumes-both -->
-<!-- positions: moved -->
 A `match` expression whose arms give isolated locals moves each of them into the result, so the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -1092,12 +1066,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/match-over-two-isolated-locals-consumes-both.maxon:19:14: use of moved value 'a': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: loop-body-write-through-a-variable-the-back-edge-assigns-frozen-data -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 The first trip writes through the fresh box, but `e = pinned` hands the next trip frozen data, so at the loop header `e` joins immutable and mutable data and the write through it is refused.
 
 ```maxon
@@ -1133,7 +1106,6 @@ error E3197: <fragment>:17:3: cannot write 'n' through 'e', which is read-only, 
 
 <!-- test: for-body-write-through-a-variable-the-back-edge-assigns-frozen-data -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 The same refusal in a `for` loop: the counter advances through the step block, and the back edge still carries `e = pinned` to the header.
 
 ```maxon
@@ -1167,7 +1139,6 @@ error E3197: <fragment>:16:3: cannot write 'n' through 'e', which is read-only, 
 
 <!-- test: loop-write-through-a-field-path-of-a-variable-the-back-edge-assigns-frozen-data -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 The write goes through `h.box`, a field read of the carried `h`, so it is judged against the header join of `h` and not the fresh holder the first trip sees.
 
 ```maxon
@@ -1211,7 +1182,6 @@ error E3197: <fragment>:25:3: cannot write 'n' through 'h.box', which is read-on
 
 <!-- test: nested-loop-write-through-a-variable-the-outer-back-edge-assigns-frozen-data -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 The inner loop assigns nothing, but the outer loop's back edge carries `e = pinned` to the outer header, which the inner header inherits.
 
 ```maxon
@@ -1251,7 +1221,6 @@ error E3197: <fragment>:20:4: cannot write 'n' through 'e', which is read-only, 
 
 <!-- test: loop-body-merge-of-a-variable-the-back-edge-assigns-frozen-data -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 `e` is replaced by a fresh box on the first trip only, so after the `if` it joins that box with the carried `e`, which the back edge makes read-only.
 
 ```maxon
@@ -1290,7 +1259,6 @@ error E3197: <fragment>:21:3: cannot write 'n' through 'e', which is read-only, 
 
 <!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `h.box = e` stores the carried `e` into a mutable field, and the next trip stores frozen data there, so the store is judged against the header join of `e`.
 
 ```maxon
@@ -1335,7 +1303,6 @@ error E3196: <fragment>:26:11: cannot store a read-only 'Box' into 'box', as it 
 
 <!-- test: loop-call-of-a-writer-on-a-variable-the-back-edge-assigns-frozen-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `e.bump()` writes its receiver, and the next trip's receiver is the frozen box, so the call is refused.
 
 ```maxon
@@ -1446,7 +1413,6 @@ end 'main'
 ```
 
 <!-- test: isolated-local-passed-to-an-isolated-parameter-is-moved -->
-<!-- positions: moved -->
 `consume` declares `box` isolated, so the call takes the region from `a` and the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -1477,7 +1443,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:19:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/isolated-local-passed-to-an-isolated-parameter-is-moved.maxon:19:14: use of moved value 'a': its ownership moved to parameter 'box'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: isolated-parameter-owns-its-region-and-drops-it-once -->
@@ -1593,7 +1559,6 @@ end 'main'
 
 <!-- test: isolated-local-passed-twice-in-one-call-is-refused -->
 <!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-<!-- positions: moved -->
 The first position takes the region out of `a`, so naming `a` again in the same call is a use of a moved value.
 
 ```maxon
@@ -1622,7 +1587,6 @@ error E3102: <fragment>:18:18: use of moved value 'a': its ownership moved to an
 ```
 
 <!-- test: isolated-local-stored-by-a-factory-parameter-is-moved -->
-<!-- positions: moved -->
 `Holder.create` keeps its isolated parameter in a field, so the call takes the region from `a`.
 
 ```maxon
@@ -1657,7 +1621,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/isolated-local-stored-by-a-factory-parameter-is-moved.maxon:27:14: use of moved value 'a': its ownership moved to parameter 'item'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: isolated-local-stored-by-a-factory-parameter-runs -->
@@ -1703,7 +1667,6 @@ end 'main'
 
 <!-- test: isolated-local-passed-through-a-function-type-is-moved -->
 <!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 `Take` declares its parameter isolated, so calling it with `a` takes the region from `a` whichever function it names.
 
 ```maxon
@@ -1782,7 +1745,6 @@ end 'main'
 ```
 
 <!-- test: let-of-an-isolated-parameter-moves-it -->
-<!-- positions: moved -->
 An `isolated` parameter is owned by the function, so `let b = a` hands its region to `b` and the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -1809,11 +1771,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:15: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/let-of-an-isolated-parameter-moves-it.maxon:14:15: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: freeze-of-an-isolated-parameter-moves-it -->
-<!-- positions: moved -->
 `freeze a` consumes the parameter exactly as it consumes a local, so the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -1840,11 +1801,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:15: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/freeze-of-an-isolated-parameter-moves-it.maxon:14:15: use of moved value 'a': its ownership moved to parameter 'x'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: ternary-over-two-isolated-parameters-consumes-the-false-arm -->
-<!-- positions: moved -->
 Both parameters are owned isolated regions, so the ternary moves each of them into its result and the read of `b` afterwards is a use of a moved value.
 
 ```maxon
@@ -1872,11 +1832,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:14: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/ternary-over-two-isolated-parameters-consumes-the-false-arm.maxon:14:14: use of moved value 'b': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: match-over-two-isolated-parameters-consumes-both -->
-<!-- positions: moved -->
 A `match` expression whose arms give isolated parameters moves each of them into the result, so the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -1907,7 +1866,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:18:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/match-over-two-isolated-parameters-consumes-both.maxon:17:14: use of moved value 'a': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: isolated-parameter-moved-in-one-branch-is-live-in-its-sibling -->
@@ -1959,7 +1918,6 @@ end 'main'
 ```
 
 <!-- test: try-otherwise-an-isolated-local-moves-it -->
-<!-- positions: moved -->
 The `otherwise` fallback names `spare`, an isolated local, so the result takes the region from `spare` and the read of `spare` afterwards is a use of a moved value.
 
 ```maxon
@@ -1997,7 +1955,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:14: use of moved value 'spare': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/try-otherwise-an-isolated-local-moves-it.maxon:26:14: use of moved value 'spare': its ownership moved to the result of a 'try'
 ```
 
 <!-- test: try-otherwise-an-isolated-local-runs-and-leaks-nothing -->
@@ -2045,7 +2003,6 @@ end 'main'
 
 <!-- test: loop-merge-of-an-isolated-variable-the-back-edge-assigns-data -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 The first trip merges the isolated region out of `e`, but `e = fresh` assigns mutable data of this region to a variable that holds an isolated region, which is refused where it is assigned.
 
 ```maxon
@@ -2089,7 +2046,6 @@ error E3200: <fragment>:25:7: 'fresh' is not isolated: only a clean call, a `swa
 
 <!-- test: loop-freeze-of-an-isolated-variable-the-back-edge-assigns-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `freeze e` needs an isolated region on every trip, but `e = fresh` assigns mutable data of this region to a variable that holds an isolated region, which is refused where it is assigned.
 
 ```maxon
@@ -2132,7 +2088,6 @@ error E3200: <fragment>:25:7: 'fresh' is not isolated: only a clean call, a `swa
 
 <!-- test: loop-modify-of-an-isolated-variable-the-back-edge-assigns-data -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `modify e` opens an isolated region on every trip, but `e = fresh` assigns mutable data of this region to a variable that holds an isolated region, which is refused where it is assigned.
 
 ```maxon
@@ -2173,7 +2128,6 @@ error E3200: <fragment>:23:7: 'fresh' is not isolated: only a clean call, a `swa
 
 <!-- test: branch-assigning-data-to-an-isolated-variable-is-refused-at-the-assignment -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `var e = a` holds an isolated region, and one branch assigns mutable data to it, which is refused where it is assigned.
 
 ```maxon
@@ -2246,7 +2200,6 @@ end 'main'
 ```
 
 <!-- test: closure-capture-of-an-isolated-local-moves-it -->
-<!-- positions: moved -->
 The closure owns the region it captures, so the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -2306,7 +2259,6 @@ end 'main'
 
 <!-- test: returning-an-isolated-parameter-as-a-plain-result-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `pass` declares no `isolated` result, so `return box` would hand a closed region to the caller as ordinary mutable data; it is merged where it is returned.
 
 ```maxon
@@ -2338,7 +2290,6 @@ error E3209: <fragment>:13:9: a return does not fit the declared result: 'box' i
 
 <!-- test: returning-an-isolated-local-as-a-plain-result-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same for an `isolated` local: the result is ordinary data of the caller's region, so the region is merged first.
 
 ```maxon
@@ -2405,7 +2356,6 @@ end 'main'
 
 <!-- test: isolated-local-passed-through-an-interface-requirement-is-moved -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `Sink.take` declares its parameter isolated, so a call through the requirement takes the region from `a` whichever conformer is behind it.
 
 ```maxon
@@ -2538,7 +2488,6 @@ end 'main'
 ```
 
 <!-- test: isolated-local-passed-to-an-async-call-is-moved -->
-<!-- positions: moved -->
 `work` declares its parameter isolated, so spawning it with `a` takes the region from `a` and the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -2567,7 +2516,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:20:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/isolated-local-passed-to-an-async-call-is-moved.maxon:20:14: use of moved value 'a': its ownership moved to parameter 'box'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: isolated-argument-of-an-async-call-is-dropped-once -->
@@ -2683,7 +2632,6 @@ end 'main'
 ```
 
 <!-- test: closure-capture-of-an-isolated-parameter-moves-it -->
-<!-- positions: moved -->
 The closure owns the region it captures from the parameter, so the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -2822,7 +2770,6 @@ end 'main'
 ```
 
 <!-- test: isolated-local-sent-in-a-message-is-moved -->
-<!-- positions: moved -->
 The handler's `isolated` parameter takes the region out of `a`, so reading `a` after the send is a use of a moved value.
 
 ```maxon
@@ -2860,7 +2807,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:10: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-inferred/isolated-local-sent-in-a-message-is-moved.maxon:29:10: use of moved value 'a': its ownership moved to parameter 'box'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: mutable-isolated-function-type-parameter-leaves-the-callers-variable-usable -->
@@ -2944,7 +2891,6 @@ end 'main'
 
 <!-- test: immutable-parameter-stored-into-a-mutable-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `create` declares `held` `immutable`, but the field is an ordinary mutable `Box`, so storing it would let `h.held.n = 7` write the frozen record `pinned` names.
 
 ```maxon
@@ -2980,7 +2926,6 @@ error E3196: <fragment>:16:21: cannot store an immutable 'Box' into 'Holder.held
 
 <!-- test: frozen-argument-to-a-factory-parameter-that-stores-it-in-a-mutable-field-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `Holder.build` keeps `item` in a mutable field, so `item` is mutable only: it needs no marker, and a frozen record cannot be handed to it, because `h.held.n = 7` would write the record `pinned` names.
 
 ```maxon
@@ -3016,7 +2961,6 @@ error E3197: <fragment>:23:2: cannot write 'n' through 'h.held', which is read-o
 
 <!-- test: frozen-argument-to-a-method-parameter-assigned-to-a-mutable-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `adopt` assigns `item` to a mutable field of its receiver, which makes `item` mutable only.
 
 ```maxon
@@ -3057,7 +3001,6 @@ error E3207: <fragment>:27:10: 'adopt' writes 'item' (line 20: `self.held = item
 
 <!-- test: frozen-argument-to-a-parameter-that-a-relay-hands-to-a-storing-parameter-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `relay` stores `thing` only by handing it to `Holder.build`, and the refusal names the chain.
 
 ```maxon
@@ -3097,7 +3040,6 @@ error E3197: <fragment>:27:2: cannot write 'n' through 'h.held', which is read-o
 
 <!-- test: frozen-argument-to-a-parameter-pushed-into-an-array-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `stash` pushes `item` into an array of mutable records, so `item` is mutable only.
 
 ```maxon
@@ -3131,7 +3073,6 @@ error E3207: <fragment>:20:15: 'stash' writes 'item' (line 14: `items.push(item)
 
 <!-- test: mutable-argument-to-a-parameter-stored-in-an-immutable-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Shelf.build` keeps `item` in an `immutable` field, which makes `item` immutable only: a mutable record another name may still write cannot be handed to it.
 
 ```maxon
@@ -3258,7 +3199,6 @@ end 'main'
 
 <!-- test: frozen-argument-to-an-async-call-of-a-writer-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The coroutine takes a reference of its own to what it is handed, and that reference is the frozen record `pinned` names, so `bump` writing it is refused as it is at a direct call.
 
 ```maxon
@@ -3292,7 +3232,6 @@ error E3207: <fragment>:20:21: 'bump' writes 'item' (line 14: `item.n = item.n +
 
 <!-- test: struct-literal-storing-a-mutable-value-into-an-immutable-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A struct literal judges each field against its slot as an assignment does: `local` is mutable and `held` is `immutable`.
 
 ```maxon
@@ -3328,7 +3267,6 @@ error E3196: <fragment>:18:21: cannot store a mutable 'Box' into 'Wrong.held', w
 
 <!-- test: struct-literal-storing-a-parameter-into-an-isolated-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A parameter is outer data, which an `isolated` field takes only as a value, immutable data or a moved `isolated` one.
 
 ```maxon
@@ -3364,7 +3302,6 @@ error E3200: <fragment>:16:21: 'item' is not isolated: only a clean call, a `swa
 
 <!-- test: frozen-value-stored-in-a-union-payload-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A union payload is a mutable slot unless it is declared `immutable`, so a frozen record cannot be built into a plain one.
 
 ```maxon
@@ -3400,7 +3337,6 @@ error E3196: <fragment>:19:22: cannot store an immutable 'Box' into 'Slot.filled
 
 <!-- test: frozen-argument-to-a-parameter-built-into-a-union-payload-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `wrap` keeps `item` in a union payload, which makes `item` mutable only.
 
 ```maxon
@@ -3440,7 +3376,6 @@ error E3207: <fragment>:23:15: 'wrap' writes 'item' (line 18: `return Slot.fille
 
 <!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-mutable-array -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `items.push(e)` stores the carried `e` into a mutable-element array, and the next trip stores frozen data there, so the store is judged against the header join of `e`.
 
 ```maxon
@@ -3479,7 +3414,6 @@ error E3196: <fragment>:19:14: cannot store a read-only 'Box' into 'an element o
 
 <!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-struct-literal -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Self{box: e}` stores the carried `e` into a mutable field, and the next trip stores frozen data there.
 
 ```maxon
@@ -3522,7 +3456,6 @@ error E3196: <fragment>:21:18: cannot store a read-only 'Box' into 'Holder.box',
 
 <!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-tuple-literal -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The tuple `(e, Box.create(1))` types its first item from the first trip's `e`, and the next trip's frozen `e` would sit in a mutable item.
 
 ```maxon
@@ -3560,7 +3493,6 @@ error E3196: <fragment>:18:11: cannot store a read-only 'Box' into 'an item of t
 
 <!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-map-literal -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `["k": e]` stores the carried `e` as a map value, and the next trip stores frozen data there.
 
 ```maxon
@@ -3599,7 +3531,6 @@ error E3196: <fragment>:18:13: cannot store a read-only 'Box' into 'a value of t
 
 <!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-declared-generic -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `stack.push(e)` is a store into the `T` slot of a mutable instance, and the next trip pushes frozen data.
 
 ```maxon
@@ -3655,7 +3586,6 @@ error E3196: <fragment>:38:14: cannot store a read-only 'Box' into 'Stack.push.i
 
 <!-- test: a-parameter-joined-with-local-data-and-stored-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `c` is `p` on one path and a fresh box on the other, so storing `c` into the mutable field needs `p` writable and the frozen argument is refused at the call.
 
 ```maxon
@@ -3698,7 +3628,6 @@ error E3207: <fragment>:33:7: 'bump' writes 'p' (line 28: `h.item = c`); 'frozen
 
 <!-- test: a-parameter-joined-with-local-data-and-pushed-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same join pushed into a mutable-element array pins `p` mutable-only.
 
 ```maxon
@@ -3735,7 +3664,6 @@ error E3207: <fragment>:26:7: 'bump' writes 'p' (line 21: `items.push(c)`); 'fro
 
 <!-- test: loop-store-of-a-variable-the-back-edge-assigns-a-parameter-pins-it-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The back edge hands `p` to the carried `e`, which `items.push(e)` stores into a mutable-element array on the next trip, so `p` is inferred mutable-only and the frozen argument is refused at the call.
 
 ```maxon
@@ -3809,7 +3737,6 @@ end 'main'
 
 <!-- test: write-through-a-mixed-return-of-a-frozen-argument-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The result of `pick` may be `frozen` itself, so writing through it is refused.
 
 ```maxon
@@ -3843,7 +3770,6 @@ error E3197: <fragment>:23:2: cannot write 'n' through 'r', which is read-only
 
 <!-- test: writer-through-a-mixed-return-needs-a-mutable-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `edit` writes the record `pick` may hand back, which may be its own parameter `b`, so `b` is mutable only and the frozen box is refused.
 
 ```maxon
@@ -4017,7 +3943,6 @@ end 'main'
 
 <!-- test: a-joined-parameter-returned-is-read-only-for-a-frozen-argument -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The same result, given a frozen argument, may be that frozen box, so writing through it is refused.
 
 ```maxon
@@ -4048,7 +3973,6 @@ error E3197: <fragment>:19:2: cannot write 'n' through 'r', which is read-only
 
 <!-- test: a-parameter-joined-with-local-data-and-written-through-the-join-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Writing through the join writes `p` on the path that took it, so `p` is mutable only and the frozen argument is refused at the call.
 
 ```maxon
@@ -4082,7 +4006,6 @@ error E3207: <fragment>:24:7: 'bump' writes 'p' (line 19: `c.n = 5`); 'frozen' i
 
 <!-- test: a-parameter-joined-with-local-data-and-handed-to-a-writer-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `grow` writes the record `c` names, which may be `p`, so `p` is mutable only and the frozen argument is refused at the call.
 
 ```maxon
@@ -4120,7 +4043,6 @@ error E3207: <fragment>:28:7: 'bump' writes 'p' (it calls 'grow', which writes '
 
 <!-- test: a-conditional-of-a-parameter-and-fresh-data-handed-to-a-writer-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same hand-off with the join spelled as a conditional expression.
 
 ```maxon
@@ -4154,7 +4076,6 @@ error E3207: <fragment>:22:7: 'bump' writes 'p' (it calls 'grow', which writes '
 
 <!-- test: a-parameter-joined-with-local-data-and-returned-then-written-by-the-caller-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `edit` writes the record `pick` may hand back, which may be its own parameter `b`, so `b` is mutable only and the frozen box is refused.
 
 ```maxon
@@ -4189,7 +4110,6 @@ error E3207: <fragment>:23:7: 'edit' writes 'b'; 'frozen' is immutable
 
 <!-- test: a-join-of-two-parameters-returned-is-read-only-for-frozen-arguments -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `c` is `a` or `b`, so the result of `pick` may be either frozen box and writing through it is refused.
 
 ```maxon
@@ -4264,7 +4184,6 @@ end 'main'
 
 <!-- test: a-join-of-two-parameters-returned-and-written-by-the-caller-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `edit` writes the record `pick` may hand back, which may be `x` or `y`, so both are mutable only and the frozen box is refused.
 
 ```maxon
@@ -4304,7 +4223,6 @@ error E3207: <fragment>:30:13: 'edit' writes 'y'; 'frozen' is immutable
 
 <!-- test: a-join-of-two-parameters-written-through-the-join-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Writing through the join writes `a` or `b`, so both are mutable only and the frozen argument is refused at the call.
 
 ```maxon
@@ -4339,7 +4257,6 @@ error E3207: <fragment>:25:13: 'bump' writes 'b' (line 19: `c.n = 5`); 'frozen' 
 
 <!-- test: a-loop-join-of-two-parameters-returned-is-read-only-for-frozen-arguments -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The back edge hands `b` to the carried `c`, so the result may be either frozen box.
 
 ```maxon
@@ -4413,7 +4330,6 @@ end 'main'
 
 <!-- test: a-join-of-two-parameters-returned-given-one-frozen-argument-is-not-written-through -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `pick` may hand back either box, so one frozen argument makes the result unwritable, whichever argument is mutable.
 
 ```maxon
@@ -4451,7 +4367,6 @@ error E3197: <fragment>:26:2: cannot write 'n' through 'r', which is immutable
 
 <!-- test: a-conditional-of-two-parameters-returned-given-one-frozen-argument-is-not-written-through -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same result spelled as a conditional expression.
 
 ```maxon
@@ -4485,7 +4400,6 @@ error E3197: <fragment>:20:2: cannot write 'n' through 'r', which is immutable
 
 <!-- test: a-join-of-two-parameters-returned-and-handed-to-a-writer-by-the-caller-is-mutable-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `grow` writes the record `pick` may hand back, so both arguments must be mutable.
 
 ```maxon
@@ -4562,7 +4476,6 @@ end 'main'
 
 <!-- test: a-mixed-join-joined-with-immutable-data-is-not-written-through -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 The result of `choose` may be `fixed`, so a mutable `p` does not make it writable: a result whose paths mix mutable and `immutable` data is read-only for the caller.
 
 ```maxon
@@ -4595,7 +4508,6 @@ error E3197: <fragment>:22:2: cannot write 'n' through 'r', which is read-only
 
 <!-- test: a-mixed-join-joined-with-immutable-data-is-read-only-for-frozen-arguments -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 Given frozen arguments the result of `choose` may be either frozen box, so writing through it is refused.
 
 ```maxon
@@ -4628,7 +4540,6 @@ error E3197: <fragment>:22:2: cannot write 'n' through 'r', which is read-only
 
 <!-- test: a-holder-method-writing-through-an-element-read-is-refused-for-a-frozen-array -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `bump` writes `.n` through an element of the array `holder` holds, so the frozen array must not be given to the holder.
 
 ```maxon
@@ -4677,7 +4588,6 @@ error E3207: <fragment>:38:2: 'bump' writes its receiver (line 23: `box.n = 5`);
 
 <!-- test: a-holder-method-reaching-through-a-wrapper-is-refused-for-a-frozen-array -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same write one method deeper: `run` hands the holder to `bump`, which writes through an element.
 
 ```maxon
@@ -4730,7 +4640,6 @@ error E3207: <fragment>:42:2: 'run' writes its receiver (it calls 'bump', which 
 
 <!-- test: a-generic-call-that-may-yield-inside-modify-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `settle` is generic and awaits a coroutine, so the call is to an instance that may yield, and no call inside the block may.
 
 ```maxon

@@ -219,7 +219,6 @@ error E3009: specs/cast-target-type-resolution/error.cast-int-literal-to-enum.ma
 ```
 
 <!-- test: error.cast-computed-int-to-enum -->
-<!-- positions: moved -->
 The same refusal for an integer only the run knows, which is the one that can hold a value no case carries.
 ```maxon
 typealias Integer = int(i64.min to i64.max)

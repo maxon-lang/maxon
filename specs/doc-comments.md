@@ -86,7 +86,6 @@ end 'main'
 ```
 
 <!-- test: doc-comments.not-an-array-element -->
-<!-- positions: moved -->
 A doc comment inside `[ … ]` is not an element, so the literal is still EMPTY and still refused. A
 counter that treated it as content would report a non-empty literal for a program the real parse
 reads as empty.
@@ -98,11 +97,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/doc-comments/doc-comments.not-an-array-element.maxon:3:11: Unsupported: an empty array literal `[]` — its element type cannot be inferred; use `Array with T` + `.create()` for an empty typed array
+error E2015: specs/doc-comments/doc-comments.not-an-array-element.maxon:4:11: Unsupported: an empty array literal `[]` — its element type cannot be inferred; use `Array with T` + `.create()` for an empty typed array
 ```
 
 <!-- test: doc-comments.not-a-block-body -->
-<!-- positions: moved -->
 A block holding nothing but a doc comment is still an EMPTY block, exactly as one holding only a `//`
 comment is.
 ```maxon
@@ -118,7 +116,6 @@ error E3082: specs/doc-comments/doc-comments.not-a-block-body.maxon:5:2: empty b
 ```
 
 <!-- test: doc-comments.trailing-after-function-is-a-plain-comment -->
-<!-- positions: moved -->
 A `///` after code on its line is a plain comment and ends the line, so its prose never stands where a
 name belongs: the function below has no name on its line, and the name expected after `function` is
 refused at the line's end.
@@ -134,7 +131,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/doc-comments/doc-comments.trailing-after-function-is-a-plain-comment.maxon:2:44: Expected identifier but got 'newline'
+error E2010: specs/doc-comments/doc-comments.trailing-after-function-is-a-plain-comment.maxon:2:44: Expected a name but got '\n'
 ```
 
 <!-- test: doc-comments.between-declarations -->
@@ -173,7 +170,7 @@ end 'Kind'
 
 function main() returns ExitCode
 	let p = Point.at(3, y: 4)
-	return p.norm()
+	return try p.norm() as ExitCode otherwise panic("p.norm() is not an exit code")
 end 'main'
 ```
 ```exitcode

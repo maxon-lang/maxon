@@ -626,7 +626,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:23: operator 'shl' requires integer operands, but this one is float
+error E3005: <fragment>:7:23: 'shl' needs integers, found FullRangeFloat and int; a float has + - * / and no 'shl'
 ```
 
 <!-- test: float-backed-negation -->
@@ -673,7 +673,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:10: operator 'not' requires integer operands, but this one is float
+error E3005: specs/enums-simple/error.float-backed-enum-not.maxon:7:10: operator 'not' requires integer operands, but this one is FullRangeFloat
 ```
 
 <!-- test: float-backed-enum-as-a-parameter-default -->

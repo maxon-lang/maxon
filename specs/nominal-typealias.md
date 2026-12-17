@@ -75,7 +75,6 @@ types, and a value crosses from one to the other only through `as` (`specs/typea
 ### The doors — one refusal each
 
 <!-- test: error.wide-into-narrow-parameter -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -93,7 +92,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 'n': expected 'Narrow', got 'Wide' — 'Narrow' does not hold every value of 'Wide': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
+error E3005: specs/nominal-typealias/error.wide-into-narrow-parameter.maxon:12:10: argument type mismatch for 'n': expected 'Narrow', got 'Wide' — 'Narrow' does not hold every value of 'Wide': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
 <!-- test: error.a-signed-value-into-a-ranged-parameter-names-the-cast -->
@@ -116,7 +115,6 @@ error E3005: <fragment>:11:9: argument type mismatch for 'v': expected 'Score', 
 ```
 
 <!-- test: error.narrow-into-wide-parameter -->
-<!-- positions: moved -->
 The rejection is symmetric: a range that FITS is not a type that matches.
 ```maxon
 typealias Wide = int(0 to u64.max)
@@ -135,11 +133,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 'w': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.narrow-into-wide-parameter.maxon:12:10: argument type mismatch for 'w': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.an-aliased-index-into-array-get -->
-<!-- positions: moved -->
 `Array.get` declares its index `ElementIndex`, so a value of another alias is refused there like at any
 other parameter.
 ```maxon
@@ -159,11 +156,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:19: argument type mismatch for 'index': expected 'ElementIndex', got 'Offset' — cast the argument with 'as ElementIndex'
+error E3005: specs/nominal-typealias/error.an-aliased-index-into-array-get.maxon:12:19: argument type mismatch for 'index': expected 'ElementIndex', got 'Offset' — cast the argument with 'as ElementIndex'
 ```
 
 <!-- test: error.an-aliased-index-into-array-set -->
-<!-- positions: moved -->
 ```maxon
 typealias Offset = int(0 to u64.max)
 
@@ -181,11 +177,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:11: argument type mismatch for 'index': expected 'ElementIndex', got 'Offset' — cast the argument with 'as ElementIndex'
+error E3005: specs/nominal-typealias/error.an-aliased-index-into-array-set.maxon:12:11: argument type mismatch for 'index': expected 'ElementIndex', got 'Offset' — cast the argument with 'as ElementIndex'
 ```
 
 <!-- test: error.an-aliased-length-into-array-resize -->
-<!-- positions: moved -->
 ```maxon
 typealias Offset = int(0 to u64.max)
 
@@ -202,11 +197,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:7: argument type mismatch for 'newLength': expected 'ElementIndex', got 'Offset' — cast the argument with 'as ElementIndex'
+error E3005: specs/nominal-typealias/error.an-aliased-length-into-array-resize.maxon:11:7: argument type mismatch for 'newLength': expected 'ElementIndex', got 'Offset' — cast the argument with 'as ElementIndex'
 ```
 
 <!-- test: error.array-count-into-another-alias -->
-<!-- positions: moved -->
 `count()` answers a `Count`, which is not the parameter's alias.
 ```maxon
 typealias Narrow = int(0 to 1000)
@@ -226,12 +220,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: argument type mismatch for 'n': expected 'Narrow', got 'Count' — 'Narrow' does not hold every value of 'Count': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
+error E3005: specs/nominal-typealias/error.array-count-into-another-alias.maxon:13:10: argument type mismatch for 'n': expected 'Narrow', got 'Count' — 'Narrow' does not hold every value of 'Count': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
 <!-- test: error.array-count-cast-to-count-is-unneeded -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 ```maxon
 typealias Narrow = int(0 to 1000)
 
@@ -328,7 +321,6 @@ end 'main'
 ```
 
 <!-- test: error.an-element-index-is-not-a-count -->
-<!-- positions: moved -->
 A position is an `ElementIndex`, and an `ElementIndex` is not a `Count`.
 ```maxon
 typealias Narrow = int(0 to 1000)
@@ -451,7 +443,6 @@ end 'main'
 ```
 
 <!-- test: error.a-sibling-subtype-is-refused -->
-<!-- positions: moved -->
 Two subtypes of one alias do not meet: a `VarId` is not a `BlockId`.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
@@ -470,7 +461,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 'b': expected 'BlockId', got 'VarId' — cast the argument with 'as BlockId'
+error E3005: specs/nominal-typealias/error.a-sibling-subtype-is-refused.maxon:12:10: argument type mismatch for 'b': expected 'BlockId', got 'VarId' — cast the argument with 'as BlockId'
 ```
 
 <!-- test: error.a-supertype-does-not-narrow-to-its-subtype -->
@@ -792,7 +783,6 @@ Stack trace:
 
 <!-- test: error.a-mixed-expression-no-operand-of-which-fits-the-field -->
 <!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-<!-- positions: moved -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -871,7 +861,6 @@ end 'main'
 ```
 
 <!-- test: error.an-implements-range-must-fit-its-parent -->
-<!-- positions: moved -->
 ```maxon
 typealias FooId = int(0 to 1000)
 
@@ -884,11 +873,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3178: <fragment>:3:46: typealias 'WideId' does not fit the alias it implements: its range is not inside the range of 'FooId'
+error E3178: specs/nominal-typealias/error.an-implements-range-must-fit-its-parent.maxon:4:46: typealias 'WideId' does not fit the alias it implements: its range is not inside the range of 'FooId'
 ```
 
 <!-- test: error.an-implements-alias-must-share-its-parents-primitive -->
-<!-- positions: moved -->
 ```maxon
 typealias FooId = int(0 to 1000)
 
@@ -901,7 +889,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3178: <fragment>:3:48: typealias 'Ratio' does not fit the alias it implements: it is a `float` range and 'FooId' is an unsigned `int` range
+error E3178: specs/nominal-typealias/error.an-implements-alias-must-share-its-parents-primitive.maxon:4:48: typealias 'Ratio' does not fit the alias it implements: it is a `float` range and 'FooId' is an unsigned `int` range
 ```
 
 <!-- test: a-value-narrowed-into-an-implements-alias-is-guarded -->
@@ -1000,7 +988,6 @@ end 'main'
 ```
 
 <!-- test: error.a-joined-ternary-is-its-parent-not-its-arm -->
-<!-- positions: moved -->
 ```maxon
 typealias Base = int(0 to 1000)
 
@@ -1027,11 +1014,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:10: argument type mismatch for 'l': expected 'Left', got 'Base' — 'Left' does not hold every value of 'Base': cast it with 'as Left', which fails or converts a value outside 'Left', or give it a type that 'Left' holds
+error E3005: specs/nominal-typealias/error.a-joined-ternary-is-its-parent-not-its-arm.maxon:22:10: argument type mismatch for 'l': expected 'Left', got 'Base' — 'Left' does not hold every value of 'Base': cast it with 'as Left', which fails or converts a value outside 'Left', or give it a type that 'Left' holds
 ```
 
 <!-- test: error.a-ternary-over-unrelated-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Left = int(0 to 100)
 
@@ -1052,7 +1038,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: <fragment>:14:19: ternary expression type mismatch: true branch is 'Left' but false branch is 'Right'
+error E2028: specs/nominal-typealias/error.a-ternary-over-unrelated-aliases.maxon:15:19: ternary expression type mismatch: true branch is 'Left' but false branch is 'Right'
 ```
 
 <!-- test: a-private-alias-of-one-name-implements-a-parent-per-file -->
@@ -1147,7 +1133,6 @@ end 'main'
 
 <!-- test: error.an-expression-no-operand-of-which-satisfies-the-target -->
 <!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-<!-- positions: moved -->
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
 
@@ -1171,7 +1156,6 @@ error E3005: <fragment>:12:10: argument type mismatch for 'b': expected 'BlockId
 
 <!-- test: error.a-bound-mixed-expression-is-the-common-ancestor -->
 <!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-<!-- positions: moved -->
 With no target where it lands, `block + varId` takes the nearest common ancestor of its operands, so
 `x` is an `ElementIndex` and no longer satisfies `BlockId`.
 ```maxon
@@ -1209,11 +1193,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:2:21: Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`)
+error E2015: specs/nominal-typealias/error.an-alias-of-an-alias-is-refused.maxon:2:21: Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`): write 'ElementIndex' itself where 'BlockId' is used
 ```
 
 <!-- test: error.an-alias-over-the-same-range-is-still-distinct -->
-<!-- positions: moved -->
 Only an alias that `implements` another is compatible with it. One spelled over the same range is its own
 type.
 ```maxon
@@ -1233,7 +1216,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:19: argument type mismatch for 'index': expected 'ElementIndex', got 'Position' — cast the argument with 'as ElementIndex'
+error E3005: specs/nominal-typealias/error.an-alias-over-the-same-range-is-still-distinct.maxon:12:19: argument type mismatch for 'index': expected 'ElementIndex', got 'Position' — cast the argument with 'as ElementIndex'
 ```
 
 <!-- test: a-narrow-value-converts-at-a-wide-return -->
@@ -1324,7 +1307,6 @@ error E3005: <fragment>:11:2: Cannot return 'Slot' from function declared to ret
 ```
 
 <!-- test: error.rebind-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1339,11 +1321,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:2: cannot assign a value of type 'Narrow' to variable 'w', which holds 'Wide' — cast the value with 'as Wide'
+error E3005: specs/nominal-typealias/error.rebind-across-aliases.maxon:9:2: cannot assign a value of type 'Narrow' to variable 'w', which holds 'Wide' — cast the value with 'as Wide'
 ```
 
 <!-- test: error.otherwise-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1365,11 +1346,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:15:10: type mismatch: 'otherwise type 'Narrow' does not match expected type 'Wide''
+error E3059: specs/nominal-typealias/error.otherwise-across-aliases.maxon:16:10: type mismatch: 'otherwise type 'Narrow' does not match expected type 'Wide''
 ```
 
 <!-- test: error.match-arms-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1390,11 +1370,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:10: match arms give incompatible types: 'Wide' vs 'Narrow'
+error E3005: specs/nominal-typealias/error.match-arms-across-aliases.maxon:7:10: match arms give incompatible types: 'Wide' vs 'Narrow'
 ```
 
 <!-- test: error.struct-literal-field-store-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1415,11 +1394,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:15: cannot assign a value of type 'Narrow' to field 'w' of 'Holder', which holds 'Wide' — cast the value with 'as Wide'
+error E3005: specs/nominal-typealias/error.struct-literal-field-store-across-aliases.maxon:10:15: cannot assign a value of type 'Narrow' to field 'w' of 'Holder', which holds 'Wide' — cast the value with 'as Wide'
 ```
 
 <!-- test: error.struct-field-assignment-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1442,11 +1420,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:4: cannot assign a value of type 'Narrow' to field 'w' of 'Holder', which holds 'Wide' — cast the value with 'as Wide'
+error E3005: specs/nominal-typealias/error.struct-field-assignment-across-aliases.maxon:17:4: cannot assign a value of type 'Narrow' to field 'w' of 'Holder', which holds 'Wide' — cast the value with 'as Wide'
 ```
 
 <!-- test: error.union-payload-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1467,11 +1444,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:21: type mismatch: 'expected Wide, got Narrow' — cast the value with 'as Wide'
+error E3005: specs/nominal-typealias/error.union-payload-across-aliases.maxon:13:21: type mismatch: 'expected Wide, got Narrow' — cast the value with 'as Wide'
 ```
 
 <!-- test: error.array-push-across-aliases -->
-<!-- positions: moved -->
 An array element is a slot like any other: `push` into an `Array with Wide` takes a `Wide`, and a `Narrow`
 is not one.
 ```maxon
@@ -1489,11 +1465,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.array-push-across-aliases.maxon:11:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.array-set-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1509,11 +1484,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:12: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.array-set-across-aliases.maxon:11:12: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.array-insert-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1529,11 +1503,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.array-insert-across-aliases.maxon:11:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.array-literal-element-across-aliases -->
-<!-- positions: moved -->
 `WideArray from [n]` stores `n` into a `Wide` slot, so it is refused as `push` is.
 ```maxon
 typealias Wide = int(0 to u64.max)
@@ -1549,11 +1522,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:30: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.array-literal-element-across-aliases.maxon:10:30: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.array-later-literal-element-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1568,11 +1540,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:33: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.array-later-literal-element-across-aliases.maxon:10:33: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.array-grow-filled-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1588,11 +1559,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.array-grow-filled-across-aliases.maxon:11:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.array-refill-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1608,11 +1578,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.array-refill-across-aliases.maxon:11:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.fixed-array-set-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1628,11 +1597,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:4: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.fixed-array-set-across-aliases.maxon:11:4: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.map-key-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1648,11 +1616,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:8: argument type mismatch for 'key': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.map-key-across-aliases.maxon:11:8: argument type mismatch for 'key': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.map-value-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1668,11 +1635,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.map-value-across-aliases.maxon:11:8: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.set-element-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1688,11 +1654,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:4: argument type mismatch for 'element': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.set-element-across-aliases.maxon:11:4: argument type mismatch for 'element': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.list-append-across-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1708,11 +1673,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:4: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.list-append-across-aliases.maxon:11:4: argument type mismatch for 'value': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.array-push-across-float-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
@@ -1728,11 +1692,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Real', got 'Ratio'
+error E3005: specs/nominal-typealias/error.array-push-across-float-aliases.maxon:11:8: argument type mismatch for 'value': expected 'Real', got 'Ratio'
 ```
 
 <!-- test: error.array-literal-element-across-float-aliases -->
-<!-- positions: moved -->
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
@@ -1747,7 +1710,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:26: argument type mismatch for 'value': expected 'Real', got 'Ratio'
+error E3005: specs/nominal-typealias/error.array-literal-element-across-float-aliases.maxon:10:26: argument type mismatch for 'value': expected 'Real', got 'Ratio'
 ```
 
 <!-- test: an-array-element-takes-its-own-alias-an-int-and-a-cast -->
@@ -1788,7 +1751,6 @@ end 'main'
 ```
 
 <!-- test: error.type-argument-fed-a-different-alias -->
-<!-- positions: moved -->
 A generic instance's type argument is a slot like any other: `Box with Integer` takes an `Integer`, and a
 `Narrow` is not one.
 ```maxon
@@ -1814,11 +1776,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:17: argument type mismatch for 'v': expected 'Integer', got 'Narrow' — cast the argument with 'as Integer'
+error E3005: specs/nominal-typealias/error.type-argument-fed-a-different-alias.maxon:18:17: argument type mismatch for 'v': expected 'Integer', got 'Narrow' — cast the argument with 'as Integer'
 ```
 
 <!-- test: error.a-user-struct-named-parsedint-is-still-a-record -->
-<!-- positions: moved -->
 `stdlib/Builtins.maxon` declares its full-range alias as `FullRangeInt`, so the user `type ParsedInt` is the
 only declaration of its name. The struct's identity is the bare name, so it does not decay: an `int` at a
 `Box with ParsedInt`'s `T` is refused rather than stored in the box and freed as a record.
@@ -1852,7 +1813,6 @@ error E3005: <fragment>:21:17: argument type mismatch for 'v': expected 'ParsedI
 ```
 
 <!-- test: error.two-names-over-one-range-are-two-types -->
-<!-- positions: moved -->
 The name is the type. Same base, same bounds, different name: refused.
 ```maxon
 typealias Small = int(0 to 100)
@@ -1871,7 +1831,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 's': expected 'Small', got 'AlsoSmall' — cast the argument with 'as Small'
+error E3005: specs/nominal-typealias/error.two-names-over-one-range-are-two-types.maxon:12:10: argument type mismatch for 's': expected 'Small', got 'AlsoSmall' — cast the argument with 'as Small'
 ```
 
 <!-- test: main-returns-an-alias-typed-value -->
@@ -1889,7 +1849,6 @@ end 'main'
 ```
 
 <!-- test: error.interface-method-implemented-over-a-different-alias -->
-<!-- positions: moved -->
 A conformance compares the alias each side declares, so an interface method over `Integer` is not implemented by a
 method over `Int`, even though the two ranges are identical.
 ```maxon
@@ -1921,14 +1880,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:9:6: Partial interface implementation: type 'Adder' has 1 method(s) with wrong signature:
+error E3016: specs/nominal-typealias/error.interface-method-implemented-over-a-different-alias.maxon:10:6: Partial interface implementation: type 'Adder' has 1 method(s) with wrong signature:
   - process(v Int) returns Integer (expected process(v Integer) returns Integer)
 ```
 
 ### Operators — two names never meet without a cast
 
 <!-- test: error.mixed-alias-addition -->
-<!-- positions: moved -->
 ```maxon
 typealias Age = int(0 to 150)
 
@@ -1943,11 +1901,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:12: operator '+' requires both operands to be the same type: 'Age' and 'Year' are different typealiases — cast one side with 'as'
+error E3005: specs/nominal-typealias/error.mixed-alias-addition.maxon:9:12: operator '+' requires both operands to be the same type: 'Age' and 'Year' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: error.mixed-alias-comparison -->
-<!-- positions: moved -->
 ```maxon
 typealias Age = int(0 to 150)
 
@@ -1962,11 +1919,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:13: operator '<' requires both operands to be the same type: 'Age' and 'Year' are different typealiases — cast one side with 'as'
+error E3005: specs/nominal-typealias/error.mixed-alias-comparison.maxon:9:13: operator '<' requires both operands to be the same type: 'Age' and 'Year' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: error.mixed-alias-min -->
-<!-- positions: moved -->
 `min` and `max` are binary operators spelled as builtins, and they obey the same rule under their own name.
 ```maxon
 typealias Age = int(0 to 150)
@@ -1982,11 +1938,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:10: operator 'min' requires both operands to be the same type: 'Age' and 'Year' are different typealiases — cast one side with 'as'
+error E3005: specs/nominal-typealias/error.mixed-alias-min.maxon:9:10: operator 'min' requires both operands to be the same type: 'Age' and 'Year' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: error.file-scope-mixed-alias-addition -->
-<!-- positions: moved -->
 A file-scope initializer folds its operators under the rule a body applies, so two constants of different aliases meet only through a cast.
 ```maxon
 typealias Small = int(0 to 100)
@@ -2004,11 +1959,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:11: operator '+' requires both operands to be the same type: 'Small' and 'Tally' are different typealiases — cast one side with 'as'
+error E3005: specs/nominal-typealias/error.file-scope-mixed-alias-addition.maxon:10:11: operator '+' requires both operands to be the same type: 'Small' and 'Tally' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: error.file-scope-mixed-alias-comparison -->
-<!-- positions: moved -->
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -2025,11 +1979,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:12: operator '<' requires both operands to be the same type: 'Small' and 'Tally' are different typealiases — cast one side with 'as'
+error E3005: specs/nominal-typealias/error.file-scope-mixed-alias-comparison.maxon:10:12: operator '<' requires both operands to be the same type: 'Small' and 'Tally' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: error.a-file-scope-sum-carries-its-alias -->
-<!-- positions: moved -->
 A file-scope `a + a` over `Small` IS a `Small`, as it is in a body (`error.arithmetic-result-carries-the-alias`), so the constant it binds is refused at a `Tally` parameter.
 ```maxon
 typealias Small = int(0 to 100)
@@ -2050,12 +2003,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:13:10: argument type mismatch for 't': expected 'Tally', got 'Small' — cast the argument with 'as Tally'
+error E3005: specs/nominal-typealias/error.a-file-scope-sum-carries-its-alias.maxon:15:10: argument type mismatch for 't': expected 'Tally', got 'Small' — cast the argument with 'as Tally'
 ```
 
 <!-- test: error.arithmetic-result-carries-the-alias -->
 <!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-<!-- positions: moved -->
 `a + a2` over `Age` IS an `Age`, so it is refused at a `Year` parameter exactly as `a` alone would be.
 ```maxon
 typealias Age = int(0 to 150)
@@ -2080,7 +2032,6 @@ error E3005: <fragment>:12:10: argument type mismatch for 'y': expected 'Year', 
 
 <!-- test: error.an-adopted-literal-operand-carries-the-alias -->
 <!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-<!-- positions: moved -->
 An unnamed operand ADOPTS the named one, so `a + 1` is an `Age` too — not a bare int that would decay
 into any slot.
 ```maxon
@@ -2104,7 +2055,6 @@ error E3005: <fragment>:11:10: argument type mismatch for 'y': expected 'Year', 
 ```
 
 <!-- test: error.a-shift-adopts-only-its-left-operand -->
-<!-- positions: moved -->
 A shift's right operand is a bit count, not a value of the result's type: `n shl w` is a `Narrow`
 whatever `w` is, and no agreement between the two is asked. So it is refused at a `Wide` parameter.
 ```maxon
@@ -2125,12 +2075,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: argument type mismatch for 'w': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.a-shift-adopts-only-its-left-operand.maxon:13:10: argument type mismatch for 'w': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 <!-- test: error.negation-carries-a-signed-alias -->
 <!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-<!-- positions: moved -->
 `-d` over a SIGNED alias is that alias.
 ```maxon
 typealias Delta = int(-100 to 100)
@@ -2153,7 +2102,6 @@ error E3005: <fragment>:11:10: argument type mismatch for 'w': expected 'Wide', 
 ```
 
 <!-- test: error.a-loop-variable-carries-the-element-alias -->
-<!-- positions: moved -->
 `for x in col` over an `Array with Narrow` binds a `Narrow`.
 ```maxon
 typealias Wide = int(0 to u64.max)
@@ -2178,7 +2126,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:15: argument type mismatch for 'w': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
+error E3005: specs/nominal-typealias/error.a-loop-variable-carries-the-element-alias.maxon:17:15: argument type mismatch for 'w': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
 ### What still flows — the legal side of every door above
@@ -2346,7 +2294,6 @@ end 'main'
 ```
 
 <!-- test: error.a-named-value-is-refused-by-the-vars-own-alias -->
-<!-- positions: moved -->
 Every `var` names its alias, so no binding is an unnamed slot a named value can decay into: an `Age`
 stored into a `Year` var is refused at the store, as it is at a `Year` parameter.
 ```maxon
@@ -2368,7 +2315,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:2: cannot assign a value of type 'Age' to variable 'acc', which holds 'Year' — cast the value with 'as Year'
+error E3005: specs/nominal-typealias/error.a-named-value-is-refused-by-the-vars-own-alias.maxon:13:2: cannot assign a value of type 'Age' to variable 'acc', which holds 'Year' — cast the value with 'as Year'
 ```
 
 <!-- test: a-payload-free-enum-decays-into-an-alias-slot -->
@@ -2455,7 +2402,6 @@ end 'main'
 ```
 
 <!-- test: error.same-name-and-range-across-three-files-is-three-types -->
-<!-- positions: moved -->
 Declarations of `MyInt = int(0 to 1000)` in different files are different types however many there are.
 `alpha/` and `beta/` each export one and name their own through their directory, because each sees the
 other's export too; `main.maxon` declares none, since a third of its own would leave its bare `MyInt`
@@ -2482,7 +2428,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:18:10: argument type mismatch for 'x': expected 'beta.MyInt', got 'alpha.MyInt' — cast the argument with 'as beta.MyInt'
+error E3005: specs/nominal-typealias/error.same-name-and-range-across-three-files-is-three-types.maxon:18:15: argument type mismatch for 'x': expected 'MyInt (declared in the module beta)', got 'MyInt (declared in the module alpha)'
 ```
 
 ### `as` — the one door, both ways, and what it costs
@@ -2740,7 +2686,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:11:41: typealias 'Base' is not exported
+error E3008: specs/nominal-typealias/error.an-implements-parent-another-file-keeps-private-is-refused.maxon:11:41: 'Base' is not exported from module base: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.an-implements-parent-two-directories-export-is-ambiguous -->

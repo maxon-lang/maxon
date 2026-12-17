@@ -289,7 +289,6 @@ error E3005: specs/enum-match-only/error.callarg-wrong-union-borrowed.maxon:20:9
 ```
 
 <!-- test: error.callarg-wrong-union-consumed -->
-<!-- positions: moved -->
 The union identity check is a memory-safety check, not merely a wrong-answer one, exactly as for structs.
 At a CONSUMING argument — `WrapA.create` moves its `BoxA` argument into a managed
 field — passing a `BoxB` would store the wrong box and later drop it under `BoxA`'s destructor, which
@@ -419,7 +418,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2046: specs/enum-match-only/error.default-without-throws.maxon:12:3: 'default' in a match on enum 'Color' must be followed by 'throws <error>' or 'panic("message")'
+error E2046: specs/enum-match-only/error.default-without-throws.maxon:12:3: on an enum or union, 'default' is 'default throws ...' or 'default panic(...)'
 ```
 
 <!-- test: default-throws-statement -->

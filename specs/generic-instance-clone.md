@@ -240,7 +240,6 @@ the row count prints and the program dies `0xC0000005` at teardown.**
 
 <!-- test: error.a-container-of-opaque-element-containers-is-refused -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ```maxon
 typealias Idx = int(0 to u64.max)
 
@@ -344,7 +343,6 @@ end 'main'
 ```
 
 <!-- test: error.member-call-on-an-unsubstituted-element-payload-is-diagnosed -->
-<!-- positions: moved -->
 ### A member call on a value still held at a type parameter is REFUSED, and the refusal names the parameter
 ⭐ **THE REFUSAL THAT SURVIVES SUBSTITUTION BEING CORRECT.** The call is INSIDE the shared body, where no
 instantiation is in scope: `Bag` is compiled once against the declaration view, and `main`'s
@@ -383,7 +381,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:19:12: Unsupported: no requirement named 'equals' is provided by the constraints on type parameter 'Element' — a method call on a value whose type is an interface, or on a constrained type parameter, dispatches through a witness table, so the method has to be one that interface declares
+error E2015: specs/generic-instance-clone/error.member-call-on-an-unsubstituted-element-payload-is-diagnosed.maxon:18:12: Unsupported: no requirement named 'equals' is provided by the constraints on type parameter 'Element' — a method call on a value whose type is an interface, or on a constrained type parameter, dispatches through a witness table, so the method has to be one that interface declares
 ```
 
 <!-- test: element-payload-through-a-shared-body-return-over-the-enclosing-parameter -->
@@ -501,7 +499,6 @@ end 'main'
 
 <!-- test: error.a-cyclic-alias-reaching-the-clone-gate-is-refused-not-overflowed -->
 <!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
-<!-- positions: moved -->
 ⭐⭐ **THE DEEP-CLONE GATE WALKS THE TYPE GRAPH, SO IT OWES THAT WALK A CYCLE BREAK.** `Cyc` is
 `Array with Cyc`, an infinite type, and E2012 refuses it — but only if the compile survives long enough to
 say so. A gate arm that descended without marking the name would re-enter at the same name, because a

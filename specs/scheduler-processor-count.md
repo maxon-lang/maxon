@@ -238,7 +238,7 @@ function main() returns ExitCode
 	let units = try await h.work(4) otherwise 0
 	let after = Scheduler.processorCount()
 	if before == after and before >= 1 'stable'
-		let result = units as ExitCode
+		let result = try units as ExitCode otherwise panic("units is not an exit code")
 		h.handle.shutdown()
 		h.wait()
 		return result

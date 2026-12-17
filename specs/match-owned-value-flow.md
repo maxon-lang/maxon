@@ -347,7 +347,6 @@ end 'main'
 ```
 
 <!-- test: gives-owned-string-arm-undeclared-call -->
-<!-- positions: moved -->
 An owned interpolation give in one arm makes the result phi owned, so the other arm is routed
 through the borrowed-give promotion. Here that arm is an UNDECLARED call — an UNRESOLVED give that
 is neither a String to promote nor an aggregate to refuse. The merge must DEFER it so semantic
@@ -443,5 +442,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:8: use of moved value 't': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/match-owned-value-flow/error.gives-mutable-binding-still-moves.maxon:21:8: use of moved value 't': its ownership moved to the result of a conditional or match
 ```

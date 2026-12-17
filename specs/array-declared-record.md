@@ -380,7 +380,6 @@ end 'main'
 
 <!-- test: error.a-second-field-under-the-name-array -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **THE HAZARD THE ADMISSION IS STRUCTURAL FOR.** The identity hands back the buffer, so a second
 declared field would be dropped at construction and then read past the record's end by the clone and
@@ -406,7 +405,6 @@ error E2015: <fragment>:8:10: Unsupported: `Array` implements `BuiltinArrayLiter
 
 <!-- test: error.a-sole-field-that-is-not-the-buffer -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 ⛔ **THE OTHER HALF OF THE SAME HAZARD, AND THE ONE A NAME-KEYED ADMISSION LETS THROUGH.** An
 admission of `isArrayBaseName(name)` plus a sole field the layout calls inline-managed asks about the
 field's NAME and the declaration's MARKER, never about its TYPE. It would ADMIT this declaration and the
@@ -553,7 +551,6 @@ end 'main'
 
 <!-- test: error.a-conformer-of-another-name-is-still-refused -->
 <!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The refusal. The identity rests on `Array with T` and `__ManagedMemory with T` being one
 instance, which is a fact about that base name and no other — so a conformer of any other name
@@ -928,7 +925,6 @@ end 'main'
 
 <!-- test: error.a-member-no-declaration-carries-is-still-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **THE FALL-THROUGH MAY NOT BECOME A SILENT NO-OP.** The corpus door admits only a name the declaration
 actually carries; anything else meets the roster sentence unchanged, which is the answer for a member that
@@ -1319,7 +1315,6 @@ end 'main'
 
 <!-- test: error.a-library-only-member-is-not-served-on-the-programs-own-array -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **THE SCOPING, SEEN FROM THE PROGRAM'S SIDE.** `truncate` is declared on `stdlib/Array.maxon`'s
 `Array` and on nothing else in this program, so it is not served on a value of the program's own
@@ -1355,7 +1350,6 @@ error E2015: <fragment>:21:7: Unsupported: `Array` member 'truncate' — this va
 
 <!-- test: error.a-program-only-member-is-not-served-on-a-library-array -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **AND FROM THE LIBRARY'S SIDE, WHICH IS THE HALF A READER MEETS BY SURPRISE.** `at` is declared two
 lines up, in this program's own `type Array`, and `s.split(",")` is not a value of it. The receiver-scoped
@@ -1464,7 +1458,6 @@ true
 
 <!-- test: error.a-conformer-of-another-name-under-a-contest-is-still-refused-under-its-own-name -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔⛔ **THE TWO-DECLARATIONS SENTENCE IS ABOUT TWO `Array`s, SO A RECEIVER THAT IS NEITHER MAY NOT BE
 HANDED IT.** `refuseArrayMemberTheOtherDeclarationCarries` gates on whether the receiver is one of the
@@ -1528,7 +1521,6 @@ error E2015: <fragment>:39:11: Unsupported: `Bag` member 'at' — the compiler p
 
 <!-- test: error.a-conformer-of-another-name-is-refused-under-its-own-name -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **THE ROSTER REFUSAL NAMES THE TYPE THE VALUE ACTUALLY HAS.** Since a conformer of any name IS the
 record, the array surface serves more than one declaration — so the refusal cannot name a constant. This
@@ -1565,7 +1557,6 @@ error E2015: <fragment>:21:11: Unsupported: `Bag` member 'nosuchmember' — the 
 
 <!-- test: error.the-librarys-array-is-refused-under-the-name-its-file-writes -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔⛔ **AND THE OTHER SIDE OF THAT NOUN — THE ONE THAT CAN LEAK A NAME NO AUTHOR MAY WRITE.** Under a
 contest the corpus's declaration is keyed under this compile's MINT, so a refusal reading the receiver's
@@ -1597,7 +1588,6 @@ error E2015: <fragment>:18:15: Unsupported: `Array` member 'nosuchmember' — th
 
 <!-- test: error.a-conformer-named-for-a-container-the-compiler-serves-is-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔⛔ **THE MARKER IS OPEN TO ANY NAME EXCEPT ONE THE COMPILER ALREADY SERVES A CONTAINER UNDER, AND
 WITHOUT THAT EXCEPTION A FIXED-SIZE `FixedArray with 3 Num` GROWS.** `Bag` above is admitted because the
@@ -1678,7 +1668,6 @@ end 'main'
 
 <!-- test: error.a-conformer-named-for-a-container-that-constructs-nothing-still-does-not-take-its-surface -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE HALF THE TWO CASES ABOVE CANNOT SEE: A CONFORMER THAT CONSTRUCTS NOTHING.** Its `init` satisfies
 the conformance by DELEGATING, so it never reaches a fused-wrapper literal and the declaration stands. What
@@ -1730,7 +1719,6 @@ error E2015: <fragment>:18:2: Unsupported: a member access on 'v': `FixedArray` 
 
 <!-- test: error.a-string-marker-conformer-named-for-a-container-is-not-this-doors-subject -->
 <!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **THE CONTAINER-NAME REFUSAL'S NOUN IS RIGHT ONLY FOR THE ARRAY MARKER.**
 `Parser.requireNameIsNotABuiltinContainerBase` RENDERS the marker into its sentence rather than spelling
@@ -1813,7 +1801,6 @@ end 'main'
 
 <!-- test: error.a-declared-roster-member-keyed-by-another-type-refuses-an-index -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The same declaration handed an integer is an argument of the wrong type for `key`.
 ```maxon
@@ -1882,7 +1869,6 @@ end 'main'
 
 <!-- test: error.a-library-arrays-count-keeps-the-librarys-type-when-the-program-declares-another -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The program's `count` answers `Small`, and the library array `String.split` returns still answers `Count`: a `Small` parameter refuses it.
 ```maxon
@@ -1967,7 +1953,6 @@ end 'main'
 
 <!-- test: error.a-declared-ranged-index-refuses-another-alias -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A `get` declared over a ranged index alias is served by the compiler, and its index argument must be that alias.
 ```maxon
@@ -2009,7 +1994,6 @@ error E3005: <fragment>:30:16: argument type mismatch for 'index': expected 'Slo
 
 <!-- test: error.a-declared-ranged-index-refuses-a-string -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A `String` is no index at all, whatever alias the declaration names.
 ```maxon
@@ -2047,7 +2031,6 @@ error E3005: <fragment>:28:16: argument type mismatch for 'index': expected 'Slo
 ```
 
 <!-- test: error.the-library-arrays-index-refuses-a-string -->
-<!-- positions: moved -->
 The library `Array`'s `get` refuses a `String` index the same way.
 ```maxon
 typealias Num = int(0 to 1000)
@@ -2061,7 +2044,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:16: argument type mismatch for 'index': expected 'ElementIndex', got 'String'
+error E3005: specs/array-declared-record/error.the-library-arrays-index-refuses-a-string.maxon:9:16: argument type mismatch for 'index': expected 'ElementIndex', got 'String'
 ```
 
 <!-- test: a-user-array-keeps-its-own-hash-and-equals -->

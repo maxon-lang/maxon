@@ -220,7 +220,6 @@ end 'main'
 ```
 
 <!-- test: error.negative-index-is-refused-at-the-door -->
-<!-- positions: moved -->
 ### A NEGATIVE index never reaches the distinction at all
 `get`'s failure is decided from the live range, and "below the length" is true of `-1` on every signed
 comparison, so a negative index that reached it would be reported as a slot that was never filled. It
@@ -245,7 +244,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:10: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
+error E3005: specs/array-slots/error.negative-index-is-refused-at-the-door.maxon:10:10: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
 ```
 
 <!-- test: laundered-negative-index-panics-at-the-door -->
@@ -557,7 +556,6 @@ error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'ArrayE
 ```
 
 <!-- test: error.set-length-cannot-publish-slots-of-an-enum-whose-raw-values-exclude-zero -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `setLength` is refused for an enum element whose raw values exclude 0 as it is for a ranged alias: the unwritten slot is zero, which names no case.
 ```maxon
@@ -576,11 +574,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:12:21: 'setLength' cannot publish slots of 'Level': a slot nothing wrote is zero and zero is not a value of 'Level'
+error E3106: specs/array-slots/error.set-length-cannot-publish-slots-of-an-enum-whose-raw-values-exclude-zero.maxon:12:21: 'resize' cannot grow an array of 'Level': the grown slots are zero and zero is not a value of 'Level'. Append with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: error.set-length-cannot-publish-slots-of-an-element-that-excludes-zero -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `setLength` publishes the slots between the length and the capacity, and a slot nothing wrote is zero, which is not a `NonZero`. The buffer layer refuses it as `resize` does, so no read hands out a `NonZero` that is zero.
 ```maxon
@@ -597,5 +594,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:8:17: 'setLength' cannot publish slots of 'NonZero': a slot nothing wrote is zero and zero is not a value of 'NonZero'
+error E3106: specs/array-slots/error.set-length-cannot-publish-slots-of-an-element-that-excludes-zero.maxon:9:17: 'resize' cannot grow an array of 'NonZero': the grown slots are zero and zero is not a value of 'NonZero'. Append with 'push(value)' or 'growFilled(n, value:)'
 ```

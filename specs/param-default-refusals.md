@@ -60,7 +60,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:5:31: Unsupported: a default value on interface requirement parameter 'times' — a witness dispatch slots its arguments against the INTERFACE's formals, which are in no signature registry, so no dispatch site can read a default from the requirement. Declare the default on each conforming type's method
+error E2015: specs/param-default-refusals/error-default-on-interface-requirement.maxon:5:31: Unsupported: a default value on interface requirement parameter 'times': give the argument at each call
 ```
 
 <!-- test: error-default-on-a-name-declared-twice -->
@@ -162,11 +162,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:4:37: Expected 'end of default value' but got 'zzz'
+error E2010: specs/param-default-refusals/error-param-default-trailing-tokens.maxon:4:37: Expected ')' but got 'zzz'
 ```
 
 <!-- test: error-param-default-exponent-without-point -->
-<!-- positions: moved -->
 `1e100` is the integer `1` followed by the identifier `e100` — a float literal must contain a decimal
 point. Dropped, it made `b Real = 1e100` default to `1`: a hundred orders of magnitude, silently.
 Write `1.0e100`.
@@ -183,5 +182,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:4:30: Expected 'end of default value' but got 'e100'
+error E2010: specs/param-default-refusals/error-param-default-exponent-without-point.maxon:4:31: Expected ')' but got 'e100'
 ```

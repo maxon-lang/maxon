@@ -316,7 +316,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: first-arg-named -->
-<!-- positions: moved -->
 A first argument whose parameter has no default is positional — a label on it is E2052.
 ```maxon
 function add(a Integer, b Integer) returns Integer
@@ -334,7 +333,6 @@ error E2052: <fragment>:7:13: the first argument cannot be named because its par
 ```
 
 <!-- test: second-arg-unnamed -->
-<!-- positions: moved -->
 The second and later arguments must be labelled — a bare value there is E2053.
 ```maxon
 function add(a Integer, b Integer) returns Integer
@@ -352,7 +350,6 @@ error E2053: <fragment>:7:16: the second and later arguments must be named ('nam
 ```
 
 <!-- test: arity-mismatch -->
-<!-- positions: moved -->
 The argument count must match the callee's parameter count — E3036.
 ```maxon
 function add(a Integer, b Integer) returns Integer
@@ -643,7 +640,6 @@ error E3004: <fragment>:3:16: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-spawn-stored -->
-<!-- positions: moved -->
 Storing a promise of the undefined call names the CALL, not a mismatch with the storage's type.
 ```maxon
 function main() returns ExitCode
@@ -664,7 +660,6 @@ error E3004: <fragment>:3:16: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-spawn-stored-as-throwing -->
-<!-- positions: moved -->
 Storage typed as a throwing promise is not refused for a callee whose throws clause is unknown.
 ```maxon
 function main() returns ExitCode
@@ -761,7 +756,6 @@ error E3004: <fragment>:3:10: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-method-call-under-try-in-a-closure -->
-<!-- positions: moved -->
 A closure capturing the result and trying a method on it names the CALL.
 ```maxon
 function main() returns ExitCode
@@ -778,7 +772,6 @@ error E3004: <fragment>:3:10: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-in-a-captured-var -->
-<!-- positions: moved -->
 A reassigned `var` a closure captures lives in a cell, and a cell holding the result names both CALLS
 rather than refusing a storage type nobody can know.
 ```maxon
@@ -798,7 +791,6 @@ error E3004: <fragment>:4:6: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-captured-and-returned -->
-<!-- positions: moved -->
 A closure returning the captured result itself names the CALL.
 ```maxon
 function main() returns ExitCode
@@ -815,7 +807,6 @@ error E3004: <fragment>:3:10: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-in-a-captured-var-returned -->
-<!-- positions: moved -->
 A closure returning a captured, reassigned `var` holding the result names both CALLS.
 ```maxon
 function main() returns ExitCode
@@ -834,7 +825,6 @@ error E3004: <fragment>:4:6: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-method-call-on-a-captured-var-under-try -->
-<!-- positions: moved -->
 A `try` over a method called on a reassigned, captured result names both CALLS. The captured read
 emits an op of its own, and that op is not the call the `try` is applied to.
 ```maxon
@@ -1018,7 +1008,6 @@ error E3004: <fragment>:3:10: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-method-call-typed-closure-argument -->
-<!-- positions: moved -->
 A typed closure passed to the unknown member compiles.
 ```maxon
 function main() returns ExitCode
@@ -1130,11 +1119,10 @@ end 'apply'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:28: Unsupported: parameter 'x' with no type — the compiler infers an omitted parameter type only for a closure literal passed where the parameter is declared with a function type; every other parameter declares its type
+error E2015: specs/functions/unknown-function-result-untyped-closure-nested-in-a-declared-call-is-refused.maxon:4:28: the closure parameter 'x' has no type, which only a closure written where a function type is expected may leave out; write it: 'function(x Count) gives ...'
 ```
 
 <!-- test: unknown-function-result-captured-by-a-closure -->
-<!-- positions: moved -->
 A closure capturing the result names the CALL, not the capture.
 ```maxon
 function main() returns ExitCode
@@ -1151,7 +1139,6 @@ error E3004: <fragment>:3:10: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-is-a-closures-whole-body -->
-<!-- positions: moved -->
 A closure's return type is INFERRED from its body, so an undefined call as the whole body is
 the one place a deferred call result reaches a SIGNATURE rather than a value column. It is
 still E3004 at the call, and the compiler does not abort.
@@ -1219,7 +1206,6 @@ error E3004: <fragment>:3:12: call to undefined function 'frobnicate'
 
 <!-- test: unknown-function-result-compared-by-identity -->
 <!-- skip: minimaxon has no identity operator -->
-<!-- positions: moved -->
 ```maxon
 type Box
 	export var n = 0 as Count
@@ -1390,7 +1376,7 @@ function pick() returns Tally
 end 'pick'
 
 function main() returns ExitCode
-	return pick() as ExitCode
+	return try pick() as ExitCode otherwise panic("pick() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -1567,7 +1553,6 @@ error E3004: <fragment>:14:17: call to undefined function 'frobnicate'
 
 <!-- test: unknown-function-called-alone-in-a-try-block -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 ```maxon
 enum Failure implements Error
 	bad
@@ -1592,7 +1577,6 @@ error E3004: <fragment>:8:11: call to undefined function 'frobnicate'
 
 <!-- test: unknown-function-result-thrown-in-a-try-block -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 ```maxon
 enum Failure implements Error
 	bad
@@ -1616,7 +1600,6 @@ error E3004: <fragment>:8:9: call to undefined function 'frobnicate'
 
 <!-- test: unknown-function-result-method-called-alone-in-a-try-block -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 ```maxon
 enum Failure implements Error
 	bad
@@ -1702,7 +1685,6 @@ error E3005: <fragment>:12:10: match arms give incompatible types: 'String' vs '
 ```
 
 <!-- test: unknown-function-result-as-a-ternary-arm-beside-a-function-value -->
-<!-- positions: moved -->
 ```maxon
 function double(n Integer) returns Integer
 	return try n * 2 otherwise panic("out of range")
@@ -1722,7 +1704,6 @@ error E3004: <fragment>:8:27: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-label -->
-<!-- positions: moved -->
 A `name:` label that matches no parameter is E3037.
 ```maxon
 function add(a Integer, b Integer) returns Integer

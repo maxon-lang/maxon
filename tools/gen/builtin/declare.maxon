@@ -412,7 +412,7 @@ function declareText(t Types, built Built) returns String throws EmitError
 		let group = groupFunction(f.row.owner)
 		if not groups.contains(group) then groups.push(group)
 	end 'groups'
-	sb = "{sb}function declareStdAliases(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap)\n"
+	sb = "{sb}function declareStdAliases(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap, target Target)\n"
 	for a in t.ranged 'aliases'
 		sb = "{sb}{rangedAliasRows(a)}"
 	end 'aliases'
@@ -443,18 +443,20 @@ end 'declareText'
 function rangedAliasRows(a RangedAlias) returns String
 	let quotedName = output.quoted(a.name)
 	let register = match a.range 'range'
-		bits(width) gives "registerStdBitsAlias(tt, reads: reads, std: std, typeMap: typeMap, name: {quotedName}, width: {width})"
-		bounds(lo, hi, float) gives "{floatRegister(float)}(tt, reads: reads, std: std, typeMap: typeMap, name: {quotedName}, lo: {lo}, hi: {hi})"
+		bits(width) gives "registerStdBitsAlias({registerArgs}, name: {quotedName}, width: {width})"
+		bounds(lo, hi, float) gives boundsRegister(quotedName, lo: lo, hi: hi, float: float)
 	end 'range'
 	var rows = "\tb.{a.field} = {register}\n"
 	if a.parent.isSome() then rows = "{rows}\tsetStdAliasParent(tt, t: b.{a.field}, parent: b.{a.parent.clone().unwrap()})\n"
 	return rows
 end 'rangedAliasRows'
 
-function floatRegister(float bool) returns String
-	if float then return "registerStdFloatAlias"
-	return "registerStdAlias"
-end 'floatRegister'
+// boundsRegister registers an alias of a range: of floats from lo to hi, or of integers whose bounds lo and hi give on each
+// system, which they read as `system`.
+function boundsRegister(quotedName String, lo String, hi String, float bool) returns String
+	if float then return "registerStdFloatAlias({registerArgs}, name: {quotedName}, lo: {lo}, hi: {hi})"
+	return "registerStdAlias({registerArgs}, name: {quotedName}, range: TargetRange.over(target, bounds: function(system TargetSystem) gives IntBounds.make({lo}, hi: {hi})))"
+end 'boundsRegister'
 
 // registerArgs are the arguments that every call registering a built-in type opens with.
 let registerArgs = "tt, reads: reads, std: std, typeMap: typeMap"

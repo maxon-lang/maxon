@@ -1276,7 +1276,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.an-await-cycle-through-a-second-implementer -->
 <!-- skip: language difference: a method that meets a requirement may wait on another party unless its interface requires service, where maxon refuses every requirement that waits (E3210), so what is left is the E3221 of the message that waits while it holds its service (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 `Innocent`, the first implementer of `Echo`, awaits nothing. `Relay`, the second, awaits `Bouncer`, and
 `Bouncer` awaits through an `Echo.handle`, which may hold a `Relay`, so the two could wait on each other. A
 message never waits, so `Relay.echo` and `Bouncer.back` are each refused, and the await through the interface
@@ -1373,7 +1372,6 @@ abc x7
 
 <!-- test: error.current-reached-through-a-function-from-a-global-initializer -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A global initializer that calls anything is refused (E3220), including a call that reaches `Config.current()`: `limit`'s
 initializer calls `Limits.read`, which reads the registry.
 ```maxon
@@ -1410,7 +1408,6 @@ error E3220: <fragment>:20:13: the initializer of 'limit' calls 'Limits.read': a
 
 <!-- test: error.a-key-type-declaring-its-own-current -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A `default` key's `current` and `register` belong to the registry, so the key type may not declare its own
 static `current`.
 ```maxon
@@ -1486,7 +1483,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.implementers-of-one-interface-that-disagree-on-a-reply -->
 <!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 A send through `Worker.handle` builds one request and awaits one reply for whichever implementer the handle
 holds. `Left` and `Right` both satisfy the abstract `throws Error`, but each throws its own enum, so their
 replies differ and no one send can serve both.
@@ -1707,7 +1703,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-spawned-service-missing-an-interface-message-is-a-diagnostic -->
-<!-- positions: moved -->
 A spawned service that declares an interface it does not fully implement is refused like any other partial conformer, naming the missing requirement.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1750,12 +1745,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:20:6: Partial interface implementation: type 'B' is missing 1 method(s):
+error E3016: specs/service-registry/error.a-spawned-service-missing-an-interface-message-is-a-diagnostic.maxon:20:9: Partial interface implementation: type 'B' is missing 1 method(s):
   - ping() returns Count
 ```
 
 <!-- test: error.a-non-conforming-service-spawned-first-is-still-reported-as-partial -->
-<!-- positions: moved -->
 The same program with the non-conforming service spawned first: the order of the spawns does not decide which diagnostic is reported.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1798,12 +1792,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:20:6: Partial interface implementation: type 'B' is missing 1 method(s):
+error E3016: specs/service-registry/error.a-non-conforming-service-spawned-first-is-still-reported-as-partial.maxon:20:9: Partial interface implementation: type 'B' is missing 1 method(s):
   - ping() returns Count
 ```
 
 <!-- test: error.a-non-conforming-service-as-the-handle-is-reported-as-partial -->
-<!-- positions: moved -->
 The non-conforming service is declared first and is the one converted to the interface handle.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1846,13 +1839,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:8:6: Partial interface implementation: type 'B' is missing 1 method(s):
+error E3016: specs/service-registry/error.a-non-conforming-service-as-the-handle-is-reported-as-partial.maxon:8:9: Partial interface implementation: type 'B' is missing 1 method(s):
   - ping() returns Count
 ```
 
 <!-- test: error.an-interface-message-no-service-implements-is-refused -->
 <!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 When no service implementing the interface declares the requirement, the handle has no such message to send.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1889,7 +1881,6 @@ error E3136: <fragment>:22:22: `interface Pinger` requires `ping`, but no servic
 
 <!-- test: error.a-withheld-interface-message-is-refused -->
 <!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 A service that declares the requirement as a private method withholds it: it is not a message, so the handle cannot send it.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -2099,7 +2090,6 @@ end 'main'
 
 <!-- test: error.a-withheld-interface-message-spawned-first-is-refused -->
 <!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 The order of the spawns does not decide whether the withheld requirement is refused.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -2147,7 +2137,6 @@ error E3136: <fragment>:35:22: `interface Pinger` requires `ping`, and `type A` 
 ```
 <!-- test: error.a-withheld-message-behind-a-default-is-refused-in-either-order -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A service reached only through a `default` still withholds a private requirement from the interface handle.
 ```maxon
 typealias TonePitch = int(0 to 100)
@@ -2198,7 +2187,6 @@ error E3136: <fragment>:36:26: `interface Tone` requires `pitch`, and `type Soft
 
 <!-- test: error.a-withheld-message-behind-a-default-declared-first-is-refused -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 The same program with the `default` declared before `main`.
 ```maxon
 typealias TonePitch = int(0 to 100)
@@ -2311,7 +2299,6 @@ end 'main'
 
 <!-- test: error.two-defaults-for-one-key -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 // --- file: a.maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2341,7 +2328,6 @@ note: <fragment>:13:9: the other `default` for `Config`
 
 <!-- test: error.two-defaults-for-one-key-are-blamed-in-path-order -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 The blamed `default` is the one in the file whose path sorts later byte for byte, not the one declared later.
 ```maxon
 // --- file: b.maxon
@@ -2372,7 +2358,6 @@ note: <fragment>:15:9: the other `default` for `Config`
 
 <!-- test: error.a-default-whose-service-does-not-implement-its-key -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 `Stranger` has a `greet` of the right shape, but it does not declare `implements Greeter`.
 ```maxon
 interface Greeter
@@ -2452,7 +2437,6 @@ service=3 main=3
 
 <!-- test: error.defaults-that-reach-each-other -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Left
 	export let n as Integer
@@ -2488,7 +2472,6 @@ error E3172: <fragment>:18:9: the `default`s for `Left` and `Right` reach each o
 
 <!-- test: error.current-from-a-global-initializer -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Config
 	export let n as Integer
@@ -2515,7 +2498,6 @@ error E3173: <fragment>:12:13: `Config.current()` is reached from the initialize
 
 <!-- test: error.register-from-a-global-initializer -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Config
 	export let n as Integer
@@ -2545,7 +2527,6 @@ error E3173: <fragment>:13:15: `Config.register()` is reached from the initializ
 
 <!-- test: error.a-registered-value-that-is-not-solely-owned -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 `alias` still names the record, so publishing it would hand every thread a value this one can still reach.
 ```maxon
 type Config
@@ -2779,7 +2760,6 @@ before=1 after=6
 
 <!-- test: error.a-value-default-whose-graph-reaches-a-function-value -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A function value is a closure record that owns what it captures, and no share walk can mark it.
 ```maxon
 typealias Step = function(Integer) returns Integer
@@ -2807,7 +2787,6 @@ error E3171: <fragment>:12:9: `Config` cannot be a registry value or a `SharedVa
 
 <!-- test: error.a-shared-value-whose-graph-reaches-a-function-value -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 typealias Step = function(Integer) returns Integer
 
@@ -2834,7 +2813,6 @@ error E3171: <fragment>:12:24: `Config` cannot be a registry value or a `SharedV
 
 <!-- test: error.publish-of-an-interface-whose-converted-conformer-holds-a-function-value -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `stepped` converts a `Stepper` to `Shape`, so a published `Config` may reach a function value. The alias is accepted, because an interface field is judged at the door that shares the value; the `create` that makes the cell is such a door too, so it is refused beside the `publish`.
@@ -2914,7 +2892,6 @@ note: <fragment>:54:9: `Stepper` is converted to `Shape` here
 
 <!-- test: error.a-value-default-holding-an-interface-whose-conformer-holds-a-function-value -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 The `default` holds a `Plain`, but `stepped` converts a `Stepper` to `Shape`, so the registry value may reach a function value.
@@ -2990,7 +2967,6 @@ note: <fragment>:54:9: `Stepper` is converted to `Shape` here
 
 <!-- test: error.a-field-store-through-a-shared-value-read -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 **A READ IS A READ-ONLY VIEW.** `around` builds a record of its own around the `Inner` the shared value
 holds, so the field store through `w.inner` would change the value under every other reader; the field is declared `immutable` because the read is.
 ```maxon
@@ -3036,7 +3012,6 @@ error E3197: <fragment>:31:2: cannot write 'x' through 'w.inner', which is immut
 
 <!-- test: error.a-field-store-through-a-value-default-read -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3079,7 +3054,6 @@ error E3197: <fragment>:30:2: cannot write 'x' through 'w.inner', which is immut
 
 <!-- test: error.a-mutating-method-through-a-shared-value-read -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 A method that writes its receiver is a write too, on anything reached through the read.
 ```maxon
 typealias Items = Array with Integer
@@ -3111,7 +3085,6 @@ error E3207: <fragment>:18:23: 'push' needs a writable receiver; 'items' is immu
 
 <!-- test: error.a-mutating-method-through-a-value-default-read -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 typealias Items = Array with Integer
 
@@ -3141,7 +3114,6 @@ error E3207: <fragment>:17:25: 'push' needs a writable receiver; 'items' is immu
 
 <!-- test: error.a-shared-value-read-passed-to-a-writing-parameter -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 `bump` writes its parameter, so handing it a record reached through the read is refused at the call.
 ```maxon
 type Inner
@@ -3181,7 +3153,6 @@ error E3207: <fragment>:26:7: 'bump' writes 'i' (line 21: `i.x = 9`); 'cell' is 
 
 <!-- test: error.a-value-default-read-passed-to-a-writing-parameter -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3219,7 +3190,6 @@ error E3207: <fragment>:25:7: 'bump' writes 'i' (line 21: `i.x = 9`); 'Config' i
 
 <!-- test: error.a-var-bound-to-a-shared-value-read -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 The read is immutable data, so binding it to a `var` does not make it writable: the write through the `var` is refused.
 ```maxon
 type Inner
@@ -3256,7 +3226,6 @@ error E3197: <fragment>:23:2: cannot write 'x' through 'w.inner', which is immut
 
 <!-- test: error.a-var-bound-to-a-value-default-read -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3291,7 +3260,6 @@ error E3197: <fragment>:22:2: cannot write 'x' through 'w.inner', which is immut
 
 <!-- test: error.a-var-bound-to-a-field-of-a-shared-value-read -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 A field reached through the read is the shared value's own storage too.
 ```maxon
 type Inner
@@ -3328,7 +3296,6 @@ error E3197: <fragment>:23:2: cannot write 'x' through 'm', which is immutable
 
 <!-- test: error.a-var-bound-to-a-field-of-a-value-default-read -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3441,7 +3408,6 @@ copy=9 registry=1
 
 <!-- test: error.a-write-through-a-shared-value-read-a-function-returned -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 The view rides the value through a function that returns it.
 ```maxon
 type Inner
@@ -3482,7 +3448,6 @@ error E3197: <fragment>:27:2: cannot write 'x' through 'w.inner', which is immut
 
 <!-- test: error.a-write-through-a-value-default-read-a-function-returned -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3521,7 +3486,6 @@ error E3197: <fragment>:26:2: cannot write 'x' through 'w.inner', which is immut
 
 <!-- test: error.a-write-through-a-value-default-read-a-function-passed-on -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 What the function returned is still the view, and so is anything handed on from it.
 ```maxon
 type Inner
@@ -3564,7 +3528,6 @@ error E3207: <fragment>:29:7: 'bump' writes 'i' (line 25: `i.x = 9`); 'read' is 
 
 <!-- test: error.a-shared-value-read-stored-into-a-var-field-is-refused-at-the-store -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 A `var` field may be written by any function the record reaches, and the function that writes it cannot
 see where the field's value came from. So storing a record reached through a read into a `var` field is
 refused at the store: `adopt` puts the published `Inner` into `h.inner`, and `poke`, which knows only a
@@ -3621,7 +3584,6 @@ error E3196: <fragment>:29:12: cannot store an immutable 'Inner' into 'inner', w
 
 <!-- test: error.a-value-default-read-stored-into-a-var-field-is-refused-at-the-store -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3730,7 +3692,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.a-shared-value-holding-an-os-handle-is-refused -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 An OS handle is closed by its one owner, and a share walk cannot mark it for every thread at once.
 ```maxon
 type Config
@@ -3754,7 +3715,6 @@ error E3171: <fragment>:10:24: `Config` cannot be a registry value or a `SharedV
 
 <!-- test: error.a-value-default-holding-a-promise-is-refused -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A promise owns a green thread that exactly one owner may reclaim, so it cannot be read by every thread.
 ```maxon
 typealias IntPromise = Promise with Integer
@@ -3787,7 +3747,6 @@ error E3171: <fragment>:17:9: `Config` cannot be a registry value or a `SharedVa
 
 <!-- test: error.create-of-an-interface-whose-converted-conformer-holds-an-os-handle -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` and `TcpListener.bind` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 The cell is made holding a `Plain`, but `open` converts a `Port` to `Shape`, so a `Config` may reach a listening socket. The alias is accepted: an interface field is judged at the door that shares the value.
@@ -3864,7 +3823,6 @@ note: <fragment>:53:9: `Port` is converted to `Shape` here
 
 <!-- test: error.register-of-an-interface-whose-converted-conformer-holds-a-promise -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn`, the `async` spawn that makes the promise and `Scheduler.yield` before the registration is judged.
 
 `later` converts a `Pending` to `Shape`, so a registered `Config` may reach a promise. The `default` is a share door too, so it is refused beside the `register`.
@@ -3977,7 +3935,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.a-registered-writable-value-that-has-been-viewed -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 `Config` has a `var` field, so its record may be written, and `let w = fresh` moves `fresh` into `w`: publishing `fresh` afterwards would hand every thread a record `w` still reaches, so the publish is refused as a use of a moved value.
 ```maxon
 type Config
@@ -4043,7 +4000,6 @@ typealias Tally = int(0 to u64.max)
 
 <!-- test: error.a-shared-value-over-an-unbounded-type-parameter -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 A `SharedValue` whose element is a type parameter of the enclosing type is judged against that parameter's
 bound, at the alias: no share walk can be chosen for a `T` nothing bounds.
 ```maxon
@@ -4073,7 +4029,6 @@ error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`:
 
 <!-- test: error.a-shared-value-over-a-sendable-type-parameter-is-not-built -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 With the bound the alias is still refused: a `SharedValue` is built over a concrete type only.
 ```maxon
 type Maker uses T where T implements sendable
@@ -4102,7 +4057,6 @@ error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`:
 
 <!-- test: error.a-shared-value-over-a-type-parameter-bounded-isolated -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 An `isolated` bound is not the `sendable` one.
 ```maxon
 type Maker uses T where T implements isolated
@@ -4131,7 +4085,6 @@ error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`:
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-a-method-above-it-builds-one -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 The alias is judged where it is declared, whatever the body wrote above it.
 ```maxon
 type Maker uses T
@@ -4165,7 +4118,6 @@ error E3171: <fragment>:15:20: `T` cannot be a registry value or a `SharedValue`
 
 <!-- test: error.a-shared-value-over-an-interfaces-type-parameter -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 An interface's type parameter takes no `sendable` bound, so the alias is written over a concrete type.
 ```maxon
 interface Holder uses Element
@@ -4184,7 +4136,6 @@ error E3171: <fragment>:3:19: `Element` cannot be a registry value or a `SharedV
 
 <!-- test: error.a-shared-value-over-an-interfaces-type-parameter-in-its-extension -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 interface Holder uses Element
 	function only() returns Element
@@ -4205,7 +4156,6 @@ error E3171: <fragment>:7:19: `Element` cannot be a registry value or a `SharedV
 
 <!-- test: error.a-shared-value-over-a-type-parameter-whose-instantiation-is-unwalkable -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 The alias is refused where it is declared, before any instantiation is looked at.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -4273,7 +4223,6 @@ error E3171: <fragment>:32:20: `T` cannot be a registry value or a `SharedValue`
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-an-extension-above-it-builds-one -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 A use the compiler reads before the declaration builds nothing: the alias's own refusal is the one report.
 ```maxon
 extension Maker
@@ -4309,7 +4258,6 @@ error E3171: <fragment>:11:20: `T` cannot be a registry value or a `SharedValue`
 
 <!-- test: error.a-shared-value-over-a-type-parameter-in-an-extension-of-its-type -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 An extension of a generic type declares the alias over that type's parameter, and the bound is the type's.
 ```maxon
 type Bag uses T
@@ -4341,7 +4289,6 @@ error E3171: <fragment>:11:20: `T` cannot be a registry value or a `SharedValue`
 
 <!-- test: error.a-shared-value-over-a-container-instance -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4358,7 +4305,6 @@ error E3171: <fragment>:3:19: `Array with int` cannot be a registry value or a `
 
 <!-- test: error.a-shared-value-over-a-container-instance-declared-in-a-generic-type -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 The same element is judged the same way where a generic type's body declares the alias.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4387,7 +4333,6 @@ error E3171: <fragment>:5:20: `Array with int` cannot be a registry value or a `
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-a-parameter-above-it-is-published-to -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 A value typed by the alias builds nothing either, whichever member is asked of it.
 ```maxon
 type Maker uses T
@@ -4420,7 +4365,6 @@ error E3171: <fragment>:13:20: `T` cannot be a registry value or a `SharedValue`
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-a-parameter-above-it-is-read -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 type Maker uses T
 	export var item as T
@@ -4452,7 +4396,6 @@ error E3171: <fragment>:13:20: `T` cannot be a registry value or a `SharedValue`
 
 <!-- test: error.a-shared-value-over-a-type-parameter-nested-in-another-alias -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 The element is judged wherever an alias writes the `SharedValue`, here as another alias's argument.
 ```maxon
 type Maker uses T
@@ -4528,7 +4471,6 @@ end 'main'
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-another-file-uses-its-values -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 Another file's use of the alias waits on the declaring file's refusal and reports nothing of its own.
 ```maxon
 // --- file: maker.maxon

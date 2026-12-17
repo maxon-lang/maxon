@@ -389,7 +389,6 @@ at all.
 
 <!-- test: error.exponent-marker-with-no-digits -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 `1.5e` is not a number. `__float_bitsFromText` reads a missing exponent as `sciExp = 0`, so an
 exponent-digit loop allowed to match ZERO digits would SILENTLY COMPILE this AS `1.5`, along with
 `1.5E`, `1.5e+` and `1.5e-`. None of the four is accepted. The `e` joins the

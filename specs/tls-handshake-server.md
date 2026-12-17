@@ -4172,7 +4172,6 @@ p256-server-rsa-client server connected=true version=772 suite=4865 group=29 alp
 ```
 
 <!-- test: tls-handshake-server.a-user-program-cannot-name-the-server-replay -->
-<!-- positions: moved -->
 A program outside `stdlib/` cannot name `TlsServerReplay`, the test seam's driver: it is test code of `stdlib/net/tls` (a `.maxtest` file), which only that module's tests and the programs staged in it compile with.
 ```maxon
 function main() returns ExitCode
@@ -4185,7 +4184,6 @@ error E2004: <fragment>:3:13: Undefined variable 'TlsServerReplay'
 ```
 
 <!-- test: tls-handshake-server.a-user-program-cannot-name-the-loopback -->
-<!-- positions: moved -->
 A program outside `stdlib/` cannot name `TlsLoopback`, the driver that connects a client to a server in memory: it is test code of `stdlib/net/tls` (a `.maxtest` file), which only that module's tests and the programs staged in it compile with.
 ```maxon
 function main() returns ExitCode

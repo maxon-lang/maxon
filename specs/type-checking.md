@@ -27,7 +27,6 @@ error E3005: specs/type-checking/method-call-wrong-self-type.maxon:6:6: argument
 ```
 
 <!-- test: method-call-wrong-element-type -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -40,7 +39,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/type-checking/method-call-wrong-element-type.maxon:7:6: argument type mismatch for 'value': expected 'Int', got 'String'
+error E3005: specs/type-checking/method-call-wrong-element-type.maxon:8:6: argument type mismatch for 'value': expected 'Int', got 'String'
 ```
 
 <!-- test: function-call-string-where-int-expected -->
@@ -122,12 +121,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/type-checking/stdlib-function-call-wrong-type.maxon:3:2: argument type mismatch for 'value': expected 'String', got 'int'
+error E3005: specs/type-checking/stdlib-function-call-wrong-type.maxon:3:2: argument type mismatch for 'text': expected 'String', got 'int'
 ```
 
 <!-- test: implicit-method-call-wrong-type -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -150,7 +148,6 @@ error E3005: specs/type-checking/implicit-method-call-wrong-type.maxon:9:8: argu
 ```
 
 <!-- test: array-of-different-element-types -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -166,7 +163,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/type-checking/array-of-different-element-types.maxon:9:7: argument type mismatch for 'other': expected 'IntArray', got 'StringArray'
+error E3005: specs/type-checking/array-of-different-element-types.maxon:11:7: argument type mismatch for 'other': expected 'IntArray', got 'StringArray'
 ```
 
 <!-- test: typealias-forward-reference -->
@@ -242,7 +239,6 @@ error E2012: specs/type-checking/error.circular-typealias-self-reference.maxon:2
 ```
 
 <!-- test: error.circular-typealias-mutual -->
-<!-- positions: moved -->
 Two typealiases that reference each other should be a compile error.
 ```maxon
 typealias A = Array with B
@@ -254,5 +250,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2012: specs/type-checking/error.circular-typealias-mutual.maxon:2:11: Circular typealias dependency: A -> B -> A
+error E2012: specs/type-checking/error.circular-typealias-mutual.maxon:4:26: Circular typealias dependency: A -> B -> A
 ```

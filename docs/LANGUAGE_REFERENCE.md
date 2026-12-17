@@ -18,9 +18,12 @@ end 'main'
 ```
 
 The value `main` returns is the process exit code. `ExitCode`'s range depends on the target: `0` to
-`u32.max` on Windows, `0` to `255` on Linux, macOS and WASI. A literal outside that range is a compile error,
-and a computed one panics at the `return`. A project run with [`maxon test`](#testing)
-needs no `main`; a program compiled with `maxon build` or `maxon execute` without one is **E3001**.
+`u32.max` on Windows, `0` to `255` on Linux, macOS and WASI. Each target checks a value going into it against its own range: a literal outside it is a compile error,
+and a computed value not proven inside it is **E3057** until it is converted with
+`try code as ExitCode otherwise panic("…")`. That `try` is not **E3944** on a target where the conversion
+cannot fail, as long as it can fail on another, so one program builds for every target, and a value of
+`ExitCode` is taken to lie anywhere in `0` to `u32.max` on every target. A project run with
+[`maxon test`](#testing) needs no `main`; a program compiled with `maxon build` or `maxon execute` without one is **E3001**.
 `main` takes no parameters, since it is called with no arguments: `function main(code ExitCode = 0)` is
 **E3225**, a parameter with a default value included. A program reads its command-line arguments with
 [`CommandLine.args()`](STDLIB_REFERENCE.md#commandline).
@@ -1004,8 +1007,11 @@ end 'bump'
 ```
 
 **`ExitCode`** is the stdlib alias `main` returns. Its range follows the target: `int(0 to u32.max)` on
-Windows and `int(0 to 255)` on Linux, macOS and WASI. A literal outside it is a compile error, and a
-computed value outside it panics at the `return`. A program's own `typealias ExitCode` may be `main`'s
+Windows and `int(0 to 255)` on Linux, macOS and WASI. Each target checks a value going into it against its own range: a literal outside it is a compile error,
+and a computed value not proven inside it is **E3057** until it is converted with
+`try code as ExitCode otherwise panic("…")`. That `try` is not **E3944** on a target where the conversion
+cannot fail, as long as it can fail on another, so one program builds for every target, and a value of
+`ExitCode` is taken to lie anywhere in `0` to `u32.max` on every target. A program's own `typealias ExitCode` may be `main`'s
 declared return type when it is an integer alias whose range lies within the builtin's; any other is
 **E3002**. A `main` that declares a parameter is **E3225**, reported beside E3002 when both apply.
 
@@ -1384,7 +1390,9 @@ belongs in a local `var` passed to a `mutates` parameter, in a field of a value 
 - `a == b` and `a != b` on two records call the type's own `equals(other)` method, which must return `bool`.
   Two values of one generic instance (`Box with Score`) compare the same way, through the generic type's
   `equals`. Declaring `implements Equatable` is not required. A type with no `equals` cannot be compared:
-  **E3005** (`cannot compare Box with Box`, naming the type). Ordering (`<`) on records is refused the same way.
+  **E3005** (`cannot compare two values of 'Box' with '==': 'Box' declares no 'equals', ...`, naming the type); an
+  `equals` that does not return `bool` is **E3005** too (`Operator '==' dispatches 'Box.equals', which returns 'String' ...`).
+  Ordering (`<`) on records with no usable `compare` is refused as `cannot compare Box with Box`.
 - `a == b` on two arrays of one type compares them element by element, through the element's own `equals`.
   It needs an element that is `Hashable` and `Equatable` (**E4006** otherwise).
 - `a is b` asks whether two names refer to the **same record**
@@ -3587,6 +3595,8 @@ Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` wh
   or a value whose known range excludes 0: the counter of a counted `for` loop between compile-time bounds
   (`i` in `for i in 1 upto 10`), or a sum, difference or product of values with known ranges (constants,
   ranged types, such counters) — and the divide compiles as-is, with no check. A `try` on it is **E3944**.
+  (A conversion to a type whose range depends on the target, `ExitCode`, counts as able to fail when it can on
+  any target.)
 - **The divisor might be zero** — the divide throws, and must be written `try (a / b) otherwise …` (or
   propagated from a function that `throws`), unless a [`try` block](#try-blocks) or a
   [`test` body](#uncaught-errors-in-tests) handles it. A bare divide anywhere else is **E3057**

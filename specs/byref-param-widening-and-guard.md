@@ -30,7 +30,7 @@ end 'bump'
 
 function main() returns ExitCode
 	var v = 5 as Int
-	return bump(v)
+	return try bump(v) as ExitCode otherwise panic("bump(v) is not an exit code")
 end 'main'
 ```
 ```exitcode

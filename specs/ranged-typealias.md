@@ -1409,7 +1409,6 @@ error E3062: specs/ranged-typealias/unused-typealias.maxon:2:11: unused typealia
 
 <!-- test: unused-typealias-with-used -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 ```maxon
 typealias Score = int(0 to 100)
 
@@ -1451,7 +1450,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-typealias/error.negative-low-u64-max.maxon:2:17: Integer range cannot span both negative values and above i64.max: 'int(-1 to u64.max)' is not representable in 64 bits; use 'i64.min to i64.max' or '0 to u64.max' instead
+error E3005: specs/ranged-typealias/error.negative-low-u64-max.maxon:2:17: Integer range cannot span both negative values and above i64.max: 'int(-1 to 18446744073709551615)' is not representable in 64 bits; use 'i64.min to i64.max' or '0 to u64.max' instead
 ```
 
 ### Error: mismatched type bounds
@@ -2128,8 +2127,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:5:13: Value -1 is outside the range of 'BelowMinusOne' (int(-9223372036854775808 to -2))
-error E3005: <fragment>:6:2: Value -1 is outside the range of 'ExitCode' (int(0 to 255))
+error E3005: specs/ranged-typealias/error.negative-value-renders-signed.maxon:5:13: Value -1 is outside the range of 'BelowMinusOne' (int(-9223372036854775808 to -2))
+error E3005: specs/ranged-typealias/error.negative-value-renders-signed.maxon:6:2: Value -1 is outside the range of 'ExitCode' (int(0 to 255))
 ```
 ```Maxoncstderr:x64-windows
 error E3005: <fragment>:5:13: Value -1 is outside the range of 'BelowMinusOne' (int(-9223372036854775808 to -2))
@@ -2242,7 +2241,6 @@ An `Array with Percent` element is a storage slot the alias governs exactly as a
 so `push` of an out-of-range literal is the same compile error.
 
 <!-- test: error.array-push-out-of-range -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -2255,7 +2253,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-typealias/error.array-push-out-of-range.maxon:7:4: Value 500 is outside the range of 'Percent' (int(0 to 100))
+error E3005: specs/ranged-typealias/error.array-push-out-of-range.maxon:8:4: Value 500 is outside the range of 'Percent' (int(0 to 100))
 ```
 
 ### Field store: runtime panic
@@ -2376,7 +2374,6 @@ guarded at the store, an `as Percent` value at its cast, and a value of another 
 and `set` its runtime panic below; this is `set`'s literal refusal, the sixth of the six halves.
 
 <!-- test: error.array-set-out-of-range -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -2392,7 +2389,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:8: Value 500 is outside the range of 'Percent' (int(0 to 100))
+error E3005: specs/ranged-typealias/error.array-set-out-of-range.maxon:9:8: Value 500 is outside the range of 'Percent' (int(0 to 100))
 ```
 
 <!-- test: array-set-runtime-panic -->
@@ -2470,7 +2467,6 @@ shared callee knows no range and the call site has no site kind for the substitu
 blocker, on a second member.
 
 <!-- test: error.array-insert-out-of-range -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -2484,7 +2480,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:4: Value 500 is outside the range of 'Percent' (int(0 to 100))
+error E3005: specs/ranged-typealias/error.array-insert-out-of-range.maxon:9:4: Value 500 is outside the range of 'Percent' (int(0 to 100))
 ```
 
 <!-- test: array-insert-runtime-panic -->
@@ -2561,7 +2557,6 @@ would have stood.
 **505** in silence — the same loss `insert` shows through `stdlib/Array.maxon`, one door up.
 
 <!-- test: error.type-parameter-argument-out-of-range -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -2596,7 +2591,6 @@ The factory has no receiver, so the instance rides its RESULT rather than its ar
 may not depend on which one a call took.
 
 <!-- test: error.type-parameter-constructor-argument-out-of-range -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -2780,7 +2774,6 @@ declaration that takes `value T` or the one that does not. The call still resolv
 declaration, and no range guard is built from the refused one.
 
 <!-- test: error.a-second-method-taking-an-opaque-parameter-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -2812,7 +2805,6 @@ error E3006: <fragment>:15:11: Duplicate method 'put' in type 'Box'
 ```
 
 <!-- test: error.a-second-method-without-an-opaque-parameter-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -2853,7 +2845,6 @@ the program **compiles clean, stores 300 twice and exits 2.** The roster-served 
 refuses the same literal; were `insert` struck from the roster, this is the door it would arrive at.
 
 <!-- test: error.array-extension-element-argument-out-of-range -->
-<!-- positions: moved -->
 ```maxon
 typealias Byte = int(0 to 255)
 
@@ -2873,7 +2864,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:4: Value 300 is outside the range of 'Byte' (int(0 to 255))
+error E3005: specs/ranged-typealias/error.array-extension-element-argument-out-of-range.maxon:15:4: Value 300 is outside the range of 'Byte' (int(0 to 255))
 ```
 
 ### Error: a call argument is checked against the CALLEE's declaration of the alias
@@ -2885,7 +2876,6 @@ file and the error belongs to the other, and conflating them reported a caller's
 the callee's path.
 
 <!-- test: error.crossfile-call-argument-uses-callee-range -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/lib.maxon
 export typealias Limit = int(0 to 10)
@@ -2910,7 +2900,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-typealias/error.crossfile-call-argument-uses-callee-range.maxon:19:10: Value 500 is outside the range of 'Limit' (int(0 to 10))
+error E3005: specs/ranged-typealias/error.crossfile-call-argument-uses-callee-range.maxon:19:14: Value 500 is outside the range of 'Limit' (int(0 to 10))
 ```
 
 ### Error: float literal call argument out of range
@@ -3459,7 +3449,7 @@ function main() returns ExitCode
 	b.f21 = try v21 as Small otherwise panic("out of range")
 	b.f22 = try v22 as Small otherwise panic("out of range")
 	b.f23 = try v23 as Small otherwise panic("out of range")
-	return b.f23 as ExitCode
+	return try b.f23 as ExitCode otherwise panic("b.f23 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -3499,7 +3489,7 @@ end 'pad'
 
 function main() returns ExitCode
 	let j = pad(100, b: 200, c: 300)
-	return apply(function(n Wide) gives try (n - j) as Small otherwise panic("out of range"), x: 605) as ExitCode
+	return try apply(function(n Wide) gives try (n - j) as Small otherwise panic("out of range"), x: 605) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -3854,7 +3844,6 @@ pinned here.** `__ManagedByte` carries a byte's range and is a DIFFERENT instanc
 `Byte`; the admission between them is one-way (`ProgramSignatures.byteBufferBoundaryAdmits`).
 
 <!-- test: error.two-aliases-over-one-range-are-two-instances -->
-<!-- positions: moved -->
 Two ranged aliases over one range are two element types, so the containers over them are two instances: a
 value built through one alias does not reach a parameter declared with the other.
 ```maxon
@@ -3880,11 +3869,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-typealias/error.two-aliases-over-one-range-are-two-instances.maxon:15:10: argument type mismatch for 'c': expected 'RegCountColumn', got 'DenseColumn'
+error E3005: specs/ranged-typealias/error.two-aliases-over-one-range-are-two-instances.maxon:18:10: argument type mismatch for 'c': expected 'RegCountColumn', got 'DenseColumn'
 ```
 
 <!-- test: error.two-aliases-over-different-ranges-are-still-two-types -->
-<!-- positions: moved -->
 The same refusal when the two ranges differ as well: the element alias's NAME decides, and the range never
 enters into it.
 ```maxon
@@ -3907,11 +3895,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-typealias/error.two-aliases-over-different-ranges-are-still-two-types.maxon:14:9: argument type mismatch for 'c': expected 'NarrowColumn', got 'WideColumn'
+error E3005: specs/ranged-typealias/error.two-aliases-over-different-ranges-are-still-two-types.maxon:17:9: argument type mismatch for 'c': expected 'NarrowColumn', got 'WideColumn'
 ```
 
 <!-- test: error.a-diagnostic-names-the-alias-the-site-wrote -->
-<!-- positions: moved -->
 ### A diagnostic names the alias the SITE wrote, not the first one declared
 `WideCol` and `OtherCol` are declared over one range, in that order; the value was built through `OtherCol`,
 and the diagnostic says so. The value is read back through a `var`, deliberately: a case that passed the
@@ -3948,11 +3935,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-typealias/error.a-diagnostic-names-the-alias-the-site-wrote.maxon:23:9: argument type mismatch for 'c': expected 'NarrowCol', got 'OtherCol'
+error E3005: specs/ranged-typealias/error.a-diagnostic-names-the-alias-the-site-wrote.maxon:28:9: argument type mismatch for 'c': expected 'NarrowCol', got 'OtherCol'
 ```
 
 <!-- test: error.a-call-results-type-is-named-by-its-callees-returns-clause -->
-<!-- positions: moved -->
 ### A CALL RESULT is named by the alias its callee's `returns` clause wrote
 ⭐⭐ **THE OTHER HALF OF THE PROVENANCE.** The case above builds its value through a factory; this one
 arrives from a plain call, and its only spelling is the one the CALLEE's `returns` clause wrote, so the
@@ -3992,7 +3978,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-typealias/error.a-call-results-type-is-named-by-its-callees-returns-clause.maxon:23:9: argument type mismatch for 'c': expected 'NarrowCol', got 'OtherCol'
+error E3005: specs/ranged-typealias/error.a-call-results-type-is-named-by-its-callees-returns-clause.maxon:28:9: argument type mismatch for 'c': expected 'NarrowCol', got 'OtherCol'
 ```
 
 ## A bare `int`/`float` is not a type — the ranged-typealias rule at every position

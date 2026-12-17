@@ -292,7 +292,6 @@ end 'main'
 ```
 
 <!-- test: error.the-type-argument-binds-the-associated-type-to-something-else -->
-<!-- positions: moved -->
 ⭐ **A BINDING IS A CLAIM, AND IT IS CHECKED AT THE INSTANTIATION.** `Wrap with (TextCur, Integer)`
 says `TextCur`'s `Cursor` conformance binds `Element` to `Integer`; it binds it to `String`. Admitting
 it would compile one shared body against `Integer` and hand it a `String` conformer's bits.
@@ -340,7 +339,6 @@ error E3133: <fragment>:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor w
 ```
 
 <!-- test: error.a-constraint-over-one-files-limit-is-not-met-by-another-files-wider-or-narrower-limit -->
-<!-- positions: moved -->
 The binding is a declaration, not a spelling. `pkg/lib.maxon`'s constraint binds `Element` to its own
 `Limit`; `Tick` binds it to `app/main.maxon`'s `Limit`, a different declaration over a different range. The exported
 `Wrap` names the unmarked `Limit` in its `where` clause, which E3167 refuses too.
@@ -383,12 +381,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3133: app/<fragment>:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor with pkg.Limit', but 'Tick' binds 'Cursor's associated type 'Element' to 'app.Limit' — a `where` constraint's binding is what types every dispatch through that parameter inside the shared body, which is compiled ONCE, so a conformer binding it otherwise would have its bits read as the claimed type. Bind the constraint to what the conformer declares, or supply an argument whose conformance binds what the constraint states
-error E3167: pkg/<fragment>:9:13: exported type 'pkg.Wrap' names unexported typealias 'Limit' in its where clause
+error E3133: app/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-wider-or-narrower-limit.maxon:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor with Limit', but 'Tick' binds 'Cursor's associated type 'Element' to 'Limit' — a `where` constraint's binding is what types every dispatch through that parameter inside the shared body, which is compiled ONCE, so a conformer binding it otherwise would have its bits read as the claimed type. Bind the constraint to what the conformer declares, or supply an argument whose conformance binds what the constraint states
+error E3167: pkg/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-wider-or-narrower-limit.maxon:9:13: exported type 'pkg.Wrap' names unexported typealias 'Limit' in its where clause
 ```
 
 <!-- test: error.a-constraint-over-one-files-limit-is-not-met-by-another-files-limit-of-the-same-range -->
-<!-- positions: moved -->
 The same program with both declarations over one range. They are still two declarations, so the binding
 still disagrees, and the exported `Wrap` still names the unmarked `Limit`, which E3167 refuses.
 ```maxon
@@ -430,12 +427,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3133: app/<fragment>:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor with pkg.Limit', but 'Tick' binds 'Cursor's associated type 'Element' to 'app.Limit' — a `where` constraint's binding is what types every dispatch through that parameter inside the shared body, which is compiled ONCE, so a conformer binding it otherwise would have its bits read as the claimed type. Bind the constraint to what the conformer declares, or supply an argument whose conformance binds what the constraint states
-error E3167: pkg/<fragment>:9:13: exported type 'pkg.Wrap' names unexported typealias 'Limit' in its where clause
+error E3133: app/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-limit-of-the-same-range.maxon:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor with Limit', but 'Tick' binds 'Cursor's associated type 'Element' to 'Limit' — a `where` constraint's binding is what types every dispatch through that parameter inside the shared body, which is compiled ONCE, so a conformer binding it otherwise would have its bits read as the claimed type. Bind the constraint to what the conformer declares, or supply an argument whose conformance binds what the constraint states
+error E3167: pkg/specs/where-clause-associated-binding/error.a-constraint-over-one-files-limit-is-not-met-by-another-files-limit-of-the-same-range.maxon:9:13: exported type 'pkg.Wrap' names unexported typealias 'Limit' in its where clause
 ```
 
 <!-- test: error.a-where-constraint-cannot-bind-more-than-the-interface-declares -->
-<!-- positions: moved -->
 ⭐ **A BINDING LIST FOR AN INTERFACE THAT DECLARES NO `uses` IS THE `implements` CLAUSE'S REFUSAL, ONE DOOR OVER.**
 `Sized` declares no associated types at all, so there is no position for `with (Integer)` to name.
 ```maxon
@@ -462,7 +458,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: <fragment>:7:36: Type 'Sized' has no associated types
+error E2055: specs/where-clause-associated-binding/error.a-where-constraint-cannot-bind-more-than-the-interface-declares.maxon:8:36: Type 'Sized' has no associated types
 ```
 
 <!-- test: associated-binding.a-constraint-argument-written-as-a-typealias-gets-its-own-table -->
@@ -968,7 +964,6 @@ end 'main'
 ```
 
 <!-- test: error.an-extension-declared-binding-is-checked-against-the-constraint -->
-<!-- positions: moved -->
 A conformance declared by an `extension` is the one `Wrap`'s constraint is checked against, whichever declaration of the type comes first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)

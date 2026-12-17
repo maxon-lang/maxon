@@ -183,7 +183,6 @@ error E3011: <fragment>:13:18: Unknown type 'NoSuchTypeAtAll'
 ```
 
 <!-- test: param-unknown-type-captured-member-access -->
-<!-- positions: moved -->
 The same fact reached through a CLOSURE CAPTURE, which is its own door (`capturedStructBase`) with its
 own wording of the refusal (*"a field access or method call on the captured 'h', which is declared 'int'
 and not a struct type"*). A check on only the plain access would leave the false assertion reachable
@@ -207,7 +206,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3011: <fragment>:10:18: Unknown type 'NoSuchTypeAtAll'
+error E3011: specs/field-declared-unknown-type/param-unknown-type-captured-member-access.maxon:11:18: Unknown type 'NoSuchTypeAtAll'
 ```
 
 <!-- test: param-unknown-type-method-call -->
@@ -234,7 +233,6 @@ error E3011: <fragment>:5:18: Unknown type 'NoSuchTypeAtAll'
 ```
 
 <!-- test: param-unknown-type-unread -->
-<!-- positions: moved -->
 A parameter whose undeclared type no member access ever reaches parses, so `resolveTypes` reports it,
 at the type name in the parameter's declaration.
 ```maxon
@@ -268,7 +266,6 @@ error E3011: <fragment>:3:25: Unknown type 'NoSuchTypeAtAll'
 ```
 
 <!-- test: tuple-element-unknown-type -->
-<!-- positions: moved -->
 A tuple type's element is a declaration type position too, so an unknown element type is reported at
 its name inside the tuple.
 ```maxon
@@ -288,7 +285,6 @@ error E3011: <fragment>:5:18: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: tuple-element-unknown-type-at-each-declaration -->
-<!-- positions: moved -->
 The same tuple type written in two declarations is reported at each one: a declaration's element
 position belongs to that declaration, not to the first that spelled the tuple.
 ```maxon
@@ -309,7 +305,6 @@ error E3011: <fragment>:5:48: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: tuple-alias-element-unknown-type -->
-<!-- positions: moved -->
 A tuple typealias is the declaration that writes the tuple, so its unknown element is reported inside the alias and not at a use of it.
 ```maxon
 
@@ -326,11 +321,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3011: <fragment>:4:16: Unknown type 'NoSuchElementType'
+error E3011: specs/field-declared-unknown-type/tuple-alias-element-unknown-type.maxon:5:16: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: nested-tuple-element-unknown-type -->
-<!-- positions: moved -->
 A tuple inside a tuple reports its own unknown element; the outer element, the inner tuple, resolves.
 ```maxon
 
@@ -349,7 +343,6 @@ error E3011: <fragment>:5:19: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: tuple-element-unknown-type-in-a-field-and-a-parameter -->
-<!-- positions: moved -->
 The same tuple spelled by a field and by a parameter is reported at each spelling.
 ```maxon
 

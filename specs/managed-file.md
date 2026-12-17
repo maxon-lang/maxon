@@ -641,7 +641,6 @@ end 'main'
 
 <!-- test: error.managed-file.read-appending-into-a-buffer-of-wider-elements-is-refused -->
 <!-- skip: language difference: a raw buffer has an element type, so a create of one whose elementSize is not its element's bytes fails invalidAllocation, where maxon's makes a buffer of wider elements (docs/COMPILER.md, Modules) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `readAppending` grows the buffer's length by the bytes it read, and a length counts elements, so only a byte
 buffer is accepted: a buffer of wider elements is refused where it is passed.
@@ -928,7 +927,6 @@ at=4 first=48 over=999
 
 <!-- test: error.a-managed-memory-parameter-mismatch-names-managed-memory -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A bare `__ManagedMemory` parameter holds the library's `Byte`. A buffer over a `Byte` the program declares
 is another type, and the refusal names the parameter's side as `__ManagedMemory` over `stdlib.Byte`, not

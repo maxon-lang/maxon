@@ -299,7 +299,6 @@ end 'main'
 ```
 
 <!-- test: error.a-static-reading-the-count-through-a-bare-container-name-is-refused -->
-<!-- positions: moved -->
 The count of a static that returns another type comes from the instance its call names. `FixedArray.slotsOf()` names no sized instance, and `main` carries no count to forward, so the call is refused with a position rather than handed a count nobody holds.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -319,7 +318,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:13:21: Unsupported: calling 'slotsOf' (which reads `countof` of the sized container's own `Self`) through a name that states no element count, from a function that carries no fixed-element-count parameter of its own to forward — a `static function` that does not return `Self` takes the count from the instance its call names. Name a sized instance with a typealias (`FixedArray with 3 Int`) and call it through that, or call it from a method of the sized container
+error E2015: specs/countof/error.a-static-reading-the-count-through-a-bare-container-name-is-refused.maxon:14:21: Unsupported: calling 'slotsOf' (which reads `countof` of the sized container's own `Self`) through a name that states no element count, from a function that carries no fixed-element-count parameter of its own to forward — a `static function` that does not return `Self` takes the count from the instance its call names. Name a sized instance with a typealias (`FixedArray with 3 Int`) and call it through that, or call it from a method of the sized container
 ```
 
 <!-- test: sizeof-of-a-type-parameter-in-a-static-reads-the-call-sites-descriptor -->
@@ -417,7 +416,6 @@ error E2015: <fragment>:5:9: Unsupported: countof of a type that states no eleme
 ```
 
 <!-- test: error.a-growable-array-has-no-count-in-its-type -->
-<!-- positions: moved -->
 The same refusal for the container it is easiest to expect an answer from. An `Array`'s length
 lives in the record and changes as the program runs, so it is not something the TYPE can be
 asked; `arr.count()` is.
@@ -431,11 +429,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:6:9: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
+error E2015: specs/countof/error.a-growable-array-has-no-count-in-its-type.maxon:7:9: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
 ```
 
 <!-- test: error.an-ordinary-generics-own-Self-states-no-count -->
-<!-- positions: moved -->
 `Self` inside an ordinary declared generic is that declaration's own type, and nothing about
 it says how many elements it holds — it holds fields, not elements. The refusal is the same
 one every countless operand gets, which is what keeps `countof`'s meaning to the one thing it
@@ -463,11 +460,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:13:10: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
+error E2015: specs/countof/error.an-ordinary-generics-own-Self-states-no-count.maxon:14:10: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
 ```
 
 <!-- test: error.an-extension-alias-stating-no-count-is-a-runtime-sized-fixed-array -->
-<!-- positions: moved -->
 `FixedArray with Element` states no count, so inside an extension it is the runtime-sized fixed
 array over `Element`, whose length belongs to a value. `countof` of it is refused at its position,
 naming the two spellings that do have a count.
@@ -490,11 +486,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:9:10: Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`
+error E2015: specs/countof/error.an-extension-alias-stating-no-count-is-a-runtime-sized-fixed-array.maxon:10:10: Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`
 ```
 
 <!-- test: error.a-default-argument-reading-countof-Self-is-refused -->
-<!-- positions: moved -->
 ⭐ **A POSITIONED REFUSAL WHERE THE MECHANISM WOULD OTHERWISE ABORT.** The hidden count slot
 belongs to the method that reads `countof(Self)`. A default argument is evaluated in a helper function of its
 own, which carries no such slot, so a `countof(Self)` written there reaches the READ with nothing to read it
@@ -517,11 +512,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:6:32: Unsupported: countof of the sized container's own `Self`, in a function that carries no fixed-element-count parameter — the count of a countless `Self` is the RECEIVER's, and it reaches a shared body through a hidden argument every call site fills in from the instance it holds. A default argument is evaluated in a helper function of its own, which holds no such argument to read: read `countof(Self)` in the body of a method of the sized container
+error E2015: specs/countof/error.a-default-argument-reading-countof-Self-is-refused.maxon:7:32: Unsupported: countof of the sized container's own `Self`, in a function that carries no fixed-element-count parameter — the count of a countless `Self` is the RECEIVER's, and it reaches a shared body through a hidden argument every call site fills in from the instance it holds. A default argument is evaluated in a helper function of its own, which holds no such argument to read: read `countof(Self)` in the body of a method of the sized container
 ```
 
 <!-- test: error.an-ordinary-generics-static-is-refused-for-the-right-reason -->
-<!-- positions: moved -->
 ⭐ **THE NARROWING THIS CASE EXISTS TO PIN.** The token pre-scan that reserves the hidden count
 slot asks first whether the enclosing declaration IS the sized container. Without that
 question it would reserve a slot here too, and this program would reach that slot's machinery
@@ -550,7 +544,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:13:10: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
+error E2015: specs/countof/error.an-ordinary-generics-static-is-refused-for-the-right-reason.maxon:14:10: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
 ```
 
 <!-- test: the-count-reaches-a-Self-typed-parameter -->
@@ -701,7 +695,6 @@ end 'main'
 
 <!-- test: error.an-alias-of-a-Self-typed-parameter-is-refused -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 The same gap one alias further out. `other Self` IS a shape the pre-scan reads
 (`selfTypedParamDeclaredAt`), so `other.capacity()` is served — but a plain `var same = other`
 re-binds the value under a name nothing recorded, and the edge stops there. It is refused at its
@@ -763,7 +756,6 @@ end 'main'
 
 <!-- test: error.countof-is-a-count -->
 <!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
-<!-- positions: moved -->
 `countof` answers a `Count`, the alias of a number of elements, so adding it to a value of another alias is the mismatch two aliases always are.
 ```maxon
 typealias Small = int(0 to 100)
@@ -873,7 +865,6 @@ error E2015: <fragment>:4:9: Unsupported: countof of a type that states no eleme
 ```
 
 <!-- test: error.a-top-level-countof-of-a-growable-array -->
-<!-- positions: moved -->
 A growable `Array` has no count in its type at file scope either.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -887,12 +878,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:5:9: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
+error E2015: specs/countof/error.a-top-level-countof-of-a-growable-array.maxon:6:9: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
 ```
 
 <!-- test: error.a-file-scope-fold-adds-countof-to-another-alias-only-through-a-cast -->
 <!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
-<!-- positions: moved -->
 A file-scope initializer that adds a `countof` to a constant of another alias meets the same mismatch, since the folded `countof` is a `Count` there too.
 ```maxon
 typealias Small = int(0 to 100)
@@ -915,7 +905,6 @@ error E3005: <fragment>:7:18: operator '+' requires both operands to be the same
 
 <!-- test: error.a-top-level-countof-is-a-count -->
 <!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
-<!-- positions: moved -->
 A file-scope `countof` is a `Count` as it is in a body, so a top-level `let` bound to it adds to another alias only through a cast, and the mismatch is the one `error.countof-is-a-count` reports.
 ```maxon
 typealias Small = int(0 to 100)
@@ -991,7 +980,6 @@ end 'main'
 ```
 
 <!-- test: error.a-countof-of-a-type-another-file-hides-is-refused-in-a-body -->
-<!-- positions: moved -->
 A type another directory keeps unexported is not visible to `countof` in a function body.
 ```maxon
 // --- file: lib/sizes.maxon
@@ -1009,11 +997,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:12:18: typealias 'Hidden' is not exported
+error E3008: specs/countof/error.a-countof-of-a-type-another-file-hides-is-refused-in-a-body.maxon:13:18: 'Hidden' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-top-level-countof-of-a-type-another-file-hides-is-refused -->
-<!-- positions: moved -->
 The same type named by a file-scope `countof` is refused with the same diagnostic, not a compiler fault.
 ```maxon
 // --- file: lib/sizes.maxon
@@ -1033,11 +1020,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:11:17: typealias 'Hidden' is not exported
+error E3008: specs/countof/error.a-top-level-countof-of-a-type-another-file-hides-is-refused.maxon:12:17: 'Hidden' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.countof-of-a-runtime-sized-fixed-array -->
-<!-- positions: moved -->
 A runtime-sized fixed array's length belongs to the value, so the type has no count to ask for. The refusal points at the two spellings that have one.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1049,11 +1035,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:6:9: Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`
+error E2015: specs/countof/error.countof-of-a-runtime-sized-fixed-array.maxon:7:9: Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`
 ```
 
 <!-- test: error.a-countof-static-through-a-runtime-sized-alias -->
-<!-- positions: moved -->
 A static that reads `countof(Self)` takes the count from the instance its call names, and a runtime-sized alias names none: there is no record to read the length from, so the call is refused at its position.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1072,11 +1057,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:12:14: Unsupported: calling 'slotsOf' (which reads `countof` of the sized container's own `Self`) through the name of a runtime-sized fixed array, whose length is the value's and not the type's — a `static function` has no value to read it from. Name a sized instance with a typealias (`FixedArray with 3 Int`) and call it through that, or call it from a method of the sized container
+error E2015: specs/countof/error.a-countof-static-through-a-runtime-sized-alias.maxon:13:14: Unsupported: calling 'slotsOf' (which reads `countof` of the sized container's own `Self`) through the name of a runtime-sized fixed array, whose length is the value's and not the type's — a `static function` has no value to read it from. Name a sized instance with a typealias (`FixedArray with 3 Int`) and call it through that, or call it from a method of the sized container
 ```
 
 <!-- test: error.a-top-level-countof-of-a-runtime-sized-fixed-array -->
-<!-- positions: moved -->
 The refusal a function body gives a runtime-sized operand is the one a file-scope initialiser gives, at the same token.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1090,11 +1074,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:5:9: Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`
+error E2015: specs/countof/error.a-top-level-countof-of-a-runtime-sized-fixed-array.maxon:6:9: Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`
 ```
 
 <!-- test: error.a-static-returning-Self-through-a-runtime-sized-alias -->
-<!-- positions: moved -->
 A static that builds its own `Self` publishes the count of the instance its call names, and a runtime-sized alias names none: there is no length to build the record at, so the call is refused at its position.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1113,5 +1096,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:12:18: Unsupported: calling 'blank' (which reads `countof` of the sized container's own `Self`) through the name of a runtime-sized fixed array, whose length is the value's and not the type's — a `static function` has no value to read it from. Name a sized instance with a typealias (`FixedArray with 3 Int`) and call it through that, or call it from a method of the sized container
+error E2015: specs/countof/error.a-static-returning-Self-through-a-runtime-sized-alias.maxon:13:18: Unsupported: calling 'blank' (which reads `countof` of the sized container's own `Self`) through the name of a runtime-sized fixed array, whose length is the value's and not the type's — a `static function` has no value to read it from. Name a sized instance with a typealias (`FixedArray with 3 Int`) and call it through that, or call it from a method of the sized container
 ```

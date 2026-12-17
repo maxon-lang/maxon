@@ -246,11 +246,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.executablePath' takes exactly 0 arguments, but 1 was given
+error E3036: specs/process-executable-path/process-executable-path.builtin-arity-checked.maxon:3:20: '__Builtins.executablePath' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: process-executable-path.rejected-on-wasm -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 wasm32-wasi has no process-introspection substrate, so the call is refused at the span the program wrote
 with `E3104`, naming the library function and the runtime entry that has no lowering there — never a

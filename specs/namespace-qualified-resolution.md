@@ -128,7 +128,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/specs/namespace-qualified-resolution/error.qualified-alias-out-of-its-own-range.maxon:10:13: Value 50 is outside the range of 'legacy.Score' (int(0 to 10))
+error E3005: app/specs/namespace-qualified-resolution/error.qualified-alias-out-of-its-own-range.maxon:10:13: Value 50 is outside the range of 'Score' (int(0 to 10))
 ```
 
 <!-- test: error.a-qualified-alias-beside-a-same-named-type-takes-its-own-declarations-range -->
@@ -154,7 +154,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/specs/namespace-qualified-resolution/error.a-qualified-alias-beside-a-same-named-type-takes-its-own-declarations-range.maxon:16:19: Value 300 is outside the range of 'stdlib.Byte' (int(0 to 255))
+error E3005: app/specs/namespace-qualified-resolution/error.a-qualified-alias-beside-a-same-named-type-takes-its-own-declarations-range.maxon:16:19: Value 300 is outside the range of 'Byte' (int(0 to 255))
 ```
 
 
@@ -406,7 +406,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.qualified-call-to-non-exported-function.maxon:15:15: function 'hiddenHelper' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.qualified-call-to-non-exported-function.maxon:15:15: 'hiddenHelper' is not exported from module utils: mark it 'export' to use it from module app
 ```
 
 
@@ -431,7 +431,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/<fragment>:15:19: function 'scopedHelper' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.multi-segment-qualified-call-to-an-unmarked-function.maxon:15:19: 'scopedHelper' is not exported from module lib.inner: mark it 'export' to use it from module app
 ```
 
 
@@ -454,12 +454,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/<fragment>:11:16: typealias 'feature.Level' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.an-unmarked-alias-is-not-nameable-outside-its-subtree.maxon:11:16: 'Level' is not exported from module feature: mark it 'export' to use it from module app
 ```
 
 
 <!-- test: error.hidden-alias-as-a-qualified-static-call-head -->
-<!-- positions: moved -->
 A typealias named through its directory as the HEAD of a static call, `lib.ScoreArray.create(0)`, is refused
 like the same name in any other type position: the declaration is unmarked to `lib/scores.maxon`, and
 the qualified spelling reaches it without making it visible.
@@ -485,7 +484,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.hidden-alias-as-a-qualified-static-call-head.maxon:14:13: typealias 'lib.ScoreArray' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.hidden-alias-as-a-qualified-static-call-head.maxon:15:13: 'ScoreArray' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 
@@ -512,7 +511,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.hidden-type-written-qualified-in-a-parameter-is-refused-once.maxon:12:18: type 'lib.Hidden' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.hidden-type-written-qualified-in-a-parameter-is-refused-once.maxon:12:18: 'Hidden' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-method-call-through-a-parameter-of-a-hidden-qualified-type-is-refused-once -->
@@ -542,7 +541,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.a-method-call-through-a-parameter-of-a-hidden-qualified-type-is-refused-once.maxon:16:18: type 'lib.Hidden' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.a-method-call-through-a-parameter-of-a-hidden-qualified-type-is-refused-once.maxon:16:18: 'Hidden' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-typealias-over-a-hidden-generic-type-is-refused-once -->
@@ -571,7 +570,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.a-typealias-over-a-hidden-generic-type-is-refused-once.maxon:13:18: type 'lib.Pair' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.a-typealias-over-a-hidden-generic-type-is-refused-once.maxon:13:18: 'Pair' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-hidden-qualified-type-as-a-static-call-head-is-refused-once -->
@@ -598,7 +597,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.a-hidden-qualified-type-as-a-static-call-head-is-refused-once.maxon:17:10: type 'lib.Hidden' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.a-hidden-qualified-type-as-a-static-call-head-is-refused-once.maxon:17:10: 'Hidden' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-hidden-type-reached-without-being-written-is-refused-at-its-member -->
@@ -774,7 +773,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.a-written-hidden-typealias-explains-the-member-reads-of-the-type-it-denotes.maxon:15:18: typealias 'lib.StrBox' is not exported
+error E3008: app/specs/namespace-qualified-resolution/error.a-written-hidden-typealias-explains-the-member-reads-of-the-type-it-denotes.maxon:15:18: 'StrBox' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.same-directory-underlying-conflict-is-reported-once -->
@@ -823,7 +822,7 @@ end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (alpha.pick() * 10 + beta.pick()) as ExitCode
+	return try (alpha.pick() * 10 + beta.pick()) as ExitCode otherwise panic("alpha.pick() * 10 + beta.pick() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -861,7 +860,7 @@ end 'localCaller'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (alpha.localCaller() * 10 + beta.localCaller()) as ExitCode
+	return try (alpha.localCaller() * 10 + beta.localCaller()) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1042,7 +1041,7 @@ end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (alpha.pick() * 10 + beta.pick()) as ExitCode
+	return try (alpha.pick() * 10 + beta.pick()) as ExitCode otherwise panic("alpha.pick() * 10 + beta.pick() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1109,7 +1108,7 @@ end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (alpha.pick() * 100 + beta.pick() * 10 + gamma.pick()) as ExitCode
+	return try (alpha.pick() * 100 + beta.pick() * 10 + gamma.pick()) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1138,7 +1137,7 @@ end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (export.pick() * 10 + beta.pick()) as ExitCode
+	return try (export.pick() * 10 + beta.pick()) as ExitCode otherwise panic("export.pick() * 10 + beta.pick() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1202,7 +1201,7 @@ end 'helper'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (alpha.useAlpha() * 10 + beta.helper()) as ExitCode
+	return try (alpha.useAlpha() * 10 + beta.helper()) as ExitCode otherwise panic("alpha.useAlpha() * 10 + beta.helper() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1442,7 +1441,7 @@ end 'make'
 // --- file: app/main.maxon
 function main() returns ExitCode
 	let G = beta.make(7)
-	return (gamma.useRoot() * 10 + G.n) as ExitCode
+	return try (gamma.useRoot() * 10 + G.n) as ExitCode otherwise panic("gamma.useRoot() * 10 + G.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1482,7 +1481,7 @@ end 'make'
 // --- file: app/main.maxon
 function main() returns ExitCode
 	let G = beta.make(7)
-	return (alpha.useAlpha() * 10 + G.n) as ExitCode
+	return try (alpha.useAlpha() * 10 + G.n) as ExitCode otherwise panic("alpha.useAlpha() * 10 + G.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1517,7 +1516,7 @@ end 'make'
 // --- file: app/main.maxon
 function main() returns ExitCode
 	let G = beta.make(7)
-	return (alpha.make(1).n * 10 + G.n) as ExitCode
+	return try (alpha.make(1).n * 10 + G.n) as ExitCode otherwise panic("alpha.make(1).n * 10 + G.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1576,7 +1575,6 @@ error E3004: <fragment>:5:10: call to undefined function 'nothere'
 
 
 <!-- test: error.a-let-initializer-call-to-a-name-only-invisible-declarations-carry -->
-<!-- positions: moved -->
 `gamma`'s and `alpha`'s `make` are both unmarked, so `app/` can name neither; the `let` initializer is
 refused as a body call naming it is.
 ```maxon
@@ -1607,7 +1605,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: app/<fragment>:24:10: call to undefined function 'make'
+error E3004: app/specs/namespace-qualified-resolution/error.a-let-initializer-call-to-a-name-only-invisible-declarations-carry.maxon:24:10: call to undefined function 'make': a declaration of another module is named with its module, as 'alpha.make' or 'gamma.make'
 ```
 
 
@@ -1633,7 +1631,7 @@ end 'helper'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (useOther() * 10 + helper()) as ExitCode
+	return try (useOther() * 10 + helper()) as ExitCode otherwise panic("useOther() * 10 + helper() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1726,7 +1724,7 @@ end 'helper'
 function main() returns ExitCode
 	let f = beta.helper
 	let g = alpha.helper
-	return (f(1) * 10 + g(1)) as ExitCode
+	return try (f(1) * 10 + g(1)) as ExitCode otherwise panic("f(1) * 10 + g(1) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1756,7 +1754,6 @@ end 'main'
 
 
 <!-- test: error.a-directory-qualified-function-value-is-refused-by-the-name-it-was-written-as -->
-<!-- positions: moved -->
 A refusal at the value door quotes the name the author wrote, not the declaration it resolved to.
 ```maxon
 // --- file: alpha/a.maxon
@@ -1785,7 +1782,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3101: app/<fragment>:24:10: Cannot use throwing function 'beta.risky' as a value: it throws 'Oops', and a function type cannot express 'throws'. Wrap the call in a non-throwing function that handles the error with 'try'.
+error E3101: app/specs/namespace-qualified-resolution/error.a-directory-qualified-function-value-is-refused-by-the-name-it-was-written-as.maxon:23:10: Cannot use throwing function 'risky' as a value: it throws 'Oops', and a function type cannot express 'throws'. Wrap the call in a non-throwing function that handles the error with 'try'.
 ```
 
 
@@ -1893,7 +1890,6 @@ error E3095: app/<fragment>:21:10: Ambiguous bare-name call to 'pick': more than
 
 <!-- test: error.two-visible-candidates-are-ambiguous-under-if-try -->
 <!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 An `if let … = try` over the contested bare call gets the ambiguity.
 ```maxon
 // --- file: r.maxon
@@ -1993,7 +1989,6 @@ error E3095: app/<fragment>:21:26: Ambiguous bare-name call to 'pick': more than
 
 <!-- test: error.two-visible-candidates-are-ambiguous-when-a-spawn-is-stored -->
 <!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 Storing the spawn's promise gets the ambiguity, not a mismatch with the storage's throws clause.
 ```maxon
 // --- file: r.maxon
@@ -2277,7 +2272,7 @@ public type Point
 end 'Point'
 
 function main() returns ExitCode
-	return (Point.create() * 10 + Point.helper()) as ExitCode
+	return try (Point.create() * 10 + Point.helper()) as ExitCode otherwise panic("Point.create() * 10 + Point.helper() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2307,7 +2302,7 @@ public type Point
 end 'Point'
 
 function main() returns ExitCode
-	return (Point.create() * 10 + Point.helper()) as ExitCode
+	return try (Point.create() * 10 + Point.helper()) as ExitCode otherwise panic("Point.create() * 10 + Point.helper() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2382,12 +2377,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: app/specs/namespace-qualified-resolution/error.contested-free-function-default-is-not-inherited.maxon:18:49: 'beta.pick' expects 1 argument(s) but 0 were provided
+error E3036: app/specs/namespace-qualified-resolution/error.contested-free-function-default-is-not-inherited.maxon:18:49: 'pick' expects 1 argument(s) but 0 were provided
 ```
 
 
 <!-- test: error.a-root-contestant-does-not-inherit-a-subdirectorys-default -->
-<!-- positions: moved -->
 ⛔⛔ **THE CASE ABOVE WITH THE SECOND CONTESTANT AT THE *ROOT*, AND THAT IS A DIFFERENT KEY.**
 Above, `beta/` has a qualified key of its own and never looks at
 the bare name, so leaving a stale fact there is harmless. A ROOT declaration has no qualified spelling:
@@ -2420,7 +2414,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: app/<fragment>:18:10: 'pick' expects 2 argument(s) but 1 were provided
+error E3036: app/specs/namespace-qualified-resolution/error.a-root-contestant-does-not-inherit-a-subdirectorys-default.maxon:18:17: 'pick' expects 2 argument(s) but 1 were provided
 ```
 
 
@@ -2479,7 +2473,7 @@ end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (alpha.pick() * 10) as ExitCode + (beta.pick(3) as ExitCode)
+	return try ((alpha.pick() * 10) + beta.pick(3)) as ExitCode otherwise panic("(alpha.pick() * 10) + beta.pick(3) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2593,7 +2587,6 @@ sum=2:3:4:9:9
 ```
 
 <!-- test: error.two-directories-function-aliases-of-one-shape-do-not-interchange -->
-<!-- positions: moved -->
 **A DIRECTORY-QUALIFIED FUNCTION ALIAS IS A BRAND.** `api.Score` and `legacy.Score` are file-scope
 declarations wearing their directory, and an author can write either in a type position — so the
 nominal rule of `nominal-function-alias.md` applies to them exactly as it does to a bare `Handler` and
@@ -2628,7 +2621,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:24:10: argument type mismatch for 'f': expected 'api.Score', got 'legacy.Score'
+error E3005: app/<fragment>:25:10: argument type mismatch for 'f': expected 'Score (declared in the module api)', got 'Score (declared in the module legacy)'
 ```
 
 <!-- test: two-directories-export-one-alias-over-two-primitives-and-both-stand -->
@@ -2834,7 +2827,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: Directory 'export' cannot be a namespace: 'export' already qualifies the project root. Rename the directory
+error E3182: <project>\export:1:1: the directory 'export' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 <!-- test: error.a-directory-named-runtime-cannot-be-a-namespace -->
@@ -2850,7 +2843,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: Directory 'runtime' cannot be a namespace: 'runtime' already names the runtime tier. Rename the directory
+error E3182: <project>\runtime:1:1: the directory 'runtime' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 
@@ -3143,7 +3136,7 @@ end 'Calc'
 // --- file: main.maxon
 function main() returns ExitCode
 	let Calc = 3
-	return sub.Calc.make().v + ((Calc as ExitCode) - 3)
+	return try sub.Calc.make().v + ((Calc as ExitCode) - 3) otherwise panic("the sum is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -3166,7 +3159,7 @@ end 'Calc'
 function main() returns ExitCode
 	let Calc = 3
 	let n = await async sub.Calc.seven()
-	return n + ((Calc as ExitCode) - 3)
+	return try n + ((Calc as ExitCode) - 3) otherwise panic("the sum is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -3232,7 +3225,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: Directory 'from' cannot be a namespace: 'from' is a keyword, which cannot begin a qualified name. Rename the directory
+error E3182: <project>\from:1:1: the directory 'from' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 <!-- test: error.a-directory-whose-name-is-not-a-name-cannot-be-a-namespace -->
@@ -3248,7 +3241,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: Directory 'my-dir' cannot be a namespace: 'my-dir' is not a name. Rename the directory
+error E3182: <project>\my-dir:1:1: the directory 'my-dir' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 <!-- test: an-enum-returned-into-a-file-whose-own-alias-takes-its-name-stays-the-enum -->
@@ -3337,7 +3330,7 @@ end 'seed'
 
 function main() returns ExitCode
 	let x = seed()
-	return (aaa.bump(3) + x) as ExitCode
+	return try (aaa.bump(3) + x) as ExitCode otherwise panic("aaa.bump(3) + x is not an exit code")
 end 'main'
 ```
 ```exitcode

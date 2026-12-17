@@ -2615,7 +2615,6 @@ end 'exchangeOver'
 
 <!-- test: http-server.error.a-handler-that-writes-its-own-fields-is-refused -->
 <!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (docs/DIFFERENCES.md: the HTTP server) -->
-<!-- positions: moved -->
 The handler is read by every connection at once, so a conformer whose method writes its own field cannot be shared:
 `HttpHandler.handle` is read-only, so the conformer is refused at the requirement, and the program is refused again
 where `serve` hands the handler to a connection's thread.

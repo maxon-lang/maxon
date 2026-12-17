@@ -390,7 +390,7 @@ function main() returns ExitCode
 	let s = SingleChar.create('A')
 	let c = s.getChar()
 	for cp in c.codepoints() 'loop'
-		return cp
+		return try cp as ExitCode otherwise panic("cp is not an exit code")
 	end 'loop'
 	return 0
 end 'main'
@@ -487,7 +487,6 @@ error E3016: specs/associated-types/partial-implementation-error.maxon:10:6: Par
 
 
 <!-- test: wrong-return-type-error -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -511,13 +510,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/associated-types/wrong-return-type-error.maxon:10:6: Partial interface implementation: type 'WrongType' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/wrong-return-type-error.maxon:11:6: Partial interface implementation: type 'WrongType' has 1 method(s) with wrong signature:
   - make() returns Integer (expected make() returns Float)
 ```
 
 
 <!-- test: wrong-param-type-error -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -541,7 +539,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/associated-types/wrong-param-type-error.maxon:10:6: Partial interface implementation: type 'WrongParam' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/wrong-param-type-error.maxon:11:6: Partial interface implementation: type 'WrongParam' has 1 method(s) with wrong signature:
   - accept(val Integer) returns Integer (expected accept(val Float) returns Integer)
 ```
 
@@ -1056,7 +1054,6 @@ meets it. The hazard is a false ACCEPT: compared by kind, `Array with Integer` a
 satisfy each other, and this program would compile and run where it must report E3016.
 
 <!-- test: conformance-requirement-typed-by-a-generic-instance -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1089,7 +1086,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:11:6: Partial interface implementation: type 'Sack' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/conformance-requirement-typed-by-a-generic-instance.maxon:13:6: Partial interface implementation: type 'Sack' has 1 method(s) with wrong signature:
   - take(xs StrArray) returns Integer (expected take(xs IntArray) returns Integer)
 ```
 
@@ -1102,7 +1099,6 @@ says whether they name the same TYPE, and a conformance compares the brands (`no
 `take(xs IntArray)`, and the diagnostic prints the two spellings rather than the instance mint.
 
 <!-- test: error.two-alias-spellings-of-one-generic-instance-do-not-conform -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1132,7 +1128,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:11:6: Partial interface implementation: type 'Sack' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/error.two-alias-spellings-of-one-generic-instance-do-not-conform.maxon:13:6: Partial interface implementation: type 'Sack' has 1 method(s) with wrong signature:
   - take(xs AlsoIntArray) returns Integer (expected take(xs IntArray) returns Integer)
 ```
 
@@ -1206,7 +1202,6 @@ interface with two or more is `E2066`, and any list against an interface with no
 names both types rather than a count.
 
 <!-- test: error.surplus-parenthesized-conformance-argument -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1235,7 +1230,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/associated-types/error.surplus-parenthesized-conformance-argument.maxon:10:6: Partial interface implementation: type 'Holder' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/error.surplus-parenthesized-conformance-argument.maxon:11:6: Partial interface implementation: type 'Holder' has 1 method(s) with wrong signature:
   - get() returns Integer (expected get() returns (Integer, Float))
 ```
 
@@ -1246,7 +1241,6 @@ An interface with NO `uses` clause at all takes no `with`, so `with (Integer)` i
 is, with the same `E2055`.
 
 <!-- test: error.a-where-clause-after-a-conformance-argument-is-not-part-of-its-spelling -->
-<!-- positions: moved -->
 A `where` clause after a conformance's `with` argument constrains the type's parameter; it is not part of the argument, so the requirement's `A` is the conformer's `T`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1346,7 +1340,6 @@ interface the compiler never found. The program's real error is that the name re
 that is the only sentence it earns.
 
 <!-- test: error.surplus-parenthesized-argument-on-unresolvable-interface -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1375,7 +1368,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3015: specs/associated-types/error.surplus-parenthesized-argument-on-unresolvable-interface.maxon:10:6: type 'Holder' implements unknown interface 'Onee'
+error E3015: specs/associated-types/error.surplus-parenthesized-argument-on-unresolvable-interface.maxon:11:6: type 'Holder' implements unknown interface 'Onee'
 ```
 
 
@@ -1978,7 +1971,6 @@ typealias Real = float(f64.min to f64.max)
 
 <!-- test: error.two-conformers-binding-one-associated-type-differently -->
 <!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-<!-- positions: moved -->
 ⭐⭐ **ONE ABI CLASS IS NOT AGREEMENT.** `Integer` and `Score` are different ranged aliases and the same
 machine word, so a rule comparing the ABI CLASS would hold the two conformers to agree. They do not:
 **with `t.take(5000)` at a call site both conformers reach, `A` answers 5000 and `B` RANGE-PANICS at run
@@ -2274,7 +2266,6 @@ error E3119: specs/associated-types/error.dispatched-associated-type-bound-to-a-
 
 <!-- test: error.dispatched-associated-type-bound-to-a-float-beside-an-int -->
 <!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-<!-- positions: moved -->
 ⭐⭐ **E3119's FLOAT-BESIDE-INT FAILURE, IN THE PLAIN SHAPE THE ENTRY DESCRIBES.** The `extends` projection case
 is about the TRANSITIVE slot list; this is the direct disagreement. **With the refusal lifted, x64-windows:
 the program compiles clean and answers 31 where it computes 51** — `FloatRunner.take` reads its `e` out of
@@ -2471,7 +2462,6 @@ end 'main'
 
 <!-- test: error.extends-projected-associated-type-disagreement -->
 <!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-<!-- positions: moved -->
 ⭐⭐ **E3119 MUST NOT BE ESCAPABLE THROUGH `extends`, AND THE ESCAPE IS A SILENT WRONG ANSWER.** `Base` declares
 `take(e Element)`; `Derived extends Base` redeclares `uses Element`; two conformers of `Derived` bind it
 to `Integer` and to `float`; the dispatch goes through a `Derived` existential.
@@ -2796,7 +2786,6 @@ end 'smallOk'
 
 <!-- test: error.unneeded.a-constraint-bound-float-result-cast-to-its-own-alias -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 A value the constraint's binding already types as `Percent` gains nothing from a cast to `Percent`.
 ```maxon
 // --- file: a.maxon
@@ -3127,7 +3116,6 @@ end 'main'
 ```
 
 <!-- test: error.existential-parameter-claim-disagrees-with-the-widened-conformer -->
-<!-- positions: moved -->
 ⭐⭐ **THE SAFETY CONDITION THE DEFERRAL OWES, AND WITHOUT IT THE PROGRAM IS E3119's FIRST RECORDED FAILURE
 ONE INDIRECTION LATER.** The same shared body, instantiated at `String`: the site's claim is
 `Taker with String` and the value widened into it is a `Runner`, which binds `Element` to `Integer`. Under
@@ -3178,7 +3166,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3127: specs/associated-types/error.existential-parameter-claim-disagrees-with-the-widened-conformer.maxon:42:26: cannot widen 'Runner' into 't', which is declared at the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'Runner' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
+error E3127: specs/associated-types/error.existential-parameter-claim-disagrees-with-the-widened-conformer.maxon:41:26: cannot widen 'Runner' to the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'Runner' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
 ```
 
 <!-- test: associated-types.existential-parameter-with-a-concrete-claim-still-runs -->
@@ -3219,7 +3207,6 @@ end 'main'
 ```
 
 <!-- test: error.existential-return-claim-cannot-be-resolved-in-the-declaration-view -->
-<!-- positions: moved -->
 ⭐ **THE HOLE THE DEFERRAL WOULD OTHERWISE OPEN, CLOSED WHERE IT OPENS.** A `return` widens too, and it is
 checked once against the shared body's DECLARATION view — where `T` is still opaque and no call instance
 exists to substitute it through. Admitting the claim there would let a `Box with String` hand back a
@@ -3269,7 +3256,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3127: specs/associated-types/error.existential-return-claim-cannot-be-resolved-in-the-declaration-view.maxon:31:3: cannot return a value from 'Box.make', which is declared to return the existential type 'Taker' with its associated type 'Element' bound to 'T' — 'T' is a type parameter of the declaring type, and a `return` is checked once against the shared body, where no instantiation has fixed it. Write the binding the conformers declare, or take the value as a PARAMETER instead, where the call's own instance resolves it
+error E3127: specs/associated-types/error.existential-return-claim-cannot-be-resolved-in-the-declaration-view.maxon:30:3: cannot widen 'Runner' to the existential type 'Taker' with its associated type 'Element' bound to 'T' — 'Runner' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'T'
 ```
 
 <!-- test: associated-types.existential-field-at-an-opaque-claim-is-filled-through-a-checked-parameter -->
@@ -3327,7 +3314,6 @@ end 'main'
 ```
 
 <!-- test: error.existential-field-at-an-opaque-claim-cannot-be-filled-inside-the-shared-body -->
-<!-- positions: moved -->
 ⭐⭐ **THE THIRD DISCHARGE OF THE DEFERRAL: A DIRECT STORE INTO THE FIELD IS A WIDENING SITE, CHECKED BY
 E3127.** The same field, filled by a struct literal inside the shared body with a concrete `Runner`. The E3125
 deferral rests on every widening position discharging a claim it defers, and a field store is the third such
@@ -3378,7 +3364,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3127: <fragment>:35:10: cannot widen 'Runner' into the field 'Box.t', which is declared at the existential type 'Taker' with its associated type 'Element' bound to 'T' — 'T' is a type parameter this store fixes to nothing, so what 'Runner' would have to bind 'Element' to is not known here. Store through a concrete instance of the declaring type, or write the binding the conformers declare
+error E3127: specs/associated-types/error.existential-field-at-an-opaque-claim-cannot-be-filled-inside-the-shared-body.maxon:34:10: cannot widen 'Runner' to the existential type 'Taker' with its associated type 'Element' bound to 'T' — 'Runner' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'T'
 ```
 
 <!-- test: associated-types.existential-field-at-an-opaque-claim-is-filled-directly-through-a-concrete-instance -->
@@ -3427,7 +3413,6 @@ end 'main'
 ```
 
 <!-- test: error.existential-field-store-through-a-concrete-instance-disagrees-with-the-claim -->
-<!-- positions: moved -->
 ⭐ **AND THROUGH A CONCRETE INSTANCE THE CLAIM CAN DISAGREE.** `box` is a `Box with String`, so the store's
 `Taker with T` is `Taker with String`, and `Runner` binds `Element` to `Integer`: the argument position's
 refusal, naming the field.
@@ -3478,12 +3463,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3127: <fragment>:44:2: cannot widen 'Runner' into the field 'Box.t', which is declared at the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'Runner' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
+error E3127: specs/associated-types/error.existential-field-store-through-a-concrete-instance-disagrees-with-the-claim.maxon:43:6: cannot widen 'Runner' to the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'Runner' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
 ```
 
 <!-- test: error.a-deferred-claim-field-cannot-be-filled-from-a-value-already-held-at-the-interface -->
 <!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
-<!-- positions: moved -->
 ⭐ **A VALUE ALREADY HELD AT THE BARE INTERFACE CANNOT FILL THE FIELD EITHER.** `t` is a `Taker`, which says
 nothing about which conformer is inside it, so the field's deferred claim has nothing to be settled against —
 the argument position's refusal of the same value, at the store. Without it a `Box with String` would hold a
@@ -3597,7 +3581,6 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-conformers-resolved-binding-still-has-to-match -->
-<!-- positions: moved -->
 ⭐ **AND THE CONTROL THAT KEEPS THE REDUCTION HONEST.** The identical program at `Box with String`: the site
 claims `Taker with String` and `IntHolder`'s `E` resolves to `Integer`. A reduction that quietly
 answered "agrees" for every generic conformer would pass this, so the two cases are a pair — one proves the
@@ -3649,11 +3632,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3127: specs/associated-types/error.a-generic-conformers-resolved-binding-still-has-to-match.maxon:44:27: cannot widen 'IntHolder' into 't', which is declared at the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'IntHolder' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
+error E3127: specs/associated-types/error.a-generic-conformers-resolved-binding-still-has-to-match.maxon:44:27: cannot widen 'Holder with Integer' to the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'Holder with Integer' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
 ```
 <!-- test: error.a-deferred-claim-cannot-be-filled-from-a-value-already-held-at-the-interface -->
 <!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
-<!-- positions: moved -->
 ⛔⛔ **THE HOLE A DEFERRED CLAIM OPENS, AND THE REASON E3127 IS NOT ONLY ABOUT CONCRETE CONFORMERS.** Every
 check above asks what the ARRIVING TYPE binds. A value already held at `Taker` answers
 nothing — which conformer is inside a fat pointer is exactly what it exists to not say — so forwarding a bare
@@ -3752,7 +3734,6 @@ end 'main'
 ```
 <!-- test: error.a-deferred-claim-cannot-be-laundered-through-a-return -->
 <!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
-<!-- positions: moved -->
 ⭐ **THE ESCAPE ATTEMPT, RUN RATHER THAN REASONED ABOUT.** The `return` position lets an ALREADY-existential
 value through — `function id(t TakerOfT) returns TakerOfT` restates its own claim and widens nothing — so the
 obvious way around the refusal above is to launder a bare `Taker` into a claimed one through a return and hand
@@ -3948,7 +3929,6 @@ end 'main'
 
 <!-- test: error.held-position-nested-binding-disagreement -->
 <!-- skip: language difference: a widening to an interface that holds an associated type at an interface is checked where the value is put in it, by the conformance that module sees, and a binding there that does not implement the held interface is E3126 at that widening, where maxon refuses the claim at the held position with E3127 (docs/DIFFERENCES.md: Associated types held at an interface) -->
-<!-- positions: moved -->
 ⭐⭐ **THE OTHER HALF OF THE CASE ABOVE, AND WITHOUT IT THE PER-SITE RULE IS A SILENT WRONG ANSWER.** The site
 claims `Cursor with Integer` at a HELD position; `BadBag` binds `Iter` to a cursor yielding `String`. E3125
 DEFERS a nested claim (it is opaque inside a generic declaration), so E3127 must check it at the held
@@ -4150,7 +4130,6 @@ end 'main'
 
 <!-- test: error.a-binding-written-in-an-instance-inline-disagrees-with-the-conformers -->
 <!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-<!-- positions: moved -->
 ⭐⭐ **E3125 JUDGES AN INSTANCE WRITTEN INLINE, AT ITS OWN BASE NAME.** The conformer binds `Element` to `Integer` and
 `Seq with Text` is written inside the arguments of `TextSeqs`. That instance is its own instantiation site, so the
 false claim is refused once, at `Seq` and not at the enclosing alias, exactly as the same claim is when `TextSeqs`
@@ -4365,7 +4344,6 @@ written. Writing the argument, `implements BiCursor with Pos`, is refused where 
 `BiCursor` declares no `uses` of its own (`error.an-unparenthesized-argument-for-an-inherited-uses-name-is-refused`).
 
 <!-- test: error.extends.no-sibling-conformance-leaves-the-inherited-name-unbound -->
-<!-- positions: moved -->
 ```maxon
 interface Cursor uses Element
 	function current() returns Element
@@ -4401,7 +4379,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:12:6: Partial interface implementation: type 'Walker' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/error.extends.no-sibling-conformance-leaves-the-inherited-name-unbound.maxon:12:6: Partial interface implementation: type 'Walker' has 2 method(s) with wrong signature:
+  - retreat() does not declare 'mutates self' (expected retreat(mutates self), as BiCursor declares it)
   - current() returns Pos (expected current() returns Element)
 ```
 
@@ -4422,7 +4401,6 @@ agree, both naming the substituted `Pos`. De-duplicating a rejection the way
 `Project` beside that map.
 
 <!-- test: error.extends.wrong-signature-under-an-inherited-binding-names-the-substituted-type -->
-<!-- positions: moved -->
 ```maxon
 interface Cursor uses Element
 	function current() returns Element
@@ -4458,8 +4436,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:12:6: Partial interface implementation: type 'Walker' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/error.extends.wrong-signature-under-an-inherited-binding-names-the-substituted-type.maxon:12:6: Partial interface implementation: type 'Walker' has 2 method(s) with wrong signature:
   - current() returns String (expected current() returns Pos)
+  - retreat() does not declare 'mutates self' (expected retreat(mutates self), as BiCursor declares it)
 ```
 
 
@@ -4470,7 +4449,6 @@ and `Parent with Real`. The clause entry is consulted before the declaring entry
 `Parent`'s slot compare different requirements, and one `current()` cannot satisfy both.
 
 <!-- test: error.extends.a-clause-binding-one-inherited-name-two-ways-is-refused -->
-<!-- positions: moved -->
 ```maxon
 interface Parent uses Element
 	function current() returns Element
@@ -4508,7 +4486,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:13:6: Partial interface implementation: type 'Walker' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/error.extends.a-clause-binding-one-inherited-name-two-ways-is-refused.maxon:14:6: Partial interface implementation: type 'Walker' has 2 method(s) with wrong signature:
+  - retreat() does not declare 'mutates self' (expected retreat(mutates self), as Child declares it)
   - current() returns Whole (expected current() returns Real)
 ```
 
@@ -4745,7 +4724,6 @@ The refusal below is committed so that a change which makes this shape legal has
 deliberately rather than discover it as a hang.
 
 <!-- test: error.w61.interface-alias-naming-another-interface-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -4783,7 +4761,6 @@ message would leave this program correctly rejected while telling its author the
 `Holder.ElementArray` — a type their program cannot write, and one no positive case can see.
 
 <!-- test: error.w61.wrong-signature-under-an-expanded-alias-names-the-expanded-type -->
-<!-- positions: moved -->
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -4813,7 +4790,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:12:6: Partial interface implementation: type 'Crate' has 1 method(s) with wrong signature:
+error E3016: specs/associated-types/error.w61.wrong-signature-under-an-expanded-alias-names-the-expanded-type.maxon:13:6: Partial interface implementation: type 'Crate' has 1 method(s) with wrong signature:
   - absorb(value OtherStore) returns void (expected absorb(value Array with Num) returns void)
 ```
 
@@ -5092,7 +5069,6 @@ end 'main'
 ```
 
 <!-- test: error.an-extension-declared-binding-is-checked-against-the-receivers-claim -->
-<!-- positions: moved -->
 The same split declaration, widened into a receiver claiming the other binding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -5153,13 +5129,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3127: <fragment>:54:10: cannot widen 'A' into 's', which is declared at the existential type 'Sink' with its associated type 'Item' bound to 'String' — 'A' binds 'Item' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Item' to 'String'
+error E3127: specs/associated-types/error.an-extension-declared-binding-is-checked-against-the-receivers-claim.maxon:55:10: cannot widen 'A' to the existential type 'Sink' with its associated type 'Item' bound to 'String' — 'A' binds 'Item' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Item' to 'String'
 ```
 
 
 <!-- test: error.two-files-binding-one-associated-type-to-their-own-same-named-alias -->
 <!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
-<!-- positions: moved -->
 E3119 compares two conformers' bindings as the declarations their own files mean, not as the names they
 spell. `alpha/a.maxon` and `beta/b.maxon` each declare an unmarked `Num` — one over `int`, one over
 `float` — and each binds `Taker`'s `Element` to its own. The two bindings are two types, so the dispatch

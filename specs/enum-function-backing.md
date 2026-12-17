@@ -370,7 +370,6 @@ end 'main'
 ```
 
 <!-- test: function-backing.error.a-throwing-backing-function-is-refused-by-the-name-it-was-written-as -->
-<!-- positions: moved -->
 The case's refusal quotes the function name the declaration wrote, though it resolves to beta's declaration.
 
 ```maxon
@@ -409,11 +408,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3101: api/<fragment>:28:2: Cannot use throwing function 'doubleFn' as a value: it throws 'OpError', and a function type cannot express 'throws'. Wrap the call in a non-throwing function that handles the error with 'try'.
+error E3101: api/specs/enum-function-backing/function-backing.error.a-throwing-backing-function-is-refused-by-the-name-it-was-written-as.maxon:27:13: Cannot use throwing function 'doubleFn' as a value: it throws 'OpError', and a function type cannot express 'throws'. Wrap the call in a non-throwing function that handles the error with 'try'.
 ```
 
 <!-- test: function-backing.error.a-type-method-does-not-back-a-case -->
-<!-- positions: moved -->
 A dotted name backs a case only where it would read as a function value: `beta.doubleFn` names a function in a
 directory, and `Box.make` names a type's method, which `let f = Box.make` does not read as one either.
 

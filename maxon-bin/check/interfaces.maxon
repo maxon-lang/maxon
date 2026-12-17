@@ -54,16 +54,14 @@ export typealias PendingKeyList = Array with PendingKey
 export function verifyKeys(c Checker, p ast.Project, ms ast.ModuleState, written PendingKeyList, mutates errs diag.ErrorList)
 	for pending in written 'each'
 		if isKeyType(p, ms: ms, t: pending.key) then continue 'each'
-		checkFail(c.modID, off: pending.off, code: diag.errTypeMismatch, msg: "'{ast.typeName(ms.types, reads: p.types, t: pending.key)}' is no key type: the key of a 'Table with (K, T)' is a typealias of its own over TableKey's range that implements it, as 'typealias NodeKey = int(0 to i64.max) implements TableKey', so that only the keys a table gave index it and every count it reaches is one", errs: errs)
+		checkFail(c.modID, off: pending.off, code: diag.errTypeMismatch, msg: "'{nameOfType(p, ms: ms, t: pending.key)}' is no key type: the key of a 'Table with (K, T)' is a typealias of its own over TableKey's range that implements it, as 'typealias NodeKey = int(0 to i64.max) implements TableKey', so that only the keys a table gave index it and every count it reaches is one", errs: errs)
 	end 'each'
 end 'verifyKeys'
 
 // isKeyType is whether t is a key of a Table: an alias that implements TableKey over its whole range.
 export function isKeyType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	if not ast.isSubtypeOf(ms.types, reads: p.types, sub: t, sup: p.builtins.tableKeyTy) then return false
-	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
-	let full = ast.typeEntry(ms.types, reads: p.types, t: p.builtins.tableKeyTy)
-	return entry.minVal.eq(full.minVal) and entry.maxVal.eq(full.maxVal)
+	return ast.typeEntry(ms.types, reads: p.types, t: t).sameRange(ast.typeEntry(ms.types, reads: p.types, t: p.builtins.tableKeyTy))
 end 'isKeyType'
 
 // verifyValueTypes refuses an interface written as the type of a value that cannot be one.
@@ -168,7 +166,7 @@ end 'recordBox'
 // queued, at at, where queue says the box is a new one.
 function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, wrong Mismatch, lent bool, queue bool, mutates errs diag.ErrorList) returns bool
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
-	let srcName = gotName(p, ms: ms, t: src)
+	let srcName = nameOfType(p, ms: ms, t: src)
 	if isFrozenType(p, ms: ms, t: src) and not lent 'frozen'
 		if not frozenHoldable(c, p: p, ms: ms, at: at, src: src, iface: iface, errs: errs) then return false
 	end 'frozen'
@@ -188,7 +186,7 @@ end 'boxValue'
 
 // frozenHoldable is whether a frozen value of the type src may be in a value of iface that owns it (ast.frozenBoxRefusal).
 function frozenHoldable(c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let refusal = ast.frozenBoxRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, src: src, srcName: gotName(p, ms: ms, t: src), iface: iface)
+	let refusal = ast.frozenBoxRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, src: src, srcName: nameOfType(p, ms: ms, t: src), iface: iface)
 	if not refusal.isSome() then return true
 	let refused = refusal.unwrap()
 	checkFail(c.modID, off: at, code: refused.code.clone(), msg: refused.message.clone(), errs: errs)
@@ -200,7 +198,7 @@ end 'frozenHoldable'
 // whose body puts it there, needs where a type parameter is all that lacks the capability.
 function holdable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, fn ast.FuncID, mutates errs diag.ErrorList) returns bool
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
-	let srcName = gotName(p, ms: ms, t: src)
+	let srcName = nameOfType(p, ms: ms, t: src)
 	if holdsBorrow(p, ms: ms, t: src) 'borrows'
 		checkFail(c.modID, off: at, code: diag.errBorrowEscapes, msg: "a value of '{srcName}' holds a borrow, so it cannot be put in a '{ifaceName}' value, which owns what it holds and may outlive what it borrows; pass it where a '{srcName}' is taken", errs: errs)
 		return false
@@ -227,7 +225,7 @@ function refusesLackingCap(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if not lacking.missing then return false
 	let capName = capabilityName(copies)
 	let holds = "which every value of is Copyable" if copies else "which drops what it holds"
-	checkFailFixed(c.modID, off: at, code: lackCode(copies), msg: "a value of '{srcName}' cannot be put in a '{ifaceName}' value, {holds}: {lackWhyText(ms.types, reads: p.types, info: lacking, capName: capName)}; {lackFixText(ms.types, reads: p.types, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: fn, info: lacking, capName: capName), errs: errs)
+	checkFailFixed(c.modID, off: at, code: lackCode(copies), msg: "a value of '{srcName}' cannot be put in a '{ifaceName}' value, {holds}: {lackWhyText(p, ms: ms, info: lacking, capName: capName)}; {lackFixText(p, ms: ms, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: fn, info: lacking, capName: capName), errs: errs)
 	return true
 end 'refusesLackingCap'
 
@@ -389,7 +387,7 @@ function unclaimedIn(mutates ms ast.ModuleState, p ast.Project, iface ast.TypeID
 		if read == ast.noType then continue 'types'
 		for a in associated 'associated'
 			if ast.mentionsType(ms.types, reads: p.types, t: read, target: a) 'names'
-				return Option.some(ast.typeName(ms.types, reads: p.types, t: a))
+				return Option.some(nameOfType(p, ms: ms, t: a))
 			end 'names'
 		end 'associated'
 	end 'types'

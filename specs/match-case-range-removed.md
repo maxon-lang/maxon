@@ -117,7 +117,6 @@ end 'main'
 ```
 
 <!-- test: error.case-added-mid-span-is-named -->
-<!-- positions: moved -->
 ⭐ **THE ARGUMENT FOR THE WHOLE RULE, AS A TEST.** `Op` once read `add sub mul halt`, and an arm
 covering the first three was spelled `add to mul`. `fma` is then added BETWEEN `sub` and `mul` — the
 mid-span insert. A range would have absorbed it in silence: its endpoints still say `add` and `mul`,
@@ -285,5 +284,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/match-case-range-removed/error.leading-or.maxon:12:6: Expected 'then' but got 'newline'
+error E2010: specs/match-case-range-removed/error.leading-or.maxon:12:6: Expected 'gives', 'panic', 'then' or 'throws' but got '\n'
 ```

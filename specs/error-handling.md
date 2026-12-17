@@ -513,7 +513,6 @@ error E3168: <fragment>:15:10: 'throws Failure' is declared but nothing in the b
 
 <!-- test: error.throws-but-its-only-throw-is-caught-by-a-try-block -->
 <!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
-<!-- positions: moved -->
 A `throw` inside a block-form `try` goes to that block's handler, not to the caller. The handler here
 returns, so the function's error can never reach a caller.
 ```maxon
@@ -577,7 +576,6 @@ error E3168: <fragment>:15:11: 'throws Failure' is declared but nothing in the b
 
 <!-- test: error.throws-service-message-can-never-throw -->
 <!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
-<!-- positions: moved -->
 A service message is checked like any other function. A `throws` clause gives the message a reply slot, but a
 body that cannot throw still makes the clause false.
 ```maxon
@@ -633,7 +631,6 @@ error E3059: specs/error-handling/error.otherwise-type-mismatch.maxon:15:12: typ
 ```
 
 <!-- test: error.void-try-otherwise-value -->
-<!-- positions: moved -->
 A void-returning throwing call has no success value, so an `otherwise <value>`
 fallback is ill-formed — there is nothing for the fallback to stand in for. This is
 the statement-position twin of the value-position void-`try` reject (`parseTry`);
@@ -727,7 +724,6 @@ error E3055: specs/error-handling/error.try-on-non-throwing-function.maxon:11:12
 
 <!-- test: error.try-on-non-throwing-method -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -2399,7 +2395,7 @@ function f(x Code) returns Code throws BoxedError
 end 'f'
 
 function main() returns ExitCode
-	return try f(3) otherwise 55
+	return try (try f(3) otherwise 55) as ExitCode otherwise panic("try f(3) otherwise 55 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2435,7 +2431,6 @@ error E3113: <fragment>:8:10: 'throws Bogus' names no declared enum or union. A 
 ```
 
 <!-- test: error.throws-interface-on-a-method -->
-<!-- positions: moved -->
 ⭐ **THE RULE REACHES A METHOD AND A STATIC, NOT ONLY A TOP-LEVEL FUNCTION** — every function with a BODY
 declares its own clause and every one of them is caught the same way, so the check walks the merged module's
 functions rather than the top-level declarations. `Holder` implements nothing, so no conformance rule is in
@@ -2472,7 +2467,6 @@ error E3113: <fragment>:15:11: 'throws Error' names an INTERFACE. A caught error
 ```
 
 <!-- test: error.throws-a-struct-type -->
-<!-- positions: moved -->
 ⭐ **A STRUCT IS NOT AN ERROR TYPE EITHER, AND THE CHECK ASKS ONE QUESTION TO SAY SO.** The rule is "names a
 declared enum or union" — the registry the catch DECODE itself consults — rather than a list of things a
 clause may not be, so a `type`, a ranged alias and a primitive are all refused by the same arm, with no
@@ -2523,7 +2517,7 @@ function firstSpace(s String) returns Num throws StringError
 end 'firstSpace'
 
 function main() returns ExitCode
-	return (try firstSpace("ab cd") otherwise 99)
+	return try ((try firstSpace("ab cd") otherwise 99)) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2556,7 +2550,7 @@ function firstSpace(s String) returns Num throws SearchFailed
 end 'firstSpace'
 
 function main() returns ExitCode
-	return (try firstSpace("ab cd") otherwise 99)
+	return try ((try firstSpace("ab cd") otherwise 99)) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2594,7 +2588,7 @@ end 'firstSpace'
 function main() returns ExitCode
 	let hit = try firstSpace("ab cd") otherwise 99
 	let miss = try firstSpace("abcd") otherwise 7
-	return hit + miss
+	return try (hit + miss) as ExitCode otherwise panic("hit + miss is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2628,7 +2622,7 @@ function f(x Code) returns Code throws ScalarError
 end 'f'
 
 function main() returns ExitCode
-	return try f(3) otherwise 55
+	return try (try f(3) otherwise 55) as ExitCode otherwise panic("try f(3) otherwise 55 is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -2642,7 +2636,7 @@ The caller still decodes the flag against the DECLARED clause: **accepted, `thro
 `throws ErrA` would run the handler's `aOne` arm** — one enum's ordinals read as another's tags. A refusal
 that only asked "do the two agree about a box?" would let this through.
 ```maxon
-typealias Code = int(0 to u32.max)
+typealias Code = int(0 to 255)
 
 enum ErrA implements Error
 	aZero
@@ -2695,7 +2689,7 @@ function f(x Code) returns Code
 end 'f'
 
 function main() returns ExitCode
-	return f(3)
+	return try f(3) as ExitCode otherwise panic("f(3) is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -2721,7 +2715,7 @@ function f(x Code) returns Code throws ErrA
 end 'f'
 
 function main() returns ExitCode
-	return try f(3) otherwise 55
+	return try (try f(3) otherwise 55) as ExitCode otherwise panic("try f(3) otherwise 55 is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -2733,7 +2727,7 @@ error E3005: <fragment>:10:3: throw requires an error enum value
 only the thrown type IS the declared one, and it compiles, runs, and decodes `bOne` as `bOne`, answering
 2. Nothing those refusals refuse leaves an author without a spelling for what they meant.
 ```maxon
-typealias Code = int(0 to u32.max)
+typealias Code = int(0 to 255)
 
 public enum ErrA implements Error
 	aZero
@@ -2794,7 +2788,7 @@ function f(k Kind) returns Code throws ErrA
 end 'f'
 
 function main() returns ExitCode
-	return try f(Kind.beta) otherwise 55
+	return try (try f(Kind.beta) otherwise 55) as ExitCode otherwise panic("try f(Kind.beta) otherwise 55 is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -2826,7 +2820,7 @@ function f(k Kind) returns Code
 end 'f'
 
 function main() returns ExitCode
-	return f(Kind.beta)
+	return try f(Kind.beta) as ExitCode otherwise panic("f(Kind.beta) is not an exit code")
 end 'main'
 ```
 ```maxoncstderr

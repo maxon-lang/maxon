@@ -301,7 +301,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:10:14: throwing division requires try: wrap it as `try (a / b) otherwise …`, or give the divisor a ranged type that excludes 0 (e.g. `int(1 to ...)`) — a bare divide drops the divide-by-zero error
+error E3057: specs/safety/error.divide-without-try.maxon:10:14: the divisor of '/' may be 0; handle the failure with 'try', or guard it with 'if d != 0'
 ```
 
 <!-- test: error.mod-without-try -->
@@ -319,7 +319,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:10:14: throwing division requires try: wrap it as `try (a mod b) otherwise …`, or give the divisor a ranged type that excludes 0 (e.g. `int(1 to ...)`) — a bare divide drops the divide-by-zero error
+error E3057: specs/safety/error.mod-without-try.maxon:10:14: the divisor of 'mod' may be 0; handle the failure with 'try', or guard it with 'if d != 0'
 ```
 
 ### The parenthesized `try` target must have emitted the op it is applied to
@@ -365,7 +365,6 @@ error E2015: <fragment>:10:10: Unsupported: `try` must be applied to a call — 
 
 <!-- test: error.try-over-a-parenthesized-name-cannot-claim-an-earlier-call -->
 <!-- skip: language difference: try x as T is the checked cast of any value, where maxon applies try to a call alone (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 The same shape with a THROWING call in front of it — the case that compiled and answered 99.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -666,7 +665,6 @@ error E3055: <fragment>:10:10: try requires a throwing function: this `mod` cann
 
 <!-- test: error.try-over-a-total-quotient-names-the-operator -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 #### A `try` over a `/` whose divisor is proven non-zero is the same refusal
 A divisor that is a sum of ranged values carries the interval their ranges give, so `n + 1` over
 `int(0 to 100)` is `1 … 101` and excludes 0. The divide is then a bare `binOp` with no call to rewrite,
@@ -920,7 +918,6 @@ Stack trace:
 ```
 
 <!-- test: error.resize-cannot-expose-a-zero-to-a-non-zero-alias -->
-<!-- positions: moved -->
 #### The route to `#DE` that a store guard could not close is closed at its source: `resize` refuses an element range that excludes its zero
 
 Growing an array *exposes* zero-initialized slots, and a zero is an element only while the element type
@@ -942,7 +939,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:7:5: 'resize' cannot grow an array of 'NonZero': the grown slots are zero and zero is not a value of 'NonZero'. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/safety/error.resize-cannot-expose-a-zero-to-a-non-zero-alias.maxon:8:5: 'resize' cannot grow an array of 'NonZero': the grown slots are zero and zero is not a value of 'NonZero'. Append with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 ⭐⭐ **NO DOOR LEAKS, AND THE TWO CASES BELOW PIN THE WHOLLY-NEGATIVE RANGES.** The claim above rests

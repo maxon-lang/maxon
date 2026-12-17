@@ -43,7 +43,7 @@ error E2010: specs/lexer-parser-robustness/truncated-after-function-keyword.maxo
 function main
 ```
 ```maxoncstderr
-error E2010: specs/lexer-parser-robustness/truncated-after-function-name.maxon:2:14: Expected '(' but got 'newline'
+error E2010: specs/lexer-parser-robustness/truncated-after-function-name.maxon:2:14: Expected '(' but got '\n'
 ```
 
 <!-- test: truncated-mid-param-list -->
@@ -69,7 +69,7 @@ error E2010: specs/lexer-parser-robustness/truncated-after-param-name.maxon:3:1:
 function main(x:
 ```
 ```maxoncstderr
-error E2010: specs/lexer-parser-robustness/truncated-after-param-colon.maxon:2:16: Expected 'a type' but got ':'
+error E2010: specs/lexer-parser-robustness/truncated-after-param-colon.maxon:2:16: Expected ')' but got ':'
 ```
 
 <!-- test: truncated-after-close-paren -->
@@ -89,7 +89,7 @@ error E2007: specs/lexer-parser-robustness/truncated-after-close-paren.maxon:7:1
 function main() returns
 ```
 ```maxoncstderr
-error E2010: specs/lexer-parser-robustness/truncated-after-returns.maxon:2:24: Expected 'a type' but got 'newline'
+error E2010: specs/lexer-parser-robustness/truncated-after-returns.maxon:2:24: Expected 'Self', 'export', 'int', '(' or a name but got '\n'
 ```
 
 <!-- test: truncated-after-return-type -->
@@ -108,7 +108,7 @@ function main() returns ExitCode
 	let
 ```
 ```maxoncstderr
-error E2010: specs/lexer-parser-robustness/truncated-after-let.maxon:3:5: Expected identifier but got 'newline'
+error E2010: specs/lexer-parser-robustness/truncated-after-let.maxon:3:5: Expected a name but got '\n'
 ```
 
 <!-- test: truncated-after-let-name -->
@@ -117,7 +117,7 @@ function main() returns ExitCode
 	let x
 ```
 ```maxoncstderr
-error E2010: specs/lexer-parser-robustness/truncated-after-let-name.maxon:3:7: Expected '=' but got 'newline'
+error E2010: specs/lexer-parser-robustness/truncated-after-let-name.maxon:3:7: Expected '=' but got '\n'
 ```
 
 <!-- test: truncated-after-let-eq -->
@@ -126,7 +126,7 @@ function main() returns ExitCode
 	let x =
 ```
 ```maxoncstderr
-error E2004: specs/lexer-parser-robustness/truncated-after-let-eq.maxon:3:9: Expected expression but got '(empty)'
+error E2004: specs/lexer-parser-robustness/truncated-after-let-eq.maxon:3:9: Expected expression but got '\n'
 ```
 
 <!-- test: truncated-after-binary-op -->
@@ -135,7 +135,7 @@ function main() returns ExitCode
 	let x = 1 +
 ```
 ```maxoncstderr
-error E2004: specs/lexer-parser-robustness/truncated-after-binary-op.maxon:3:13: Expected expression but got '(empty)'
+error E2004: specs/lexer-parser-robustness/truncated-after-binary-op.maxon:3:13: Expected expression but got '\n'
 ```
 
 <!-- test: truncated-after-dot -->
@@ -144,7 +144,7 @@ function main() returns ExitCode
 	let x = (5).
 ```
 ```maxoncstderr
-error E2010: specs/lexer-parser-robustness/truncated-after-dot.maxon:3:14: Expected identifier but got 'newline'
+error E2010: specs/lexer-parser-robustness/truncated-after-dot.maxon:3:14: Expected an integer or a name but got '\n'
 ```
 
 <!-- test: truncated-after-open-paren -->
@@ -183,7 +183,7 @@ function main() returns ExitCode
 	if
 ```
 ```maxoncstderr
-error E2004: specs/lexer-parser-robustness/truncated-after-if-keyword.maxon:3:4: Expected expression but got '(empty)'
+error E2004: specs/lexer-parser-robustness/truncated-after-if-keyword.maxon:3:4: Expected expression but got '\n'
 ```
 
 <!-- test: truncated-after-if-cond -->
@@ -192,7 +192,7 @@ function main() returns ExitCode
 	if true
 ```
 ```maxoncstderr
-error E2010: specs/lexer-parser-robustness/truncated-after-if-cond.maxon:3:9: Expected 'character literal' but got 'newline'
+error E2010: specs/lexer-parser-robustness/truncated-after-if-cond.maxon:3:9: Expected a label but got '\n'
 ```
 
 <!-- test: truncated-after-if-label -->
@@ -211,7 +211,7 @@ function main() returns ExitCode
 	while true
 ```
 ```maxoncstderr
-error E2010: specs/lexer-parser-robustness/truncated-after-while.maxon:3:12: Expected 'character literal' but got 'newline'
+error E2010: specs/lexer-parser-robustness/truncated-after-while.maxon:3:12: Expected a label but got '\n'
 ```
 
 <!-- test: truncated-after-match -->
@@ -376,35 +376,31 @@ error E2001: specs/lexer-parser-robustness/near-keyword-uppercase.maxon:6:1: Exp
 ### Random bytes: small fixed pseudo-random byte blobs
 
 <!-- test: random-printable-garbage-1 -->
-<!-- positions: moved -->
 ```maxon
 q1} ; + (= * foo,) bar
 ```
 ```maxoncstderr
-error E1010: specs/lexer-parser-robustness/random-printable-garbage-1.maxon:2:4: Unexpected character ';'
+error E1010: specs/lexer-parser-robustness/random-printable-garbage-1.maxon:2:5: unexpected character ';'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-printable-garbage-2 -->
-<!-- positions: moved -->
 ```maxon
 abc 123 def ! ? xyz
 ```
 ```maxoncstderr
-error E1010: specs/lexer-parser-robustness/random-printable-garbage-2.maxon:2:13: Unexpected character '?'
+error E1010: specs/lexer-parser-robustness/random-printable-garbage-2.maxon:2:15: unexpected character '?'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-printable-garbage-3 -->
-<!-- positions: moved -->
 ```maxon
 foo: bar baz ; qux | zap
 ```
 ```maxoncstderr
-error E1010: specs/lexer-parser-robustness/random-printable-garbage-3.maxon:2:13: Unexpected character ';'
+error E1010: specs/lexer-parser-robustness/random-printable-garbage-3.maxon:2:14: unexpected character ';'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-operator-soup-1 -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -417,26 +413,23 @@ error E2001: specs/lexer-parser-robustness/random-operator-soup-1.maxon:6:1: Exp
 ```
 
 <!-- test: random-operator-soup-2 -->
-<!-- positions: moved -->
 ```maxon
 == != <= >= & & | | < < > >
 ```
 ```maxoncstderr
-error E1010: specs/lexer-parser-robustness/random-operator-soup-2.maxon:2:13: Unexpected character '&'
+error E1010: specs/lexer-parser-robustness/random-operator-soup-2.maxon:2:13: unexpected character '&'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-operator-soup-3 -->
-<!-- positions: moved -->
 ```maxon
 .....,,,, ; ; ; ;
 ```
 ```maxoncstderr
-error E1010: specs/lexer-parser-robustness/random-operator-soup-3.maxon:2:10: Unexpected character ';'
+error E1010: specs/lexer-parser-robustness/random-operator-soup-3.maxon:2:11: unexpected character ';'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-mixed-delim-1 -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -463,7 +456,6 @@ error E2001: specs/lexer-parser-robustness/random-mixed-delim-2.maxon:6:1: Expec
 
 <!-- test: random-mixed-delim-3 -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -476,7 +468,6 @@ error E2001: specs/lexer-parser-robustness/random-mixed-delim-3.maxon:6:1: Expec
 ```
 
 <!-- test: random-backslash-in-source-1 -->
-<!-- positions: moved -->
 The literal chars `\x80\xFF\xC2` (not actual bytes) interleaved with text. Tests that
 the lexer's identifier scanner stops at the backslash without crashing.
 ```maxon
@@ -487,11 +478,10 @@ end 'main'
 foo \ x80 \ xFF \ xC2bar
 ```
 ```maxoncstderr
-error E2001: specs/lexer-parser-robustness/random-backslash-in-source-1.maxon:6:1: Expected function declaration, got 'foo'
+error E2001: specs/lexer-parser-robustness/random-backslash-in-source-1.maxon:6:5: unexpected character '\'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-backslash-in-source-2 -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -500,11 +490,10 @@ end 'main'
 \ xE9 \ xCA \ xFE \ xBA \ xBE
 ```
 ```maxoncstderr
-error E2001: specs/lexer-parser-robustness/random-backslash-in-source-2.maxon:6:1: Expected function declaration, got '\'
+error E2001: specs/lexer-parser-robustness/random-backslash-in-source-2.maxon:6:1: unexpected character '\'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-backslash-in-source-bell -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -513,11 +502,10 @@ end 'main'
 foo \ x07bar
 ```
 ```maxoncstderr
-error E2001: specs/lexer-parser-robustness/random-backslash-in-source-bell.maxon:6:1: Expected function declaration, got 'foo'
+error E2001: specs/lexer-parser-robustness/random-backslash-in-source-bell.maxon:6:5: unexpected character '\'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-backslash-in-source-vtab -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -526,11 +514,10 @@ end 'main'
 foo \ x0Bbaz
 ```
 ```maxoncstderr
-error E2001: specs/lexer-parser-robustness/random-backslash-in-source-vtab.maxon:6:1: Expected function declaration, got 'foo'
+error E2001: specs/lexer-parser-robustness/random-backslash-in-source-vtab.maxon:6:5: unexpected character '\'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-backslash-in-source-formfeed -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -539,11 +526,10 @@ end 'main'
 foo \ x0Cqux
 ```
 ```maxoncstderr
-error E2001: specs/lexer-parser-robustness/random-backslash-in-source-formfeed.maxon:6:1: Expected function declaration, got 'foo'
+error E2001: specs/lexer-parser-robustness/random-backslash-in-source-formfeed.maxon:6:5: unexpected character '\'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: random-backslash-in-source-null -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -552,7 +538,7 @@ end 'main'
 foo \ x00bar
 ```
 ```maxoncstderr
-error E2001: specs/lexer-parser-robustness/random-backslash-in-source-null.maxon:6:1: Expected function declaration, got 'foo'
+error E2001: specs/lexer-parser-robustness/random-backslash-in-source-null.maxon:6:5: unexpected character '\'; remove it, or move it into a string literal or a comment
 ```
 
 ### Pathological structure: deep / repeated input
@@ -772,7 +758,6 @@ error E2004: specs/lexer-parser-robustness/unterminated-interp-mid-expr.maxon:3:
 ```
 
 <!-- test: unterminated-block-comment-with-newlines -->
-<!-- positions: moved -->
 ```maxon
 /* line1
 line2

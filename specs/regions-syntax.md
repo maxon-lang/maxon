@@ -38,7 +38,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:4:17: Expected 'a type' but got 'immutable'
+error E2010: specs/regions-syntax/capability-word-on-a-value-type-refused.maxon:4:17: Expected 'Self', 'export', 'int', '(' or a name but got 'immutable'
 ```
 
 <!-- test: capability-word-on-a-payload-free-union-refused -->
@@ -95,7 +95,7 @@ end 'read'
 
 function main() returns ExitCode
 	let slot = fill(7)
-	return read(slot) as ExitCode
+	return try read(slot) as ExitCode otherwise panic("read(slot) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -103,7 +103,6 @@ end 'main'
 ```
 
 <!-- test: self-parameter-not-first-refused -->
-<!-- positions: moved -->
 A receiver declared as a parameter is the first parameter; written after another it is a parse error.
 
 ```maxon
@@ -128,7 +127,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:11:36: Expected 'a type' but got 'self'
+error E2010: specs/regions-syntax/self-parameter-not-first-refused.maxon:11:36: Expected ')' but got 'self'
 ```
 
 <!-- test: immutable-self-method-runs-on-frozen -->
@@ -242,7 +241,6 @@ end 'main'
 
 <!-- test: capability-word-on-a-value-type-field-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A field of a value type names no region, so a capability word before its type is not a type.
 
 ```maxon
@@ -266,7 +264,6 @@ error E2010: <fragment>:5:17: Expected 'a type' but got 'immutable'
 
 <!-- test: capability-word-on-a-function-type-parameter-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A function type's parameter of a value type takes `mutable` and no other capability word.
 
 ```maxon
@@ -284,7 +281,6 @@ error E2010: <fragment>:3:30: Expected 'a type' but got 'immutable'
 
 <!-- test: capability-word-on-a-value-type-result-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A result of a value type has no region either.
 
 ```maxon
@@ -304,7 +300,6 @@ error E2010: <fragment>:4:24: Expected 'a type' but got 'immutable'
 
 <!-- test: capability-word-on-a-map-key-argument-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `Map`'s key is stored by value, so no capability word qualifies it.
 
 ```maxon
@@ -330,7 +325,6 @@ error E2010: <fragment>:12:28: Expected 'a type' but got 'immutable'
 
 <!-- test: isolated-type-argument-without-the-bound-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A generic type that does not bound its parameter by `isolated` takes no `isolated` argument.
 
 ```maxon
@@ -359,7 +353,6 @@ error E2010: <fragment>:16:34: Expected 'a type' but got 'isolated'
 ```
 
 <!-- test: receiver-capability-on-a-static-function-refused -->
-<!-- positions: moved -->
 A static function has no receiver to qualify.
 
 ```maxon
@@ -378,7 +371,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:7:25: Expected 'a type' but got 'immutable'
+error E2010: specs/regions-syntax/receiver-capability-on-a-static-function-refused.maxon:7:35: Expected ')' but got 'self'
 ```
 
 <!-- test: receiver-capability-on-a-free-function-refused -->
@@ -422,12 +415,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:14:15: Expected 'a type' but got 'mutable'
+error E2010: specs/regions-syntax/a-capability-word-after-as-other-than-isolated-refused.maxon:14:15: Expected 'Self', 'export', 'int', '(' or a name but got 'mutable'
 ```
 
 <!-- test: as-isolated-on-a-value-type-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `as isolated` qualifies a record, and a `Tally` is a number.
 
 ```maxon
@@ -445,7 +437,6 @@ error E2010: <fragment>:5:15: Expected 'a type' but got 'isolated'
 
 <!-- test: as-isolated-outside-an-initializer-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `as isolated` ends a `let` or `var` initializer; as a call argument it qualifies nothing.
 
 ```maxon
@@ -475,7 +466,6 @@ error E2010: <fragment>:18:2: Expected newline but got 'eat'
 
 <!-- test: as-isolated-inside-a-call-argument-of-an-initializer-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `as isolated` ends a `let` or `var` initializer; inside the call argument of one, with a `let` around it, it is refused as it is in a call statement.
 
 ```maxon
@@ -524,12 +514,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:12:19: Expected 'a type' but got 'mutable'
+error E2010: specs/regions-syntax/mutable-tuple-item-refused.maxon:12:19: Expected 'Self', 'export', 'int', '(' or a name but got 'mutable'
 ```
 
 <!-- test: isolated-alias-tuple-item-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An alias of an `isolated` record cannot be a tuple item either.
 
 ```maxon

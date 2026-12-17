@@ -126,7 +126,7 @@ end 'reportLine'
 
 function main() returns ExitCode
 	let n = reportLine("call")
-	return (n - 1) as ExitCode
+	return try (n - 1) as ExitCode otherwise panic("n - 1 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -150,7 +150,7 @@ end 'markHere'
 
 function main() returns ExitCode
 	let n = markHere("single")
-	return (n - 1) as ExitCode
+	return try (n - 1) as ExitCode otherwise panic("n - 1 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -198,7 +198,7 @@ end 'callFromHelper'
 function main() returns ExitCode
 	let inHelper = callFromHelper()
 	let inMain = whereAmI("insideMain")
-	return (inMain + inHelper) as ExitCode
+	return try (inMain + inHelper) as ExitCode otherwise panic("inMain + inHelper is not an exit code")
 end 'main'
 ```
 ```exitcode

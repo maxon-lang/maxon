@@ -144,7 +144,6 @@ end 'main'
 
 <!-- test: error.an-opening-calls-result-bound-to-a-let-is-refused-at-the-binding -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 `t.peekR()` answers the state's own record, so a `let` that keeps it would name data a later write through `t` invalidates.
 
 ```maxon
@@ -206,7 +205,6 @@ error E3202: <fragment>:39:14: 't.peekR()' is mutable and cannot leave the state
 
 <!-- test: error.an-opening-calls-result-returned-from-an-acquire-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 A result that views the state's record cannot leave the acquire block by `return`.
 
 ```maxon
@@ -267,7 +265,6 @@ error E3202: <fragment>:39:10: 't.peekR()' is mutable and cannot leave the state
 
 <!-- test: error.a-view-bound-through-a-try-with-a-handler-is-refused-at-the-binding -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The handler's statements are parsed inside the `let`, and the `let` is still judged as the statement that opened the isolated value.
 
 ```maxon
@@ -302,7 +299,6 @@ error E3202: <fragment>:17:11: 'try j.items.createIterator() otherwise return 0'
 
 <!-- test: error.a-throwing-view-bound-through-a-try-with-a-handler-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A user view wrapper that can throw is judged the same way with or without a handler.
 
 ```maxon
@@ -392,7 +388,6 @@ end 'main'
 
 <!-- test: error.a-state-bound-to-a-local-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 `let again = s` would give the state a second name.
 
 ```maxon
@@ -473,7 +468,6 @@ error E3202: <fragment>:64:15: 's' is the state of an acquired service and canno
 
 <!-- test: error.a-state-passed-to-an-isolated-parameter-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 An isolated parameter takes its argument by move, and the service keeps its state.
 
 ```maxon
@@ -558,7 +552,6 @@ error E3202: <fragment>:68:20: 's' is the state of an acquired service and canno
 
 <!-- test: error.a-state-sent-through-async-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 An `async` coroutine would wait while the block holds the service.
 
 ```maxon
@@ -639,7 +632,6 @@ error E3205: <fragment>:64:11: cannot wait inside 'held'; an acquire block holds
 
 <!-- test: error.a-state-handed-to-a-spawn-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 A spawn factory takes an isolated parameter by move.
 
 ```maxon
@@ -720,7 +712,6 @@ error E3202: <fragment>:64:31: 's' is the state of an acquired service and canno
 
 <!-- test: error.a-state-returned-from-its-acquire-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 `return s` would move the state out of the service.
 
 ```maxon
@@ -804,7 +795,6 @@ error E3202: <fragment>:64:10: 's' is the state of an acquired service and canno
 
 <!-- test: error.a-state-pushed-into-a-container-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 `push` stores its argument in the array.
 
 ```maxon
@@ -888,7 +878,6 @@ error E3202: <fragment>:68:12: 's' is the state of an acquired service and canno
 
 <!-- test: error.a-state-in-a-tuple-literal-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 A tuple literal stores the state as an item.
 
 ```maxon
@@ -969,7 +958,6 @@ error E3202: <fragment>:64:15: 's' is the state of an acquired service and canno
 
 <!-- test: error.a-state-written-into-a-record-field-outside-the-block-is-refused -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The record outside the block is read-only while the block is open, so the store is refused before the state is judged.
 
 ```maxon

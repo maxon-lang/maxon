@@ -122,7 +122,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/match-expr-divergent-class/error.match-gives-float-and-string.maxon:4:10: match arms give incompatible types: 'String' vs 'float'
+error E3005: specs/match-expr-divergent-class/error.match-gives-float-and-string.maxon:4:10: match arms give incompatible types: 'float' vs 'String'
 ```
 
 <!-- test: error.match-gives-bool-and-int -->

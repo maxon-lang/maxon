@@ -491,11 +491,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:30:2: Unsupported: `for … in` over a value dispatched through interface 'Labelled', which supplies neither the cursor protocol `current()` + `advance() throws IterationError` nor a `createIterator()` factory as a zero-argument REQUIREMENT — the traversal is a jump through the witness table the value carries, so it has to be something the interface requires; a conformer declaring it supplies no slot to dispatch through
+error E2015: specs/for-in-existential/error.existential-requires-no-traversal.maxon:30:2: Unsupported: `for … in` over a value dispatched through `Labelled`, which supplies neither the cursor protocol `current()` + `advance() throws IterationError` nor a `createIterator()` factory as a zero-argument requirement — the traversal goes through what the interface requires, so add the requirement; a conformer declaring it is not enough
 ```
 
 <!-- test: error.ambiguous-protocol-requirement -->
-<!-- positions: moved -->
 ⚠ **THE LOOP MAY NOT SILENTLY PICK A SLOT THE WRITTEN CALL REFUSES TO PICK.** `Derived extends Base` and both
 declare a zero-argument `current()`, so the dispatch has TWO table slots and nothing to choose by — which is
 E3114 for `source.current()`. The loop resolves through the same door and gets the same answer; a first-hit

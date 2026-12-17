@@ -441,7 +441,6 @@ end 'main'
 ```
 
 <!-- test: enum-ordinal.error.an-ordinal-is-not-a-narrower-alias -->
-<!-- positions: moved -->
 An `ElementIndex` is its own type: handing it to a narrower alias is the mismatch every two aliases are, and `as` is the door.
 ```maxon
 typealias Small = int(0 to 100)
@@ -468,7 +467,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:9: argument type mismatch for 'v': expected 'Small', got 'Count' — 'Small' does not hold every value of 'Count': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
+error E3005: specs/enum-ordinal/enum-ordinal.error.an-ordinal-is-not-a-narrower-alias.maxon:22:9: argument type mismatch for 'v': expected 'Small', got 'Count' — 'Small' does not hold every value of 'Count': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: enum-ordinal.rawvalue-of-an-integer-enum-is-a-full-range-int -->
@@ -507,7 +506,6 @@ end 'main'
 ```
 
 <!-- test: enum-ordinal.error.a-rawvalue-is-not-a-narrower-alias -->
-<!-- positions: moved -->
 The backing type is `FullRangeInt` and no narrower alias: the mismatch names it.
 ```maxon
 typealias Small = int(0 to 100)
@@ -534,5 +532,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:9: argument type mismatch for 'v': expected 'Small', got 'Count' — 'Small' does not hold every value of 'Count': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
+error E3005: specs/enum-ordinal/enum-ordinal.error.a-rawvalue-is-not-a-narrower-alias.maxon:22:9: argument type mismatch for 'v': expected 'Small', got 'Count' — 'Small' does not hold every value of 'Count': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```

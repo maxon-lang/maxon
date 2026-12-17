@@ -229,14 +229,17 @@ type TestResult
 	// failedRun is the run of the program whose failure this is, which says the pins it ran under and the command that runs it
 	// again (hashPinNote).
 	var failedRun as FailedRun
+	// mint is the edits of the test's spec file that give its maxoncstderr block the compiler's text, on a result whose failure
+	// is only that text (errorsMint).
+	var mint as syntax.Edits
 
 	// of is a result with nothing to say: one that passed, was left out or is run by hand.
 	static function of(outcome TestOutcome) returns TestResult
-		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native}
+		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
 	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
-		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native}
+		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
 	end 'failed'
 
 	static function failedIn(run FailedRun, consumes detail String) returns TestResult
@@ -246,7 +249,7 @@ type TestResult
 	end 'failedIn'
 
 	static function unsupported(consumes reason String) returns TestResult
-		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native}
+		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
 	end 'unsupported'
 end 'TestResult'
 
@@ -649,7 +652,7 @@ type CorpusOptions
 end 'CorpusOptions'
 
 // testCommand is `corpus [path...]` or `spec-test [dir|file.md]`, with [--verbose] [--update-positions] [--behaviours] [--repeat=N] [--executables=N]
-// [--compile-only] [--manual] [--slowest=N] [--sanitize] [--skip-passed] [--require-passed] [--record-passed] [--only=file.md] [--only-scoped-elsewhere] [--no-shared-library] [--only-errors] [--save-results=file] [--replay-results=file]: the corpus is the programs and projects of the given paths, or the spec files at the given path, or
+// [--compile-only] [--manual] [--slowest=N] [--sanitize] [--skip-passed] [--require-passed] [--record-passed] [--only=file.md] [--only-scoped-elsewhere] [--no-shared-library] [--only-errors] [--update-errors] [--save-results=file] [--replay-results=file]: the corpus is the programs and projects of the given paths, or the spec files at the given path, or
 // else the nearest tests directory from the executable's upward. With --update-positions a test whose expect-error got its
 // code at another place has the directive rewritten to that place (the next error of its code that no directive holds), as after a
 // change that only moves code, such as renaming a keyword. --behaviours runs only the programs that schedule behaviours, natively, and --repeat makes N jobs of each program, which
@@ -738,7 +741,9 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			options.unshared = true
 		end 'unshared' else if rest.get(i) == commandline.onlyErrorsFlag 'onlyErrors'
 			options.onlyErrors = true
-		end 'onlyErrors' else if rest.get(i) == commandline.skipPassedFlag 'skip'
+		end 'onlyErrors' else if rest.get(i) == commandline.updateErrorsFlag 'updateErrors'
+			options.updatesErrors = true
+		end 'updateErrors' else if rest.get(i) == commandline.skipPassedFlag 'skip'
 			options.skipPassed = true
 		end 'skip' else if rest.get(i) == commandline.requirePassedFlag 'require'
 			options.requirePassed = true
@@ -791,8 +796,8 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'specs'
 	end 'paths'
 	let resultsFlagged = options.keepsResults() or resultsPathless
-	if mode == TestMode.corpus and (options.needsList() or options.changesCompiles() or options.selects() or resultsFlagged) 'listFlags'
-		printError("{command}: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag}, {commandline.onlyErrorsFlag}, {commandline.onlyFlag}, {commandline.filterFlag} and {commandline.shardFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
+	if mode == TestMode.corpus and (options.needsList() or options.hasSpecFlag() or options.selects() or resultsFlagged) 'listFlags'
+		printError("{command}: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag}, {commandline.onlyErrorsFlag}, {commandline.updateErrorsFlag}, {commandline.onlyFlag}, {commandline.filterFlag} and {commandline.shardFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
 		return refused
 	end 'listFlags'
 	if options.lists 'listing'
@@ -1375,7 +1380,7 @@ let signalExitBase = 128 as ExitCode
 // that no signal reads as an exit code a test expects.
 function programExitCode(out ProgramOutput) returns ExitCode
 	return match out.status 'status'
-		exited(code) gives code as ExitCode
+		exited(code) gives ast.exitCodeOf(code as Count)
 		signalled(signal) gives try signalExitBase + (signal as ExitCode) otherwise panic("test: a signal past an exit code's range")
 	end 'status'
 end 'programExitCode'

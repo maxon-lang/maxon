@@ -19,7 +19,6 @@ cannot write through the returned value (E3197). A copy made with `clone()` is a
 
 <!-- test: error.a-method-returning-an-immutable-element-declares-its-result-immutable -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `at` returns `try self.items.get(i)`, an element of the `immutable` array `items`. A plain `Counter` result would hand
 the caller a writable name for the record the shelf holds.
 
@@ -112,7 +111,6 @@ end 'main'
 
 
 <!-- test: error.a-method-returning-an-immutable-element-or-a-fresh-record-hands-back-a-read-only-value -->
-<!-- positions: moved -->
 `at` returns the element on one path and a fresh record on the other. The caller cannot tell which, so the result
 is read-only and a write through the caller's `var` is E3197.
 
@@ -154,13 +152,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:35:2: cannot write 'n' through 'first', which is read-only
+error E3197: specs/readonly-element-returns/error.a-method-returning-an-immutable-element-or-a-fresh-record-hands-back-a-read-only-value.maxon:21:19: the consumes parameter 'value' of '(Array with Element).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 
 <!-- test: error.a-method-returning-an-immutable-map-value-declares-its-result-immutable -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The value side of `Map with String, immutable Counter` is `immutable` when a method returns it.
 
 ```maxon
@@ -251,7 +248,6 @@ end 'main'
 
 <!-- test: error.an-immutable-result-is-not-written-by-its-caller -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 The result is declared `immutable`, so a write through the caller's binding is E3197.
 
 ```maxon

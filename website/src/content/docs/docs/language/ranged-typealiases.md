@@ -266,8 +266,11 @@ end 'bump'
 ```
 
 **`ExitCode`** is the stdlib alias `main` returns. Its range follows the target: `int(0 to u32.max)` on
-Windows and `int(0 to 255)` on Linux, macOS and WASI. A literal outside it is a compile error, and a
-computed value outside it panics at the `return`. A program's own `typealias ExitCode` may be `main`'s
+Windows and `int(0 to 255)` on Linux, macOS and WASI. Each target checks a value going into it against its own range: a literal outside it is a compile error,
+and a computed value not proven inside it is **E3057** until it is converted with
+`try code as ExitCode otherwise panic("…")`. That `try` is not **E3944** on a target where the conversion
+cannot fail, as long as it can fail on another, so one program builds for every target, and a value of
+`ExitCode` is taken to lie anywhere in `0` to `u32.max` on every target. A program's own `typealias ExitCode` may be `main`'s
 declared return type when it is an integer alias whose range lies within the builtin's; any other is
 **E3002**. A `main` that declares a parameter is **E3225**, reported beside E3002 when both apply.
 

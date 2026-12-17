@@ -323,7 +323,6 @@ error E3005: <fragment>:5:3: cannot assign a value of type 'bool' to variable 'x
 ```
 
 <!-- test: laundered-int-into-condition -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var flag = true
@@ -338,11 +337,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:3: cannot assign a value of type 'int' to variable 'flag', which holds 'bool'
+error E3005: specs/bool-int-type-discipline/laundered-int-into-condition.maxon:6:3: cannot assign a value of type 'int' to variable 'flag', which holds 'bool'
 ```
 
 <!-- test: laundered-bool-through-loop-phi -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var x = 0 as ExitCode
@@ -355,7 +353,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:3: cannot assign a value of type 'bool' to variable 'x', which holds 'ExitCode'
+error E3005: specs/bool-int-type-discipline/laundered-bool-through-loop-phi.maxon:6:3: cannot assign a value of type 'bool' to variable 'x', which holds 'ExitCode'
 ```
 
 <!-- test: laundered-bool-into-int-param -->
@@ -531,7 +529,6 @@ error E3005: <fragment>:6:4: argument type mismatch for 'value': expected 'bool'
 ```
 
 <!-- test: bool-into-an-int-map-value -->
-<!-- positions: moved -->
 And the converse: a `bool` is not admitted by an integral column, which is the same rule read
 from the other side.
 ```maxon
@@ -546,5 +543,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:4: argument type mismatch for 'value': expected 'Byte', got 'bool'
+error E3005: specs/bool-int-type-discipline/bool-into-an-int-map-value.maxon:8:4: argument type mismatch for 'value': expected 'Byte', got 'bool'
 ```

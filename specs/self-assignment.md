@@ -104,7 +104,6 @@ error E3067: specs/self-assignment/self-assignment.field-self-assign.maxon:16:2:
 
 <!-- test: self-assignment.discard-literal -->
 <!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
-<!-- positions: moved -->
 ```maxon
 
 function main() returns ExitCode

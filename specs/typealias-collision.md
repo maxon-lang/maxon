@@ -287,7 +287,6 @@ error E3063: app/specs/typealias-collision/error.three-way-ambiguous-typealias.m
 
 <!-- test: error.exported-function-alias-collision-is-ambiguous-at-the-reference -->
 <!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 A FUNCTION typealias collides on the same terms as a ranged one. Two directories export `Step` over the identical shape; the shapes agreeing does not make the bare reference unambiguous, because either declaration is one the reader may legally name.
 ```maxon
 // --- file: api/t.maxon
@@ -313,7 +312,6 @@ error E3063: app/specs/typealias-collision/error.exported-function-alias-collisi
 
 <!-- test: error.exported-function-alias-collision-over-two-shapes-is-still-ambiguous -->
 <!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 The twin of the case above with the two exported `Step`s declared over DIFFERENT shapes. The answer is the same E3063: disagreeing shapes are a reason the reader cannot be assumed to mean either one, not a way to pick between them.
 ```maxon
 // --- file: api/t.maxon
@@ -433,7 +431,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: Directory 'stdlib' cannot be a namespace: 'stdlib' already names the standard library. Rename the directory
+error E3182: <project>\stdlib:1:1: the directory 'stdlib' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 <!-- test: an-author-export-beside-the-librarys-alias-over-another-primitive-is-what-the-bare-name-means -->
@@ -705,7 +703,6 @@ end 'main'
 
 <!-- test: error.an-ambiguous-array-from-head-is-refused -->
 <!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 Two directories export an `Array` instance alias of one name, so a bare `from` head in a third file could build
 either and must be qualified.
 ```maxon

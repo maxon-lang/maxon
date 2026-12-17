@@ -242,7 +242,6 @@ end 'main'
 ```
 
 <!-- test: error.a-reply-parameter-answered-in-a-loop-is-moved-in-an-earlier-lap -->
-<!-- positions: moved -->
 A `Reply` parameter answered inside a loop that goes round again is answered once per lap.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -269,7 +268,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:21: use of moved value 'parked': it was moved in an earlier iteration of this loop
+error E3102: specs/deferred-reply/error.a-reply-parameter-answered-in-a-loop-is-moved-in-an-earlier-lap.maxon:13:4: use of moved value 'parked': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: a-reply-dropped-with-its-holder-fails-the-await-with-service-stopped -->
@@ -356,7 +355,6 @@ end 'main'
 ```
 
 <!-- test: a-reply-answered-twice-is-refused -->
-<!-- positions: moved -->
 `answer` consumes the `Reply`, so the second call reads a moved value.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -382,11 +380,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:3: use of moved value 'pending': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/deferred-reply/a-reply-answered-twice-is-refused.maxon:12:3: use of moved value 'pending': its ownership moved to parameter 'self'
 ```
 
 <!-- test: error.a-reply-message-parameter-answered-twice-is-refused -->
-<!-- positions: moved -->
 A `Reply` a message receives is as unique as one it makes, so a second `answer` on the parameter reads a moved value.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -412,11 +409,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:3: use of moved value 'parked': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/deferred-reply/error.a-reply-message-parameter-answered-twice-is-refused.maxon:13:3: use of moved value 'parked': its ownership moved to parameter 'self'
 ```
 
 <!-- test: error.a-reply-function-parameter-answered-twice-is-refused -->
-<!-- positions: moved -->
 A `Reply` a helper function receives is answered at most once there too.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -448,11 +444,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:7:2: use of moved value 'waiting': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/deferred-reply/error.a-reply-function-parameter-answered-twice-is-refused.maxon:8:2: use of moved value 'waiting': its ownership moved to parameter 'self'
 ```
 
 <!-- test: error.a-reply-parameter-answered-then-passed-on-is-refused -->
-<!-- positions: moved -->
 A function that answers its `Reply` parameter has no `Reply` left to hand to another function.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -488,11 +483,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:11:12: use of moved value 'waiting': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/deferred-reply/error.a-reply-parameter-answered-then-passed-on-is-refused.maxon:12:12: use of moved value 'waiting': its ownership moved to parameter 'self'
 ```
 
 <!-- test: error.a-union-parameter-holding-a-reply-matched-twice-is-refused -->
-<!-- positions: moved -->
 A union parameter that carries a `Reply` is consumed by the `match` that answers its payload, so a second `match` reads a moved value.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -535,11 +529,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:8: use of moved value 'slot': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/deferred-reply/error.a-union-parameter-holding-a-reply-matched-twice-is-refused.maxon:16:17: use of moved value 'slot': its ownership moved to a 'match consumes'
 ```
 
 <!-- test: a-reply-cannot-be-awaited -->
-<!-- positions: moved -->
 A `Reply` is an obligation to answer, not a coroutine handle, so `await` refuses it.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -562,11 +555,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:11: 'await' requires a promise value from 'async', got genericInstance
+error E3005: specs/deferred-reply/a-reply-cannot-be-awaited.maxon:12:11: 'await' requires a promise value from 'async', got genericInstance
 ```
 
 <!-- test: error.reply-later-inside-a-block-is-refused -->
-<!-- positions: moved -->
 `reply.later()` is a statement of the message's own body: inside an `if` it would defer on some paths and not others.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -597,11 +589,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:15:18: `reply.later()` is a statement of the message's own body, not of an `if`, a loop, a `match`, a `try` or any other block inside it
+error E3222: specs/deferred-reply/error.reply-later-inside-a-block-is-refused.maxon:17:24: `reply.later()` is the whole initializer of a `let`: `let pending = reply.later()`
 ```
 
 <!-- test: error.reply-later-needs-the-stopped-clause -->
-<!-- positions: moved -->
 A `Reply` dropped unanswered fails the caller's `await` with `ReplyStopped`, so the message declares it.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -630,11 +621,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:14:17: a message that defers its reply declares `throws ReplyStopped`: the caller's `await` receives it when the Reply is dropped unanswered
+error E3222: specs/deferred-reply/error.reply-later-needs-the-stopped-clause.maxon:16:23: a message that defers its reply declares `throws ReplyStopped`: the caller's `await` receives it when the Reply is dropped unanswered
 ```
 
 <!-- test: error.a-deferring-message-returns-no-value -->
-<!-- positions: moved -->
 After `reply.later()` the answer travels through the `Reply`, so `return` carries nothing.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -663,11 +653,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:16:3: after `reply.later()` the message answers through its Reply, so `return` carries no value: pass the value to `<reply>.answer(value)`
+error E3222: specs/deferred-reply/error.a-deferring-message-returns-no-value.maxon:18:3: after `reply.later()` the message answers through its Reply, so `return` carries no value: pass the value to `<reply>.answer(value)`
 ```
 
 <!-- test: error.a-message-with-no-reply-cannot-defer -->
-<!-- positions: moved -->
 A message that returns nothing has no reply to take.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -695,7 +684,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:14:17: a message with no `returns` clause has no reply to defer: give it one, or send the answer another way
+error E3222: specs/deferred-reply/error.a-message-with-no-reply-cannot-defer.maxon:16:23: a message with no `returns` clause has no reply to defer: give it one, or send the answer another way
 ```
 
 <!-- test: error.reply-later-outside-a-service-message-is-refused -->
@@ -719,11 +708,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:7:18: `reply.later()` appears in 'ask', which is not a message of a service: only an `export` or `public` method of a type a `spawn` starts can defer its reply
+error E3222: specs/deferred-reply/error.reply-later-outside-a-service-message-is-refused.maxon:7:18: `reply.later()` appears in 'ask', which is not a message of a service: only an `export` or `public` method of a type declared `service` can defer its reply
 ```
 
 <!-- test: error.reply-later-is-the-whole-initializer-of-a-let -->
-<!-- positions: moved -->
 The `Reply` has to be bound, so it is plain which name owes the answer.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -751,11 +739,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:14:21: `reply.later()` is the whole initializer of a `let`: `let pending = reply.later()`
+error E3222: specs/deferred-reply/error.reply-later-is-the-whole-initializer-of-a-let.maxon:16:27: `reply.later()` is the whole initializer of a `let`: `let pending = reply.later()`
 ```
 
 <!-- test: error.a-message-defers-its-reply-once -->
-<!-- positions: moved -->
 The first `reply.later()` takes the message's reply, so a second has nothing left to take.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -786,11 +773,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:15:16: a message defers its reply once: the second `reply.later()` has no reply left to take
+error E3222: specs/deferred-reply/error.a-message-defers-its-reply-once.maxon:17:22: a message defers its reply once: the second `reply.later()` has no reply left to take
 ```
 
 <!-- test: error.a-deferring-message-throws-nothing-itself -->
-<!-- positions: moved -->
 A throw would complete the reply the `Reply` already owns, so a deferring message throws nothing: its one error is
 `ReplyStopped`, delivered when the `Reply` is dropped.
 ```maxon
@@ -823,11 +809,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:13:18: the message 'ask' defers its reply and so throws nothing itself: its one error is `ReplyStopped`, which the caller's `await` receives when the Reply is dropped unanswered. Remove the `throw` or the propagating `try`
+error E3222: specs/deferred-reply/error.a-deferring-message-throws-nothing-itself.maxon:19:4: the message 'ask' defers its reply and so throws nothing itself: its one error is `ReplyStopped`, which the caller's `await` receives when the Reply is dropped unanswered. Remove the `throw` or the propagating `try`
 ```
 
 <!-- test: error.a-message-cannot-reply-with-a-reply -->
-<!-- positions: moved -->
 A `Reply` never leaves the service code that holds it. A message's reply is awaited by code that may wait, and a
 caller that awaited a coroutine before answering the `Reply` it was handed would wait on its own answer.
 ```maxon
@@ -863,11 +848,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:19:18: 'hand' returns a type that can hold a Reply: a Reply never leaves the service code that holds it, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held
+error E3222: specs/deferred-reply/error.a-message-cannot-reply-with-a-reply.maxon:21:18: 'hand' returns a type that can hold a Reply: a Reply never leaves the service code that holds it, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held
 ```
 
 <!-- test: error.a-message-cannot-reply-with-a-generic-over-a-reply -->
-<!-- positions: moved -->
 The walk substitutes a generic's type arguments, so `Box with TallyReply` holds a `Reply` exactly as its argument does.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -912,11 +896,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:29:18: 'hand' returns a type that can hold a Reply: a Reply never leaves the service code that holds it, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held
+error E3222: specs/deferred-reply/error.a-message-cannot-reply-with-a-generic-over-a-reply.maxon:31:18: 'hand' returns a type that can hold a Reply: a Reply never leaves the service code that holds it, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held
 ```
 
 <!-- test: error.a-helper-cannot-return-a-reply -->
-<!-- positions: moved -->
 No function returns a type that can hold a `Reply`, a helper called from a message body included.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -955,11 +938,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:24:10: 'unpark' returns a type that can hold a Reply: a Reply never leaves the service code that holds it, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held
+error E3222: specs/deferred-reply/error.a-helper-cannot-return-a-reply.maxon:26:10: 'unpark' returns a type that can hold a Reply: a Reply never leaves the service code that holds it, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held
 ```
 
 <!-- test: error.a-reply-cannot-be-handed-to-a-coroutine -->
-<!-- positions: moved -->
 A coroutine is not holding code, so it takes no parameter that can hold a `Reply`.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -993,12 +975,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:12:22: `async answerLater(…)` takes a parameter that can hold a Reply: a Reply never leaves the service code that holds it, and a coroutine is not holding code — a coroutine awaiting a Reply while its starter awaits the coroutine would wait on each other for ever
+error E3222: specs/deferred-reply/error.a-reply-cannot-be-handed-to-a-coroutine.maxon:13:16: `async answerLater(…)` takes a parameter that can hold a Reply: a Reply never leaves the service code that holds it, and a coroutine is not holding code — a coroutine awaiting a Reply while its starter awaits the coroutine would wait on each other for ever
 ```
 
 <!-- test: error.a-reply-cannot-leave-an-acquire-block -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 A `Reply` taken out of an acquired state is mutable data the statement that opens the state hands back, which the window rule
 (E3202) already refuses to let outlive the statement; the shape stays refused for a `Reply`.
 ```maxon
@@ -1040,7 +1021,6 @@ error E3202: <fragment>:25:15: 'try gate.waiting.pop() otherwise return 1' is mu
 ```
 
 <!-- test: error.a-deferring-message-cannot-be-called-directly -->
-<!-- positions: moved -->
 A direct call has no reply cell to take, so only a send through the handle runs a deferring message.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1075,11 +1055,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:20:12: 'Gate.ask' defers its reply, so it cannot be called directly: only a send through the service's handle runs it
+error E3222: specs/deferred-reply/error.a-deferring-message-cannot-be-called-directly.maxon:22:12: 'Gate.ask' defers its reply, so it cannot be called directly: only a send through the service's handle runs it
 ```
 
 <!-- test: error.a-closure-cannot-capture-a-reply -->
-<!-- positions: moved -->
 A closure travels to whatever code receives it, so it never captures a value that can hold a `Reply`.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1112,11 +1091,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:12:14: this closure captures 'pending', which can hold a Reply: a closure travels to whatever code receives it, and a Reply never leaves the service code that holds it. Answer the Reply in the message that holds it, or pass what the answer needs as a message argument
+error E3222: specs/deferred-reply/error.a-closure-cannot-capture-a-reply.maxon:13:36: this closure captures 'pending', which can hold a Reply: a closure travels to whatever code receives it, and a Reply never leaves the service code that holds it. Answer the Reply in the message that holds it, or pass what the answer needs as a message argument
 ```
 
 <!-- test: error.a-reply-holder-cannot-be-passed-as-an-interface-value -->
-<!-- positions: moved -->
 An interface value carries its conformer to whatever code receives it, so a value that can hold a `Reply` is not widened to an interface type.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1158,12 +1136,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:29:7: Cannot pass a value as 'sink', which is declared at the interface type 'Sink': a value that can hold a Reply cannot stand at an interface type: a Reply never leaves the service code that holds it, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to 'Sink'
+error E3222: specs/deferred-reply/error.a-reply-holder-cannot-be-passed-as-an-interface-value.maxon:30:7: Cannot pass a value as 'sink', which is declared at the interface type 'Sink': a value that can hold a Reply cannot stand at an interface type: a Reply never leaves the service code that holds it, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to 'Sink'
 ```
 
 <!-- test: error.a-reply-holder-cannot-be-returned-as-an-interface-value -->
 <!-- skip: language difference: a message that calls through an interface that does not require service may wait on another party while it holds its service (E3221), where maxon counts the call as no wait, and the fix that declares the interface 'requires service' does not reach it, since the error the test expects is of an earlier stage of the check, past which a check for the fixes does not run (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 The same holds at a `return` into an interface-typed result.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1211,7 +1188,6 @@ error E3222: <fragment>:19:2: Cannot return a value from 'wrap' as the interface
 
 <!-- test: error.a-reply-holder-cannot-be-stored-in-an-interface-field -->
 <!-- skip: language difference: a message that calls through an interface that does not require service may wait on another party while it holds its service (E3221), where maxon counts the call as no wait, and the fix that declares the interface 'requires service' does not reach it, since the error the test expects is of an earlier stage of the check, past which a check for the fixes does not run (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 The same holds at a store into an interface-typed field.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1262,7 +1238,6 @@ error E3222: <fragment>:22:10: Cannot store a value into the field 'Shelf.sink',
 ```
 
 <!-- test: error.a-reply-given-to-a-function-that-answers-it-is-moved -->
-<!-- positions: moved -->
 A function that answers a `Reply` consumes it, so the caller that handed it over has no `Reply` left to answer.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1294,11 +1269,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:17:3: use of moved value 'pending': its ownership moved to the parameter 'waiting' of 'answerNow', which keeps it
+error E3102: specs/deferred-reply/error.a-reply-given-to-a-function-that-answers-it-is-moved.maxon:18:3: use of moved value 'pending': its ownership moved to parameter 'waiting'
 ```
 
 <!-- test: error.a-reply-message-parameter-given-to-a-function-that-answers-it-is-moved -->
-<!-- positions: moved -->
 A `Reply` a message receives moves the same way: the function that answers it takes it from the message's body.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1328,11 +1302,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:3: use of moved value 'parked': its ownership moved to the parameter 'waiting' of 'answerNow', which keeps it
+error E3102: specs/deferred-reply/error.a-reply-message-parameter-given-to-a-function-that-answers-it-is-moved.maxon:17:3: use of moved value 'parked': its ownership moved to parameter 'waiting'
 ```
 
 <!-- test: error.a-reply-given-to-a-function-that-parks-it-is-moved -->
-<!-- positions: moved -->
 A function that keeps the `Reply` in a container owns it too, so the caller cannot answer it afterwards.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1368,11 +1341,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:20:3: use of moved value 'pending': its ownership moved to the parameter 'waiting' of 'parkIn', which keeps it
+error E3102: specs/deferred-reply/error.a-reply-given-to-a-function-that-parks-it-is-moved.maxon:22:3: use of moved value 'pending': its ownership moved to parameter 'waiting'
 ```
 
 <!-- test: error.a-reply-given-to-a-function-in-a-loop-is-moved-in-an-earlier-lap -->
-<!-- positions: moved -->
 A loop that hands the same `Reply` to an answering function again on its next lap reads a moved value.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1409,7 +1381,6 @@ error E3102: <fragment>:18:14: use of moved value 'pending': it was moved in an 
 ```
 
 <!-- test: error.a-reply-given-to-a-function-on-one-branch-is-moved-after-the-branch -->
-<!-- positions: moved -->
 A `Reply` handed over on one branch is moved once the branches join, so answering it afterwards is refused.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1443,12 +1414,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:3: use of moved value 'pending': its ownership moved to the parameter 'waiting' of 'answerNow', which keeps it
+error E3102: specs/deferred-reply/error.a-reply-given-to-a-function-on-one-branch-is-moved-after-the-branch.maxon:20:3: use of moved value 'pending': its ownership moved to parameter 'waiting'
 ```
 
 <!-- test: error.a-reply-cannot-be-bound-as-isolated -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `Reply` is unique and stays in the code that holds it, so it is never an `isolated` value a function could borrow.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1482,7 +1452,6 @@ error E3200: <fragment>:16:14: 'pending as isolated TallyReply' is not isolated:
 ```
 
 <!-- test: error.a-reply-sent-to-a-service-is-moved-whether-or-not-the-send-lands -->
-<!-- positions: moved -->
 A send takes the `Reply` with it even when the send is refused, so the sender cannot answer it afterwards.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1525,11 +1494,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:25:3: use of moved value 'pending': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/deferred-reply/error.a-reply-sent-to-a-service-is-moved-whether-or-not-the-send-lands.maxon:26:3: use of moved value 'pending': its ownership moved to parameter 'parked'
 ```
 
 <!-- test: error.a-reply-answered-in-a-branch-and-after-it-is-refused-without-the-word-reply -->
-<!-- positions: moved -->
 No declaration in the program names `Reply`, yet `reply.later()` makes a unique value, so the answer on the branch that ran moves it and the answer after the branch reads a moved value.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1557,11 +1525,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:3: use of moved value 'pending': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/deferred-reply/error.a-reply-answered-in-a-branch-and-after-it-is-refused-without-the-word-reply.maxon:14:3: use of moved value 'pending': its ownership moved to parameter 'self'
 ```
 
 <!-- test: error.a-reply-bound-to-a-second-name-is-refused-without-the-word-reply -->
-<!-- positions: moved -->
 `let other = pending` moves the unique `Reply`, so answering `pending` afterwards reads a moved value although no declaration in the program names `Reply`.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1593,7 +1560,6 @@ error E3102: <fragment>:12:3: use of moved value 'pending': its ownership moved 
 
 <!-- test: error.an-outer-union-holding-a-reply-matched-in-a-modify-block-cannot-store-the-reply-into-the-open-region -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `pe` is declared outside `modify bx`, so the `Reply` its `match` binds is read-only there, and building `Pe.waiting(q)` into the open `Hold` would store it.
 ```maxon
 typealias Tally = int(0 to u64.max)

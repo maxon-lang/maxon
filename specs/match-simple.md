@@ -456,7 +456,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2046: specs/match-simple/error.match-enum-default.maxon:12:3: 'default' in a match on enum 'Color' must be followed by 'throws <error>' or 'panic("message")'
+error E2046: specs/match-simple/error.match-enum-default.maxon:12:3: on an enum or union, 'default' is 'default throws ...' or 'default panic(...)'
 ```
 
 <!-- test: match-enum.expression -->

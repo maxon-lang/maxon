@@ -113,7 +113,6 @@ true
 ```
 
 <!-- test: error.a-managed-read-is-refused-outside-the-library-tiers -->
-<!-- positions: moved -->
 `.managed` hands out an array's raw buffer, whose members move elements without the ownership model's
 bookkeeping. It is refused at the member.
 ```maxon
@@ -134,7 +133,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:10:9: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
+error E3185: specs/library-tier-surface/error.a-managed-read-is-refused-outside-the-library-tiers.maxon:11:9: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
 ```
 
 <!-- test: a-managed-read-compiles-in-the-library-tier -->
@@ -226,7 +225,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:4:34: '.cstr()' read from outside the library tiers: a String's raw NUL-terminated 'cstring' view is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — it has no public replacement
+error E3185: specs/library-tier-surface/error.a-cstr-call-is-refused-outside-the-library-tiers.maxon:4:34: '.cstr()' read from outside the library tiers: a String's bytes are taken as a NUL-terminated 'cstring' only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — pass the String itself
 ```
 
 <!-- test: a-cstr-call-compiles-in-the-library-tier -->
@@ -333,7 +332,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:4:21: 'cstring' named outside the library tiers: the raw NUL-terminated byte pointer type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — it has no public replacement
+error E3185: specs/library-tier-surface/error.a-cstring-type-is-refused-outside-the-library-tiers.maxon:4:21: 'cstring' named outside the library tiers: the NUL-terminated pointer type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'String'
 ```
 
 <!-- test: a-cstring-type-compiles-in-the-library-tier -->
@@ -374,7 +373,6 @@ error E3008: <fragment>:3:20: function 'String.fromCString' is not exported
 ```
 
 <!-- test: error.the-cursor-type-is-refused-outside-the-library-tiers -->
-<!-- positions: moved -->
 `__ManagedMemoryCursor` is the raw buffer's cursor, which reads a slot without the `for` loop's count of
 its source. Naming it is refused at the type.
 ```maxon
@@ -389,7 +387,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:23: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use a 'for' loop over the 'Array'
+error E3185: specs/library-tier-surface/error.the-cursor-type-is-refused-outside-the-library-tiers.maxon:4:23: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — walk an 'Array' with 'for'
 ```
 
 <!-- test: the-cursor-type-compiles-in-the-library-tier -->
@@ -422,7 +420,6 @@ end 'main'
 ```
 
 <!-- test: error.a-cursor-member-is-refused-outside-the-library-tiers -->
-<!-- positions: moved -->
 A method called on a raw cursor is a door of its own. Here it is the first door in the file: the call
 sits in `main`, above the function that hands the cursor out and the alias that names its type.
 ```maxon
@@ -445,9 +442,9 @@ end 'cursorOf'
 typealias IntCursor = __ManagedMemoryCursor with Integer
 ```
 ```maxoncstderr
-error E3185: <fragment>:9:12: '.current()' read from outside the library tiers: a raw '__ManagedMemoryCursor' is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use a 'for' loop over the 'Array'
-error E3185: <fragment>:14:16: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
-error E3185: <fragment>:17:23: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use a 'for' loop over the 'Array'
+error E3185: specs/library-tier-surface/error.a-cursor-member-is-refused-outside-the-library-tiers.maxon:10:12: '.current()' read from outside the library tiers: a raw '__ManagedMemoryCursor' is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — walk an 'Array' with 'for'
+error E3185: specs/library-tier-surface/error.a-cursor-member-is-refused-outside-the-library-tiers.maxon:15:16: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
+error E3185: specs/library-tier-surface/error.a-cursor-member-is-refused-outside-the-library-tiers.maxon:18:23: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — walk an 'Array' with 'for'
 ```
 
 <!-- test: a-cursor-member-compiles-in-the-library-tier -->
@@ -480,7 +477,6 @@ typealias IntCursor = __ManagedMemoryCursor with Integer
 ```
 
 <!-- test: error.a-buffer-member-is-refused-outside-the-library-tiers -->
-<!-- positions: moved -->
 A method called on a raw buffer is refused at the method, however the program came to hold the buffer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -503,9 +499,9 @@ end 'bufferOf'
 typealias IntBuffer = __ManagedMemory with Integer
 ```
 ```maxoncstderr
-error E3185: <fragment>:10:12: '.length()' read from outside the library tiers: a raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
-error E3185: <fragment>:15:12: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
-error E3185: <fragment>:18:23: '__ManagedMemory' named outside the library tiers: the raw buffer type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Array'
+error E3185: specs/library-tier-surface/error.a-buffer-member-is-refused-outside-the-library-tiers.maxon:11:12: '.length()' read from outside the library tiers: a raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
+error E3185: specs/library-tier-surface/error.a-buffer-member-is-refused-outside-the-library-tiers.maxon:16:12: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
+error E3185: specs/library-tier-surface/error.a-buffer-member-is-refused-outside-the-library-tiers.maxon:19:23: '__ManagedMemory' named outside the library tiers: the raw buffer type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Array'
 ```
 
 <!-- test: a-buffer-member-compiles-in-the-library-tier -->
@@ -563,12 +559,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:3:27: Unsupported: `async __Builtins.currentProcessId(…)` — `__Builtins.currentProcessId` is a runtime intrinsic the compiler lowers in place, so it names no function a green thread could start at; call it directly, or spawn a function that calls it
+error E2015: specs/library-tier-surface/an-async-builtins-call-in-the-library-tier-is-not-a-spawnable-function.maxon:3:27: `async __Builtins.currentProcessId(…)` — `__Builtins.currentProcessId` is a runtime intrinsic the compiler lowers in place, so it names no function a green thread could start at; call it directly, or spawn a function that calls it
 ```
 
 <!-- test: error.a-bare-managed-in-a-user-array-extension-is-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 Inside an `extension Array`, `managed` names the receiver's buffer field without a `self.`; it is the same
 door as `.managed`.
 ```maxon
@@ -683,7 +678,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:16: '__ManagedDirectory' named outside the library tiers: the raw OS directory handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Directory'
+error E3185: specs/library-tier-surface/error.a-managed-directory-static-is-refused-outside-the-library-tiers.maxon:3:16: '__ManagedDirectory' named outside the library tiers: the raw OS directory type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Directory' or 'FilePath'
 ```
 
 <!-- test: a-managed-directory-static-compiles-in-the-library-tier -->
@@ -717,7 +712,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:2:23: '__ManagedDirectory' named outside the library tiers: the raw OS directory handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Directory'
+error E3185: specs/library-tier-surface/error.the-managed-directory-type-is-refused-outside-the-library-tiers.maxon:2:23: '__ManagedDirectory' named outside the library tiers: the raw OS directory type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Directory' or 'FilePath'
 ```
 
 <!-- test: the-managed-directory-type-compiles-in-the-library-tier -->
@@ -827,7 +822,6 @@ false
 ```
 
 <!-- test: error.a-managed-socket-static-is-refused-outside-the-library-tiers -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let listener = try __ManagedSocket.bindListener(b"127.0.0.1".managed, port: 0) otherwise return 1
@@ -841,7 +835,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:21: '__ManagedSocket' named outside the library tiers: the raw OS socket handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'TcpClient' or 'TcpListener'
+error E3185: specs/library-tier-surface/error.a-managed-socket-static-is-refused-outside-the-library-tiers.maxon:3:21: '__ManagedSocket' named outside the library tiers: the raw OS socket type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'TcpClient' or 'TcpListener'
 ```
 
 <!-- test: a-managed-socket-static-compiles-in-the-library-tier -->
@@ -878,7 +872,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:2:19: '__ManagedSocket' named outside the library tiers: the raw OS socket handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'TcpClient' or 'TcpListener'
+error E3185: specs/library-tier-surface/error.the-managed-socket-type-is-refused-outside-the-library-tiers.maxon:2:19: '__ManagedSocket' named outside the library tiers: the raw OS socket type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'TcpClient' or 'TcpListener'
 ```
 
 <!-- test: the-managed-socket-type-compiles-in-the-library-tier -->
@@ -903,7 +897,6 @@ declared
 
 <!-- test: error.a-self-managed-read-in-an-array-extension-is-refused-at-the-field -->
 <!-- skip: minimaxon has no identity operator -->
-<!-- positions: moved -->
 An `extension Array` in a program file is not the standard library: `self.managed` is the raw buffer, and the refusal
 lands on the field itself, not on a later member.
 
@@ -990,7 +983,6 @@ error E3185: <fragment>:4:11: '.managed' read from outside the library tiers: a 
 
 <!-- test: error.a-self-managed-read-in-a-string-extension-is-refused-at-the-field -->
 <!-- skip: minimaxon has no identity operator -->
-<!-- positions: moved -->
 A `String`'s buffer is the same raw surface.
 
 ```maxon

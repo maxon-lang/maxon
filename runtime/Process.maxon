@@ -5161,8 +5161,12 @@ end 'writeFramedLines'
 
 	// hostSignal ends the open process, with the access to do it that the open did not ask for (a protected process refuses it, and
 	// not the read): the process is opened again by its id and is the one that the record keeps if its creation time is the one the
-	// open read, the handle that the record holds pinning the id for as long as it is open. A process that has ended refuses
-	// TerminateProcess with ACCESS_DENIED, which its handle's signal tells from a refusal.
+	// open read, the handle that the record holds pinning the id for as long as it is open. A process that has ended, or whose exit
+	// is under way (a job's end or another's kill reached it, and its handle is not signalled yet), refuses TerminateProcess with
+	// ACCESS_DENIED, which its handle's signal and its exit's flag (processExiting) tell from a refusal: such a kill finds the
+	// process gone, as Go's Process.Kill of one that is done answers ErrProcessDone (exec_windows.go signal, which asks only its own
+	// record of the wait and answers TerminateProcess's error for a process that ended under another's kill; libuv's uv_kill and
+	// Rust's Child::kill ask the process, as this does).
 	function hostSignal(record Count, number Count) returns Count
 		let process = processOpenedToEnd(wordAt(record, offset: openPidOffset))
 		if process == 0 'unopened'
@@ -5181,7 +5185,7 @@ end 'writeFramedLines'
 			answer = processSignalNotFound
 		end 'ended' else if dword(__Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)) == 0 'refused'
 			let error = win32Error()
-			if dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) == waitObjectSignalled 'late'
+			if dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) == waitObjectSignalled or processExiting(process) 'late'
 				answer = processSignalNotFound
 			end 'late' else if error == errorAccessDenied 'denied'
 				answer = processSignalNotPermitted

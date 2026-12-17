@@ -134,7 +134,7 @@ end 'store'
 function main() returns ExitCode
 	var counter = 0 as U16
 	store(counter)
-	return counter
+	return try counter as ExitCode otherwise panic("counter is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -151,7 +151,7 @@ function main() returns ExitCode
 	var arr = [0 as U16, 0 as U16, 0 as U16].clone()
 	try arr.set(1, value: 42) otherwise panic("test invariant: set OOB")
 	let v = try arr.get(1) otherwise 0
-	return v
+	return try v as ExitCode otherwise panic("v is not an exit code")
 end 'main'
 ```
 ```exitcode

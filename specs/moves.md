@@ -349,7 +349,6 @@ reads a moved value: **E3102**, `it was moved in an earlier iteration of this lo
 
 <!-- test: immutable-rebind-on-assign-from-outside-a-loop -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -419,7 +418,6 @@ afterwards is **E3102**. The declaration spelling, `var q = p`, moves the same w
 (`var-from-a-let-struct-moves-it`).
 
 <!-- test: immutable-rebind-on-assign-is-a-second-name -->
-<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -450,7 +448,6 @@ The assignment twin of `field-store-after-move`: `q = p` MOVES the `var` `p`, an
 `p` no longer owns.
 
 <!-- test: field-store-after-move-on-assign -->
-<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -652,7 +649,6 @@ a moved-from base is rejected at the base, before the field load is emitted. (Wi
 would return the moved struct's field: a latent use-after-free once the new owner drops first.)
 
 <!-- test: field-read-after-move -->
-<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -671,7 +667,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:9: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/moves/field-read-after-move.maxon:13:13: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 ### Field Store After Move Is Use-After-Move (Not a Revive)
@@ -683,7 +679,6 @@ owns (the one `q` holds), so it is rejected at the base. Only a FULL reassignmen
 observable wrong answer for a program the compiler must reject.
 
 <!-- test: field-store-after-move -->
-<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -703,7 +698,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:2: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/moves/field-store-after-move.maxon:13:2: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 ### Method Call After Move Is Use-After-Move
@@ -712,7 +707,6 @@ error E3102: <fragment>:13:2: use of moved value 'p': its ownership moved to ano
 as receiver. The receiver is a use of `p`, so it is rejected at the base before the call is emitted.
 
 <!-- test: method-call-after-move -->
-<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -735,7 +729,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:17:9: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/moves/method-call-after-move.maxon:17:13: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 ### A Closure Capture After a Move Is Use-After-Move
@@ -744,7 +738,6 @@ error E3102: <fragment>:17:9: use of moved value 'p': its ownership moved to ano
 owns — and would read it after that owner released it. The capture is a use of `t`, refused at the capture.
 
 <!-- test: error.a-closure-may-not-capture-a-moved-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -765,7 +758,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:30: use of moved value 't': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/moves/error.a-closure-may-not-capture-a-moved-value.maxon:15:30: use of moved value 't': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 ### Full Reassignment Revives, Then a Field Store Is Legal
@@ -1166,7 +1159,6 @@ first padded out long enough to heap allocate 1 0
 
 <!-- test: moves.error.a-var-handed-in-parentheses-to-an-isolated-parameter-is-moved -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 Parentheses around the argument change nothing: `sink((b))` consumes `b` exactly as `sink(b)` does, so reading `b` afterwards is a use of a moved value.
 
 ```maxon
@@ -1208,7 +1200,6 @@ error E3102: <fragment>:22:9: use of moved value 'b': its ownership moved to ano
 
 <!-- test: moves.error.a-door-read-on-one-branch-is-reported-at-that-read-once -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 A `var` handed to an `isolated` parameter is read first inside one branch only. The report points at that read, the read after the join is a second use of the same moved name and adds no report of its own, and the arm that never read the name does not hide the door from the join.
 
 ```maxon
@@ -1253,7 +1244,6 @@ error E3102: <fragment>:24:11: use of moved value 'b': its ownership moved to an
 
 <!-- test: moves.error.a-door-on-one-branch-is-seen-by-the-read-after-the-join -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 The door sits in one arm of an `if` and the other arm never touches the name, so the join carries the door from one edge and nothing from the other; the first read after the join is where the move is observed.
 
 ```maxon

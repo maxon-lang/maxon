@@ -182,7 +182,6 @@ error E3016: specs/interface-conformance/conformance-missing-method.maxon:10:6: 
 ```
 
 <!-- test: conformance-wrong-param-type -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -204,12 +203,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/interface-conformance/conformance-wrong-param-type.maxon:10:6: Partial interface implementation: type 'BadProcessor' has 1 method(s) with wrong signature:
+error E3016: specs/interface-conformance/conformance-wrong-param-type.maxon:11:6: Partial interface implementation: type 'BadProcessor' has 1 method(s) with wrong signature:
   - process(value Float) returns Integer (expected process(value Integer) returns Integer)
 ```
 
 <!-- test: conformance-wrong-return-type -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -231,7 +229,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/interface-conformance/conformance-wrong-return-type.maxon:10:6: Partial interface implementation: type 'BadProvider' has 1 method(s) with wrong signature:
+error E3016: specs/interface-conformance/conformance-wrong-return-type.maxon:11:6: Partial interface implementation: type 'BadProvider' has 1 method(s) with wrong signature:
   - provide() returns Float (expected provide() returns Integer)
 ```
 
@@ -296,7 +294,6 @@ end 'main'
 ```
 
 <!-- test: error.conformance-alias-crossing -->
-<!-- positions: moved -->
 A `typealias` names its own type, so a requirement spelled `A` is met only by an implementation spelling
 `A`. `B` is a different type even over the identical range, and the refusal quotes both spellings, each
 naming its own declaration.
@@ -330,12 +327,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:11:6: Partial interface implementation: type 'Widget' has 1 method(s) with wrong signature:
+error E3016: specs/interface-conformance/error.conformance-alias-crossing.maxon:13:6: Partial interface implementation: type 'Widget' has 1 method(s) with wrong signature:
   - process(value B) returns Integer (expected process(value A) returns Integer)
 ```
 
 <!-- test: error.an-interface-requirement-over-another-files-same-instance-alias-is-not-met -->
-<!-- positions: moved -->
 The same rule across two files, over a GENERIC alias. `alpha/ifc.maxon` and `beta/impl.maxon` each declare
 `Bag = Array with Integer` — one instance, two declarations — so the requirement's `alpha.Bag` is not met by
 a method taking `beta.Bag`. Both are exported from two directories, which is legal, and every file that sees
@@ -375,12 +371,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: beta/<fragment>:13:13: Partial interface implementation: type 'Store' has 1 method(s) with wrong signature:
-  - put(b beta.Bag) returns Integer (expected put(b alpha.Bag) returns Integer)
+error E3016: beta/specs/interface-conformance/error.an-interface-requirement-over-another-files-same-instance-alias-is-not-met.maxon:14:13: Partial interface implementation: type 'Store' has 1 method(s) with wrong signature:
+  - put(b Bag) returns Integer (expected put(b Bag) returns Integer)
 ```
 
 <!-- test: error.an-impl-over-another-files-same-named-alias-of-another-range-does-not-conform -->
-<!-- positions: moved -->
 The ranged form, over two RANGES. `a/` and `b/` each export `Score`, `a/`'s over `int(0 to 10)` and `b/`'s
 over `int(0 to 100)`; a type is its declaration, not its name, so the requirement's `a.Score` is not met by
 a method taking `b.Score`. Each file sees both exports, so each spells the one it means through its
@@ -417,12 +412,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: b/<fragment>:13:13: Partial interface implementation: type 'Judge' has 1 method(s) with wrong signature:
-  - rate(s b.Score) returns Integer (expected rate(s a.Score) returns Integer)
+error E3016: b/specs/interface-conformance/error.an-impl-over-another-files-same-named-alias-of-another-range-does-not-conform.maxon:14:13: Partial interface implementation: type 'Judge' has 1 method(s) with wrong signature:
+  - rate(s Score) returns Integer (expected rate(s Score) returns Integer)
 ```
 
 <!-- test: error.a-conformance-mismatch-over-a-contested-byte-array-names-it-in-source-form -->
-<!-- positions: moved -->
 The file declares its own `Byte` beside the library's, so `Bytes` is an `Array with Byte` over the
 author's two-byte `Byte` and the library's `ByteArray` is a different type. Both signature lines name
 each parameter as source spells it, and neither alias name is contested, so both stay bare.
@@ -456,7 +450,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:10:6: Partial interface implementation: type 'Store' has 1 method(s) with wrong signature:
+error E3016: specs/interface-conformance/error.a-conformance-mismatch-over-a-contested-byte-array-names-it-in-source-form.maxon:12:6: Partial interface implementation: type 'Store' has 1 method(s) with wrong signature:
   - put(b ByteArray) returns Integer (expected put(b Bytes) returns Integer)
 ```
 
@@ -573,7 +567,6 @@ end 'main'
 
 <!-- test: error.builtin-array-conformer-over-the-wrong-element -->
 <!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⭐⭐ **The compiler REFUSES A CONFORMER WHOSE BUFFER IS NOT OVER ITS OWN TYPE PARAMETER.**
 `Array with T` and `__ManagedMemory with T` are ONE `GenericInstanceId`, so a
@@ -967,7 +960,6 @@ two-components-disagreeing shape this rule closes.
 interface picked.
 
 <!-- test: error.static-requirement-not-supplied -->
-<!-- positions: moved -->
 A `static` requirement the conformer does not supply is E3016, not a failure in
 `bakeFuncAbs64Relocs`.
 ```maxon
@@ -1007,7 +999,7 @@ typealias PointBox = Box with Point
 function main() returns ExitCode
 	let p = Point.create(42)
 	let b = PointBox.create(p)
-	return b.run()
+	return try b.run() as ExitCode otherwise panic("b.run() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -1016,7 +1008,6 @@ error E3016: <fragment>:9:6: Partial interface implementation: type 'Point' is m
 ```
 
 <!-- test: error.static-requirement-not-supplied-without-witness -->
-<!-- positions: moved -->
 ⭐ **WHETHER A WITNESS TABLE IS BUILT MUST NOT DECIDE WHETHER A TYPE CONFORMS.** The identical conformance
 with no generic instantiation anywhere in the program — so no witness table, no relocation, nothing that
 could fail at link time — is the SAME E3016.
@@ -1042,7 +1033,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let p = Point.create(42)
-	return p.digest()
+	return try p.digest() as ExitCode otherwise panic("p.digest() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -1096,7 +1087,7 @@ typealias PointBox = Box with Point
 function main() returns ExitCode
 	let p = Point.create(42)
 	let b = PointBox.create(p)
-	return b.run()
+	return try b.run() as ExitCode otherwise panic("b.run() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1104,7 +1095,6 @@ end 'main'
 ```
 
 <!-- test: error.static-requirement-wrong-signature -->
-<!-- positions: moved -->
 A supplied static whose signature disagrees with the requirement reaches E3016's WRONG-SIGNATURE arm, the
 same arm an instance method reaches. Under dictionary-passing a static is dispatched through its witness
 slot, so the shapes must agree.
@@ -1134,7 +1124,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let p = Point.create(42)
-	return p.digest()
+	return try p.digest() as ExitCode otherwise panic("p.digest() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -1143,7 +1133,6 @@ error E3016: <fragment>:9:6: Partial interface implementation: type 'Point' has 
 ```
 
 <!-- test: error.static-requirement-supplied-as-instance-method -->
-<!-- positions: moved -->
 ⭐ **A RECEIVER-KIND DISAGREEMENT IS A SIGNATURE DISAGREEMENT (this compiler's own rule — neither reference has it).**
 An instance method carries `__self` at position 0 and a static does not, so an instance impl installed in a
 slot the interface declared static would be dispatched with no receiver in the register it reads `self`
@@ -1175,7 +1164,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let p = Point.create(42)
-	return p.digest()
+	return try p.digest() as ExitCode otherwise panic("p.digest() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -1184,7 +1173,6 @@ error E3016: <fragment>:9:6: Partial interface implementation: type 'Point' has 
 ```
 
 <!-- test: error.instance-requirement-supplied-as-static-method -->
-<!-- positions: moved -->
 The other direction, which accepted would be a SILENT WRONG ANSWER: an INSTANCE requirement met by a static
 would be dispatched with a receiver passed into a callee with no `self` parameter.
 ```maxon
@@ -1208,7 +1196,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let p = Point.create(42)
-	return p.x
+	return try p.x as ExitCode otherwise panic("p.x is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -1276,7 +1264,6 @@ end 'main'
 ```
 
 <!-- test: error.throws-wider-than-concrete-requirement -->
-<!-- positions: moved -->
 ⭐⭐ **THE NARROWING IS ONE-DIRECTIONAL, AND THIS IS THE CASE THAT PROVES THE PERMISSION DOES NOT SWALLOW
 THE REFUSAL.** The requirement names a CONCRETE error type, so its ordinals are exactly what the `try` at
 the dispatch decodes; an implementation declaring the abstract `throws Error` is a WIDENING — it may throw
@@ -1313,13 +1300,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:12:6: Method 'Point.digest' throws 'Error' but interface 'Digest' declares it 'throws DigestError' — a witness dispatch types its caught error off the INTERFACE, so the impl's error would be decoded as 'DigestError'
-error E3113: <fragment>:17:11: 'throws Error' names an INTERFACE. A caught error is decoded off the DECLARED clause, and an interface declares no case to decode — a payload-carrying conformer arrives as a heap box pointer that would be read back as an ordinal and never released. Name the error enum or union this function actually throws
+error E3016: specs/interface-conformance/error.throws-wider-than-concrete-requirement.maxon:12:6: Partial interface implementation: type 'Point' has 1 method(s) with wrong signature:
+  - digest() returns <invalid> (expected digest() returns Code throws DigestError)
+error E3113: specs/interface-conformance/error.throws-wider-than-concrete-requirement.maxon:19:11: 'throws Error' names an INTERFACE. A caught error is decoded off the DECLARED clause, and an interface declares no case to decode — a payload-carrying conformer arrives as a heap box pointer that would be read back as an ordinal and never released. Name the error enum or union this function actually throws
 ```
 
 <!-- test: error.boxed-throws-under-abstract-requirement -->
 <!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
-<!-- positions: moved -->
 ⭐⭐ **THE RELAXATION STOPS AT THE FLAG SHAPE, AND THAT BOUNDARY IS A MEMORY-SAFETY OBLIGATION RATHER THAN A
 WRONG ANSWER.** An abstract requirement declares no case, so a `try` at the dispatch catches it through the
 SCALAR `ordinal + bias` ABI — while a payload-carrying union hands its error over as a heap BOX POINTER. Were
@@ -1368,7 +1355,6 @@ error E3016: <fragment>:12:6: Method 'Point.digest' throws 'BoxedError' but inte
 ```
 
 <!-- test: error.throws-unknown-requirement-type-is-not-abstract -->
-<!-- positions: moved -->
 ⭐⭐ **AN UNRESOLVABLE REQUIREMENT TYPE IS A MISTAKE, NOT AN ABSTRACT ERROR CHANNEL.** `throws Bogus` names
 neither a declared enum nor an interface, so nothing licenses an implementation to name something else — a
 rule keyed only on "the requirement decodes nothing" would have let a typo'd requirement accept any error
@@ -1404,11 +1390,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:12:6: Method 'Point.digest' throws 'DigestError' but interface 'Digest' declares it 'throws Bogus' — a witness dispatch types its caught error off the INTERFACE, so the impl's error would be decoded as 'Bogus'
+error E3016: specs/interface-conformance/error.throws-unknown-requirement-type-is-not-abstract.maxon:12:6: Partial interface implementation: type 'Point' has 1 method(s) with wrong signature:
+  - digest() cannot meet Digest's requirement, whose 'throws' names no declared enum or union: name the error enum or union in Digest
 ```
 
 <!-- test: error.throws-requirement-shadowed-by-a-user-enum-is-concrete -->
-<!-- positions: moved -->
 ⭐⭐ **`Error` IS A NAME, NOT A KEYWORD — AND A USER MAY DECLARE AN `enum Error`, WHICH MAKES THE REQUIREMENT
 CONCRETE AGAIN.** Interface LOOKUP resolves `Error` to the synthesized marker whatever else is declared, so a
 narrowing rule keyed on "the requirement names an interface" ALONE would grant the exemption here — while the
@@ -1451,12 +1437,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:17:6: Method 'Point.digest' throws 'OtherError' but interface 'Digest' declares it 'throws Error' — a witness dispatch types its caught error off the INTERFACE, so the impl's error would be decoded as 'Error'
+error E3016: specs/interface-conformance/error.throws-requirement-shadowed-by-a-user-enum-is-concrete.maxon:17:6: Partial interface implementation: type 'Point' has 1 method(s) with wrong signature:
+  - digest() returns Code throws OtherError (expected digest() returns Code throws Error)
 ```
 
 <!-- test: error.throws-unresolvable-impl-type-under-abstract-requirement -->
 <!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
-<!-- positions: moved -->
 ⭐⭐ **THE MIRROR OF THE CASE ABOVE, ON THE IMPLEMENTATION'S SIDE.**
 `error.throws-unknown-requirement-type-is-not-abstract` establishes that a REQUIREMENT naming nothing is a
 mistake and not a licence. The IMPLEMENTATION owes the identical argument: the guard that keeps the
@@ -1502,7 +1488,6 @@ error E3113: <fragment>:13:11: 'throws Bogus' names no declared enum or union. A
 
 <!-- test: error.literal-marker-conformer-would-be-dropped-through-the-wrong-cascade -->
 <!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The record a marker conformer gets is a BYTE RECORD, and its cascade is a STRUCT's
 
@@ -1544,7 +1529,6 @@ error E2015: <fragment>:8:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 
 <!-- test: error.literal-marker-conformer-would-be-cloned-through-the-wrong-cascade -->
 <!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The clone half of the same refusal
 
@@ -1589,7 +1573,6 @@ error E2015: <fragment>:8:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 
 <!-- test: error.literal-marker-conformer-cannot-hold-what-its-literal-was-given -->
 <!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### ⚠ THE SILENT ONE — a field written `false` that reads back TRUE
 
@@ -1628,7 +1611,6 @@ error E2015: <fragment>:7:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 
 <!-- test: error.char-literal-marker-conformer-is-refused-too -->
 <!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### `BuiltinCharLiteral` is refused by the same door
 
@@ -1732,7 +1714,6 @@ end 'main'
 ```
 
 <!-- test: error.a-requirement-return-alias-is-not-met-by-another-alias -->
-<!-- positions: moved -->
 A requirement's return type is the alias it names, as a parameter's is: `Other` is a second alias of the
 same instance as `IntArray`, so a `make()` returning `Other` does not meet a requirement returning
 `IntArray`.
@@ -1758,6 +1739,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:10:6: Partial interface implementation: type 'Builder' has 1 method(s) with wrong signature:
+error E3016: specs/interface-conformance/error.a-requirement-return-alias-is-not-met-by-another-alias.maxon:12:6: Partial interface implementation: type 'Builder' has 1 method(s) with wrong signature:
   - make() returns Other (expected make() returns IntArray)
 ```

@@ -753,7 +753,6 @@ end 'main'
 ```
 
 <!-- test: error.enum-method-non-exported-cross-file -->
-<!-- positions: moved -->
 ```maxon
 // --- file: signal/signal.maxon
 export enum Signal
@@ -778,7 +777,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/enum-full/error.enum-method-non-exported-cross-file.maxon:18:7: function 'Signal.isOn' is not exported
+error E3008: specs/enum-full/error.enum-method-non-exported-cross-file.maxon:18:7: 'Signal.isOn' is not exported from module signal: mark it 'export' to use it from the project root
 ```
 
 <!-- test: union-method-no-assoc-values -->
@@ -828,7 +827,7 @@ end 'Outcome'
 
 function main() returns ExitCode
 	let o = Outcome.failure(42)
-	return o.statusCode()
+	return try o.statusCode() as ExitCode otherwise panic("o.statusCode() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -856,7 +855,7 @@ end 'Outcome'
 // --- file: main.maxon
 function main() returns ExitCode
 	let o = outcome.Outcome.failure(7)
-	return o.statusCode()
+	return try o.statusCode() as ExitCode otherwise panic("o.statusCode() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1309,7 +1308,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3034: specs/enum-full/error.fromName-invalid-case.maxon:8:25: no enum case named 'invalid_case_name_that_does_not_exist': 'Direction'
+error E3034: specs/enum-full/error.fromName-invalid-case.maxon:8:25: unknown enum case: 'invalid_case_name_that_does_not_exist'
 ```
 
 <!-- test: error.fromName-wrong-arg-count -->

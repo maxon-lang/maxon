@@ -157,7 +157,6 @@ end 'fromOther'
 
 
 <!-- test: error.exported-global-in-two-files-one-directory -->
-<!-- positions: moved -->
 The same refusal with both declarations in ONE directory, pinning that it is not a directory
 rule wearing a duplicate's clothes: a global's name is flat and project-wide, so the two files'
 relative position never enters into it.
@@ -360,7 +359,7 @@ export let counter = 10
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return alpha.seed(counter: 4, step: 2) + alpha.counter + beta.counter - 11
+	return try alpha.seed(counter: 4, step: 2) + alpha.counter + beta.counter - 11 otherwise panic("the sum is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -369,7 +368,6 @@ end 'main'
 
 <!-- test: error.a-local-and-a-parameter-named-like-a-contested-binding-are-reported-by-their-own-name -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 A local and a parameter that shadow `alpha/`'s `let counter` are block-scope names: the diagnostics name them as
 written, and the read of the binding before the local that shadows it stays a read of the binding.
 ```maxon

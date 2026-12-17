@@ -605,7 +605,6 @@ end 'main'
 
 <!-- test: error.clone-of-a-record-holding-an-interface-whose-conformer-owns-a-handle-is-refused -->
 <!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ### The clone is admitted only if EVERY conformer can be copied
 The conformer a field holds is not known until it runs, so the gate is the whole program's roster of
 conformers. One that cannot be duplicated refuses the clone at compile time, naming the field, the
@@ -784,7 +783,6 @@ end 'main'
 
 <!-- test: error.a-conformer-that-holds-the-same-interface-is-a-type-cycle-and-the-clone-gate-terminates -->
 <!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ### A conformer holding its own interface is a reference cycle
 A type that conforms to `Shape` and holds a `Shape` is undeclarable: `TypeCycleCheck` refuses it with
 E4014, which is the output pinned here. The case exists for the walk that runs BEFORE that check —
@@ -852,7 +850,6 @@ error E4014: <fragment>:25:6: type 'Scaled' contains a reference cycle (via Scal
 
 <!-- test: error.clone-of-a-record-holding-an-interface-a-handle-owner-conforms-to-through-an-extension-is-refused -->
 <!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ### The roster counts extensions, and follows `extends`
 A conformance declared by `extension T implements I` is a conformance, and a conformer of an
 interface that `extends` `Shape` is a conformer of `Shape`. A roster reading only the type
@@ -1112,7 +1109,6 @@ nested payload independent
 ```
 
 <!-- test: eq-requires-equatable -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1136,7 +1132,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/memory-safety/eq-requires-equatable.maxon:16:7: type mismatch: 'cannot compare Callback with Callback'
+error E3005: specs/memory-safety/eq-requires-equatable.maxon:17:7: cannot compare two values of 'Callback' with '==': 'Callback' declares no 'equals', so the comparison would be answered by the two values' addresses; declare 'equals', or compare the contents explicitly
 ```
 
 <!-- test: shared-record-not-written-through-a-field-assign -->

@@ -95,7 +95,6 @@ end 'main'
 
 <!-- test: underscore-discard -->
 <!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
-<!-- positions: moved -->
 ```maxon
 
 function main() returns ExitCode
@@ -368,7 +367,6 @@ end 'main'
 
 <!-- test: unused-closure-param -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)

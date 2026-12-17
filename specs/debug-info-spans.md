@@ -118,7 +118,7 @@ function main() returns ExitCode
 	let d = pick(0)
 	let q = try (n / d) otherwise 77
 	print("after\n")
-	return q as ExitCode
+	return try q as ExitCode otherwise panic("q is not an exit code")
 end 'main'
 ```
 ```stdout
@@ -171,7 +171,7 @@ typealias NumChain = Chain with Num
 
 function main() returns ExitCode
 	let ch = NumChain.create(1)
-	return ch.churn(0)
+	return try ch.churn(0) as ExitCode otherwise panic("ch.churn(0) is not an exit code")
 end 'main'
 ```
 ```stdout

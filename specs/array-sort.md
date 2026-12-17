@@ -1591,7 +1591,6 @@ compared 912 arrays, 0 disagreed
 ## Duplicate-heavy inputs
 
 <!-- test: error.a-let-adversary-a-comparator-closure-writes-is-refused -->
-<!-- positions: moved -->
 The adversary is a `let` handed to `sortAgainst`, whose comparator closure writes the adversary it captured: `SortComparator` does not declare `mutates captures`, so the closure is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1684,7 +1683,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:67:15: function value for 'Array.SortComparator' writes data it captured, but 'Array.SortComparator' does not declare `mutates captures`
+error E3210: specs/array-sort/error.a-let-adversary-a-comparator-closure-writes-is-refused.maxon:65:84: function value for 'fn(Integer, Integer) returns Ordering' writes data it captured, but 'fn(Integer, Integer) returns Ordering' does not declare `mutates captures`
 ```
 
 <!-- test: sort-duplicate-heavy-arrays-come-out-sorted -->

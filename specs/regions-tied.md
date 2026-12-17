@@ -17,7 +17,6 @@ replaced in the callee but never moved out or aliased. The array a `for` drains 
 ## Tests
 
 <!-- test: a-tied-promise-returned-is-refused -->
-<!-- positions: moved -->
 `bump` takes the mutable `row`, so the promise `async bump(row)` is tied to this call and cannot be returned.
 
 ```maxon
@@ -52,11 +51,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:20:2: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-tied/a-tied-promise-returned-is-refused.maxon:21:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: a-tied-promise-never-awaited-is-refused -->
-<!-- positions: moved -->
 The promise is tied to `row`, so the function must await it before it returns.
 
 ```maxon
@@ -84,11 +82,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:23:2: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 20:20 still holds the data it was given: `await later` or call `later.cancel()` before this exit
+error E3212: specs/regions-tied/a-tied-promise-never-awaited-is-refused.maxon:22:2: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 20:14 still holds the data it was given: `await later` or call `later.cancel()` before this exit
 ```
 
 <!-- test: a-tied-promise-held-in-a-field-is-refused -->
-<!-- positions: moved -->
 A tied promise lives only in a local, so storing it in a field is refused.
 
 ```maxon
@@ -125,12 +122,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:29:21: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-tied/a-tied-promise-held-in-a-field-is-refused.maxon:30:24: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: a-mutable-isolated-parameter-moved-out-of-the-callee-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `mutable isolated` parameter is by reference, so the callee may not move it out: the caller's variable would name a region another owner holds.
 
 ```maxon
@@ -186,7 +182,6 @@ end 'main'
 
 <!-- test: the-array-a-for-loop-drains-is-read-only-in-the-body -->
 <!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-<!-- positions: moved -->
 `for` drains `pending`, moving each promise out, so a push to `pending` inside the body writes the array the loop is draining.
 
 ```maxon
@@ -252,7 +247,6 @@ end 'main'
 ```
 
 <!-- test: a-tied-promise-passed-to-a-function-is-refused -->
-<!-- positions: moved -->
 A promise argument always moves, so a tied promise passed to any parameter is kept by the callee and refused.
 
 ```maxon
@@ -287,11 +281,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:26:10: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-tied/a-tied-promise-passed-to-a-function-is-refused.maxon:27:17: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: a-tied-promise-captured-by-a-closure-is-refused -->
-<!-- positions: moved -->
 A closure that captures a tied promise would carry the coroutine out of the function, so the capture is refused.
 
 ```maxon
@@ -320,11 +313,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:21:30: a promise cannot be borrowed through 'await': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. This one is a closure's capture: the closure owns it for as long as the closure lives, and its body may run any number of times, so no run of it may give the promise away. Await it in the function that spawned it, or hand the closure what it needs as a parameter
+error E3141: specs/regions-tied/a-tied-promise-captured-by-a-closure-is-refused.maxon:21:36: the closure captures the promise 'later', and its body may run any number of times, so no run of it may give the promise away: await it in the function that started it, or hand the closure what it needs as a parameter
 ```
 
 <!-- test: a-tied-promise-pushed-into-an-array-is-refused -->
-<!-- positions: moved -->
 A container holds its promises past the statement, so a tied promise cannot be pushed into one.
 
 ```maxon
@@ -356,12 +348,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:23:10: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-tied/a-tied-promise-pushed-into-an-array-is-refused.maxon:25:15: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: a-conditional-await-does-not-drain-a-tied-promise -->
 <!-- skip: language difference: a let parameter is a read-only place, so the converted callee takes the row as mutates, and the caller's read of it while the coroutine holds it is E3102 before the exit that maxon refuses (docs/DIFFERENCES.md: a let is read-only) -->
-<!-- positions: moved -->
 The `await` runs in one `cond` arm only, so on the other path the function returns with the coroutine still holding `row`.
 
 ```maxon
@@ -397,7 +388,6 @@ error E3212: <fragment>:22:2: this exit leaves the tied promise of the `async` c
 
 <!-- test: a-function-that-writes-the-drained-array-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `grow` pushes to the array `drain` is draining, so the call inside the body is refused.
 
 ```maxon
@@ -433,7 +423,6 @@ error E3207: <fragment>:20:8: 'grow' needs a writable parameter 'items' at line 
 
 <!-- test: clearing-the-drained-array-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The body clears the array it drains, which is a write the loop does not allow.
 
 ```maxon
@@ -465,7 +454,6 @@ error E3207: <fragment>:16:3: 'clear' needs a writable receiver at line 306; 'pe
 
 <!-- test: a-mutable-isolated-parameter-aliased-by-a-let-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `mutable isolated` parameter is by reference, so binding it to a second name aliases a region the caller still owns.
 
 ```maxon
@@ -496,7 +484,6 @@ error E3202: <fragment>:13:14: a `mutable isolated` parameter is by reference: t
 
 <!-- test: a-mutable-isolated-parameter-pushed-into-an-array-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Pushing the `mutable isolated` parameter into an array moves it out of the caller's variable.
 
 ```maxon
@@ -529,7 +516,6 @@ error E3202: <fragment>:15:11: a `mutable isolated` parameter is by reference: t
 
 <!-- test: a-mutable-isolated-parameter-passed-to-a-keeping-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `adopt` takes its `isolated` parameter by move, so handing it the caller's by-reference region would give two owners.
 
 ```maxon
@@ -563,7 +549,6 @@ error E3202: <fragment>:17:15: a `mutable isolated` parameter is by reference: t
 
 <!-- test: a-mutable-isolated-parameter-stored-in-a-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Storing the `mutable isolated` parameter in a field leaves the caller's variable naming a region the field now owns.
 
 ```maxon
@@ -602,7 +587,6 @@ error E3202: <fragment>:20:15: a `mutable isolated` parameter is by reference: t
 
 <!-- test: the-array-a-for-loop-drains-is-read-only-for-unique-elements -->
 <!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-<!-- positions: moved -->
 `for` moves each `Ticket` out of `tickets`, so a push to `tickets` inside the body writes the array being drained.
 
 ```maxon
@@ -708,7 +692,6 @@ end 'main'
 
 <!-- test: a-mutable-isolated-method-parameter-passed-to-an-isolated-method-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A method parameter that is not by reference takes the region, so the caller's variable would then name a region another owner holds.
 
 ```maxon
@@ -791,7 +774,6 @@ end 'main'
 ```
 
 <!-- test: a-local-whose-last-use-is-the-async-argument-is-still-tied -->
-<!-- positions: moved -->
 A plain record local has no move: `row` stays readable and other names may alias it, so handing it to `async` as its last use does not untie the promise, and returning that promise is refused.
 
 ```maxon
@@ -825,11 +807,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-tied/a-local-whose-last-use-is-the-async-argument-is-still-tied.maxon:22:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: an-await-in-one-match-arm-does-not-drain-a-tied-promise -->
-<!-- positions: moved -->
 The `await` is the whole body of the `loud` arm, which opens no scope of its own, so only the control flow shows that the `quiet` path leaves the function with the coroutine still holding `row`.
 
 ```maxon
@@ -866,11 +847,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:28:2: this exit leaves the tied promise of the `async` call at 25:20 neither awaited nor cancelled: `await` it or call `.cancel()` on it before this exit
+error E3212: specs/regions-tied/an-await-in-one-match-arm-does-not-drain-a-tied-promise.maxon:31:2: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 25:14 still holds the data it was given: `await later` or call `later.cancel()` before this exit
 ```
 
 <!-- test: an-early-return-without-an-await-or-cancel-is-refused -->
-<!-- positions: moved -->
 The `return 0` leaves `leave` while the coroutine still holds `row`, so it must `await` or `.cancel()` the promise first.
 
 ```maxon
@@ -906,11 +886,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:22:3: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 19:20 still holds the data it was given: `await later` or call `later.cancel()` before this exit
+error E3212: specs/regions-tied/an-early-return-without-an-await-or-cancel-is-refused.maxon:21:3: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 19:14 still holds the data it was given: `await later` or call `later.cancel()` before this exit
 ```
 
 <!-- test: a-propagating-try-between-the-async-and-the-await-is-refused -->
-<!-- positions: moved -->
 The failed `try` leaves `leave` with the coroutine still holding `row`, so the exit must `await` or `.cancel()` the promise first.
 
 ```maxon
@@ -955,7 +934,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:32:14: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 31:20 still holds the data it was given: `await later` or call `later.cancel()` before this exit
+error E3212: specs/regions-tied/a-propagating-try-between-the-async-and-the-await-is-refused.maxon:31:18: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 30:14 still holds the data it was given: `await later` or call `later.cancel()` before this exit
 ```
 
 <!-- test: an-early-return-cancels-the-tied-coroutine-and-waits-for-it -->
@@ -1194,7 +1173,6 @@ end 'main'
 ```
 
 <!-- test: an-async-over-a-construction-that-embeds-the-callers-mutable-local-is-tied -->
-<!-- positions: moved -->
 `Handler.create` stores the caller's `server`, and `main` reads `server` again after the coroutine ran, so the coroutine holds data the caller still uses: the promise is tied and may not be stored in `wakes`.
 
 ```maxon
@@ -1240,7 +1218,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:32:8: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-tied/an-async-over-a-construction-that-embeds-the-callers-mutable-local-is-tied.maxon:35:13: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: an-async-over-a-shared-value-clone-is-untied -->
@@ -1285,7 +1263,6 @@ end 'main'
 
 <!-- test: an-async-over-a-reader-taken-from-a-field-is-tied -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- positions: moved -->
 `take` is a method of `slot.child`, which the caller can still reach and write, so the `Reader` it builds is not a clean input: the promise is tied and may not be stored in `wakes`.
 
 ```maxon
@@ -1348,7 +1325,6 @@ error E3212: <fragment>:46:8: the promise of this `async` call is tied to the mu
 
 <!-- test: cancelling-a-joined-tied-promise-reports-the-borrow-alone -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `settle` cancels the join of two tied promises, which is refused as a borrow of a promise no frame owns. The refused body is unknown, so no wait is reported about the call to `settle` inside the window.
 
 ```maxon
@@ -1398,7 +1374,6 @@ error E3141: <fragment>:31:9: a promise cannot be borrowed through 'cancel': it 
 
 <!-- test: a-function-with-an-abandoned-body-called-inside-a-modify-window-reports-only-the-syntax-error -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `settle` is abandoned at its syntax error, so whether it waits is unknown: the call to it inside the window is not
 reported as one that may wait. `other` is an independent error and stays reported.
 
@@ -1432,7 +1407,6 @@ error E2004: <fragment>:11:11: Cannot operate on Tally and String
 ```
 
 <!-- test: a-generic-callee-given-to-async-ties-its-promise -->
-<!-- positions: moved -->
 `work` is generic, so the call is to an instance of it, and the promise of `async work(1, row: row)` is tied to `row` as the promise of a plain callee is.
 
 ```maxon
@@ -1466,7 +1440,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:20:2: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-tied/a-generic-callee-given-to-async-ties-its-promise.maxon:20:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: an-isolated-two-field-reader-handed-to-a-coroutine-stays-untied -->
@@ -1517,7 +1491,6 @@ end 'main'
 
 <!-- test: overwriting-a-tied-promise-in-a-loop-without-an-await-is-refused -->
 <!-- skip: language difference: a tied promise is bound by the declaration of a local that ends inside the scope of what it borrows, so the assignment of one to a variable declared before it is E3212 beside the overwrite that maxon refuses (docs/DIFFERENCES.md: A tied promise is bound by the declaration of a local) -->
-<!-- positions: moved -->
 The assignment drops the promise the loop header carries, so every overwrite of an unawaited tied promise is refused as an exit is.
 
 ```maxon

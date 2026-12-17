@@ -4724,7 +4724,6 @@ end 'main'
 ```
 
 <!-- test: a-read-only-list-element-returned-through-a-cursor-into-a-var-then-written-is-refused -->
-<!-- positions: moved -->
 `pick` hands back an element of a list whose elements are read-only, reached through the list's cursor, so
 the binding that takes it may not write it.
 ```maxon
@@ -4757,12 +4756,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:26:2: cannot write 'n' through 'q', which is immutable
+error E3197: specs/borrow-liveness/a-read-only-list-element-returned-through-a-cursor-into-a-var-then-written-is-refused.maxon:23:12: the consumes parameter 'value' of '(List with Element).append' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: an-array-extension-element-of-read-only-elements-into-a-var-then-written-is-refused -->
 <!-- skip: language difference: a frozen value is a type, frozen with T, and thaw gives a fresh one, where maxon recovers immutability from facts about a value's history, so a value that went through freeze and thaw is not read-only here (docs/DIFFERENCES.md: region capabilities) -->
-<!-- positions: moved -->
 `head` hands back the array's stored element, and the array's elements are read-only, so the binding
 that takes it may not write it, whoever declared the member.
 ```maxon
@@ -4799,7 +4797,6 @@ error E3197: <fragment>:24:2: cannot write 'n' through 'q', which is immutable
 
 <!-- test: an-array-extension-forwarding-a-stored-element-of-read-only-elements-is-not-written-through -->
 <!-- skip: language difference: a frozen value is a type, frozen with T, and thaw gives a fresh one, where maxon recovers immutability from facts about a value's history, so a value that went through freeze and thaw is not read-only here (docs/DIFFERENCES.md: region capabilities) -->
-<!-- positions: moved -->
 `front` returns what `head` returns, an element of the array whose elements are read-only, so no binding that takes it may write it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5237,7 +5234,6 @@ d=68064
 
 <!-- test: error.a-for-over-a-frozen-list-writes-its-element-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 A `for` over a frozen `List` hands out the element records the list holds, so writing one is a write through frozen data.
 ```maxon
 typealias Num = int(i64.min to i64.max)

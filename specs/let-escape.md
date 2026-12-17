@@ -510,7 +510,6 @@ end 'main'
 
 <!-- test: let-escape.error.a-static-lets-record-pushed-into-a-global-container-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `static let` is `immutable` image data, and an element of a plain `Array with Box` is a place something may write, so pushing the `let`'s record into one is refused; declare the element `immutable Box`, or push a `clone()`.
 
 ```maxon
@@ -550,7 +549,6 @@ error E3196: <fragment>:16:16: cannot store an immutable 'Box' into 'an element 
 
 <!-- test: let-escape.error.a-static-lets-record-handed-to-a-callee-that-keeps-it-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `stash` keeps its parameter in a container and in a field, so handing it a `static let` is refused; pass a `clone()`.
 
 ```maxon
@@ -601,7 +599,6 @@ error E3207: <fragment>:37:8: 'stash' writes 'b' (line 24: `registry.push(b)`); 
 
 <!-- test: let-escape.error.a-static-lets-record-handed-to-a-factory-that-keeps-it-in-a-field-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `Holder.create` keeps its parameter in a `var` field, so handing it a `static let` is refused; pass a `clone()`.
 
 ```maxon
@@ -637,7 +634,6 @@ error E3197: <fragment>:25:2: cannot write 'n' through 'h.box', which is read-on
 
 <!-- test: let-escape.error.a-static-lets-record-pushed-into-a-local-array-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A local array's element is a mutable place, so pushing a `static let`'s record into it is refused.
 
 ```maxon
@@ -669,7 +665,6 @@ error E3196: <fragment>:18:13: cannot store an immutable 'Box' into 'an element 
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-literal-a-map-and-a-global-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An array literal's element and a field of a `var` holder are each a mutable place, so storing a `static let`'s record into either is refused.
 
 ```maxon
@@ -724,7 +719,6 @@ error E3196: <fragment>:33:13: cannot store an immutable 'Box' into 'an element 
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-literal-and-a-map-value-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An array literal's element is a mutable place, so storing a `static let`'s record into it is refused.
 
 ```maxon
@@ -759,7 +753,6 @@ error E3196: <fragment>:17:13: cannot store an immutable 'Box' into 'an element 
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-map-value-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A value handed to `upsert` is stored in a mutable place, so storing a `static let`'s record into a map value is refused.
 
 ```maxon
@@ -922,7 +915,7 @@ function main() returns ExitCode
 	Scheduler.yield()
 	print("{b.n}\n")
 	let r = await task
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("r is not an exit code")
 end 'main'
 ```
 ```stdout
@@ -2279,7 +2272,6 @@ end 'main'
 
 <!-- test: let-escape.error.a-record-stored-by-a-callback-is-written -->
 <!-- skip: language difference: a closure's purity and capabilities are not checked beyond its writes, and a write to what it borrows is E3210's write rule or a let's (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
-<!-- positions: moved -->
 The function value writes its parameter `r` by pushing the record into it, but `Taker` does not declare that parameter `mutable`, so converting the function value to `Taker` is refused.
 
 ```maxon
@@ -2353,7 +2345,6 @@ error E3210: <fragment>:60:18: function value for 'Taker' writes its parameter '
 ```
 
 <!-- test: let-escape.error.a-record-stored-through-a-witness-method-is-written -->
-<!-- positions: moved -->
 `ListSink.take` writes its receiver by pushing the record into the sink's container, but the requirement `Sink.take` does not declare `mutable self`, so the conformer is refused.
 
 ```maxon
@@ -2432,7 +2423,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:52:11: 'ListSink.take' writes its receiver, but 'Sink.take' does not declare `mutable self`
+error E3210: specs/let-escape/let-escape.error.a-record-stored-through-a-witness-method-is-written.maxon:53:11: 'ListSink.take' writes its receiver, but 'Sink.take' does not declare `mutable self`
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-sibling-record-is-written-by-the-siblings-method -->
@@ -3048,7 +3039,6 @@ a7
 
 <!-- test: let-escape.error.a-static-lets-record-a-call-hands-back-cannot-be-stored-where-it-is-written -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `pick` returns a `static let`, which is `immutable`, so its result is declared `immutable`; storing the call's result into a `var` field is refused and asks for a `clone()`.
 
 ```maxon

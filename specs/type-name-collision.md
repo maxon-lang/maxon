@@ -194,7 +194,6 @@ writes at a call site, and a witness label is a name no source can spell.
 ## Tests
 
 <!-- test: error.type-then-typealias -->
-<!-- positions: moved -->
 The silent case. `Box` is declared as a `type` and then as a ranged `typealias`; without the rule the
 alias is discarded with no diagnostic at all and this program compiles and returns 7.
 ```maxon
@@ -216,12 +215,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:11:11: duplicate definition of 'Box' — already declared as `type Box`
+error E3006: specs/type-name-collision/error.type-then-typealias.maxon:12:11: duplicate definition of 'Box' — already declared as `type Box`
 ```
 
 
 <!-- test: error.typealias-then-type -->
-<!-- positions: moved -->
 The same collision written the other way round. It is reported at the `type`, which is the later
 declaration here — never at the alias, which is fine on its own.
 ```maxon
@@ -238,12 +236,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:5:6: duplicate definition of 'Box' — already declared as `typealias Box`
+error E3006: specs/type-name-collision/error.typealias-then-type.maxon:6:6: duplicate definition of 'Box' — already declared as `typealias Box`
 ```
 
 
 <!-- test: error.a-struct-of-a-name-a-private-alias-also-holds-is-not-offered-a-cast -->
-<!-- positions: moved -->
 `lib/main.maxon` means the STRUCT `Box`, while `b.maxon` means its own ranged alias by the same spelling. A `Box` struct handed to a ranged parameter is a record meeting a number, which no `as` converts, so the refusal names no cast.
 ```maxon
 // --- file: lib/a.maxon
@@ -279,7 +276,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: lib/<fragment>:32:10: argument type mismatch for 's': expected 'Small', got 'Box'
+error E3005: lib/specs/type-name-collision/error.a-struct-of-a-name-a-private-alias-also-holds-is-not-offered-a-cast.maxon:31:10: argument type mismatch for 's': expected 'Small', got 'Box'
 ```
 
 <!-- test: crossfile-type-and-file-private-typealias-coexist -->
@@ -450,7 +447,6 @@ b 7 7
 ```
 
 <!-- test: error.a-generic-alias-beside-a-type-of-its-name-refuses-another-alias-of-its-instance -->
-<!-- positions: moved -->
 `lib/` names `Array with Integer` as `Xs` while `shapes/` declares `type Xs`, so `lib/` spells its own alias
 `lib.Xs`. `app/` names the same instance `Ys`: two aliases are two types, so a `Ys` does not reach a parameter
 declared `lib.Xs`, whatever else in the program wears the name `Xs`.
@@ -483,7 +479,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:25:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: app/specs/type-name-collision/error.a-generic-alias-beside-a-type-of-its-name-refuses-another-alias-of-its-instance.maxon:26:13: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
 ```
 
 <!-- test: error.duplicate-type-same-file -->
@@ -573,7 +569,6 @@ end 'main'
 
 <!-- test: error.two-directories-each-declare-a-type-of-one-name-beside-two-extensions-declaring-its-alias -->
 <!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-<!-- positions: moved -->
 Two copies of a `type` that declares a generic-instance alias, in two directories, beside two copies of an
 `extension` of an interface both implement that declares the same alias. Each extension publishes `Items` onto both
 directories' `Box`, after the two `type` declarations have already contested it, and the second extension reads
@@ -760,7 +755,6 @@ error E3006: <fragment>:7:7: duplicate definition of 'Tag' — already declared 
 
 
 <!-- test: error.duplicate-function-alias-same-file -->
-<!-- positions: moved -->
 Two typealiases in one file are E3061 whichever FORM they take — the code already covers the ranged
 pair (`specs/export-keyword.md`'s `error.duplicate-typealias-same-file`), and a function alias
 declared twice is the same fact: no qualification could disambiguate two declarations in one file.
@@ -776,12 +770,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3061: <fragment>:3:11: Duplicate typealias 'Handler'
+error E3061: specs/type-name-collision/error.duplicate-function-alias-same-file.maxon:4:11: Duplicate typealias 'Handler'
 ```
 
 
 <!-- test: error.duplicate-alias-same-file-while-another-file-declares-it -->
-<!-- positions: moved -->
 The carve-out is per PAIR, and the pair that matters is the newcomer against the declaration that
 most recently claimed the name — **never** against the first one. `a.maxon` declares `L` and `b.maxon`
 declares it twice: `b.maxon`'s second `L` is a same-file duplicate and stays E3061, exactly as it
@@ -807,13 +800,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: b/<fragment>:11:11: Duplicate typealias 'L'
+error E3061: b/specs/type-name-collision/error.duplicate-alias-same-file-while-another-file-declares-it.maxon:12:11: Duplicate typealias 'L'
 ```
 
 
 <!-- test: error.duplicate-generic-alias-same-file-while-another-file-declares-it -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 The same hole for the GENERIC-INSTANCE form. The directory-local carve-out must not hand a generic alias
 a way to stay unchecked for duplication.
 ```maxon
@@ -986,7 +978,6 @@ ab
 
 <!-- test: error.crossfile-generic-and-ranged-alias-the-unused-ranged-one-is-reported -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 One name, two alias FORMS in two files, and only one of them is spelled. `a.maxon` names its own
 generic-instance `Thing`; `b.maxon`'s ranged `Thing` is written nowhere, so E3062 is what that
 declaration has earned. The cross-file credit a generic-instance alias gets is keyed on the bare
@@ -1036,7 +1027,6 @@ error E3062: b/<fragment>:24:11: unused typealias: 'Thing'
 
 <!-- test: error.crossfile-generic-and-ranged-alias-the-unused-generic-one-is-reported -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 The same pair the other way round, and it fails the same way. `b.maxon` spells `Thing` meaning its
 OWN ranged alias; `a.maxon`'s generic-instance `Thing` is written nowhere. A spelling credits the
 declaration it resolves to and no other, so the file that wrote the name decides what the name meant
@@ -1087,7 +1077,6 @@ error E3062: a/<fragment>:16:11: unused typealias: 'Thing'
 
 <!-- test: error.crossfile-generic-and-ranged-alias-a-third-file-spells-it -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 In both pairs above the file that spells `Thing` also declares one of the two forms, so the reader's
 own declaration answers. Here `c.maxon` declares neither, and both declarations are unmarked, so
 no declaration of `Thing` is visible to it. A non-exported alias is unreachable from another file:
@@ -1248,7 +1237,6 @@ end 'main'
 
 <!-- test: error.two-instantiations-compile-to-one-name -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3006: it names an instance by joining the base and its arguments with '_', which two instances can share), which this compiler does not share: an instance's link name writes its arguments in brackets (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-<!-- positions: moved -->
 No declared type is involved at all: the base name and the arguments are joined with `_`, and `_` is a
 legal character in a type name, so the join is **not injective**. `Pair with (Box_Int, Str)` and `Pair
 with (Box, Int_Str)` both compile to `Pair_Box_Int_Str`, one `__destruct_Pair_Box_Int_Str` survives,
@@ -1351,7 +1339,6 @@ end 'main'
 
 <!-- test: error.nested-instantiation-reported-at-its-own-name -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 A NESTED instantiation records a source anchor of its own, at its base name, as a top-level
 `typealias X = Base with Args` does at its name. When the newcomer is the nested one the report lands
 at that nested `Pair` and names the INCUMBENT too, rather than at the enclosing `Wrap` alias, whose own
@@ -1400,7 +1387,6 @@ error E3006: <fragment>:30:27: duplicate definition of 'Pair_Box_Int_Str' — th
 
 <!-- test: error.an-alias-written-after-a-nested-instantiation-is-reported-at-its-own-name -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 The mirror: the nested instantiation is written first, so the alias is the later claim and the report
 lands at the alias's own name.
 ```maxon
@@ -1447,7 +1433,6 @@ error E3006: <fragment>:30:11: duplicate definition of 'Pair_Box_Int_Str' — th
 
 <!-- test: error.nested-instantiations-compile-to-one-name -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 The corner where NEITHER claimant is named by a `typealias`: both colliding instantiations are nested,
 inside two DIFFERENT outer generics, so the outer pair does not collide. The later-written one is
 reported at its own base name, naming both instantiations, because pointing at either enclosing alias
@@ -1500,7 +1485,6 @@ error E3006: <fragment>:34:27: duplicate definition of 'Pair_Box_Int_Str' — th
 
 <!-- test: error.three-instantiations-compile-to-one-name -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 The THIRD claimant, which is a different question from the second: each newcomer is measured against
 the declaration that SETTLED the name, never against the one immediately before it, so a rejected
 claimant does not become the incumbent. Both `Q2` and `Q3` are reported, each at its own line and each
@@ -1556,7 +1540,6 @@ error E3006: <fragment>:35:11: duplicate definition of 'Pair_A_B_C_D' — the ge
 
 <!-- test: error.two-instantiations-compile-to-one-name-a-declaration-also-holds -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 Both mechanisms at once, and the pair check has to survive the prefix. `type Pair_Box_Int_Str` is
 declared, so BOTH instantiations are moved into the reserved space — and they land on the *same*
 reserved name, because the prefix is a function of the string and the string is what was ambiguous.
@@ -1858,7 +1841,7 @@ function main() returns ExitCode
 	let s = SBox.create("hello")
 	let t = Box_String.make()
 	let u = SBox.create("world")
-	return s.tag() + t.tag() + u.tag()
+	return try (s.tag() + t.tag() + u.tag()) as ExitCode otherwise panic("s.tag() + t.tag() + u.tag() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1924,7 +1907,7 @@ function main() returns ExitCode
 	let o = Outer.create(Inner.create("world"))
 	let d = Box_String.make()
 	let e = Box___Box_String.make()
-	return i.tag() + o.tag() + d.tag() + e.tag()
+	return try (i.tag() + o.tag() + d.tag() + e.tag()) as ExitCode otherwise panic("i.tag() + o.tag() + d.tag() + e.tag() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2080,7 +2063,6 @@ end 'main'
 
 
 <!-- test: error.declaring-a-reserved-instance-name -->
-<!-- positions: moved -->
 The guard on the reserved space itself, which is the whole reason the prefix is safe to mint into. A
 declaration may not take a `__` name, so the space a contested instance is moved into is one no source
 declaration can ever reach — and if that stopped being true, the disjointness above would quietly stop
@@ -2369,7 +2351,7 @@ function main() returns ExitCode
 	let h1 = H1.create(A_B_C.create())
 	let h2 = H2.create(A_B.create())
 	let h3 = H3.create(A.create())
-	return h1.go() * 100 + h2.go() * 10 + h3.go()
+	return try (h1.go() * 100 + h2.go() * 10 + h3.go()) as ExitCode otherwise panic("h1.go() * 100 + h2.go() * 10 + h3.go() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2473,7 +2455,7 @@ function main() returns ExitCode
 	let hb = HB.create(A.create())
 	let hbc = HBC.create(A.create())
 	let hc = HC.create(A_B.create())
-	return hb.go() * 100 + hbc.go() * 10 + hc.go()
+	return try (hb.go() * 100 + hbc.go() * 10 + hc.go()) as ExitCode otherwise panic("hb.go() * 100 + hbc.go() * 10 + hc.go() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2609,7 +2591,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: a/<fragment>:7:13: 'Status' is a ranged alias and has no member 'big'
+error E2073: a/specs/type-name-collision/error.crossfile-enum-member-is-not-reachable-through-an-alias.maxon:7:13: type 'Status' has no static member named 'big'
 ```
 
 
@@ -3008,7 +2990,6 @@ end 'main'
 
 
 <!-- test: error.crossfile-ranged-alias-beside-a-float-backed-enum-is-not-a-float -->
-<!-- positions: moved -->
 ⭐ **A NAME HELD BY A RANGED ALIAS IN ONE FILE AND A FLOAT-BACKED ENUM IN ANOTHER IS AN INTEGER IN THE FIRST.**
 `b.maxon`'s unmarked `enum W` is float-backed and `a.maxon`'s `W` is `int(0 to 5)`, so `3 as W` in
 `a.maxon` is an integer that no `float` parameter accepts. Were the value read as the other file's enum, the
@@ -3048,7 +3029,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: a/<fragment>:12:10: argument type mismatch for 'f': expected 'Real', got 'W'
+error E3005: a/specs/type-name-collision/error.crossfile-ranged-alias-beside-a-float-backed-enum-is-not-a-float.maxon:13:10: argument type mismatch for 'f': expected 'Real', got 'W'
 ```
 
 
@@ -3113,8 +3094,8 @@ function seed() returns ExitCode
 end 'seed'
 
 export function pickB() returns ExitCode
-	let two = try seed() as beta.Integer otherwise panic("out of range")
-	return two as ExitCode
+	let two = (seed() mod 1001) as beta.Integer
+	return try two as ExitCode otherwise panic("two is not an exit code")
 end 'pickB'
 
 // --- file: main.maxon
@@ -3123,7 +3104,7 @@ function seed() returns ExitCode
 end 'seed'
 
 function main() returns ExitCode
-	let forty = try seed() as alpha.Integer otherwise panic("out of range")
+	let forty = (seed() mod 1001) as alpha.Integer
 	return try (forty as ExitCode) + beta.pickB() otherwise panic("out of range")
 end 'main'
 ```
@@ -3223,7 +3204,6 @@ end 'main'
 ```
 
 <!-- test: error.an-unused-alias-beside-an-enum-used-through-a-field-is-reported -->
-<!-- positions: moved -->
 The same audit when the only use is the element type of a field. `levels/` exports `enum Level` and `tags/`
 exports `typealias Level`. `Journal`, beside the enum, holds an `Array with levels.Level`, and `main.maxon`
 matches its elements. Only the enum is used, so the alias earns E3092 and the enum earns none.
@@ -3330,7 +3310,7 @@ declaration the signature means, so `beta`'s export, which nobody names, earns E
 export typealias Integer = int(0 to 1000)
 
 export function f(x alpha.Integer) returns ExitCode
-	return x as ExitCode
+	return try x as ExitCode otherwise panic("x is not an exit code")
 end 'f'
 
 // --- file: beta/b.maxon
@@ -3342,7 +3322,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3092: beta/<fragment>:10:18: exported typealias 'Integer' is never referenced outside its declaring directory
+error E3092: beta/specs/type-name-collision/error.a-reached-signature-does-not-credit-the-other-directorys-same-named-alias.maxon:10:18: exported typealias 'Integer' is never referenced outside its declaring directory
 ```
 
 <!-- test: error.an-instance-argument-reached-through-an-alias-credits-its-own-files-declaration -->
@@ -3449,7 +3429,6 @@ error E3219: k/<fragment>:21:6: unused type: 'Handler' is not exported and nothi
 
 <!-- test: error.crossfile-a-service-throws-a-contested-name -->
 <!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-<!-- positions: moved -->
 ⭐ **A SERVICE MESSAGE IS A SIGNATURE, AND IT ANSWERS AT THE SAME DOOR.** `divide` is on `Calc`'s message
 surface, so whoever spawns a `Calc` has to be able to name what the message takes, returns and throws —
 and `b.maxon` writes all three over declarations of its own that no other file can see. Four positions,
@@ -3563,7 +3542,6 @@ end 'main'
 ```
 
 <!-- test: error.a-service-throws-the-alias-its-own-directory-declares -->
-<!-- positions: moved -->
 The same pair, with the message's clause naming `calc.Fault` — the ranged alias. That names no enum or union,
 so the clause is refused, whatever `faults/` declares under the same name.
 ```maxon
@@ -3598,11 +3576,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3113: calc/<fragment>:20:18: 'throws calc.Fault' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
+error E3113: calc/specs/type-name-collision/error.a-service-throws-the-alias-its-own-directory-declares.maxon:20:18: 'throws Fault' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
 ```
 
 <!-- test: error.a-service-throws-a-bare-name-means-the-readers-own-directorys-declaration -->
-<!-- positions: moved -->
 The same pair, with the clause written bare in a file of `calc/`: the bare name means `calc/`'s own `Fault`,
 the ranged alias, so the clause names no enum or union however `faults/` is declared.
 ```maxon
@@ -3747,7 +3724,6 @@ end 'main'
 
 <!-- test: error.a-bare-name-two-directories-export-is-ambiguous -->
 <!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 `a/` and `b/` each export a `Box`, and `app/main.maxon` sees both: a bare `Box` could mean either, so it is
 E3063 at the name and lists both qualified spellings.
 ```maxon
@@ -4042,7 +4018,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:2:52: type 'ParentComponentRule' is not exported
+error E3008: specs/type-name-collision/error.a-throws-clause-naming-a-type-the-library-keeps-private-is-refused.maxon:2:52: 'ParentComponentRule' is not exported from module stdlib.system.filepath: mark it 'export' to use it from the project root
 ```
 
 <!-- test: an-implemented-interface-beside-the-librarys-names-the-authors -->
@@ -4443,7 +4419,6 @@ true
 ```
 
 <!-- test: error.int-does-not-meet-an-authors-comparable -->
-<!-- positions: moved -->
 `int` meets the library's `Comparable`, never the author's.
 ```maxon
 interface Comparable
@@ -4460,11 +4435,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:11:10: Type 'int' does not satisfy constraint 'Comparable' required by type parameter 'T' of 'ranked'
+error E3017: specs/type-name-collision/error.int-does-not-meet-an-authors-comparable.maxon:11:10: 'int(5 to 5)' is built in and implements no interface, so it cannot be Comparable for 'T'; declare 'extension int implements Comparable', or wrap it in a type of your own that declares 'implements Comparable'
 ```
 
 <!-- test: error.an-interface-the-library-keeps-private-cannot-be-implemented -->
-<!-- positions: moved -->
 A library interface without `public` is hidden from author code, exactly as a library type is.
 ```maxon
 // --- stdlib-overlay: core/StringHash.maxon
@@ -4483,11 +4457,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:7:21: type 'OverlayPrivateProtocol' is not exported
+error E3008: specs/type-name-collision/error.an-interface-the-library-keeps-private-cannot-be-implemented.maxon:7:21: 'OverlayPrivateProtocol' is not exported from module stdlib.core: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.an-unmarked-library-interface-cannot-constrain-an-author-function -->
-<!-- positions: moved -->
 An unmarked library interface is visible inside its own directory of the library and nowhere else.
 ```maxon
 // --- stdlib-overlay: core/StringHash.maxon
@@ -4504,7 +4477,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:7:52: type 'OverlayModuleProtocol' is not exported
+error E3008: specs/type-name-collision/error.an-unmarked-library-interface-cannot-constrain-an-author-function.maxon:7:60: 'OverlayModuleProtocol' is not exported from module stdlib.core: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-hidden-qualified-construction-head-is-refused-at-top-level -->
@@ -4526,7 +4499,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/<fragment>:11:9: typealias 'lib.Codes' is not exported
+error E3008: app/specs/type-name-collision/error.a-hidden-qualified-construction-head-is-refused-at-top-level.maxon:11:9: 'Codes' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: a-literal-init-head-beside-the-librarys-builds-the-authors-type-at-top-level -->
@@ -4558,7 +4531,6 @@ x
 ```
 
 <!-- test: error.a-hidden-literal-init-head-is-refused-at-top-level -->
-<!-- positions: moved -->
 A library type without `public` that initializes from a string literal, constructed at the top level of an
 author's file.
 ```maxon
@@ -4578,7 +4550,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:11:9: type 'OverlayPrivateTag' is not exported
+error E3008: specs/type-name-collision/error.a-hidden-literal-init-head-is-refused-at-top-level.maxon:11:9: 'OverlayPrivateTag' is not exported from module stdlib.core: mark it 'export' to use it from the project root
 ```
 
 <!-- test: an-enum-case-beside-the-librarys-type-names-the-authors-at-top-level -->
@@ -4665,7 +4637,6 @@ end 'main'
 ```
 
 <!-- test: error.a-hidden-enum-case-is-refused-at-top-level -->
-<!-- positions: moved -->
 A library enum without `public`, its case named as a top-level constant in an author's file.
 ```maxon
 // --- stdlib-overlay: core/StringHash.maxon
@@ -4681,7 +4652,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:8:9: type 'OverlayPrivateMode' is not exported
+error E3008: specs/type-name-collision/error.a-hidden-enum-case-is-refused-at-top-level.maxon:8:9: 'OverlayPrivateMode' is not exported from module stdlib.core: mark it 'export' to use it from the project root
 ```
 
 <!-- test: a-union-case-construction-beside-the-librarys-type-names-the-authors-at-top-level -->
@@ -4709,7 +4680,6 @@ end 'main'
 ```
 
 <!-- test: error.a-hidden-union-case-construction-is-refused-at-top-level -->
-<!-- positions: moved -->
 A library union without `public`, its payload case constructed by a top-level constant in an author's file.
 ```maxon
 // --- stdlib-overlay: core/StringHash.maxon
@@ -4725,7 +4695,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:8:9: type 'OverlayPrivateOp' is not exported
+error E3008: specs/type-name-collision/error.a-hidden-union-case-construction-is-refused-at-top-level.maxon:8:9: 'OverlayPrivateOp' is not exported from module stdlib.core: mark it 'export' to use it from the project root
 ```
 
 <!-- test: a-payload-free-union-case-beside-the-librarys-type-names-the-authors-at-top-level -->
@@ -4753,7 +4723,6 @@ end 'main'
 ```
 
 <!-- test: error.a-hidden-payload-free-union-case-is-refused-at-top-level -->
-<!-- positions: moved -->
 The payload-free case of a library union without `public`, named by a top-level constant in an author's file.
 ```maxon
 // --- stdlib-overlay: core/StringHash.maxon
@@ -4769,7 +4738,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:8:9: type 'OverlayPrivateOp' is not exported
+error E3008: specs/type-name-collision/error.a-hidden-payload-free-union-case-is-refused-at-top-level.maxon:8:9: 'OverlayPrivateOp' is not exported from module stdlib.core: mark it 'export' to use it from the project root
 ```
 
 <!-- test: a-factory-type-beside-the-librarys-names-the-authors -->
@@ -4796,7 +4765,6 @@ end 'main'
 ```
 
 <!-- test: error.a-hidden-factory-type-is-refused-at-top-level -->
-<!-- positions: moved -->
 A library type without `public` whose factory is `public`, called by a top-level constant in an author's file:
 the type is named, and naming it is what its tier refuses.
 ```maxon
@@ -4816,7 +4784,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:11:9: type 'OverlayPrivateThing' is not exported
+error E3008: specs/type-name-collision/error.a-hidden-factory-type-is-refused-at-top-level.maxon:11:9: 'OverlayPrivateThing' is not exported from module stdlib.core: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.an-unmarked-type-named-through-its-directory-in-a-signature-is-refused -->
@@ -4842,8 +4810,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: a/<fragment>:12:17: type 'b.Thing' is not exported
-error E3008: a/<fragment>:12:34: type 'b.Thing' is not exported
+error E3008: a/specs/type-name-collision/error.an-unmarked-type-named-through-its-directory-in-a-signature-is-refused.maxon:12:17: 'Thing' is not exported from module b: mark it 'export' to use it from module a
+error E3008: a/specs/type-name-collision/error.an-unmarked-type-named-through-its-directory-in-a-signature-is-refused.maxon:12:34: 'Thing' is not exported from module b: mark it 'export' to use it from module a
 ```
 
 <!-- test: error.an-unmarked-type-named-through-its-directory-as-a-call-base-is-refused -->
@@ -4862,7 +4830,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: a/<fragment>:11:9: type 'b.Thing' is not exported
+error E3008: a/specs/type-name-collision/error.an-unmarked-type-named-through-its-directory-as-a-call-base-is-refused.maxon:11:9: 'Thing' is not exported from module b: mark it 'export' to use it from module a
 ```
 
 <!-- test: error.an-unmarked-type-named-through-its-directory-is-refused-at-top-level -->
@@ -4885,7 +4853,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: a/<fragment>:12:9: type 'b.Thing' is not exported
+error E3008: a/specs/type-name-collision/error.an-unmarked-type-named-through-its-directory-is-refused-at-top-level.maxon:12:9: 'Thing' is not exported from module b: mark it 'export' to use it from module a
 ```
 
 <!-- test: error.an-unmarked-type-named-bare-outside-its-subtree-is-refused -->
@@ -4910,8 +4878,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: a/<fragment>:12:17: type 'Thing' is not exported
-error E3008: a/<fragment>:12:32: type 'Thing' is not exported
+error E3008: a/specs/type-name-collision/error.an-unmarked-type-named-bare-outside-its-subtree-is-refused.maxon:12:17: 'Thing' is not exported from module b: mark it 'export' to use it from module a
+error E3008: a/specs/type-name-collision/error.an-unmarked-type-named-bare-outside-its-subtree-is-refused.maxon:12:32: 'Thing' is not exported from module b: mark it 'export' to use it from module a
 ```
 
 <!-- test: an-unmarked-type-named-through-its-directory-is-reachable-from-a-subdirectory -->
@@ -4963,7 +4931,6 @@ end 'main'
 ```
 
 <!-- test: error.a-top-level-cast-to-a-directory-qualified-alias-checks-its-range -->
-<!-- positions: moved -->
 The qualified cast target is that declaration's range, not the other directory's.
 ```maxon
 // --- file: api/score.maxon
@@ -4983,7 +4950,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:10:12: Value 70 is outside the range of 'legacy.Score' (int(0 to 50))
+error E3005: app/specs/type-name-collision/error.a-top-level-cast-to-a-directory-qualified-alias-checks-its-range.maxon:11:12: Value 70 is outside the range of 'Score' (int(0 to 50))
 ```
 
 <!-- test: error.a-hidden-directory-qualified-alias-is-refused-as-a-top-level-cast-target -->
@@ -5005,11 +4972,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/<fragment>:11:14: typealias 'lib.Score' is not exported
+error E3008: app/specs/type-name-collision/error.a-hidden-directory-qualified-alias-is-refused-as-a-top-level-cast-target.maxon:11:14: 'Score' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-member-beside-the-librarys-enum-is-refused-on-the-authors-alias-at-top-level -->
-<!-- positions: moved -->
 A directory exports a typealias `Ordering` beside the library's enum. The bare name means the author's int alias,
 because the library takes no part in ambiguity, and a ranged alias declares no members, so
 a top-level read of the enum's case `Ordering.lessThan` is refused.
@@ -5025,11 +4991,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: app/<fragment>:6:18: 'Ordering' is a ranged alias and has no member 'lessThan'
+error E2073: app/specs/type-name-collision/error.a-member-beside-the-librarys-enum-is-refused-on-the-authors-alias-at-top-level.maxon:6:22: type 'Ordering' has no static member named 'lessThan'
 ```
 
 <!-- test: error.a-member-beside-the-librarys-union-is-refused-on-the-authors-alias -->
-<!-- positions: moved -->
 A directory exports a typealias `LogValue` beside the library's union. The bare name means the author's int alias,
 because the library takes no part in ambiguity, and a ranged alias declares no members, so
 a construction of the union's case `LogValue.boolean(true)` is refused.
@@ -5044,11 +5009,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: app/<fragment>:7:19: call to undefined function 'LogValue.boolean'
+error E3004: app/specs/type-name-collision/error.a-member-beside-the-librarys-union-is-refused-on-the-authors-alias.maxon:7:23: call to undefined function 'LogValue.boolean'
 ```
 
 <!-- test: error.a-member-beside-the-librarys-union-is-refused-on-the-authors-alias-in-a-function-body -->
-<!-- positions: moved -->
 The same construction in a function body.
 ```maxon
 // --- file: lib/value.maxon
@@ -5061,11 +5025,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: app/<fragment>:7:19: call to undefined function 'LogValue.boolean'
+error E3004: app/specs/type-name-collision/error.a-member-beside-the-librarys-union-is-refused-on-the-authors-alias-in-a-function-body.maxon:7:23: call to undefined function 'LogValue.boolean'
 ```
 
 <!-- test: error.a-member-beside-the-librarys-payload-carrying-union-is-refused-on-the-authors-alias-at-top-level -->
-<!-- positions: moved -->
 A directory exports a typealias `StatusCode` beside the library's payload-carrying union. The bare name means the author's int alias,
 because the library takes no part in ambiguity, and a ranged alias declares no members, so
 a top-level read of the payload-free case `StatusCode.ok` is refused.
@@ -5081,11 +5044,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: app/<fragment>:6:20: 'StatusCode' is a ranged alias and has no member 'ok'
+error E2073: app/specs/type-name-collision/error.a-member-beside-the-librarys-payload-carrying-union-is-refused-on-the-authors-alias-at-top-level.maxon:6:24: type 'StatusCode' has no static member named 'ok'
 ```
 
 <!-- test: error.a-member-beside-the-librarys-type-is-refused-on-the-authors-alias -->
-<!-- positions: moved -->
 A directory exports a typealias `Console` beside the library's type. The bare name means the author's int alias,
 because the library takes no part in ambiguity, and a ranged alias declares no members, so
 a call of the library type's static factory `Console.stdin()` is refused.
@@ -5100,11 +5062,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: app/<fragment>:7:18: call to undefined function 'Console.stdin'
+error E3004: app/specs/type-name-collision/error.a-member-beside-the-librarys-type-is-refused-on-the-authors-alias.maxon:7:22: call to undefined function 'Console.stdin'
 ```
 
 <!-- test: error.a-member-beside-the-librarys-type-is-refused-on-the-authors-alias-in-a-function-body -->
-<!-- positions: moved -->
 The same call in a function body.
 ```maxon
 // --- file: lib/console.maxon
@@ -5117,7 +5078,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: app/<fragment>:7:18: call to undefined function 'Console.stdin'
+error E3004: app/specs/type-name-collision/error.a-member-beside-the-librarys-type-is-refused-on-the-authors-alias-in-a-function-body.maxon:7:22: call to undefined function 'Console.stdin'
 ```
 
 <!-- test: an-interface-requirement-returning-byte-array-beside-a-type-named-its-instance -->

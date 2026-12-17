@@ -252,12 +252,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:14:11: call to undefined function 'Pair.nope'
+error E3004: specs/static-method-statement/static-method-statement.error.unknown-static-through-an-inner-generic-alias.maxon:14:11: call to undefined function 'Pair with ExitCode.nope'
 ```
 
 <!-- test: static-method-statement.error.a-method-writing-a-field-of-a-static-let-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same statement over a `static let`: the receiver chain `Registry.current.items` is immutable (a module-level or `static` `let` holds immutable data), so a method that writes the field is refused as writing through immutable storage (E3207).
 ```maxon
 typealias StringArray = Array with String

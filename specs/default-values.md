@@ -466,7 +466,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/default-values/default-values.error.param-default-trailing-tokens.maxon:4:37: Expected 'end of default value' but got 'zzz'
+error E2010: specs/default-values/default-values.error.param-default-trailing-tokens.maxon:4:37: Expected ')' but got 'zzz'
 ```
 
 ### Error: An exponent without a decimal point is not a float default either
@@ -476,7 +476,6 @@ point. Dropped, it made `b Real = 1e100` default to `1`: a hundred orders of mag
 Write `1.0e100`.
 
 <!-- test: default-values.error.param-default-exponent-without-point -->
-<!-- positions: moved -->
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
@@ -490,7 +489,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/default-values/default-values.error.param-default-exponent-without-point.maxon:4:30: Expected 'end of default value' but got 'e100'
+error E2010: specs/default-values/default-values.error.param-default-exponent-without-point.maxon:4:31: Expected ')' but got 'e100'
 ```
 
 ### A defaulted first parameter may be named
@@ -711,7 +710,6 @@ end 'main'
 ### Error: A required first parameter stays positional
 
 <!-- test: default-values.error.a-required-first-parameter-is-still-positional -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -752,7 +750,6 @@ error E2052: <fragment>:13:24: the first argument cannot be named because its pa
 ```
 
 <!-- test: default-values.error.a-callee-without-defaults-keeps-its-first-argument-positional -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

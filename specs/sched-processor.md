@@ -441,7 +441,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.schedIdleProcessorCount' takes exactly 0 arguments, but 1 was given
+error E3036: specs/sched-processor/sched-processor.error.idle-processor-count-arity-checked.maxon:3:20: '__Builtins.schedIdleProcessorCount' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: sched-processor.error.idle-processor-count-is-refused-on-wasm -->
@@ -467,7 +467,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.schedGtRecordsCarved' takes exactly 0 arguments, but 1 was given
+error E3036: specs/sched-processor/sched-processor.error.gt-records-carved-arity-checked.maxon:3:20: '__Builtins.schedGtRecordsCarved' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: sched-processor.error.gt-records-carved-is-refused-on-wasm -->

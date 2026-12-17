@@ -511,7 +511,6 @@ end 'main'
 
 <!-- test: view-binding.error.a-let-sent-to-a-service-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `let` names data its own green thread may write, so it is mutable data of its region: it cannot be frozen for a
 message that takes `immutable` data, and it cannot be given away to one that takes `isolated` data.
 
@@ -562,7 +561,6 @@ error E3207: <fragment>:36:27: 'keep' takes `immutable` 'p'; 'v' is mutable. Fre
 
 <!-- test: view-binding.error.a-heap-annotated-view-is-refused -->
 <!-- skip: language difference: maxon's @heap, which puts a binding's record on the heap, is not taken, since every record is a box and where a value lies is the compiler's choice, so no attribute stands on a binding and maxon's refusals of @heap are not made (docs/DIFFERENCES.md: maxon's @heap is not taken) -->
-<!-- positions: moved -->
 `@heap` places a binding's own record on the heap, and must be followed by `var` or `let`, not `view`.
 
 ```maxon
@@ -607,7 +605,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:5:2: Expected 'function' but got 'view'
+error E2010: specs/view-binding/view-binding.error.a-view-field-is-refused.maxon:5:2: Expected '@', 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'view'
 ```
 
 <!-- test: view-binding.error.a-module-level-view-is-refused -->
@@ -654,7 +652,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:13:2: Expected 'function' but got 'view'
+error E2010: specs/view-binding/view-binding.error.a-view-in-an-extension-body-is-refused.maxon:13:2: Expected '@', 'export', 'function', 'public', 'static' or 'typealias' but got 'view'
 ```
 
 <!-- test: view-binding.error.a-let-of-a-record-local-moves-it -->
@@ -685,7 +683,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:17:9: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/view-binding/view-binding.error.a-let-of-a-record-local-moves-it.maxon:17:9: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: view-binding.error.reassigning-a-let-is-refused -->

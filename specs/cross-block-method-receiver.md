@@ -253,7 +253,6 @@ end 'main'
 ```
 
 <!-- test: error-receiver-declared-only-in-branch -->
-<!-- positions: moved -->
 The unsound direction, which must stay REFUSED. A receiver whose declaration
 lives inside the arm has no binding after the merge, so the read is refused before
 dominance is consulted — no relaxation of the cross-block read path can make this
@@ -273,5 +272,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: specs/cross-block-method-receiver/error-receiver-declared-only-in-branch.maxon:10:2: Undefined variable 'arr'
+error E2004: specs/cross-block-method-receiver/error-receiver-declared-only-in-branch.maxon:11:2: Undefined variable 'arr'
 ```

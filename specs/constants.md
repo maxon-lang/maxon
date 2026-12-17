@@ -1543,7 +1543,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3034: specs/constants/error.fromName-invalid-case.maxon:8:25: no enum case named 'invalid_case_name_that_does_not_exist': 'Direction'
+error E3034: specs/constants/error.fromName-invalid-case.maxon:8:25: unknown enum case: 'invalid_case_name_that_does_not_exist'
 ```
 
 <!-- test: keyword-case-rawvalue -->

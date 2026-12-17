@@ -25,14 +25,12 @@ What the conversion changes:
   `<!-- skip: kind -->` line per kind of warning right after its test marker. The runner skips and counts these tests and
   runs the others. The line is the conversion's only addition to the prose; the source keeps the `// TODO: kind`
   comments that say where.
-- A test that expects a compiler error and whose block was laid out differently (blank lines, indentation or bracket
-  lines moved) gets a `<!-- positions: moved -->` line after its marker, and the runner then compares the codes of the
-  errors and not their `<fragment>:line:column`.
 
-The runner compares the errors of a compile-error test one for one by code and place (`<fragment>:line:column`), never
-by message: minimaxon words its diagnostics in its own way (the repository's README, "Where it differs from Maxon"), so
-the notes and the lines that continue a message are left out too, and an error that maxon reports at no place matches
-its code wherever minimaxon reports it.
+The runner holds a ```` ```maxoncstderr ```` block to the compiler's diagnostics exactly, trimmed: the lines that `maxon` prints for them, in
+the order it prints them, with the file made `<fragment>`. The message, the notes, the lines that continue a message, the place
+(`<fragment>:line:column`) and the count of errors all match. `maxon spec-test --update-errors` writes the compiler's text into a block that
+lists the compiler's codes in order and words or places them otherwise, and counts the test as passed; a block that lists other codes
+fails and is not rewritten. A text that differs on one target is a block of its own, ```` ```Maxoncstderr:<target> ````.
 - A multi-file test whose `main` is in a subdirectory only is skipped as `language difference: main is not declared in the
   project's root directory, which minimaxon requires`: maxon finds it there.
 - Files with no test (maxon's `AGENTS.md`) are left out.
@@ -52,9 +50,8 @@ the first code its `maxoncstderr` block lists and the first code minimaxon repor
 another rule` (E3102, E3223, E3224 or E3197 expected, where minimaxon refuses the move itself or a write through a `let`
 under E3900, E3919 or E2013; E3207 or E3214 expected, where it refuses the move or the write under E3900 or E2013) and `differing error code: syntax error` (E2001 expected, E2010 reported). Any other test that
 expects a compile error and whose first reported error carries a fix gets the fixes of the errors whose code is not the
-expected one, in rounds as a run test does, until the first reported code is the expected one; it then gets one
-`<!-- positions: moved -->` line, since the fixes moved the text the expected positions name, and the runner compares the
-diagnostics without them. A test whose first error has no fix, or whose fixes never make the expected code first, gets a
+expected one, in rounds as a run test does, until the first reported code is the expected one; its `maxoncstderr` block then
+becomes the diagnostics of the fixed program, where it lists their codes in order, since the fixes moved the text its places name. A test whose first error has no fix, or whose fixes never make the expected code first, gets a
 skip line when the code left after the fixes makes a pair of `codeSkipTable` with the expected one, or when the code it was
 first refused under is one of the table's `first` rows (`language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches
 the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole

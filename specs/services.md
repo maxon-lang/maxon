@@ -441,7 +441,6 @@ end 'main'
 ```
 
 <!-- test: error.spawn-of-a-bare-function-refused -->
-<!-- positions: moved -->
 ⚖ There is no unstructured green thread in this language. `spawn work()` names no type, so it starts no
 service, and the refusal teaches the one form rather than reporting a syntax error.
 ```maxon
@@ -457,7 +456,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3134: <fragment>:7:10: `spawn work…` does not start a service: `spawn` is followed by a STATIC CALL on a type, and there is no bare `spawn f()` green thread — the unit of concurrency is a service, whose message surface the compiler can check. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`
+error E3134: specs/services/error.spawn-of-a-bare-function-refused.maxon:7:10: `spawn` starts a `service` through a static factory of the service that returns it, as 'spawn Calc.create()'; 'work()' is not one
 ```
 
 <!-- test: error.spawn-of-an-undeclared-type-refused -->
@@ -474,7 +473,6 @@ error E3134: <fragment>:3:10: `spawn Calc.create(…)` does not start a service:
 
 <!-- test: error.a-spawn-whose-head-is-a-binding-is-refused-as-a-value -->
 <!-- skip: language difference: a module's name before a type of that module names the module where a local of that name is in scope, in the head of a spawn too, where maxon reads the local there and refuses the spawn of a value (E3134) (docs/DIFFERENCES.md: Modules are Go's) -->
-<!-- positions: moved -->
 A chain whose head is a binding in scope is a value expression, so `spawn sub.Calc.create()` names no
 type even though a directory `sub` declares one: the refusal names the value, and no service is
 started for the directory's `Calc`.
@@ -518,7 +516,6 @@ error E3134: <fragment>:3:10: `spawn foo.bar.baz(…)` does not start a service:
 
 <!-- test: error.a-default-spawn-of-a-chain-naming-nothing-is-refused -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A `default`'s spawn is read by the same resolver as any other: nothing declares `foo`, so the chain names
 no type, and the refusal is the spawn's own.
 ```maxon
@@ -542,7 +539,6 @@ error E3134: <fragment>:6:19: `spawn foo.bar.baz(…)` does not start a service:
 
 <!-- test: error.a-default-spawn-whose-head-is-a-top-level-binding-is-refused-as-a-value -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A top-level `let sub` is in scope at the file's `default`, so `spawn sub.Calc.create()` there is a value
 expression and names no type, though the directory `sub` declares a `Calc` that conforms to `Greeter`.
 ```maxon
@@ -582,7 +578,6 @@ error E3134: <fragment>:22:19: `spawn sub.Calc.create(…)` does not start a ser
 ```
 
 <!-- test: error.spawn-of-an-instance-method-refused -->
-<!-- positions: moved -->
 `bump` is a message, not a factory. A `spawn` calls its factory DIRECTLY — there is no service yet for a
 message to reach — so the target must be a `static`.
 ```maxon
@@ -610,7 +605,6 @@ error E3134: <fragment>:15:10: `spawn Calc.bump(…)` does not start a service: 
 ```
 
 <!-- test: error.spawn-of-a-static-that-returns-something-else-refused -->
-<!-- positions: moved -->
 A static that does not hand back the type has produced no state for the message loop to own.
 ```maxon
 service Calc
@@ -637,12 +631,11 @@ end 'main'
 public typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3134: <fragment>:19:10: `spawn Calc.version(…)` does not start a service: `Calc.version` does not hand back a `Calc` the service can own — a service's state is the BOX of a declared `type`, and this factory's recorded return type is not one. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`
+error E3134: specs/services/error.spawn-of-a-static-that-returns-something-else-refused.maxon:19:10: `spawn` starts a `service` through a static factory of the service that returns it, as 'spawn Calc.create()'; 'Calc.version()' is not one
 ```
 
 <!-- test: error.spawn-self-dot-refused -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 The whole-program walk that decides which types are services reads tokens with no type scope, so `Self`
 resolves to nothing there. It is refused in its own words rather than dying as an unexpected token.
 ```maxon
@@ -670,7 +663,6 @@ error E2015: <fragment>:10:11: Unsupported: `spawn Self.…` — the whole-progr
 ```
 
 <!-- test: error.message-param-promise-not-transferable -->
-<!-- positions: moved -->
 A send MOVES its arguments to another green thread, and a `Promise` is a handle its awaiter owns. The
 diagnostic fires at the `spawn`, because that is what made `Calc` a service.
 ```maxon
@@ -696,11 +688,10 @@ end 'main'
 public typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3217: <fragment>:17:10: parameter `p` of the message `Calc.hold` is a Promise, which is a green-thread handle its awaiter owns, and this `spawn` makes `Calc` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: specs/services/error.message-param-promise-not-transferable.maxon:11:18: the parameter 'p' of the message 'hold' takes a 'Promise with Integer', which cannot cross into a service: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: error.message-param-function-value-not-transferable -->
-<!-- positions: moved -->
 A function value is a reference-counted closure record that every copy of it shares, so a message
 parameter of a function type is refused.
 ```maxon
@@ -726,11 +717,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3217: <fragment>:17:10: parameter `op` of the message `Calc.apply` is a function value, a closure record that owns what it captures and does not cross to another thread, and this `spawn` makes `Calc` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: specs/services/error.message-param-function-value-not-transferable.maxon:11:18: the parameter 'op' of the message 'apply' takes a 'IntOp', which cannot cross into a service: 'IntOp' is a function value, a closure that a message could call only by waiting on what it cannot see; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: error.message-param-array-of-promises-not-transferable -->
-<!-- positions: moved -->
 A promise belongs to the strand that started its coroutine, so no type that can hold one crosses to a service: an
 array of promises is refused as a message parameter, however many it holds.
 ```maxon
@@ -767,11 +757,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:24:10: parameter `ps` of the message `Sink.take` is a `PromiseArray` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it, and this `spawn` makes `Sink` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: specs/services/error.message-param-array-of-promises-not-transferable.maxon:20:18: the parameter 'ps' of the message 'take' takes a 'Array with (Promise with Integer)', which cannot cross into a service: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: error.message-param-empty-array-of-promises-not-transferable -->
-<!-- positions: moved -->
 The type decides, not the value: the same message is refused when the array sent is empty.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -801,11 +790,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:19:10: parameter `ps` of the message `Sink.take` is a `PromiseArray` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it, and this `spawn` makes `Sink` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: specs/services/error.message-param-empty-array-of-promises-not-transferable.maxon:15:18: the parameter 'ps' of the message 'take' takes a 'Array with (Promise with Integer)', which cannot cross into a service: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: error.message-param-union-carrying-a-promise-not-transferable -->
-<!-- positions: moved -->
 A union that has a case carrying a promise is refused as a message parameter even when the value sent is the
 case that carries none.
 ```maxon
@@ -841,11 +829,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:26:10: parameter `s` of the message `Sink.take` is a `Slot` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it, and this `spawn` makes `Sink` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: specs/services/error.message-param-union-carrying-a-promise-not-transferable.maxon:18:18: the parameter 's' of the message 'take' takes a 'Slot', which cannot cross into a service: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: error.message-reply-record-holding-a-promise-not-transferable -->
-<!-- positions: moved -->
 A reply is handed to the strand that awaits it, so a reply whose type holds a promise is refused as a parameter is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -884,11 +871,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:31:10: the message `Sink.make` returns a `Holder` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it, and this `spawn` makes `Sink` a service — whose reply is handed to the green thread that awaits it. `await` a promise in the handler and return the result it yields, return a value whose graph holds no function value or thread-bound handle, or drop the `returns` clause
+error E3217: specs/services/error.message-reply-record-holding-a-promise-not-transferable.maxon:26:18: the message 'make' replies with a 'Holder', which cannot cross back to the sender: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; reply with the value it is derived from
 ```
 
 <!-- test: error.spawn-factory-argument-promise-not-transferable -->
-<!-- positions: moved -->
 A `spawn`'s factory runs on the service's strand, so a promise handed to it would cross to a strand that does not
 own its coroutine.
 ```maxon
@@ -921,11 +907,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:24:10: parameter `p` of the factory `Sink.create` is a `IntPromise` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it, and this `spawn` moves its arguments into the state of `Sink`, a service — which another green thread runs. Pass a value whose graph holds no function value, promise or thread-bound handle, or drop the parameter from the factory
+error E3217: specs/services/error.spawn-factory-argument-promise-not-transferable.maxon:25:10: the parameter 'p' of the factory 'create' takes a 'Promise with Integer', which cannot cross into a service: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: error.spawn-factory-argument-record-holding-a-promise-not-transferable -->
-<!-- positions: moved -->
 A record that holds a promise is refused as a factory argument as the promise itself is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -965,7 +950,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:32:10: parameter `h` of the factory `Sink.create` is a `Holder` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it, and this `spawn` moves its arguments into the state of `Sink`, a service — which another green thread runs. Pass a value whose graph holds no function value, promise or thread-bound handle, or drop the parameter from the factory
+error E3217: specs/services/error.spawn-factory-argument-record-holding-a-promise-not-transferable.maxon:33:10: the parameter 'h' of the factory 'create' takes a 'Holder', which cannot cross into a service: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: services.a-message-may-carry-a-value-at-an-interface-type -->
@@ -1022,7 +1007,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.message-param-type-parameter-not-transferable -->
-<!-- positions: moved -->
 A generic service is spawnable, and a message PARAMETER typed at the type parameter is still refused: a send
 MOVES its argument, and the send site cannot know from an opaque `T` whether what it is moving is managed at
 all. The RETURN road is the asymmetry that makes this a rule rather than a gap — `peek() returns T` is legal
@@ -1051,7 +1035,6 @@ error E3217: <fragment>:15:10: parameter `x` of the message `Box.put` is an opaq
 
 <!-- test: error.a-constrained-generic-service-is-refused -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 A CONSTRAINED generic service is refused, and the refusal is a mechanism rather than caution: an instance method of a constrained generic takes one hidden witness pointer per constraint,
 and `Box.__behave` is synthesized with no `self` to source one from. Compare
 `a-generic-service-is-supported`, whose only difference is the `where`.
@@ -1096,7 +1079,6 @@ error E2015: <fragment>:31:10: Unsupported: `spawn Box.create(…)` — `type Bo
 ```
 
 <!-- test: error.a-generic-factory-that-fixes-no-type-argument-is-refused -->
-<!-- positions: moved -->
 A `spawn` names its type outright and cannot spell a type argument — the discovery walk reads raw tokens — so
 the instantiation is read off the FACTORY'S OWN ARGUMENTS. A factory taking none fixes nothing, and there is
 no instance to synthesize a loop against.
@@ -1125,7 +1107,6 @@ error E2015: <fragment>:15:10: Unsupported: `spawn Box.create(…)` fixes nothin
 ```
 
 <!-- test: error.a-spawn-inside-a-generic-body-is-refused -->
-<!-- positions: moved -->
 The same rule one level out: a `spawn` inside another generic's body fixes the service's type arguments to
 the ENCLOSING declaration's type parameters, which name no layout. `Box.__behave` is synthesized per
 instantiation and has no dictionary to read one from.
@@ -1888,7 +1869,6 @@ total=3
 ```
 
 <!-- test: error.a-private-method-is-absent-from-the-handle -->
-<!-- positions: moved -->
 A private helper is not on the handle, so a call to it through the handle is not a message.
 ```maxon
 service Calc
@@ -1912,7 +1892,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3136: <fragment>:16:4: `record` is declared on `type Calc` but is not a message: only its `export` INSTANCE methods are on `Calc.handle`. A handle reaches exactly those, so a private helper is reached by a DIRECT call, from inside a message body or from a `Calc` value. Export it to make it a message, or call it on a `Calc` value
+error E3136: specs/services/error.a-private-method-is-absent-from-the-handle.maxon:16:4: 'record' is not a message of 'Calc.handle': a handle reaches the export and public instance methods of 'Calc' that declare no type parameters of their own, each a message; export it, or call it inside a message
 ```
 
 <!-- test: shutdown-drains-what-is-queued -->
@@ -2267,7 +2247,6 @@ value=5
 
 <!-- test: error.a-bare-send-requires-try -->
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- positions: moved -->
 A send can fail, so a send with no `try` is the ordinary refusal of a throwing call made without one.
 ```maxon
 service Store
@@ -2296,7 +2275,6 @@ error E3057: <fragment>:17:2: throwing function requires try: 'Store.keep'
 ```
 
 <!-- test: error.a-reply-bearing-message-sent-as-a-statement-is-refused -->
-<!-- positions: moved -->
 A message that returns or throws sent as a statement drops its reply, and with it the value or the
 handler's error. The send's own error is handled here, so the drop is the only fault: await the reply,
 store it, or discard it with `_ =`.
@@ -2322,7 +2300,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3190: <fragment>:16:2: `Store.value` returns or throws, so a send of it delivers a reply, and as a statement the reply is dropped — and with it the value and any error the handler throws. Await it with `try await <handle>.<message>(…)`, keep it with `let reply = try <handle>.<message>(…)`, or discard it on purpose with `_ = try <handle>.<message>(…)`
+error E3190: specs/services/error.a-reply-bearing-message-sent-as-a-statement-is-refused.maxon:16:8: the message 'value' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
 ```
 
 <!-- test: shutdown-of-a-full-mailbox-runs-what-is-queued -->
@@ -2752,7 +2730,6 @@ kept s1
 
 <!-- test: error.a-throws-clause-over-a-send-whose-error-is-handled-never-throws -->
 <!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
-<!-- positions: moved -->
 A send's error caught with `otherwise` leaves nothing for the declared clause to carry, so the clause is
 refused as one the body can never throw.
 ```maxon
@@ -2822,7 +2799,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.a-capacity-out-of-range-is-refused -->
 <!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 A capacity is a `MailboxCapacity`, `int(1 to 2^31)`, so a literal outside it is the ordinary ranged-literal
 refusal.
 wasm32-wasi has no services, so it answers `E3104` for the `spawn` and the sends before it reaches this refusal; the case is pinned on the native lanes.
@@ -3817,7 +3793,6 @@ sent s1
 
 <!-- test: error.a-message-that-sends-without-end-is-refused -->
 <!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 A send that waits without end on a mailbox nobody will ever receive from is a deadlock, as Go's blocking send on
 a channel nobody reads is. A message that makes one — `stall` fills its own service's one slot with `fill` and
 then sends a second `fill` to the same full mailbox with `ForeverMs`, so the service would park as a sender on
@@ -3856,7 +3831,6 @@ error E3221: <fragment>:9:18: the message 'stall' may wait (it sends with a time
 
 <!-- test: error.a-message-that-sends-with-a-timeout-is-refused -->
 <!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 A send with a `sendTimeout:` of anything but a literal `0` waits for room in a full mailbox, so a message that
 makes one holds its own service while it waits and is refused. A `sendTimeout:` of `0` is the default spelled out:
 a full mailbox fails at once and nothing waits (see `a-message-may-send-with-a-literal-zero-timeout`).
@@ -3900,7 +3874,6 @@ error E3221: <fragment>:21:18: the message 'push' may wait (it sends with a time
 
 <!-- test: error.a-message-that-awaits-a-promise-it-cannot-see-is-refused -->
 <!-- skip: language difference: an await of a promise that a message did not start is judged by the call graph, which finds the coroutine the promise runs, where maxon refuses any await of a promise whose coroutine the message cannot see (E3221) (docs/DIFFERENCES.md: An await in a message is judged by the call graph) -->
-<!-- positions: moved -->
 A promise a message did not start itself comes from a coroutine the compiler cannot see, so awaiting it may wait on
 anything and is refused like an await of a reply. An await of a coroutine the message started itself, and that
 the message can see finishes without waiting on another party, stays legal.
@@ -3942,7 +3915,6 @@ error E3221: <fragment>:21:18: the message 'settle' may wait (it awaits a promis
 
 <!-- test: error.a-message-that-sends-with-a-computed-timeout-is-refused -->
 <!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 Only a literal `sendTimeout: 0` is known not to wait. A timeout the compiler cannot read as that literal may be any
 duration, so a message that sends with one is refused even when every caller passes `0`.
 ```maxon
@@ -3984,7 +3956,6 @@ error E3221: <fragment>:21:18: the message 'post' may wait (it sends with a time
 ```
 
 <!-- test: error.a-message-that-starts-a-waiting-coroutine-is-refused -->
-<!-- positions: moved -->
 Starting a coroutine whose body waits is a wait: the message holds its own service while it awaits the coroutine,
 and the coroutine waits on another service's reply. The chain names the coroutine's function and the `await`
 inside it.
@@ -4027,7 +3998,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:27:18: the message 'relay' may wait (it starts 'waitsOnPeer', which awaits a reply from 'Peer' at line 17) while holding its own service; send the request with this service's handle and handle the reply in another message
+error E3221: specs/services/error.a-message-that-starts-a-waiting-coroutine-is-refused.maxon:27:2: the message 'relay' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-message-may-send-with-a-literal-zero-timeout -->
@@ -4157,7 +4128,6 @@ answer=42
 
 <!-- test: error.a-message-may-not-declare-a-send-timeout-parameter -->
 <!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 `sendTimeout:` is reserved on every message call, so a message may not declare a parameter of that name: a
 call could not tell the payload from the timeout.
 ```maxon
@@ -4529,7 +4499,6 @@ end 'main'
 
 <!-- test: error.a-handle-clone-and-shutdown-are-rejected-on-wasm -->
 <!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A `.clone()` or `.shutdown()` written on a service handle, or on an interface handle, lowers to an entry of the
 green-thread substrate, so on a target with none each call is refused with `E3104` at its own span. A clone that
@@ -5096,7 +5065,6 @@ end 'main'
 ```
 
 <!-- test: error.a-sent-value-is-moved-and-reading-it-back-is-refused -->
-<!-- positions: moved -->
 A `var` argument MOVES: the send consumes it, the source is poisoned and a read is E3102.
 
 ⚠ **THE VALUE IS AN INTERPOLATION AND NOT A BARE LITERAL, AND THAT IS THE SUBJECT RATHER THAN A DETAIL.** A
@@ -5128,11 +5096,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:18:10: use of moved value 'buf': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/services/error.a-sent-value-is-moved-and-reading-it-back-is-refused.maxon:18:10: use of moved value 'buf': its ownership moved to parameter 's'
 ```
 
 <!-- test: error.a-sent-let-is-moved-and-reading-it-back-is-refused -->
-<!-- positions: moved -->
 A `let` argument MOVES exactly as a `var` does: the send consumes the binding and a later read is E3102.
 ```maxon
 service Store
@@ -5158,7 +5125,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:18:10: use of moved value 'buf': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/services/error.a-sent-let-is-moved-and-reading-it-back-is-refused.maxon:18:10: use of moved value 'buf': its ownership moved to parameter 's'
 ```
 
 <!-- test: a-sent-let-is-moved-and-the-service-frees-it -->
@@ -5295,7 +5262,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.a-borrowed-parameter-the-sender-writes-may-not-be-sent -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `forward` writes `p`, so the record is not read-only for the thread that sends it: the service would read it
 while `forward` changes it.
 ```maxon
@@ -5339,7 +5305,6 @@ error E3200: <fragment>:25:26: 'p' is not isolated: only a clean call, a `swap` 
 
 <!-- test: error.a-borrowed-parameter-the-handler-writes-may-not-be-sent -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The handler writes its parameter, so a record both threads reach would be written by the service while the sender
 reads it.
 ```maxon
@@ -5385,7 +5350,6 @@ error E3200: <fragment>:28:26: 'p' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: error.a-var-read-again-is-not-handed-to-a-function-that-sends-it-shared -->
-<!-- positions: moved -->
 `forward` sends its parameter to the service, which owns it afterwards, so a binding the caller reads again is a
 moved value.
 ```maxon
@@ -5424,7 +5388,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:31:18: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/services/error.a-var-read-again-is-not-handed-to-a-function-that-sends-it-shared.maxon:31:22: use of moved value 'p': its ownership moved to parameter 'p'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-module-let-record-is-shared-with-the-service -->
@@ -5525,7 +5489,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.a-module-let-record-the-handler-writes-may-not-be-sent -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- positions: moved -->
 The handler writes its parameter, so a record both threads reach would be written by the service while the sender
 and every other reader of the module-level `let` see it. A read-only value is shared only with a handler that reads.
 ```maxon
@@ -5612,7 +5575,6 @@ typealias ConfigCell = SharedValue with Config
 
 <!-- test: error.a-shared-value-read-the-handler-writes-may-not-be-sent -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 The handler writes its parameter, so the record the cell hands every reader would be written by the service while the
 cell's other readers see it.
 ```maxon
@@ -5655,7 +5617,6 @@ error E3197: <fragment>:18:3: cannot write 'n' through 'c', which is immutable
 ```
 
 <!-- test: error.a-service-is-rejected-on-wasm -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⭐ On a target with no service substrate, BOTH ops are refused at their own source span with `E3104`,
 naming the runtime entry that has no lowering there — never a panic from inside a backend.
@@ -5891,7 +5852,6 @@ note 4
 
 <!-- test: deepmove.error.a-reply-holding-a-shared-record-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -5994,7 +5954,6 @@ sum 2
 
 <!-- test: deepmove.error.a-container-holding-a-shared-record-is-refused-at-the-send -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -6394,7 +6353,6 @@ svc b 2
 
 <!-- test: deepmove.error.a-chain-holding-a-shared-record-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -6480,7 +6438,6 @@ got x 2
 
 <!-- test: deepmove.error.a-map-holding-a-shared-value-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -6826,7 +6783,6 @@ labelled heap 2
 
 <!-- test: deepmove.error.a-union-payload-with-a-second-owner-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -7742,7 +7698,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: deepmove.dag.an-outside-owner-of-a-record-reached-twice-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -8014,7 +7969,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: deepmove.dag.an-outside-owner-among-many-records-reached-twice-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -8067,7 +8021,6 @@ error E3200: <fragment>:40:27: 'pairedCellsAround(kept, pairs: 40)' is not isola
 ```
 
 <!-- test: borrow.error.a-let-string-read-after-its-awaited-send-is-use-after-move -->
-<!-- positions: moved -->
 A `let` local handed to a message is MOVED: the service becomes its owner, and the sender's binding is gone
 even after the reply it awaited.
 ```maxon
@@ -8095,7 +8048,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:19:29: use of moved value 'buf': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/services/borrow.error.a-let-string-read-after-its-awaited-send-is-use-after-move.maxon:19:29: use of moved value 'buf': its ownership moved to parameter 's'
 ```
 
 <!-- test: borrow.a-cloned-let-string-is-sent-while-the-sender-keeps-its-source -->
@@ -8752,7 +8705,6 @@ service read 1
 
 <!-- test: borrow.dag.an-outside-owner-of-a-record-reached-twice-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -8860,7 +8812,6 @@ n=20
 
 <!-- test: borrow.dag.an-outside-owner-of-a-viewed-string-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -8905,7 +8856,6 @@ error E3200: <fragment>:28:27: 'holder' is not isolated: only a clean call, a `s
 
 <!-- test: borrow.dag.an-outside-owner-of-a-string-its-bytes-reach-first-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -9090,7 +9040,6 @@ kept 1 holding 5
 
 <!-- test: borrow.error.a-door-after-the-branch-that-sent-follows-the-send -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 A door after the `match` follows the send on the arm that sent: a path runs the send and then `stash`, which
 reads `b` after it moved.
 ```maxon
@@ -9152,7 +9101,6 @@ error E3102: <fragment>:41:24: use of moved value 'b': its ownership moved to an
 
 <!-- test: borrow.error.a-door-on-a-sibling-arm-inside-a-loop-follows-the-send -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 Inside a loop a door on the sibling arm of the send follows it, though the text places it first: the next trip
 takes the other arm while `b`, bound before the loop, has already moved.
 ```maxon
@@ -9296,7 +9244,6 @@ kept 2 totalling 6
 
 <!-- test: borrow.error.a-sent-let-may-not-be-bound-to-a-var -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 From the send on, a sent `let` is gone: binding it to a `var` reads a moved value.
 ```maxon
 type Box
@@ -9338,7 +9285,6 @@ error E3102: <fragment>:28:10: use of moved value 'b': its ownership moved to an
 
 <!-- test: borrow.error.a-sent-let-may-not-be-assigned-to-a-var -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 Assigning a sent `let` to an existing `var` reads it after the move, as binding one does.
 ```maxon
 type Box
@@ -9381,7 +9327,6 @@ error E3102: <fragment>:29:6: use of moved value 'b': its ownership moved to ano
 
 <!-- test: borrow.error.a-value-read-out-of-a-sent-let-is-use-after-move -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 Reading a field out of a sent binding reads the moved binding: `p.inner` names `p`, which the send took.
 ```maxon
 type Box
@@ -9431,7 +9376,6 @@ error E3102: <fragment>:36:10: use of moved value 'p': its ownership moved to an
 
 <!-- test: borrow.error.a-sent-let-may-not-be-stored-in-a-field -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 Storing a sent value in a field of a mutable record reads it after the move.
 ```maxon
 type Box
@@ -9481,7 +9425,6 @@ error E3102: <fragment>:37:16: use of moved value 'b': its ownership moved to an
 
 <!-- test: borrow.error.a-sent-let-may-not-be-wrapped-in-a-new-record -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 Constructing a record around a sent value reads it after the move, exactly as a field assignment does. The
 record here is a union payload, because a struct literal is legal only inside its own type.
 ```maxon
@@ -9529,7 +9472,6 @@ error E3102: <fragment>:33:20: use of moved value 'b': its ownership moved to an
 
 <!-- test: borrow.error.a-sent-let-may-not-be-stored-in-a-container -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 Pushing a sent value into a container reads it after the move.
 ```maxon
 type Box
@@ -9573,7 +9515,6 @@ error E3102: <fragment>:31:10: use of moved value 'b': its ownership moved to an
 
 <!-- test: borrow.error.a-sent-let-may-not-be-returned -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 Returning a sent value hands back a binding the send already took.
 ```maxon
 type Box
@@ -9618,7 +9559,6 @@ error E3102: <fragment>:28:9: use of moved value 'b': its ownership moved to ano
 
 <!-- test: borrow.error.a-sent-let-may-not-be-captured-by-a-closure -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 A closure that captures a sent value reads it after the move.
 ```maxon
 type Box
@@ -9973,7 +9913,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-promise-may-not-be-sent -->
-<!-- positions: moved -->
 A `Promise` is a green-thread handle its awaiter owns, and a message MOVES its arguments to another green
 thread — so sending one would leave a second thread holding a thread this one is still waiting on.
 
@@ -10009,11 +9948,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:13: argument type mismatch for 'value': expected 'Integer', got 'Promise with int'
+error E3005: specs/services/error.a-promise-may-not-be-sent.maxon:23:8: argument type mismatch for 'value': expected 'Integer', got 'Promise with Integer'
 ```
 
 <!-- test: error.a-send-argument-of-another-alias-names-the-cast -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -10039,11 +9977,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:13: argument type mismatch for 'value': expected 'Narrow', got 'Wide' — 'Narrow' does not hold every value of 'Wide': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
+error E3005: specs/services/error.a-send-argument-of-another-alias-names-the-cast.maxon:21:8: argument type mismatch for 'value': expected 'Narrow', got 'Wide' — 'Narrow' does not hold every value of 'Wide': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
 <!-- test: error.a-handle-of-another-service-is-refused -->
-<!-- positions: moved -->
 Two services' handles are two nominal types, so handing one where the other is expected is the ordinary
 struct-identity mismatch and needs no rule of its own.
 ```maxon
@@ -10081,11 +10018,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3005: <fragment>:29:12: argument type mismatch for 'peer': expected 'Calc.handle', got 'Logger.handle'
+error E3005: specs/services/error.a-handle-of-another-service-is-refused.maxon:29:8: argument type mismatch for 'peer': expected 'Calc.handle', got 'Logger.owner'
 ```
 
 <!-- test: error.a-message-that-returns-nothing-and-throws-nothing-has-no-value -->
-<!-- positions: moved -->
 ⭐ **A MESSAGE THAT RETURNS NOTHING IS SENT AS A STATEMENT, AND THE REFUSAL POINTS AT THE DECLARATION.** A
 message that returns nothing and throws nothing carries no `__reply` slot at all, so the send mints no cell
 and there is no promise to bind — and the cure is on `bump` rather than at the call. Every OTHER message is
@@ -10114,7 +10050,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E2015: <fragment>:16:10: Unsupported: the value of `Calc.bump` sent as a MESSAGE — it returns nothing and throws nothing, so it carries no reply slot and a send of it delivers no value. Send it as a statement, `try <handle>.bump(…) otherwise …`, or give it a `returns` clause or a `throws` clause and `try await <handle>.bump(…)` resolves through a reply cell
+error E2015: specs/services/error.a-message-that-returns-nothing-and-throws-nothing-has-no-value.maxon:16:16: Unsupported: the value of `Calc.bump` sent as a MESSAGE — it returns nothing and throws nothing, so it carries no reply slot and a send of it delivers no value. Send it as a statement, `try <handle>.bump(…) otherwise …`, or give it a `returns` clause or a `throws` clause and `try await <handle>.bump(…)` resolves through a reply cell
 ```
 
 <!-- test: send-and-await-a-reply -->
@@ -10236,7 +10172,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.a-reply-may-not-alias-service-state -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A handler must not return a value this frame does not solely own, or the caller ends up aliasing a box the
 service still names — two green threads naming one box, with a plain refcount between them. `return self` is
 the shortest way to say it — the state is the one box the service is guaranteed to still name. The other
@@ -10318,7 +10253,6 @@ end 'main'
 
 <!-- test: error.a-read-of-the-field-between-the-swap-load-and-store-keeps-the-reply-aliased -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A read of `self.items` between the load and the store may hand the record to a second holder, so the swap no
 longer proves `old` is the only one and the reply is refused.
 ```maxon
@@ -10360,7 +10294,6 @@ error E3209: <fragment>:20:3: a return does not fit the declared result: the ret
 
 <!-- test: error.a-field-another-store-fills-with-a-borrowed-record-is-not-swapped-out -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `replace` stores a record it was handed into `items`, so the record `old` holds may be one its sender still names.
 The swap in `take` does not prove `old` is the only holder, and the reply is refused.
 ```maxon
@@ -10486,7 +10419,6 @@ shelf of 4
 ```
 
 <!-- test: error.two-services-that-await-each-other-are-refused -->
-<!-- positions: moved -->
 Mutual reentrancy is made unrepresentable rather than diagnosed at run time: a message never waits for another
 service's reply, so two services cannot wait on each other, and each message that awaits one is refused.
 ```maxon
@@ -10532,8 +10464,8 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: <fragment>:9:18: the message 'ping' may wait (it awaits a reply from 'B' at line 10) while holding its own service; send the request with this service's handle and handle the reply in another message
-error E3221: <fragment>:25:18: the message 'pong' may wait (it awaits a reply from 'A' at line 26) while holding its own service; send the request with this service's handle and handle the reply in another message
+error E3221: specs/services/error.two-services-that-await-each-other-are-refused.maxon:9:2: the message 'ping' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.two-services-that-await-each-other-are-refused.maxon:25:2: the message 'pong' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-reply-error-type-with-one-member-is-nameable -->
@@ -10573,7 +10505,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.bare-try-propagation-of-a-two-member-reply-is-refused -->
-<!-- positions: moved -->
 A message that THROWS has two error sources: the send, which fails with `Calc.divide.sendError`, and the
 handler, which throws `MathError`. A bare `try await` of it has no single error type to propagate, so
 `fetch`, which declares `throws MathError`, is refused with E3059 rather than re-publishing the handler's half
@@ -10611,7 +10542,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3059: <fragment>:22:9: type mismatch: '`try await` of 'Calc.divide' can fail at the send ('Calc.divide.sendError') and in the handler ('MathError'), so it has no single error type to propagate — handle it here with `otherwise (e)` and `match e`, or split it: `let p = try h.m(x)` propagates 'Calc.divide.sendError', then `try await p` propagates 'MathError''
+error E3059: specs/services/error.bare-try-propagation-of-a-two-member-reply-is-refused.maxon:22:9: type mismatch: 'try propagates 'SendError' but enclosing function throws 'MathError' — add 'otherwise' to convert'
 ```
 
 <!-- test: a-split-send-and-await-propagates-the-handlers-error -->
@@ -10666,7 +10597,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.an-ambiguous-bare-arm-over-a-merged-reply-error-is-refused -->
 <!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
-<!-- positions: moved -->
 Merging the send's error with the handler's into one dispatch table can collide on a bare case name: `Halt`
 declares a `serviceStopped` of its own, so `serviceStopped` in the `match` names both
 `Guard.risky.sendError.serviceStopped` and `Halt.serviceStopped` and there is no rule that picks one. The
@@ -10935,7 +10865,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.double-await-of-a-reply -->
-<!-- positions: moved -->
 Per-await linearity composes for free, because it keys on the promise's own identity rather than on what
 produced it — a reply cell is a `Promise` like any other. Which is also why the refusal is the parser's
 E3142 and not the linearity pass's E3100: the second `await` READS a name whose thread the first one
@@ -10969,7 +10898,6 @@ error E3142: <fragment>:18:16: this promise was already consumed by an earlier '
 ```
 
 <!-- test: error.plain-await-of-a-reply -->
-<!-- positions: moved -->
 Every send throws, whatever the message itself declares — so a plain `await` of a send is E3057 by construction.
 Only the promise a send returns is awaited without `try`, when the handler cannot throw.
 ```maxon
@@ -10994,12 +10922,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3057: <fragment>:16:16: throwing function requires try: 'Calc.total'
+error E3057: specs/services/error.plain-await-of-a-reply.maxon:16:18: throwing function requires try: 'total'
 ```
 
 <!-- test: error.a-message-that-throws-a-payload-carrying-union-is-refused -->
 <!-- skip: language difference: a message may throw a union whose cases carry payloads, which the reply cell holds, where maxon's cell carries one error word and refuses it (E3140) (docs/DIFFERENCES.md: A message may throw a union that carries payloads across its reply) -->
-<!-- positions: moved -->
 ⚠ **THE ONE ERROR SHAPE A REPLY CANNOT CARRY, REFUSED RATHER THAN MISCOMPILED.** The reply's error word is a
 single word holding the handler error's `ordinal + bias`; a payload-carrying union's flag is a heap POINTER
 instead, so the box would cross green threads with no soleness rule to say it may.
@@ -11037,7 +10964,6 @@ error E3140: <fragment>:19:10: the message `Store.wipe` declares a reply that th
 ```
 
 <!-- test: error.a-message-that-waits-through-a-helper-is-refused -->
-<!-- positions: moved -->
 A wait is transitive through ordinary functions: `A.ping` calls `relay`, which awaits a `B.handle`, so `A.ping`
 may wait even though its own body names no `B` message.
 
@@ -11085,12 +11011,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: <fragment>:13:18: the message 'ping' may wait (it calls 'relay', which awaits a reply from 'B' at line 3) while holding its own service; send the request with this service's handle and handle the reply in another message
-error E3221: <fragment>:29:18: the message 'pong' may wait (it awaits a reply from 'A' at line 30) while holding its own service; send the request with this service's handle and handle the reply in another message
+error E3221: specs/services/error.a-message-that-waits-through-a-helper-is-refused.maxon:13:2: the message 'ping' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-waits-through-a-helper-is-refused.maxon:29:2: the message 'pong' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-that-awaits-a-peer-of-its-own-type-is-refused -->
-<!-- positions: moved -->
 ⚠ **A MESSAGE THAT AWAITS A PEER OF ITS OWN TYPE IS REFUSED LIKE ANY OTHER AWAIT, AND THIS IS THE ONE USERS WILL
 HIT.** Two instances of the same service could not actually deadlock, but the refusal is a property of the message
 body — it holds its own service while it waits — and not of which instance answers. The message says the
@@ -11121,11 +11046,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: <fragment>:9:18: the message 'ask' may wait (it awaits a reply from 'Worker' at line 10) while holding its own service; send the request with this service's handle and handle the reply in another message
+error E3221: specs/services/error.a-message-that-awaits-a-peer-of-its-own-type-is-refused.maxon:9:2: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-with-two-awaits-is-refused-at-the-first -->
-<!-- positions: moved -->
 ⛔⛔ **A MESSAGE WITH TWO AWAITS IS REFUSED, AND THE FIRST WAIT IS THE ONE IT NAMES.** `A.ping` awaits `B` and then
 `C`. This case is `error.two-services-that-await-each-other-are-refused` with **one extra, unrelated `await`
 appended**: a refusal that kept only whichever wait it saw LAST would name the innocent `C` await, and one that
@@ -11190,12 +11114,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: <fragment>:9:18: the message 'ping' may wait (it awaits a reply from 'B' at line 10) while holding its own service; send the request with this service's handle and handle the reply in another message
-error E3221: <fragment>:27:18: the message 'pong' may wait (it awaits a reply from 'A' at line 28) while holding its own service; send the request with this service's handle and handle the reply in another message
+error E3221: specs/services/error.a-message-with-two-awaits-is-refused-at-the-first.maxon:9:2: the message 'ping' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-with-two-awaits-is-refused-at-the-first.maxon:27:2: the message 'pong' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-that-calls-a-waiting-closure-is-refused -->
-<!-- positions: moved -->
 ⛔⛔ **A WAIT BEHIND A CLOSURE VALUE IS A WAIT, AND THE REFUSAL FOLLOWS THE CLOSURE'S BODY.** `A.kick` calls a
 local function value, whose body is decided at the call site rather than at a callee's name; the closure awaits
 `B.work`'s reply, so `kick` may wait while it holds `A`, and the chain names the closure and the `await` inside
@@ -11246,8 +11169,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:11:18: the message 'kick' may wait (it calls the closure at line 12, which awaits a reply from 'B' at line 12) while holding its own service; send the request with this service's handle and handle the reply in another message
-error E3221: <fragment>:28:18: the message 'work' may wait (it awaits a reply from 'A' at line 29) while holding its own service; send the request with this service's handle and handle the reply in another message
+error E3221: specs/services/error.a-message-that-calls-a-waiting-closure-is-refused.maxon:11:2: the message 'kick' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-calls-a-waiting-closure-is-refused.maxon:28:2: the message 'work' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-scheduler-deadlock-decides-the-same-at-four-processors -->
@@ -11542,7 +11465,6 @@ end 'main'
 ```
 
 <!-- test: error.a-stored-reply-that-names-the-wrong-errors-is-refused -->
-<!-- positions: moved -->
 `ReplyPromise` names `OtherError`, which is not the error `Calc.divide` throws; storing the reply under it
 would make the awaiter decode the handler's flag as another enum: a silent wrong `match` arm rather than a
 diagnostic. So the refusal stays at the STORE, where both the declared name and the message's own are still known.
@@ -11584,7 +11506,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: <fragment>:32:5: a promise of 'Integer' throwing 'MathError' cannot be stored in 'ReplyPromise', which holds 'Integer' throwing 'OtherError'
+error E3098: specs/services/error.a-stored-reply-that-names-the-wrong-errors-is-refused.maxon:34:5: a promise of 'Integer' throwing 'MathError' cannot be stored in 'ReplyPromise', which holds 'Integer' throwing 'OtherError'
 ```
 
 <!-- test: a-stopped-service-stores-no-reply-and-its-send-fails-serviceStopped -->
@@ -11634,7 +11556,6 @@ end 'main'
 ```
 
 <!-- test: error.a-reply-stored-without-its-error-type-is-refused -->
-<!-- positions: moved -->
 A reply from a message that throws carries the handler's error, so a `Promise with T` storage would erase it and
 leave a `try await` with nothing to bind `e` at. The refusal names the MESSAGE rather than *"this promise's
 function"*: the promise belongs to the reply of `Slow.value`, whose `throws` clause is what the storage
@@ -11673,7 +11594,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: <fragment>:28:5: a promise of 'Integer' throwing 'SlowError' cannot be stored in 'BarePromise', which holds 'Integer'
+error E3098: specs/services/error.a-reply-stored-without-its-error-type-is-refused.maxon:30:5: a promise of 'Integer' throwing 'SlowError' cannot be stored in 'BarePromise', which holds 'Integer'
 ```
 
 <!-- test: a-generic-service-is-supported -->
@@ -11744,7 +11665,6 @@ typealias Whole = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-generic-service-argument-from-an-undefined-call-is-the-only-report -->
-<!-- positions: moved -->
 An argument whose type nothing knows fixes no instantiation, and it has already been refused at its own
 call, so the spawn reports nothing.
 ```maxon
@@ -11798,7 +11718,7 @@ function main() returns ExitCode
 	let b = spawn Box.create(35 as Large)
 	let x = try await a.peek() otherwise 0
 	let y = try await b.peek() otherwise 0
-	let result = (x as Integer + y as Integer) as ExitCode
+	let result = try (x as Integer + y as Integer) as ExitCode otherwise panic("x as Integer + y as Integer is not an exit code")
 	b.handle.shutdown()
 	b.wait()
 	a.handle.shutdown()
@@ -11909,7 +11829,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:3:26: Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`)
+error E2015: specs/services/error.an-inner-alias-of-the-type-parameter-is-refused-at-its-declaration.maxon:3:26: Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`): write 'T' itself where 'Box.Item' is used
 ```
 
 <!-- test: a-generic-service-handle-reaches-a-parameter-through-its-spelling -->
@@ -12043,7 +11963,6 @@ typealias Small = int(0 to 100)
 
 <!-- test: error.a-type-parameter-reply-through-a-bare-handle-slot-is-refused -->
 <!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base and reads the member it names (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-<!-- positions: moved -->
 The boundary the three cases above sit inside. A slot typed at the BARE `Box.handle` names no instantiation —
 there is one handle companion and every instantiation shares it — so a message replying at `T` has no type to
 reply with. The refusal names the cure the cases above use.
@@ -12185,7 +12104,6 @@ typealias Whole = int(i64.min to i64.max)
 
 <!-- test: error.a-generic-reply-the-cell-cannot-carry-is-refused-at-the-instantiation -->
 <!-- skip: language difference: a message's reply may be a float, which the reply cell holds, where maxon's cell carries one integer word and refuses it (E3140) (docs/DIFFERENCES.md: A message's reply may be a float) -->
-<!-- positions: moved -->
 ⭐ **THE ONLY CASE THAT PROVES THE SECOND ASK IS REACHABLE.** `classifyServiceRoster` is asked twice —
 `declarationOnly` before the factory call, `atInstance` after — and every other refusal it can reach is
 settled at the first ask. A reply declared at a type parameter is DEFERRED there, because judging it on the
@@ -12217,7 +12135,6 @@ error E3140: <fragment>:15:10: the message `Box.peek` declares a reply whose val
 ```
 
 <!-- test: error.awaiting-shutdown-is-refused -->
-<!-- positions: moved -->
 `shutdown` carries no reply, so there is nothing for a `try await` to resolve — the same answer a void
 MESSAGE gets one rule over (`error.void-message-sent-for-its-value`). It is the handle's own method rather than
 a message of the service, so it is refused where its value is wanted instead of being looked up on the message
@@ -12344,7 +12261,6 @@ end 'main'
 ```
 
 <!-- test: error.a-spawn-whose-factory-returns-another-type-is-refused -->
-<!-- positions: moved -->
 `create` returns an `Other`: it does not start a service, and the spawn is refused at the call.
 ```maxon
 public typealias Whole = int(i64.min to i64.max)
@@ -12380,12 +12296,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3134: <fragment>:29:10: `spawn Counter.create(…)` does not start a service: `Counter.create` does not hand back a `Counter` the service can own — a service's state is the BOX of a declared `type`, and this factory's recorded return type is not one. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`
+error E3134: specs/services/error.a-spawn-whose-factory-returns-another-type-is-refused.maxon:29:10: `spawn` starts a `service` through a static factory of the service that returns it, as 'spawn Calc.create()'; 'Counter.create(40)' is not one
 ```
 
 <!-- test: error.a-value-popped-from-a-field-container-is-moved-out-not-solely-owned -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 A `take` that returns `self.queue.pop()` moves the element out of the queue, but the queue may have shared it: `stash` pushed the very `Job` that `current` still names. The element is not provably solely owned, so sending it is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -12447,7 +12362,6 @@ error E3200: <fragment>:51:35: 'j' is not isolated: only a clean call, a `swap` 
 
 <!-- test: error.a-value-popped-from-a-generic-stack-is-moved-out-not-solely-owned -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 The same through a generic `Stack with Job`: `pop` returns `self.items.pop()`, the pushed `Job` is still held by `current`, and the send is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -12730,7 +12644,6 @@ kept hello (1)
 ```
 
 <!-- test: error.use-after-await-of-a-reply -->
-<!-- positions: moved -->
 ⭐⭐ **A REPLY IS A PROMISE, SO IT IS MOVE-ONLY TOO.** A reply cell is minted at the interned
 `Promise with (T[, E])`, as a spawn's promise is. Minted as a bare `ValueTypeTag.integer` word instead,
 `requireBindingLive`'s scalar early-return would swallow the consume poison entirely: this program would
@@ -12769,7 +12682,6 @@ error E3142: <fragment>:18:10: this promise was already consumed by an earlier '
 ```
 
 <!-- test: error.return-a-reply-as-its-result-type -->
-<!-- positions: moved -->
 A reply is not its result. `grab` is declared `returns Integer` and returns `h.total()`, which is the reply —
 the value that will eventually produce an `Integer`, not an `Integer`. An untyped cell word would let this
 compile and print the green thread's raw cell address (a different number on every run), which is the wrong
@@ -12800,11 +12712,10 @@ end 'main'
 public typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:2: Cannot return 'Promise with int' from function declared to return 'Integer'
+error E3005: specs/services/error.return-a-reply-as-its-result-type.maxon:15:2: Cannot return 'Promise with Integer' from function declared to return 'Integer'
 ```
 
 <!-- test: error.arithmetic-on-a-reply -->
-<!-- positions: moved -->
 A reply is not a number, so it has no arithmetic. On an untyped cell word, `p + 1` would be pointer
 arithmetic on a green-thread cell address.
 ```maxon
@@ -12831,11 +12742,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E2004: <fragment>:17:17: Cannot operate on Promise with int and int
+error E2004: specs/services/error.arithmetic-on-a-reply.maxon:17:17: Cannot operate on Promise with Integer and int
 ```
 
 <!-- test: error.a-reply-in-an-integer-parameter -->
-<!-- positions: moved -->
 An `Integer` parameter does not take a reply. The cure is to `await` it and pass the RESULT — which is also
 the only spelling that keeps the cell's one owner intact. A reply renders as a `Promise` instance over its result.
 ```maxon
@@ -12863,11 +12773,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:9: argument type mismatch for 'n': expected 'Integer', got 'Promise with int'
+error E3005: specs/services/error.a-reply-in-an-integer-parameter.maxon:20:9: argument type mismatch for 'n': expected 'Integer', got 'Promise with Integer'
 ```
 
 <!-- test: error.clone-a-reply -->
-<!-- positions: moved -->
 ⭐ The one that would be a double-reclaim rather than merely a wrong type. A reply cell is the two-party
 teardown rendezvous between the awaiter and the service loop, and exactly one owner may arrive at it; a
 `p.clone()` would hand back a second copy of the cell word, with nothing to say which of the two owned it.
@@ -12896,7 +12805,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3141: <fragment>:17:15: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Promise with int` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
+error E3141: specs/services/error.clone-a-reply.maxon:17:15: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Promise with Integer` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
 ```
 
 <!-- test: a-reply-inner-compiles-in-the-library-tier -->
@@ -13161,7 +13070,6 @@ done=5000 5000 interleaved=true
 ```
 
 <!-- test: error.a-service-field-holding-a-promise-array-is-refused -->
-<!-- positions: moved -->
 A service's state is run by whichever green thread takes its next message, and a coroutine belongs to the strand that started it,
 so a promise kept in the state could be awaited or dropped by a strand that does not own its coroutine. A field of an array of
 promises is refused at the `spawn`; `await` the promise before the message returns and keep its result in the field.
@@ -13205,11 +13113,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3216: <fragment>:29:10: `Svc.pending` is a `IntPromiseArray` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it. `Svc` is a service, and a service's state is run by whichever green thread takes its next message, so a promise kept in it could be awaited or dropped by a strand that does not own its coroutine. `await` the promise (or `.cancel()` it) before the message or factory returns and keep its result in the field
+error E3216: specs/services/error.a-service-field-holding-a-promise-array-is-refused.maxon:13:9: the state of the service 'Svc' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result
 ```
 
 <!-- test: error.a-service-field-holding-a-promise-is-refused -->
-<!-- positions: moved -->
 The same rule for a field whose type is a `Promise` itself.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -13240,11 +13147,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3216: <fragment>:23:10: `Svc.held` is a `IntPromise` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it. `Svc` is a service, and a service's state is run by whichever green thread takes its next message, so a promise kept in it could be awaited or dropped by a strand that does not own its coroutine. `await` the promise (or `.cancel()` it) before the message or factory returns and keep its result in the field
+error E3216: specs/services/error.a-service-field-holding-a-promise-is-refused.maxon:11:9: the state of the service 'Svc' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result
 ```
 
 <!-- test: error.a-service-field-holding-a-record-that-holds-a-promise-is-refused -->
-<!-- positions: moved -->
 A record that holds a promise is as much a promise in the state as the promise itself.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -13283,7 +13189,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3216: <fragment>:31:10: `Svc.slot` is a `Holder` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it. `Svc` is a service, and a service's state is run by whichever green thread takes its next message, so a promise kept in it could be awaited or dropped by a strand that does not own its coroutine. `await` the promise (or `.cancel()` it) before the message or factory returns and keep its result in the field
+error E3216: specs/services/error.a-service-field-holding-a-record-that-holds-a-promise-is-refused.maxon:19:9: the state of the service 'Svc' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result
 ```
 
 <!-- test: main-is-never-run-on-top-of-a-coroutine-awaiting-a-service -->
@@ -13595,7 +13501,6 @@ end 'main'
 
 <!-- test: error.reply-forwarded-from-a-sibling-that-returns-state-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A reply forwarded from a sibling is only as fresh as what the sibling returns, and `current` returns the
 service's own `report` — the caller would hold a second reference to it.
 ```maxon
@@ -13639,7 +13544,6 @@ error E3209: <fragment>:20:3: a return does not fit the declared result: the ret
 
 <!-- test: error.reply-forwarded-through-a-function-returning-its-parameter-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `pass` builds nothing: it hands back the record it was given, which is the service's own `report`.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -13682,7 +13586,6 @@ error E3209: <fragment>:24:3: a return does not fit the declared result: the ret
 
 <!-- test: error.reply-forwarded-from-a-sibling-that-keeps-the-record-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `build` constructs the record but also stores it in the service's `history`, so the record it returns has
 a second owner.
 ```maxon
@@ -13730,7 +13633,6 @@ error E3209: <fragment>:21:3: a return does not fit the declared result: the ret
 
 <!-- test: error.reply-forwarded-to-a-local-closure-named-like-a-fresh-function-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The `buildReport` that `build` calls is its own local closure, which hands back the service's `report`,
 not the free function of that name that builds one — so `build` is not fresh, and neither is the reply.
 ```maxon
@@ -13780,7 +13682,6 @@ error E3209: <fragment>:24:3: a return does not fit the declared result: the ret
 
 <!-- test: error.spawn-factory-delegating-to-a-factory-that-returns-its-parameter-refused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `create` delegates to `adopt`, which builds nothing: it returns the `Worker` it was handed. The `spawn` moves that
 argument to the service's thread, so `main` may not read `seed` afterwards.
 ```maxon
@@ -13823,7 +13724,6 @@ error E3102: <fragment>:30:18: use of moved value 'seed': its ownership moved to
 
 <!-- test: error.spawn-factory-argument-borrowed-from-a-parameter-refused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `start` borrows `shelf` from `main`, and the `spawn` moves its factory's arguments to the service, so `shelf`
 would be shared with `main` across two green threads.
 ```maxon
@@ -13870,7 +13770,6 @@ error E3200: <fragment>:25:30: 'shelf' is not isolated: only a clean call, a `sw
 
 <!-- test: error.spawn-factory-argument-read-off-an-earlier-statements-temporary-refused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `settings` was read out of a temporary `Holder` one statement before the `spawn`, so that `Holder` lives to the
 end of `main` and still holds `settings` while the service runs. Only a temporary built inside the factory's
 own argument list is released at the `spawn`.
@@ -14019,7 +13918,6 @@ end 'main'
 
 <!-- test: error.reply-forwarded-through-a-local-named-like-a-type-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Inside `build`, `Report` is a local holding the service's own record, so `Report.echo(1)` calls the INSTANCE
 `echo` on it — which returns that record — and not the static `make` that builds one.
 ```maxon
@@ -14502,7 +14400,6 @@ end 'main'
 
 <!-- test: error.reply-a-sibling-builds-in-a-local-it-also-keeps-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `summarize` builds its record in a local but pushes the local into the service's `history` before
 returning it, so the record has a second owner.
 ```maxon
@@ -14550,7 +14447,6 @@ error E3209: <fragment>:21:3: a return does not fit the declared result: the ret
 
 <!-- test: error.reply-a-sibling-returns-a-local-another-local-aliases-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `copy` names the same record as `report`, so returning `report` does not hand back the only reference.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -14596,7 +14492,6 @@ error E3209: <fragment>:20:3: a return does not fit the declared result: the ret
 
 <!-- test: error.reply-a-sibling-returns-a-local-its-own-method-stored-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `keepIn` is an instance method, so it is handed the record itself — and it pushes `self` into the service's
 `history`. A method called on the local may keep it, so the local is not fresh.
 ```maxon
@@ -14648,7 +14543,6 @@ error E3209: <fragment>:25:3: a return does not fit the declared result: the ret
 
 <!-- test: error.reply-a-sibling-returns-a-local-it-keys-a-map-with-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `summarize` writes its local as a KEY of the map literal it stores in the service's `ranks`. After a `,` a key
 is spelled exactly like a named argument's label, but it stores the record, so the local is not fresh.
 ```maxon
@@ -14705,7 +14599,6 @@ error E3209: <fragment>:29:3: a return does not fit the declared result: the ret
 
 <!-- test: services.a-reply-whose-local-shares-a-field-with-the-state-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -14912,7 +14805,6 @@ end 'main'
 
 <!-- test: services.a-second-owner-inside-a-conformer-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -15088,7 +14980,6 @@ end 'main'
 ```
 
 <!-- test: error.a-message-argument-that-does-not-implement-the-interface -->
-<!-- positions: moved -->
 A message argument at an interface-typed parameter widens as a call argument does, so a value whose type does
 not conform is refused.
 ```maxon
@@ -15117,11 +15008,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:22:16: argument type mismatch for 's' of the message 'measure': type 'Tally' does not implement interface 'Shape'
+error E3005: specs/services/error.a-message-argument-that-does-not-implement-the-interface.maxon:22:8: argument type mismatch for 's': type 'Tally' does not implement interface 'Shape'
 ```
 
 <!-- test: error.a-generic-service-spawned-over-an-interface-type-is-refused -->
-<!-- positions: moved -->
 A `spawn` reads a generic service's type arguments off its factory's arguments, and a value held at an interface
 type cannot be one: the instance would stand a two-word fat pointer in a slot a type parameter gives one word.
 ```maxon
@@ -15464,7 +15354,6 @@ end 'main'
 ```
 
 <!-- test: services.a-conformer-no-walk-reaches-is-refused-when-sent-at-its-interface-type -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -15510,11 +15399,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:37:10: parameter `s` of the message `Calc.measure` is a `Shape` held at an interface type, whose conformer `Port` cannot cross to another green thread, and this `spawn` makes `Calc` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: specs/services/services.a-conformer-no-walk-reaches-is-refused-when-sent-at-its-interface-type.maxon:21:2: a value of 'Port' cannot be put in a 'Shape' value, which crosses between threads with what it holds: its graph reaches the OS handle '__ManagedPin', which cannot cross to another green thread; keep it at 'Port'
 ```
 
 <!-- test: error.a-conformer-no-walk-reaches-sent-at-its-own-type-is-refused -->
-<!-- positions: moved -->
 Where the conformer is known at the send, the refusal is made at compile time: the argument widens to the
 interface at the request payload, and it is walked as the record it is.
 ```maxon
@@ -15555,12 +15443,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:33:10: parameter `s` of the message `Calc.measure` is a `Shape` held at an interface type, whose conformer `Port` cannot cross to another green thread, and this `spawn` makes `Calc` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: specs/services/error.a-conformer-no-walk-reaches-sent-at-its-own-type-is-refused.maxon:34:8: a value of 'Port' cannot be put in a 'Shape' value, which crosses between threads with what it holds: its graph reaches the OS handle '__ManagedPin', which cannot cross to another green thread; keep it at 'Port'
 ```
 
 <!-- test: error.a-reply-may-not-alias-an-interface-value-the-state-holds -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A reply held at an interface type that the service's state still holds would hand the caller a second
 reference to the conformer's box on another green thread, exactly as returning a state record would.
 ```maxon
@@ -15996,7 +15883,6 @@ end 'main'
 ```
 
 <!-- test: services.a-var-string-sent-to-a-service-is-moved -->
-<!-- positions: moved -->
 A send moves the reference and consumes the sender's `var`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -16024,7 +15910,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:22:10: use of moved value 'word': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/services/services.a-var-string-sent-to-a-service-is-moved.maxon:22:10: use of moved value 'word': its ownership moved to parameter 'text'
 ```
 
 <!-- test: services.a-cell-resident-var-sent-to-a-service-is-moved -->
@@ -16068,7 +15954,6 @@ filled 2 padded out long enough to heap allocate!
 ```
 
 <!-- test: services.a-cell-resident-var-read-after-a-send-is-use-after-move -->
-<!-- positions: moved -->
 The same cell-resident `var`, read after the send.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -16101,7 +15986,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:10: use of moved value 'word': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/services/services.a-cell-resident-var-read-after-a-send-is-use-after-move.maxon:27:10: use of moved value 'word': its ownership moved to parameter 'text'
 ```
 
 <!-- test: services.a-var-reassigned-after-a-closure-captured-it-is-sent -->
@@ -16140,7 +16025,6 @@ second padded out long enough to heap allocate 1! 47
 ```
 
 <!-- test: services.error.a-cell-resident-var-a-closure-only-reads-cannot-be-sent -->
-<!-- positions: moved -->
 A closure that only READS a cell-resident `var` takes the cell's occupant, so sending the `var` afterwards is a
 use after move.
 ```maxon
@@ -16183,7 +16067,6 @@ error E3102: <fragment>:30:31: use of moved value 'word': its ownership moved to
 
 <!-- test: services.error.one-let-sent-twice-in-one-message-is-use-after-move -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 The first argument moves `b` into the message, so the second reads a moved value.
 ```maxon
 type Box
@@ -16225,7 +16108,6 @@ error E3102: <fragment>:28:24: use of moved value 'b': its ownership moved to an
 
 <!-- test: services.error.a-let-and-its-alias-sent-in-one-message-are-refused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `c` names the record `b` holds, so moving `b` into the message leaves `c` a second owner of it.
 ```maxon
 type Box
@@ -16268,7 +16150,6 @@ error E3102: <fragment>:29:14: use of moved value 'b': its ownership moved to an
 
 <!-- test: services.error.a-sent-let-used-as-a-method-receiver-is-use-after-move -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 A sent `let` is gone from the send on, so calling a method on it reads a moved value.
 ```maxon
 type Box
@@ -16312,7 +16193,6 @@ error E3102: <fragment>:32:9: use of moved value 'b': its ownership moved to ano
 
 <!-- test: services.error.a-sent-let-passed-to-an-async-call-is-use-after-move -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 A sent `let` is gone from the send on, so handing it to a coroutine reads a moved value.
 ```maxon
 type Box
@@ -16358,7 +16238,6 @@ error E3102: <fragment>:33:23: use of moved value 'b': its ownership moved to an
 
 <!-- test: error.a-var-the-loop-iterates-is-not-sent-inside-the-loop -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The loop holds a counted reference to the array it iterates, so the `var` `items` is no longer the record's only
 owner inside the loop body, and the send, which would move it to the service while the loop still reads it, is
 refused where it is written.
@@ -16401,7 +16280,6 @@ error E3200: <fragment>:28:27: 'items' is not isolated: only a clean call, a `sw
 
 <!-- test: error.an-isolated-local-the-loop-iterates-is-not-sent-inside-the-loop -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The `for` opens `items` for the whole loop, so the `break` after the send does not help: the send would hand the service a region the loop still reads, and `x` is read from it afterwards.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -16445,7 +16323,6 @@ error E3200: <fragment>:31:27: 'items' is iterated by an enclosing `for`, which 
 
 <!-- test: error.an-isolated-local-the-loop-iterates-with-an-iterator-is-not-sent-inside-the-loop -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `items.withIterator()` makes the loop read `items` the same way, so the send is refused the same way.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -16536,7 +16413,6 @@ end 'main'
 
 <!-- test: services.a-value-whose-field-a-closure-holds-is-refused-at-the-send -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
@@ -16588,7 +16464,6 @@ error E3202: <fragment>:38:14: 'b.inner' is mutable and cannot leave the stateme
 
 <!-- test: services.error.an-argument-whose-graph-holds-a-function-value-is-refused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 A message argument whose record holds a function value cannot be walked across, and the refusal names the
 function value.
 ```maxon
@@ -16629,7 +16504,6 @@ error E3217: <fragment>:28:10: parameter `j` of the message `Calc.run` is a `Job
 ```
 
 <!-- test: services.error.a-function-valued-reply-is-refused -->
-<!-- positions: moved -->
 A reply is handed to another green thread too, and a function value is refused there by name.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -16652,11 +16526,11 @@ end 'Maker'
 function main() returns ExitCode
 	let h = spawn Maker.create()
 	let op = try await h.make() otherwise panic("the maker is running")
-	return op(1) as ExitCode
+	return try op(1) as ExitCode otherwise panic("op(1) is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:19:10: the message `Maker.make` returns a function value, a closure record that owns what it captures and does not cross to another thread, and this `spawn` makes `Maker` a service — whose reply is handed to the green thread that awaits it. `await` a promise in the handler and return the result it yields, return a value whose graph holds no function value or thread-bound handle, or drop the `returns` clause
+error E3217: specs/services/services.error.a-function-valued-reply-is-refused.maxon:13:18: the message 'make' replies with a 'Op', which cannot cross back to the sender: 'Op' is a function value, a closure that a message could call only by waiting on what it cannot see; reply with the value it is derived from
 ```
 
 <!-- test: services.a-handle-bound-to-a-local-then-pushed-is-freed-once -->
@@ -16815,7 +16689,6 @@ end 'main'
 
 <!-- test: services.error.a-var-sent-after-it-has-been-viewed-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `let w = b` moves `b` into `w`, as `let w = b` does, so `b` cannot be sent afterwards, even though `w` is not read again.
 
 ```maxon
@@ -16863,7 +16736,6 @@ error E3102: <fragment>:35:27: use of moved value 'b': its ownership moved to an
 <!-- test: services.error.a-var-sent-after-it-has-been-viewed-and-read-afterwards-is-refused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `let w = b` moves `b` into `w`, which is read after the send, so the send of `b` is refused rather than leaving `w` reading a record the service now owns and writes.
 
 ```maxon
@@ -16959,7 +16831,6 @@ hello ada 3
 <!-- test: services.error.a-var-sent-after-a-field-of-it-has-been-viewed-is-refused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `w` views a field of `b`, so its reference co-owns part of `b`'s graph for the rest of the function, and `b` cannot be moved to the service.
 
 ```maxon
@@ -17014,7 +16885,6 @@ error E3202: <fragment>:41:10: 'b.child' is mutable and cannot leave the stateme
 
 <!-- test: services.error.a-var-a-ternary-view-may-name-sent-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `w` names `b` or `c` depending on the comparison, so its reference may co-own `c`'s record, and `c` cannot be moved to the service.
 
 ```maxon
@@ -17065,7 +16935,6 @@ error E3202: <fragment>:38:10: 'b if b.n > c.n else c' is mutable and cannot lea
 
 <!-- test: services.error.a-var-an-otherwise-view-may-name-sent-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `w` names `spare` when the array has no element 0, so its reference may co-own `spare`'s record.
 
 ```maxon
@@ -17118,7 +16987,6 @@ error E3200: <fragment>:40:10: a join of an isolated value with data that is not
 
 <!-- test: services.error.a-var-a-view-of-a-calls-result-may-name-sent-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `pick` hands back its argument, so the record `w` views is `b`'s.
 
 ```maxon
@@ -17168,7 +17036,6 @@ error E3201: <fragment>:37:10: 'pick' hands back mutable data of the isolated re
 
 <!-- test: services.error.a-var-a-view-of-a-methods-result-may-name-sent-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The same through a method: `c.pick(b)` hands back `b`, not something of `c`'s.
 
 ```maxon
@@ -17227,7 +17094,6 @@ error E3201: <fragment>:46:12: 'pick' hands back mutable data of the isolated re
 
 <!-- test: services.error.a-var-a-match-view-may-name-sent-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 One arm of the `match` gives `b`, so the record `w` views may be `b`'s.
 
 ```maxon
@@ -17287,7 +17153,6 @@ error E3102: <fragment>:49:27: use of moved value 'b': its ownership moved to an
 
 <!-- test: services.error.an-array-an-element-view-reaches-sent-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `e` binds an element of the isolated `boxes` outside a `modify` block, which is an isolated read without a block, so it is refused before the array is sent to the service.
 
 ```maxon
@@ -17388,7 +17253,6 @@ end 'main'
 
 <!-- test: services.error.a-var-viewed-earlier-in-a-loop-body-sent-later-in-it-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Inside one trip of the loop, `let w = b` moves `b` before the send, so the send is refused on every trip.
 
 ```maxon
@@ -17438,7 +17302,6 @@ error E3102: <fragment>:37:28: use of moved value 'b': its ownership moved to an
 <!-- test: services.error.a-var-viewed-then-handed-to-spawn-as-state-is-refused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The state `spawn` starts the service with is moved into it, so a `var` that `let w = b` has already moved cannot be that state.
 
 ```maxon
@@ -17531,7 +17394,6 @@ end 'main'
 
 <!-- test: services.error.a-ternary-arm-sent-inside-a-view-initializer-moves -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The send inside `w`'s initializer moves whichever arm the ternary picks, exactly as it would inside a `let` initializer, so writing `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -17685,7 +17547,6 @@ end 'main'
 
 <!-- test: services.error.a-viewed-var-sent-and-read-afterwards-reports-the-send -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `w` views the array that holds `b`'s record, so the send is refused; the read of `b` after it is not reported as a use of a moved value, because a refused send moves nothing.
 
 ```maxon
@@ -17730,7 +17591,6 @@ error E3196: <fragment>:30:13: cannot store an isolated 'Box' into 'an element o
 ```
 
 <!-- test: services.error.an-immutable-record-no-view-reaches-is-moved-by-the-send -->
-<!-- positions: moved -->
 `b`'s record is solely owned, so the send moves it even though its type has only `let` fields; the `let` of `other` reaches a different record and changes nothing, so reading `b` afterwards is a use of a moved value.
 
 ```maxon
@@ -17770,7 +17630,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:14: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/services/services.error.an-immutable-record-no-view-reaches-is-moved-by-the-send.maxon:32:14: use of moved value 'b': its ownership moved to parameter 'p'
 ```
 
 <!-- test: services.an-otherwise-merge-of-two-fresh-records-is-sent -->
@@ -17834,7 +17694,6 @@ end 'main'
 
 
 <!-- test: error.a-spawn-of-a-hidden-generic-factory-is-not-exported -->
-<!-- positions: moved -->
 `Box.create` is unexported in `box/`, so `main.maxon`, outside it, cannot spawn through it, as it could not call it.
 ```maxon
 // --- file: main.maxon
@@ -17859,7 +17718,7 @@ export type Box uses T
 end 'Box'
 ```
 ```maxoncstderr
-error E3008: <fragment>:4:10: function 'Box.create' is not exported
+error E3008: specs/services/error.a-spawn-of-a-hidden-generic-factory-is-not-exported.maxon:4:24: '(Box with T).create' is not exported from module box: mark it 'export' to use it from the project root
 ```
 
 <!-- test: a-message-parameter-spelled-through-its-directory-keeps-its-brand -->
@@ -18049,7 +17908,6 @@ end 'main'
 ```
 
 <!-- test: error.a-library-spawn-is-rejected-at-its-crossing-on-wasm -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A library body that spawns reaches the green-thread substrate exactly as a `spawn` in the program does, so on a
@@ -18087,7 +17945,6 @@ error E3104: <fragment>:25:10: 'startProbe' lowers to the runtime entry '__cown_
 ```
 
 <!-- test: error.a-library-send-is-rejected-at-its-crossing-on-wasm -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A library body that sends a message to a service it was handed reaches the substrate the same way, so the call
@@ -18244,7 +18101,6 @@ seven
 
 <!-- test: deepmove.error.a-tcp-client-an-array-holds-is-refused-at-the-send -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 A `TcpClient` is a unique OS handle with one owner. `kept.push(accepted)` moves the accepted connection into the array, so handing `accepted` to the service afterwards reads a moved value: no second owner of the connection can exist to meet the service's close on another green thread.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -18296,7 +18152,6 @@ error E3102: <fragment>:27:31: use of moved value 'accepted': its ownership move
 
 <!-- test: deepmove.error.a-socket-adopted-by-two-tcp-clients-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `TcpClient.adopt` keeps the socket it is given, and the socket is a unique OS handle with one owner, so a second client over the same socket reads a moved value. Two clients, and so a socket box with several owners releasing from several green threads, cannot be built.
 ```maxon
@@ -18664,7 +18519,6 @@ end 'main'
 ```
 
 <!-- test: error.a-factory-that-starts-a-promise-the-state-keeps-is-refused -->
-<!-- positions: moved -->
 The factory runs on whichever green thread takes the service's first turn, and a later message may run on another, so a
 coroutine the factory leaves in the state would belong to a strand that no later message shares.
 ```maxon
@@ -18700,11 +18554,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3216: <fragment>:24:10: `Sleeper.held` is a `Napped` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it. `Sleeper` is a service, and a service's state is run by whichever green thread takes its next message, so a promise kept in it could be awaited or dropped by a strand that does not own its coroutine. `await` the promise (or `.cancel()` it) before the message or factory returns and keep its result in the field
+error E3216: specs/services/error.a-factory-that-starts-a-promise-the-state-keeps-is-refused.maxon:11:9: the state of the service 'Sleeper' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result
 ```
 
 <!-- test: error.a-factory-that-fills-a-promise-array-the-state-keeps-is-refused -->
-<!-- positions: moved -->
 Every coroutine a factory pushes into an array the state keeps is a promise in the state.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -18743,7 +18596,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3216: <fragment>:30:10: `Sleepers.held` is a `NapArray` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it. `Sleepers` is a service, and a service's state is run by whichever green thread takes its next message, so a promise kept in it could be awaited or dropped by a strand that does not own its coroutine. `await` the promise (or `.cancel()` it) before the message or factory returns and keep its result in the field
+error E3216: specs/services/error.a-factory-that-fills-a-promise-array-the-state-keeps-is-refused.maxon:13:9: the state of the service 'Sleepers' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result
 ```
 
 <!-- test: services.a-factorys-prints-follow-the-spawners-until-the-spawner-waits -->
@@ -19418,7 +19271,6 @@ empty
 ```
 
 <!-- test: services.error.a-message-that-spawns-a-throwing-factory-is-refused -->
-<!-- positions: moved -->
 A message handler that spawns a throwing factory waits on its own green thread for the factory to run, and that
 wait is a blocking wait like any awaited reply: the handler would hold its own service while it waits for the
 start, so the message is refused. The spawn belongs to `main` or to a coroutine of it, or the factory cannot
@@ -19469,7 +19321,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:31:18: the message 'launch' may wait (it awaits the start of a service at line 32) while holding its own service
+error E3221: specs/services/services.error.a-message-that-spawns-a-throwing-factory-is-refused.maxon:30:2: the message 'launch' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: services.a-service-spawns-a-service-and-hands-back-its-handle -->
@@ -19584,7 +19436,6 @@ refused
 ```
 
 <!-- test: error.a-throwing-factory-spawned-without-try-is-refused -->
-<!-- positions: moved -->
 A throwing factory is a throwing call: a `spawn` of one that nothing catches is E3057, as an unhandled call to any
 throwing function is.
 ```maxon
@@ -19616,12 +19467,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:25:10: throwing function requires try: 'Gate.create'
+error E3057: specs/services/error.a-throwing-factory-spawned-without-try-is-refused.maxon:24:21: throwing function requires try: 'create'
 ```
 
 <!-- test: error.try-on-a-spawn-of-a-non-throwing-factory-is-refused -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 A `try` needs a call that can fail: a factory that cannot throw makes `try spawn` the same E3055 `try` on any
 non-throwing call is.
 ```maxon

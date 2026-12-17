@@ -151,7 +151,6 @@ wrapped
 ```
 
 <!-- test: error.a-generic-that-implements-nothing-is-still-refused -->
-<!-- positions: moved -->
 **THE CONTROL THAT KEEPS THE REDUCTION HONEST.** Reducing an instance to its base decides WHICH name
 the conformance registry is asked about; it does not decide the answer. `Plain` is a generic that
 declares no `implements`, so `Holder with PlainBox` is refused exactly as an ordinary non-conforming
@@ -189,5 +188,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:25:11: Type 'PlainBox' does not satisfy constraint 'Named' required by type parameter 'N' of 'Holder'
+error E3017: specs/generic-instance-conformance/error.a-generic-that-implements-nothing-is-still-refused.maxon:26:11: 'Plain with Integer' must be Named for 'N': declare 'type Plain implements Named' and add the method(s) label
 ```

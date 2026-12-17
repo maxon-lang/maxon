@@ -676,7 +676,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-non-buffer-argument -->
-<!-- positions: moved -->
 An argument that is not a buffer at all is refused at the call, naming the type the SIGNATURE
 declares (`__ManagedMemory with <element>`) rather than the `Array` spelling of the same instance.
 ```maxon
@@ -690,12 +689,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:20: argument type mismatch for 'managed': expected '__ManagedMemory with Byte', got 'int'
+error E3005: specs/array-init/error.a-non-buffer-argument.maxon:7:20: argument type mismatch for 'managed': expected '__ManagedMemory with Byte', got 'int'
 ```
 
 <!-- test: error.a-buffer-of-the-wrong-element -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⭐ **THE SILENT WRONG ANSWER THIS DOOR EXISTS TO STOP.** An `Array with Integer` over a BYTE
 buffer would stride by 8 through a byte-packed allocation and read whichever bytes fell on the
@@ -717,7 +715,6 @@ error E3005: <fragment>:7:19: argument type mismatch for 'managed': expected '__
 
 <!-- test: error.a-word-buffer-adopts-only-into-full-range-int-array -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⚠ `__ManagedMemory.create(n, elementSize: 8)` mints `FullRangeIntArray`, and `Array with Integer` is a
 different instance even though `Integer` spans the same range, so a WORD buffer is refused here. Its
@@ -738,7 +735,6 @@ error E3005: <fragment>:7:19: argument type mismatch for 'managed': expected '__
 ```
 
 <!-- test: error.an-unknown-array-static -->
-<!-- positions: moved -->
 The unknown-static refusal names what the type ACTUALLY provides, `create()` and `init(managed)` — a
 refusal's noun is the authority a reader trusts, so a stale one sends them looking elsewhere for a
 mechanism the type has.
@@ -753,7 +749,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:6:20: `Array` static method 'nosuch' — the compiler provides two: `create()` and `init(managed)`
+error E2073: specs/array-init/error.an-unknown-array-static.maxon:7:20: `Array` static method 'nosuch' — the compiler provides two: `create()` and `init(managed)`
 ```
 
 <!-- test: a-synthesized-byte-buffer-adopts -->
@@ -793,7 +789,6 @@ end 'main'
 
 <!-- test: error.a-synthesized-buffer-is-refused-at-a-narrowed-byte -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **AND THE ADMISSION IS THREE QUESTIONS, NOT ONE — THIS CASE IS THE THIRD.**
 The element is still NAMED `Byte` and the record still strides one byte, so a door that asked only

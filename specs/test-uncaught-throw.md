@@ -239,11 +239,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3059: specs/test-uncaught-throw/error.function-does-not-relax.maxon:16:2: try propagates 'ApiError' but enclosing function throws 'OwnError' — add 'otherwise' to convert
+error E3059: specs/test-uncaught-throw/error.function-does-not-relax.maxon:16:2: type mismatch: 'try propagates 'ApiError' but enclosing function throws 'OwnError' — add 'otherwise' to convert'
 ```
 
 <!-- test: error.closure-in-a-test-is-not-a-test -->
-<!-- positions: moved -->
 A closure inside a test body is a separate function, and a function type cannot express `throws`
 (E3101) — so there is no error channel to relax and a bare `try` inside one is refused, exactly as
 it is anywhere else. The relaxation does not follow the `test` keyword down into nested functions.
@@ -276,7 +275,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/test-uncaught-throw/error.closure-in-a-test-is-not-a-test.maxon:19:36: try without otherwise requires the enclosing function to have 'throws'
+error E2001: specs/test-uncaught-throw/error.closure-in-a-test-is-not-a-test.maxon:20:36: try without otherwise requires the enclosing function to have 'throws'
 ```
 
 <!-- test: implied-try-foreign-error -->
@@ -932,7 +931,6 @@ end 'main'
 ```
 
 <!-- test: error.implied-try-closure-still-needs-try -->
-<!-- positions: moved -->
 The implied `try` belongs to the test body alone. A closure inside it is a separate function with no
 error channel, so a bare throwing call there is still E3057.
 ```maxon
@@ -964,7 +962,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/test-uncaught-throw/error.implied-try-closure-still-needs-try.maxon:19:36: throwing function requires try: 'lookup'
+error E3057: specs/test-uncaught-throw/error.implied-try-closure-still-needs-try.maxon:20:36: throwing function requires try: 'lookup'
 ```
 <!-- test: implied-try-explicit-try-of-a-rebranded-call -->
 An explicit `try` on a parenthesized call renamed to another brand of the same instance claims the call:

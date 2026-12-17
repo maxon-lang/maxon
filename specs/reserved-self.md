@@ -24,7 +24,6 @@ If you need a name that suggests "this thing," pick `me`, `it`, `instance`, or a
 ## Tests
 
 <!-- test: function-param-named-self -->
-<!-- positions: moved -->
 ### Free-function parameter named `self` is rejected
 Function parameter parsing accepts keyword-shaped tokens as names, so the rejection happens in the semantic-name check (`E2051`), not the lexer.
 ```maxon
@@ -44,7 +43,6 @@ error E2051: specs/reserved-self/function-param-named-self.maxon:2:20: identifie
 
 <!-- test: let-named-self -->
 <!-- skip: 'self' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- positions: moved -->
 ### `let self = ...` is rejected
 `let` requires a strict identifier, so `self` is rejected at the token level.
 ```maxon
@@ -60,7 +58,6 @@ error E2010: specs/reserved-self/let-named-self.maxon:3:6: Expected identifier b
 
 <!-- test: var-named-self -->
 <!-- skip: 'self' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- positions: moved -->
 ### `var self = ...` is rejected
 ```maxon
 function main() returns ExitCode
@@ -85,7 +82,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/reserved-self/for-in-named-self.maxon:4:6: Expected identifier but got 'self'
+error E2010: specs/reserved-self/for-in-named-self.maxon:4:6: Expected '_', '(' or a name but got 'self'
 ```
 
 <!-- test: enum-case-named-self-allowed -->

@@ -41,7 +41,7 @@ function doubleIt(x MyInt) returns MyInt
 end 'doubleIt'
 
 export function doubledFive() returns ExitCode
-	return doubleIt(5) as ExitCode
+	return try doubleIt(5) as ExitCode otherwise panic("doubleIt(5) is not an exit code")
 end 'doubledFive'
 
 // --- file: b/b.maxon
@@ -52,7 +52,7 @@ function tripleIt(x MyInt) returns MyInt
 end 'tripleIt'
 
 export function tripledThree() returns ExitCode
-	return tripleIt(3) as ExitCode
+	return try tripleIt(3) as ExitCode otherwise panic("tripleIt(3) is not an exit code")
 end 'tripledThree'
 
 // --- file: main.maxon
@@ -76,7 +76,7 @@ function clampA(x Limit) returns Limit
 end 'clampA'
 
 export function fromA() returns ExitCode
-	return clampA(40) as ExitCode
+	return try clampA(40) as ExitCode otherwise panic("clampA(40) is not an exit code")
 end 'fromA'
 
 // --- file: b/b.maxon
@@ -87,7 +87,7 @@ function clampB(x Limit) returns Limit
 end 'clampB'
 
 export function fromB() returns ExitCode
-	return clampB(60) as ExitCode
+	return try clampB(60) as ExitCode otherwise panic("clampB(60) is not an exit code")
 end 'fromB'
 
 // --- file: main.maxon
@@ -114,7 +114,7 @@ function foldA(start Tally, step Step) returns Tally
 end 'foldA'
 
 export function runA() returns ExitCode
-	return foldA(1, step: function(acc, more) gives try acc + more otherwise panic("out of range")) as ExitCode
+	return try foldA(1, step: function(acc, more) gives try acc + more otherwise panic("out of range")) as ExitCode otherwise panic("the value is not an exit code")
 end 'runA'
 
 // --- file: b/b.maxon
@@ -156,7 +156,7 @@ function foldA(start Tally, step Step) returns Tally
 end 'foldA'
 
 export function runA() returns ExitCode
-	return foldA(1, step: function(acc, more) gives try acc + more otherwise panic("out of range")) as ExitCode
+	return try foldA(1, step: function(acc, more) gives try acc + more otherwise panic("out of range")) as ExitCode otherwise panic("the value is not an exit code")
 end 'runA'
 
 // --- file: b/b.maxon
@@ -169,7 +169,7 @@ function foldB(start Tally, step Step) returns Tally
 end 'foldB'
 
 export function runB() returns ExitCode
-	return foldB(1, step: function(acc, more) gives try acc * more otherwise panic("out of range")) as ExitCode
+	return try foldB(1, step: function(acc, more) gives try acc * more otherwise panic("out of range")) as ExitCode otherwise panic("the value is not an exit code")
 end 'runB'
 
 // --- file: main.maxon
@@ -184,7 +184,6 @@ end 'main'
 ```
 
 <!-- test: error.two-file-private-function-aliases-of-one-shape-are-two-types -->
-<!-- positions: moved -->
 The same two agreeing declarations, and this time a value would have to cross. `Holder.op` is `pkg/lib.maxon`'s `Step` because that is where the field is written, and an exported field cannot be typed by an unmarked alias, so the field is refused (E3167) and the value read from it is refused at `app/main.maxon`'s own `Step` parameter (E3005), because the two are two types.
 ```maxon
 // --- file: pkg/lib.maxon
@@ -212,12 +211,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:22:9: argument type mismatch for 'step': expected 'app.Step', got 'pkg.Step'
-error E3167: pkg/<fragment>:7:19: exported field 'pkg.Holder.op' names unexported typealias 'Step' in its type
+error E3005: app/<fragment>:23:9: argument type mismatch for 'step': expected 'Step (declared in main.maxon)', got 'Step (declared in the module pkg)'
+error E3167: pkg/<fragment>:8:19: exported field 'pkg.Holder.op' names unexported typealias 'Step' in its type
 ```
 
 <!-- test: error.two-file-private-generic-aliases-of-one-instance-are-two-types -->
-<!-- positions: moved -->
 The GENERIC form: both files declare `Bag` over the same instance, `Array with Integer`. `Holder.items` is `pkg/lib.maxon`'s `Bag`, and an exported field cannot be typed by an unmarked alias, so the field is refused (E3167) and the value read from it is refused at `app/main.maxon`'s own `Bag` parameter (E3005), because the two are two types.
 ```maxon
 // --- file: pkg/lib.maxon
@@ -247,12 +245,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:24:9: argument type mismatch for 'b': expected 'app.Bag', got 'pkg.Bag'
-error E3167: pkg/<fragment>:7:22: exported field 'pkg.Holder.items' names unexported typealias 'Bag' in its type
+error E3005: app/specs/duplicate-typealias/error.two-file-private-generic-aliases-of-one-instance-are-two-types.maxon:25:9: argument type mismatch for 'b': expected 'app.Bag', got 'pkg.Bag'
+error E3167: pkg/specs/duplicate-typealias/error.two-file-private-generic-aliases-of-one-instance-are-two-types.maxon:8:22: exported field 'pkg.Holder.items' names unexported typealias 'Bag' in its type
 ```
 
 <!-- test: error.an-element-read-from-another-files-same-instance-alias-is-not-this-files -->
-<!-- positions: moved -->
 One level down: `Holder.rows` is a `Rows`, an `Array with Bag` of `pkg/lib.maxon`'s `Bag`. An exported field cannot be typed by an unmarked alias, so the field is refused (E3167), and the value read from it is refused at `app/main.maxon`'s own `Bag` parameter (E3005).
 ```maxon
 // --- file: pkg/lib.maxon
@@ -288,12 +285,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:29:9: argument type mismatch for 'b': expected 'app.Bag', got 'pkg.Bag'
-error E3167: pkg/<fragment>:8:21: exported field 'pkg.Holder.rows' names unexported typealias 'Rows' in its type
+error E3005: app/specs/duplicate-typealias/error.an-element-read-from-another-files-same-instance-alias-is-not-this-files.maxon:31:9: argument type mismatch for 'b': expected 'app.Bag', got 'pkg.Bag'
+error E3167: pkg/specs/duplicate-typealias/error.an-element-read-from-another-files-same-instance-alias-is-not-this-files.maxon:10:21: exported field 'pkg.Holder.rows' names unexported typealias 'Rows' in its type
 ```
 
 <!-- test: error.two-file-private-exit-code-aliases-are-two-types -->
-<!-- positions: moved -->
 `ExitCode` is no exception: each file's own declaration is its own type, whatever the name, so an exported field typed by `pkg/lib.maxon`'s is refused (E3167) and its value is refused at `app/main.maxon`'s parameter (E3005).
 ```maxon
 // --- file: pkg/lib.maxon
@@ -319,8 +315,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:21:9: argument type mismatch for 'c': expected 'app.ExitCode', got 'pkg.ExitCode' — cast the argument with 'as app.ExitCode'
-error E3167: pkg/<fragment>:6:21: exported field 'pkg.Holder.code' names unexported typealias 'ExitCode' in its type
+error E3005: app/specs/duplicate-typealias/error.two-file-private-exit-code-aliases-are-two-types.maxon:21:9: argument type mismatch for 'c': expected 'ExitCode (declared in main.maxon)', got 'ExitCode (declared in the module pkg)'
+error E3167: pkg/specs/duplicate-typealias/error.two-file-private-exit-code-aliases-are-two-types.maxon:6:21: exported field 'pkg.Holder.code' names unexported typealias 'ExitCode' in its type
 ```
 
 <!-- test: error.two-same-directory-private-aliases-with-a-declared-in-note-are-not-offered-a-cast -->
@@ -344,8 +340,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:10:11: Duplicate typealias 'Small'
-error E3005: <fragment>:17:9: argument type mismatch for 's': expected 'Small' (declared in b.maxon), got 'Small' (declared in a.maxon)
+error E3061: specs/duplicate-typealias/error.two-same-directory-private-aliases-with-a-declared-in-note-are-not-offered-a-cast.maxon:10:11: Duplicate typealias 'Small'
+error E3005: specs/duplicate-typealias/error.two-same-directory-private-aliases-with-a-declared-in-note-are-not-offered-a-cast.maxon:17:9: argument type mismatch for 's': expected 'Small (declared in b.maxon)', got 'Small (declared in a.maxon)'
 ```
 
 <!-- test: non-exported-same-name-function-alias-inside-a-generic-instance -->
@@ -366,7 +362,7 @@ function runA(start Tally) returns Tally
 end 'runA'
 
 export function goA() returns ExitCode
-	return runA(1) as ExitCode
+	return try runA(1) as ExitCode otherwise panic("runA(1) is not an exit code")
 end 'goA'
 
 // --- file: b/b.maxon
@@ -397,7 +393,6 @@ end 'main'
 ```
 
 <!-- test: error.a-contested-function-alias-is-named-by-its-source-spelling -->
-<!-- positions: moved -->
 A refusal between two aliases quotes the names the AUTHOR wrote. `Step` is contested and so is carried internally under a per-file spelling, and none of that spelling may reach the message: a diagnostic naming a type the program does not contain is unsearchable.
 ```maxon
 // --- file: a/a.maxon
@@ -440,7 +435,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: a/<fragment>:17:9: argument type mismatch for 'f': expected 'Other', got 'a.Step'
+error E3005: a/specs/duplicate-typealias/error.a-contested-function-alias-is-named-by-its-source-spelling.maxon:19:9: argument type mismatch for 'f': expected 'Other', got 'Step'
 ```
 
 <!-- test: non-exported-same-name-function-alias-over-same-spelled-slots -->
@@ -456,7 +451,7 @@ function foldA(start Tally, step Step) returns Tally
 end 'foldA'
 
 export function goA() returns ExitCode
-	return foldA(7, step: function(n) gives try n + 1 otherwise panic("out of range")) as ExitCode
+	return try foldA(7, step: function(n) gives try n + 1 otherwise panic("out of range")) as ExitCode otherwise panic("the value is not an exit code")
 end 'goA'
 
 // --- file: b/b.maxon
@@ -502,7 +497,7 @@ function applyA(outer Outer) returns Tally
 end 'applyA'
 
 export function goA() returns ExitCode
-	return applyA(function(step) gives step(7)) as ExitCode
+	return try applyA(function(step) gives step(7)) as ExitCode otherwise panic("applyA(function(step) gives step(7)) is not an exit code")
 end 'goA'
 
 // --- file: b/b.maxon
@@ -555,7 +550,10 @@ export type Holder
 	end 'incrementing'
 
 	export function run(start ExitCode) returns ExitCode
-		return self.op(try start as Tally otherwise panic("out of range")) as ExitCode
+		if start > 1000 'startRange'
+			panic("out of range")
+		end 'startRange'
+		return try self.op(start as Tally) as ExitCode otherwise panic("self.op(start as Tally) is not an exit code")
 	end 'run'
 end 'Holder'
 
@@ -600,7 +598,7 @@ end 'pick'
 
 export function goA() returns ExitCode
 	let step = pick()
-	return step(6) as ExitCode
+	return try step(6) as ExitCode otherwise panic("step(6) is not an exit code")
 end 'goA'
 
 // --- file: beta/b.maxon
@@ -730,7 +728,7 @@ function bump(n Tally) returns Tally
 end 'bump'
 
 export function goA() returns ExitCode
-	return bump(150) as ExitCode
+	return try bump(150) as ExitCode otherwise panic("bump(150) is not an exit code")
 end 'goA'
 
 // --- file: beta/b.maxon
@@ -832,7 +830,6 @@ end 'main'
 ```
 
 <!-- test: error.two-functions-over-a-contested-generic-alias-do-not-merge -->
-<!-- positions: moved -->
 A ternary whose two arms are functions over a contested `Tallies`. The two arms do not merge — agreement is decided on the resolved shapes — and each caption names its `Tallies` by its directory, `alpha.Tallies` and `beta.Tallies`, the spellings a reader that sees both must write.
 
 ⚠ Both files hand a function VALUE across, so both export their `Tallies` — two exported declarations of one name in two directories, which is legal, and still two instances. Each declaring file sees both, so it names its own through its directory as well; the element aliases and `Integer` have one declaration each.
@@ -865,7 +862,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: <fragment>:22:16: ternary expression type mismatch: true branch is 'fn(alpha.Tallies) returns Integer' but false branch is 'fn(beta.Tallies) returns Integer'
+error E2028: specs/duplicate-typealias/error.two-functions-over-a-contested-generic-alias-do-not-merge.maxon:25:22: ternary expression type mismatch: true branch is 'fn(Array with Tally) returns Integer' but false branch is 'fn(Array with Tiny) returns Integer'
 ```
 
 <!-- test: error.non-exported-same-name-in-one-directory -->

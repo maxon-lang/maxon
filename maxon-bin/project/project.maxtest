@@ -1,6 +1,6 @@
 test 'project'
 	var errs = diag.ErrorList.create(0)
-	let optProj = loadProject("..", home: homeFrom(Directory.currentPath().path), errs: errs)
+	let optProj = loadProject("..", home: homeFrom(Directory.currentPath().path), target: ast.Target.host(), errs: errs)
 	var p as ast.Project
 	match consumes optProj 'pr'
 		some(pv) then p = pv
@@ -21,7 +21,7 @@ end 'project'
 
 test 'a source file in the root of the library is refused'
 	var errs = diag.ErrorList.create(0)
-	var p = match consumes loadProject("../../tests/run/generics.maxon", home: ast.Home.none(), errs: errs) 'pr'
+	var p = match consumes loadProject("../../tests/run/generics.maxon", home: ast.Home.none(), target: ast.Target.host(), errs: errs) 'pr'
 		some(pv) gives pv
 		none panic("loadProject(\"../../tests/run/generics.maxon\") returned none")
 	end 'pr'
@@ -49,7 +49,7 @@ function groupedLibrary(modules String, strays String, mutates errs diag.ErrorLi
 			files.add(libraryFile(path, name: "Stray.maxon", text: "function stray()\nend 'stray'\n"))
 		end 'each'
 	end 'strays'
-	var p = match consumes loadProject("../../tests/run/generics.maxon", home: ast.Home.none(), errs: errs) 'pr'
+	var p = match consumes loadProject("../../tests/run/generics.maxon", home: ast.Home.none(), target: ast.Target.host(), errs: errs) 'pr'
 		some(pv) gives pv
 		none panic("loadProject(\"../../tests/run/generics.maxon\") returned none")
 	end 'pr'
@@ -108,7 +108,7 @@ end 'requireUnreadable'
 test 'a path that names no file or directory is refused as a source that cannot be read'
 	var errs = diag.ErrorList.create(0)
 	let missing = FilePath.joinedSpelling("..", name: "no-such-input.maxon")
-	if loadProject(missing, home: ast.Home.none(), errs: errs).isSome() then panic("loadProject of a missing path returned a project")
+	if loadProject(missing, home: ast.Home.none(), target: ast.Target.host(), errs: errs).isSome() then panic("loadProject of a missing path returned a project")
 	requireUnreadable(errs, name: "no-such-input.maxon")
 end 'a path that names no file or directory is refused as a source that cannot be read'
 
@@ -160,7 +160,7 @@ let heldRoot = "<project>"
 // parsedHeld is a project held in memory at heldRoot, parsed in order: listed are the files its walk finds, memory the texts its
 // parse reads.
 function parsedHeld(consumes listed SourceFileList, consumes memory SourceFileList, order ast.SourceOrder, mutates errs diag.ErrorList) returns ast.Project
-	var p = ast.Project.new(heldRoot, home: ast.Home.none())
+	var p = ast.Project.new(heldRoot, home: ast.Home.none(), target: ast.Target.host())
 	p.sourceOrder = order
 	var walk = Walk.new()
 	if not discoverFilesInto(p, rootPath: heldRoot, files: SourceFiles.whole(listed), walk: walk, errs: errs) then panic("the project held in memory has no root module")
@@ -227,7 +227,7 @@ function requireModulesFound(root String, app String, util String)
 	files.push(SourceFile.make(app.clone(), text: "export function start() returns ExitCode\n\treturn util.zero()\nend 'start'\n"))
 	files.push(SourceFile.make(util.clone(), text: "export function zero() returns ExitCode\n\treturn 0\nend 'zero'\n"))
 	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new(root.clone(), home: ast.Home.none())
+	var p = ast.Project.new(root.clone(), home: ast.Home.none(), target: ast.Target.host())
 	var walk = Walk.new()
 	if not discoverFilesInto(p, rootPath: root, files: SourceFiles.whole(files), walk: walk, errs: errs) then panic("the project at {root} has no root module")
 	let found = ast.modulePaths(p)
@@ -282,7 +282,7 @@ test 'a home directory reached through a link is the home: the compiler loaded t
 	let compilerThroughLink = isCompilerDirectory(home, path: link.path) and not isCompilerDirectory(home, path: elsewhere)
 	let compilerHome = ast.Home.make(Option.none, library: Option.none, scriptlib: Option.none, compiler: Option.some(real.path), specs: Option.none, tests: Option.none)
 	var errs = diag.ErrorList.create(0)
-	let loaded = loadProject(link.path, home: compilerHome, errs: errs)
+	let loaded = loadProject(link.path, home: compilerHome, target: ast.Target.host(), errs: errs)
 	removedLink(link)
 	_ = Directory.removeTree(base)
 	if not runtimeThroughLink then panic("the runtime's directory is not the runtime through {link.path}")
@@ -408,7 +408,7 @@ end 'discoveredLinked'
 
 // discoveredOnDisk is the project at root as discovery walks it on disk, its errors in errs.
 function discoveredOnDisk(root FilePath, mutates errs diag.ErrorList) returns ast.Project
-	var p = ast.Project.new(root.path.clone(), home: ast.Home.none())
+	var p = ast.Project.new(root.path.clone(), home: ast.Home.none(), target: ast.Target.host())
 	var walk = Walk.new()
 	_ = discoverFilesInto(p, rootPath: root.path, files: SourceFiles.disk(), walk: walk, errs: errs)
 	return p
@@ -551,7 +551,7 @@ test 'a project whose root holds a link whose directory is gone is refused at th
 	let links = [LinkPlan.make("dangling", to: "gone")]
 	let base = linkedProject("dangling-root", beside: noNames(), gone: ["gone"], links: links)
 	var errs = diag.ErrorList.create(0)
-	let loaded = loadProject(base.join(projectDirName).path, home: ast.Home.none(), errs: errs)
+	let loaded = loadProject(base.join(projectDirName).path, home: ast.Home.none(), target: ast.Target.host(), errs: errs)
 	linksRemoved(base, links: links)
 	requireOneError(errs, code: "E1908", at: "dangling")
 	if loaded.isSome() then panic("a project whose root cannot be listed was loaded, with no root module to compile")
@@ -622,7 +622,7 @@ test 'a root directory and a source whose names hold a backslash load where a ba
 		let base = backslashScratch("backslash-root", rootName: "r\\oot", fileName: "x\\y.maxon")
 		let root = base.join("r\\oot")
 		var errs = diag.ErrorList.create(0)
-		let loaded = loadProject(root.path, home: ast.Home.none(), errs: errs)
+		let loaded = loadProject(root.path, home: ast.Home.none(), target: ast.Target.host(), errs: errs)
 		_ = Directory.removeTree(base)
 		if errs.count() > 0 then panic("{root.path} reported {errs.get(0).format()}")
 		if not loaded.isSome() then panic("{root.path} did not load")
@@ -732,7 +732,7 @@ end 'expectTierRoot'
 function discoveredWithLibrary(root FilePath, library FilePath, mutates errs diag.ErrorList) returns ast.Project
 	var home = ast.Home.none()
 	home.library = Option.some(library.path.clone())
-	var p = ast.Project.new(root.path.clone(), home: home)
+	var p = ast.Project.new(root.path.clone(), home: home, target: ast.Target.host())
 	var walk = Walk.new()
 	_ = discoverFilesInto(p, rootPath: root.path, files: SourceFiles.disk(), walk: walk, errs: errs)
 	return p

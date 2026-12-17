@@ -101,7 +101,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:36: '__Builtins.processNamespace' takes exactly 0 arguments, but 1 was given
+error E3036: specs/process-namespace/process-namespace.arity-checked.maxon:3:36: '__Builtins.processNamespace' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: process-namespace.rejected-on-wasm -->

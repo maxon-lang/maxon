@@ -233,7 +233,6 @@ end 'main'
 
 <!-- test: error.init-from-char-literal-without-the-conformance -->
 <!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-<!-- positions: moved -->
 The conformance is REQUIRED, and it is checked after the merge rather than at the cursor: `implements` is
 recorded when the type's own file is parsed, and the compiler orders files only by source path. The sentence names
 the interface the FORM requires, so a type that conforms to `InitableFromStringLiteral` and is written with a

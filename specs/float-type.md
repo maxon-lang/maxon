@@ -421,7 +421,6 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: error.a-float-alias-local-does-not-pass-as-another-alias -->
-<!-- positions: moved -->
 A float alias is nominal: a local of one alias does not pass where another is expected.
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
@@ -439,11 +438,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/float-type/error.a-float-alias-local-does-not-pass-as-another-alias.maxon:11:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
+error E3005: specs/float-type/error.a-float-alias-local-does-not-pass-as-another-alias.maxon:12:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
 ```
 
 <!-- test: error.a-float-alias-parameter-does-not-pass-as-another-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -463,11 +461,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/float-type/error.a-float-alias-parameter-does-not-pass-as-another-alias.maxon:10:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
+error E3005: specs/float-type/error.a-float-alias-parameter-does-not-pass-as-another-alias.maxon:11:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
 ```
 
 <!-- test: error.a-float-alias-field-does-not-pass-as-another-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -492,11 +489,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/float-type/error.a-float-alias-field-does-not-pass-as-another-alias.maxon:19:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
+error E3005: specs/float-type/error.a-float-alias-field-does-not-pass-as-another-alias.maxon:20:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
 ```
 
 <!-- test: error.a-float-alias-mutated-parameter-does-not-pass-as-another-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -518,11 +514,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/float-type/error.a-float-alias-mutated-parameter-does-not-pass-as-another-alias.maxon:11:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
+error E3005: specs/float-type/error.a-float-alias-mutated-parameter-does-not-pass-as-another-alias.maxon:12:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
 ```
 
 <!-- test: error.a-captured-float-alias-does-not-pass-as-another-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -540,11 +535,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/float-type/error.a-captured-float-alias-does-not-pass-as-another-alias.maxon:11:31: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
+error E3005: specs/float-type/error.a-captured-float-alias-does-not-pass-as-another-alias.maxon:12:31: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
 ```
 
 <!-- test: error.a-float-alias-array-element-does-not-pass-as-another-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -565,7 +559,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/float-type/error.a-float-alias-array-element-does-not-pass-as-another-alias.maxon:14:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
+error E3005: specs/float-type/error.a-float-alias-array-element-does-not-pass-as-another-alias.maxon:16:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
 ```
 
 <!-- test: unsigned-values-convert-to-float-at-runtime -->

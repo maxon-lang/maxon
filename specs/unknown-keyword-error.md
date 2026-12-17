@@ -78,5 +78,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/unknown-keyword-error/missing-call-parens.maxon:10:2: unexpected token: 'test'
+error E2001: specs/unknown-keyword-error/missing-call-parens.maxon:10:2: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='
 ```

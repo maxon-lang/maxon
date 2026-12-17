@@ -133,7 +133,7 @@ function round(n Tally) returns Tally
 end 'round'
 
 function main() returns ExitCode
-	return round(10)
+	return try round(10) as ExitCode otherwise panic("round(10) is not an exit code")
 end 'main'
 ```
 ```exitcode

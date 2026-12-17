@@ -347,7 +347,7 @@ A directive that takes a value is written with its colon (`<!-- Args: -->` is an
 | `<!-- tier: stdlib -->`, `<!-- tier: stdlib/<module> -->` | Compile the case as library-tier source: its files are staged inside a private copy of `stdlib/`, so the case may name what only sources of the `stdlib/`, `runtime/` and `maxon-bin/` found above the running compiler may (`__Builtins`, `.managed`, `__ManagedMemory`, `cstring`; E3185 elsewhere) and sees the unmarked declarations of `stdlib/` that a program outside it cannot (E3008). An unmarked declaration is visible in its declaring directory's subtree, so `stdlib` stages the case at the `stdlib/` root, where it sees the root files' unmarked declarations, and `stdlib/<module>` (for example `stdlib/net/tls`) stages it in that module's directory, where it sees that module's as well as the root files', and compiles with the module's files of tests that are not run by hand, whose helpers it may call (the replay seams of `stdlib/net/tls`); a directory that is no module of the library is a parse failure naming it. `maxon lint` of the library reads such a case as module code, as it reads a file of tests: its uses count as uses of that module's declarations (a seam that only staged cases call is no `E3219`), and nothing of the case is judged. It is for a case whose subject is that surface; a case that only uses one reaches it through the safe standard-library API. The case runs in a program of its own. |
 | `<!-- process: own -->` | Accepted and needs nothing: every case compiles and runs in a program of its own. It marks a case that observes state the whole process shares |
 
-A spec file of this repository's `specs/` also carries the lines of the conversion from maxon's specs, which are claimed comment lines like the directives above and which "The spec tests" in [COMPILER.md](COMPILER.md#the-spec-tests) describes: `<!-- skip: reason -->`, `<!-- skip-on: targets: reason -->`, `<!-- manual: reason -->`, `<!-- deadline: reason -->` and `<!-- positions: moved -->`.
+A spec file of this repository's `specs/` also carries the lines of the conversion from maxon's specs, which are claimed comment lines like the directives above and which "The spec tests" in [COMPILER.md](COMPILER.md#the-spec-tests) describes: `<!-- skip: reason -->`, `<!-- skip-on: targets: reason -->`, `<!-- manual: reason -->` and `<!-- deadline: reason -->`.
 
 #### Which lanes a case excludes
 
@@ -488,6 +488,11 @@ a case in `specs/arrays.md` named `push`, `<spec directory>/arrays/push.maxon:3:
 `<fragment>:3:5`. Whichever spelling an expectation uses, the harness rewrites it and the compiler's
 output to one form before comparing, so the path decides nothing. A multi-file case keeps the directory
 prefix of each file ahead of the name (`app/specs/arrays/push.maxon:10:13`).
+
+The block is the compiler's diagnostics exactly, trimmed: the lines `maxon` prints for them in the order it prints them, so the message,
+every note and continuation line, the place and the count of errors all match. A text that differs on one target is a block qualified for
+it, ` ```Maxoncstderr:<target> `, which holds on that target alone. `maxon spec-test --update-errors` writes the compiler's text into the block of a test that
+fails only for its text, one that lists the compiler's codes in order; a block that lists other codes fails and is not rewritten.
 
 ### What a case leaves behind
 

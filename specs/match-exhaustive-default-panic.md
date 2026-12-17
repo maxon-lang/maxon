@@ -210,7 +210,6 @@ error E2026: specs/match-exhaustive-default-panic/error.no-default-expression.ma
 ```
 
 <!-- test: error.enum-default-plain -->
-<!-- positions: moved -->
 ```maxon
 enum Color
 	red
@@ -227,5 +226,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2046: specs/match-exhaustive-default-panic/error.enum-default-plain.maxon:12:3: 'default' in a match on enum 'Color' must be followed by 'throws <error>' or 'panic("message")'
+error E2046: specs/match-exhaustive-default-panic/error.enum-default-plain.maxon:12:3: on an enum or union, 'default' is 'default throws ...' or 'default panic(...)'
 ```

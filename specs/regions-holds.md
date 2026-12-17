@@ -310,7 +310,6 @@ end 'main'
 ```
 
 <!-- test: a-local-read-by-one-operand-and-written-by-a-reference-cell-in-the-same-statement-is-refused -->
-<!-- positions: moved -->
 `label` is read for the first operand and passed to a `mutable` parameter for the second, so a hold could not protect it from the cell write.
 
 ```maxon
@@ -338,7 +337,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:21:43: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-holds/a-local-read-by-one-operand-and-written-by-a-reference-cell-in-the-same-statement-is-refused.maxon:20:43: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: a-local-read-by-a-later-operand-after-a-reference-cell-write-is-accepted -->
@@ -367,7 +366,6 @@ end 'main'
 
 <!-- test: a-ternary-condition-reads-the-local-before-the-reference-cell-arm-writes-it -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The condition of `a if c else b` is evaluated before `a`, so `label` is read for `c` and then passed by reference in `a`, which a hold could not protect.
 
 ```maxon
@@ -394,7 +392,6 @@ error E3186: <fragment>:16:19: argument 'label' is read by another operand of th
 ```
 
 <!-- test: a-field-path-handed-by-reference-and-read-by-another-operand-is-refused -->
-<!-- positions: moved -->
 `h.f` is read for the first operand and passed to a `mutable` parameter for the second, so a hold could not protect it from the cell write.
 
 ```maxon
@@ -430,7 +427,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:29:41: argument 'h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-holds/a-field-path-handed-by-reference-and-read-by-another-operand-is-refused.maxon:28:43: 'h.f' is borrowed by the argument 'h.f', which the enclosing call holds while this runs; pass a copy: 'h.f.clone()', or compute this first into a variable
 ```
 
 <!-- test: a-name-in-the-else-arm-of-a-ternary-is-not-read-before-the-call-arm -->
@@ -460,7 +457,6 @@ end 'main'
 ```
 
 <!-- test: a-let-alias-of-the-holder-moves-it-so-no-operand-reads-the-cell-under-two-names -->
-<!-- positions: moved -->
 `let g = h` moves `h` into `g`, so the cell cannot be read under another name: the first operand's read of `h` is a use after the move.
 
 ```maxon
@@ -497,7 +493,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:24: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-holds/a-let-alias-of-the-holder-moves-it-so-no-operand-reads-the-cell-under-two-names.maxon:29:24: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-nested-ternary-in-the-else-arm-is-not-read-before-the-call-arm -->
@@ -597,7 +593,6 @@ end 'main'
 
 <!-- test: a-let-alias-of-a-field-of-the-holder-is-not-another-name-for-its-cell -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `g` names the same record as `h.a`, and a field of a `let` is refused at a `mutable` parameter, so no second spelling of the cell reaches the statement.
 
 ```maxon
@@ -647,7 +642,6 @@ error E2013: <fragment>:38:39: 'g' is a let and cannot be passed to the `mutable
 
 <!-- test: a-ternary-condition-wrapping-a-group-that-holds-the-call-reads-the-local-first -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 `sum(put(label), b: 1) if label.byteLength() > 3 else 0` evaluates the condition first, so `label` is read before `put` writes it, whatever group the call sits in.
 
 ```maxon
@@ -675,7 +669,6 @@ error E3186: <fragment>:16:23: argument 'label' is read by another operand of th
 
 <!-- test: a-ternary-condition-wrapping-two-groups-that-hold-the-call-reads-the-local-first -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The ternary wraps the outer `sum`, two groups above `put(label)`, and its condition still reads `label` before the write.
 
 ```maxon
@@ -703,7 +696,6 @@ error E3186: <fragment>:16:33: argument 'label' is read by another operand of th
 
 <!-- test: a-ternary-condition-wrapping-an-array-literal-that-holds-the-call-reads-the-local-first -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The ternary wraps the array literal that holds `put(label)`, and its condition reads `label` before the write.
 
 ```maxon

@@ -135,5 +135,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:3:24: throwing function requires try: 'stdlib.Process.currentEnvironmentEntries'
+error E3057: specs/process-environment-variable/process-environment-variable.the-environment-walk-is-a-throwing-call.maxon:3:24: throwing function requires try: 'currentEnvironmentEntries'
 ```

@@ -240,7 +240,6 @@ carries no copy).
 
 <!-- test: double-move-is-use-after-move -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -743,7 +742,6 @@ that would both free it. The shared body move-tracks the opaque element for ever
 is uniform and needs no codegen (parse-time, so every target agrees).
 
 <!-- test: reuse-moved-out-opaque-element -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -776,7 +774,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:20:19: use of moved value 'x': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/generic-type-nested-array-typealias/reuse-moved-out-opaque-element.maxon:19:19: use of moved value 'x': its ownership moved to parameter 'value'
 ```
 
 ### Pop and get on a trivial element are inert
@@ -842,7 +840,6 @@ Item.create(…)` is unaffected — its element type is known, so the incref-on-
 
 <!-- test: opaque-accessor-value-otherwise-rejected -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -1378,7 +1375,6 @@ the blame edge once, for all four such cases.
 
 <!-- test: opaque-copy-uncopyable-instantiation-rejected -->
 <!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ```maxon
 typealias ExitCode = int(0 to 125)
@@ -4642,7 +4638,6 @@ end 'main'
 ```
 
 <!-- test: error.a-member-array-of-self-is-not-another-instances -->
-<!-- positions: moved -->
 One instance's `Peers` is not accepted where another instance's is declared.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4672,7 +4667,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:17: argument type mismatch for 'bs': expected 'Array with FlagBox', got 'Array with IntBox'
+error E3005: specs/generic-type-nested-array-typealias/error.a-member-array-of-self-is-not-another-instances.maxon:25:17: argument type mismatch for 'bs': expected 'Array with (Box with bool)', got 'Array with (Box with Integer)'
 ```
 
 <!-- test: a-user-generic-of-self-takes-and-hands-back-self -->

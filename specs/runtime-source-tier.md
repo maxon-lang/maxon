@@ -195,7 +195,6 @@ end 'main'
 
 <!-- test: error.a-runtime-body-may-not-both-keep-and-disclaim-its-frame -->
 <!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (docs/DIFFERENCES.md: The runtime's source is written on a `__Raw` of minimaxon's own) -->
-<!-- positions: moved -->
 ⛔⛔ **THE TWO DIRECTIVES CONTRADICT EACH OTHER, AND THE CONTRADICTION IS REFUSED AT THE DECLARATION THAT
 MAKES IT.** `ownFrame` says the frame IS this body's product and nothing may splice the body away;
 `splicedAtEverySite` says the body has no frame worth keeping and must exist at no call site. There is no
@@ -223,7 +222,6 @@ error E3157: <fragment>:5:8: a runtime body may not spell both '__Raw.ownFrame()
 
 <!-- test: error.an-exit-code-naming-no-runtime-abort-is-refused -->
 <!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (docs/DIFFERENCES.md: The runtime's source is written on a `__Raw` of minimaxon's own) -->
-<!-- positions: moved -->
 ⛔⛔ **AN EXIT THE TIER TAKES IS ONE THE COMPILER CAN NAME.** `osExit` ends the process after writing the
 abort's message, and the message belongs to a `RuntimeAbort` case. A code no case carries has no message to
 write, so the process would end silently — the exact defect the row exists to remove — and the refusal is
@@ -245,7 +243,6 @@ error E3005: <fragment>:4:8: '__Raw.osExit' requires the exit code of a RuntimeA
 
 <!-- test: error.a-computed-exit-code-is-refused -->
 <!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (docs/DIFFERENCES.md: The runtime's source is written on a `__Raw` of minimaxon's own) -->
-<!-- positions: moved -->
 ⛔⛔ **THE CODE IS A COMPILE-TIME CONSTANT, BECAUSE THE MESSAGE IS CHOSEN AT COMPILE TIME.** A computed code
 would leave the compiler no `RuntimeAbort` case to take a message from.
 ```maxon
@@ -611,7 +608,6 @@ end 'main'
 ```
 
 <!-- test: error.a-tls-slot-read-is-refused-where-the-lane-has-no-thread-local -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⛔⛔ **A `__Raw` ROW'S HOST FACILITY REACHES A REFUSABLE SITE, AND THE SITE IS THE CROSSING.** A
 `rawIntrinsic` op names no callee, so the door that meets a runtime entry BY NAME
@@ -711,7 +707,6 @@ end 'main'
 
 <!-- test: runtime-file-may-not-bind-a-managed-value-in-a-loop -->
 <!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (docs/DIFFERENCES.md: The runtime's source is written on a `__Raw` of minimaxon's own) -->
-<!-- positions: moved -->
 ⛔⛔ **R1's VALUE HALF IS ASKED OF THE VALUE, NOT OF THE BINDING FORM — AND A LOOP IS WHY IT HAS TO BE.**
 A `for` element is bound by neither `declareInitializedBinding` nor `bindParameters`, so a rule stated at
 those two doors admits the element of a `String` walk in a file whose whole premise is that the
@@ -822,7 +817,6 @@ end 'main'
 
 <!-- test: runtime-file-may-not-capture-a-mutable-local-in-a-closure -->
 <!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (docs/DIFFERENCES.md: The runtime's source is written on a `__Raw` of minimaxon's own) -->
-<!-- positions: moved -->
 A capturing closure is a refcounted record, so a runtime file may not bind one; a plain function value is an
 immortal record and owes no count.
 ```maxon

@@ -391,7 +391,6 @@ end 'main'
 ```
 
 <!-- test: error.member-on-a-value-with-no-members -->
-<!-- positions: moved -->
 A receiver whose type carries no members at all is a POSITIONED refusal naming the member and the
 type — never a `. statement` catch-all.
 ```maxon
@@ -412,7 +411,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:14:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
+error E2015: specs/postfix-member-walk/error.member-on-a-value-with-no-members.maxon:15:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
 ```
 
 **A FIELD READ OFF A TEMPORARY — THE BORROW WHOSE OWNER DIES AT THE SEMICOLON.**

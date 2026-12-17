@@ -455,11 +455,11 @@ function main() returns ExitCode
 	let gone = try await h.count(true) otherwise FileCount.unreadable
 	let there = try await h.count(false) otherwise FileCount.unreadable
 	let first = match gone 'kind'
-		counted(c) gives c.lines as ExitCode
+		counted(c) gives c.lines
 		unreadable gives 7
 	end 'kind'
 	let second = match there 'kind'
-		counted(c) gives c.lines as ExitCode
+		counted(c) gives c.lines
 		unreadable gives 7
 	end 'kind'
 	print("{first} {second}\n")

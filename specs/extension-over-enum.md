@@ -83,7 +83,7 @@ function main() returns ExitCode
 	let c = Shape.circle(20)
 	let s = Shape.square(2)
 	let e = Shape.empty
-	return (c.span() + s.span() + e.span()) as ExitCode
+	return try (c.span() + s.span() + e.span()) as ExitCode otherwise panic("c.span() + s.span() + e.span() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -644,7 +644,6 @@ error E2015: <fragment>:7:2: Unsupported: a `var` declaration in an `extension` 
 ```
 
 <!-- test: error.an-enum-extension-takes-no-where-clause -->
-<!-- positions: moved -->
 An enum declares no `uses` list, so there is no parameter for a `where` clause to constrain.
 ```maxon
 enum Color

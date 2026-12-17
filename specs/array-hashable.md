@@ -1424,7 +1424,6 @@ signed zeros: true true
 ```
 
 <!-- test: error.elements-hash-as-storage-needs-a-hashable-constraint -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `__Builtins.elementsHashAsStorage()` reads the witness table of the enclosing type's `where … is Hashable`
 constraint, so a type that carries none is refused at the call.
@@ -1451,7 +1450,6 @@ error E2015: <fragment>:10:21: Unsupported: '__Builtins.elementsHashAsStorage' r
 ```
 
 <!-- test: error.elements-hash-as-storage-names-no-parameter -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `__Builtins.elementsHashAsStorage()` takes no type parameter, so a type carrying two `Hashable` constraints
 leaves it no one constraint to read and is refused at the call.
@@ -1640,7 +1638,6 @@ error E3185: <fragment>:3:26: call to '__Builtins.elementsHashAsStorage' from ou
 ```
 
 <!-- test: error.hash-array-storage-refused-outside-the-library-tiers -->
-<!-- positions: moved -->
 Outside `stdlib/` and `runtime/` the call is refused at the member it names. It has no public replacement.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1654,5 +1651,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:6:26: call to '__Builtins.hashArrayStorage' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — it has no public replacement
+error E3185: specs/array-hashable/error.hash-array-storage-refused-outside-the-library-tiers.maxon:7:26: call to '__Builtins.hashArrayStorage' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — it has no public replacement
 ```

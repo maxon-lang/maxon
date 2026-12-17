@@ -58,5 +58,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: specs/expected-expression-error/let-rhs-missing.maxon:3:9: Expected expression but got '(empty)'
+error E2004: specs/expected-expression-error/let-rhs-missing.maxon:3:9: Expected expression but got '\n'
 ```

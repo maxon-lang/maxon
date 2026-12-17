@@ -239,7 +239,6 @@ abab
 ```
 
 <!-- test: error.a-field-handed-beside-its-owner-to-a-callee-that-takes-the-field-mutable -->
-<!-- positions: moved -->
 `bump` takes `n` as `mutable`, so `n` is the caller's `h.n`, and the record `h` handed beside it is a view of the
 storage `bump` reassigns.
 ```maxon
@@ -269,11 +268,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:23:15: argument 'h.n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/argument-overlap/error.a-field-handed-beside-its-owner-to-a-callee-that-takes-the-field-mutable.maxon:23:23: 'h.n' and 'h' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-record-handed-first-and-a-field-of-it-to-a-mutable-parameter-second -->
-<!-- positions: moved -->
 The overlap is the same whichever order the two arguments are written in.
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -298,11 +296,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:19:21: argument 'h.n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/argument-overlap/error.a-record-handed-first-and-a-field-of-it-to-a-mutable-parameter-second.maxon:19:23: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.only-the-function-that-takes-the-parameter-mutable-refuses-the-overlap -->
-<!-- positions: moved -->
 `peek` takes `n` by value, so the call to it is legal; `settle` takes `n` as `mutable`, and only the call to
 `settle` is refused.
 ```maxon
@@ -333,7 +330,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:24:17: argument 'h.n' is read by another operand of this statement and passed by reference to 'settle' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/argument-overlap/error.only-the-function-that-takes-the-parameter-mutable-refuses-the-overlap.maxon:24:25: 'h.n' and 'h' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: the-function-that-takes-the-parameter-by-value-accepts-the-overlap -->
@@ -367,7 +364,6 @@ end 'main'
 ```
 
 <!-- test: error.a-receiver-handed-beside-a-field-the-method-takes-mutable -->
-<!-- positions: moved -->
 A receiver is a view of its record, so a method that takes a field of the receiver as `mutable` is refused at the
 receiver.
 ```maxon
@@ -393,7 +389,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:19:19: argument 'h.n' is read by another operand of this statement and passed by reference to 'settle' (parameter 'm') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/argument-overlap/error.a-receiver-handed-beside-a-field-the-method-takes-mutable.maxon:19:21: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-call-result-beside-a-mutable-parameter-is-a-fresh-counted-value -->

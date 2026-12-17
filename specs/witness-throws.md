@@ -84,7 +84,7 @@ function main() returns ExitCode
 	let p = Point.create(3)
 	let b = PointBox.create(p)
 	let v = try b.itemDigest() otherwise 55
-	return v
+	return try v as ExitCode otherwise panic("v is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -138,7 +138,7 @@ function main() returns ExitCode
 	let p = Point.create(42)
 	let b = PointBox.create(p)
 	let v = try b.itemDigest() otherwise 55
-	return v
+	return try v as ExitCode otherwise panic("v is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -305,7 +305,7 @@ function main() returns ExitCode
 	let bad = PointBox.create(Point.create(3))
 	let a = try good.itemNameLength() otherwise 0
 	let b = try bad.itemNameLength() otherwise 1
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("a + b is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -364,7 +364,7 @@ typealias PointBox = Box with Point
 
 function main() returns ExitCode
 	let b = PointBox.create(Point.create(3))
-	return b.itemCheck()
+	return try b.itemCheck() as ExitCode otherwise panic("b.itemCheck() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -372,7 +372,6 @@ end 'main'
 ```
 
 <!-- test: witness-throws.error.impl-must-throw -->
-<!-- positions: moved -->
 An interface method that declares `throws E` requires its implementation to declare a throws clause: a
 non-throwing implementation would leave the `try` at the witness dispatch branching on a flag register the
 callee never wrote (E3016).
@@ -404,11 +403,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:12:6: Method 'Point.digest' must throw 'DigestError' as required by interface 'Digest'
+error E3016: specs/witness-throws/witness-throws.error.impl-must-throw.maxon:12:6: Partial interface implementation: type 'Point' has 1 method(s) with wrong signature:
+  - digest() returns Code (expected digest() returns Code throws DigestError)
 ```
 
 <!-- test: witness-throws.error.impl-may-not-throw-beyond-interface -->
-<!-- positions: moved -->
 An interface method that declares NO throws clause requires its implementation to declare none either: the
 witness dispatch is emitted as a NON-throwing call, so an implementation that throws would return through the
 dual-register error ABI while every caller read only the primary register — silently dropping the error
@@ -444,11 +443,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:12:6: Method 'Point.digest' throws 'DigestError' but interface 'Digest' declares it non-throwing — a witness dispatch of a non-throwing interface method reads no error flag, so the error would be silently dropped
+error E3016: specs/witness-throws/witness-throws.error.impl-may-not-throw-beyond-interface.maxon:12:6: Partial interface implementation: type 'Point' has 1 method(s) with wrong signature:
+  - digest() returns Code throws DigestError (expected digest() returns Code)
 ```
 
 <!-- test: witness-throws.error.impl-throws-a-different-type -->
-<!-- positions: moved -->
 An implementation may not throw a DIFFERENT error type than the interface method declares (E3016).
 A MONOMORPHIZING compiler could accept it: a `try` there is typed off the callee's own clause,
 so the caught error is whatever the impl actually threw. The compiler dictionary-passes, so the `try` at the dispatch
@@ -492,11 +491,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:19:6: Method 'Point.digest' throws 'OtherError' but interface 'Digest' declares it 'throws DigestError' — a witness dispatch types its caught error off the INTERFACE, so the impl's error would be decoded as 'DigestError'
+error E3016: specs/witness-throws/witness-throws.error.impl-throws-a-different-type.maxon:19:6: Partial interface implementation: type 'Point' has 1 method(s) with wrong signature:
+  - digest() returns Code throws OtherError (expected digest() returns Code throws DigestError)
 ```
 
 <!-- test: witness-throws.error.impl-throws-scalar-where-interface-boxes -->
-<!-- positions: moved -->
 The same rule, at the severity that makes it a memory-safety obligation rather than a wrong answer: the
 interface declares a BOXED (payload-bearing) union and the implementation throws a SCALAR enum. The `try` types
 its caught error off the interface, so the flag — an ordinal — is dereferenced as a box pointer. Accepted, this
@@ -537,11 +536,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:17:6: Method 'Point.digest' throws 'ScalarError' but interface 'Digest' declares it 'throws BoxedError' — a witness dispatch types its caught error off the INTERFACE, so the impl's error would be decoded as 'BoxedError'
+error E3016: specs/witness-throws/witness-throws.error.impl-throws-scalar-where-interface-boxes.maxon:17:6: Partial interface implementation: type 'Point' has 1 method(s) with wrong signature:
+  - digest() returns Code throws ScalarError (expected digest() returns Code throws BoxedError)
 ```
 
 <!-- test: witness-throws.error.bare-dispatch-needs-try -->
-<!-- positions: moved -->
 A throwing interface method dispatched through a witness WITHOUT `try` is E3057, exactly as a bare throwing
 direct call is — the flag would be dropped and the impl's throw-path primary returned as a real answer.
 ```maxon
@@ -577,7 +576,8 @@ type Box uses T where T implements Digest
 		if strict 'strict'
 			throw DigestError.tooSmall
 		end 'strict'
-		return self.item.digest()
+		let code = self.item.digest()
+		return try code as ExitCode otherwise panic("code is not an exit code")
 	end 'itemDigest'
 end 'Box'
 
@@ -585,7 +585,7 @@ typealias PointBox = Box with Point
 
 function main() returns ExitCode
 	let b = PointBox.create(Point.create(3))
-	return (try b.itemDigest(false) otherwise 55)
+	return try ((try b.itemDigest(false) otherwise 55)) as ExitCode otherwise panic("(try b.itemDigest(false) otherwise 55) is not an exit code")
 end 'main'
 
 enum DigestError implements Error
@@ -593,12 +593,11 @@ enum DigestError implements Error
 end 'DigestError'
 ```
 ```maxoncstderr
-error E3057: <fragment>:31:20: throwing interface method requires try: wrap the witness dispatch as `try <receiver>.<method>(…)` — a bare call drops the error flag the method returns
+error E3057: specs/witness-throws/witness-throws.error.bare-dispatch-needs-try.maxon:34:24: throwing function requires try: 'digest'
 ```
 
 <!-- test: witness-throws.error.try-on-nonthrowing-witness -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 A `try` on a NON-throwing interface method is E3055, exactly as a `try` on a non-throwing direct call is —
 the desugar would branch on an error-flag register the callee never wrote.
 ```maxon
@@ -644,7 +643,6 @@ error E3055: <fragment>:24:10: try requires a throwing function: 'digest' does n
 ```
 
 <!-- test: witness-throws.error.propagate-from-non-throwing-generic-body -->
-<!-- positions: moved -->
 A bare `try` on a throwing witness dispatch inside a generic method that declares no `throws` has nowhere to
 re-publish the flag, exactly as the direct-call form does not (`error.propagate-from-non-throwing-function`) —
 one rule, one place, reported through the same `checkPropagateType`. Accepted, this program exited 0 where the
@@ -691,9 +689,9 @@ typealias PointBox = Box with Point
 
 function main() returns ExitCode
 	let b = PointBox.create(Point.create(3))
-	return b.itemDigest() as ExitCode
+	return try b.itemDigest() as ExitCode otherwise panic("b.itemDigest() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:31:10: type mismatch: 'try propagates 'DigestError' but the enclosing function declares no 'throws' — the error has nowhere to go and would be dropped; add 'otherwise' to handle it, or declare 'throws DigestError''
+error E3059: specs/witness-throws/witness-throws.error.propagate-from-non-throwing-generic-body.maxon:35:10: a 'try' without 'otherwise' passes a failure to the caller, but 'itemDigest' does not throw: give 'otherwise' what to do, or declare 'itemDigest' 'throws' the error
 ```

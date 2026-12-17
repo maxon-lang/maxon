@@ -441,7 +441,6 @@ end 'main'
 
 <!-- test: inline-records.is-on-an-inline-record-is-refused -->
 <!-- skip: minimaxon has no identity operator -->
-<!-- positions: moved -->
 Two inline records are two words and there is no record for the two names to share, so `is` is
 refused with the diagnostic every primitive already gets.
 ```maxon
@@ -831,7 +830,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/inline-records/inline-records.no-equals-is-still-refused.maxon:16:7: type mismatch: 'cannot compare Pair with Pair'
+error E3005: specs/inline-records/inline-records.no-equals-is-still-refused.maxon:16:7: cannot compare two values of 'Pair' with '==': 'Pair' declares no 'equals', so the comparison would be answered by the two values' addresses; declare 'equals', or compare the contents explicitly
 ```
 
 <!-- test: inline-records.as-an-existential -->
@@ -993,7 +992,6 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-factory-handed-another-inline-record-for-a-field -->
-<!-- positions: moved -->
 A field declared at a ranged alias handed a whole inline record is the argument mismatch, E3005, not a
 constant folded from the other record's word.
 ```maxon

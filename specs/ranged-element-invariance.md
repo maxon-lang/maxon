@@ -49,7 +49,6 @@ is `nominal-generic-alias.md`'s.
 ## Tests
 
 <!-- test: narrow-element-rejected-where-wide-expected -->
-<!-- positions: moved -->
 Passing an `Array` whose element is a NARROW ranged alias to a parameter expecting a WIDE one must be
 a compile error. Before, this compiled and silently truncated.
 ```maxon
@@ -73,11 +72,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-element-invariance/narrow-element-rejected-where-wide-expected.maxon:14:2: argument type mismatch for 'col': expected 'WideCol', got 'NarrowCol'
+error E3005: specs/ranged-element-invariance/narrow-element-rejected-where-wide-expected.maxon:17:2: argument type mismatch for 'col': expected 'Array with Wide', got 'Array with Narrow'
 ```
 
 <!-- test: wide-element-rejected-where-narrow-expected -->
-<!-- positions: moved -->
 The rejection is symmetric — neither direction is a subtype of the other.
 ```maxon
 typealias Narrow = int(0 to 16)
@@ -99,7 +97,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/ranged-element-invariance/wide-element-rejected-where-narrow-expected.maxon:14:9: argument type mismatch for 'col': expected 'NarrowCol', got 'WideCol'
+error E3005: specs/ranged-element-invariance/wide-element-rejected-where-narrow-expected.maxon:17:9: argument type mismatch for 'col': expected 'NarrowCol', got 'WideCol'
 ```
 
 <!-- test: matching-ranged-element-still-works -->

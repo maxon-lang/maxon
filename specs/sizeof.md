@@ -772,7 +772,6 @@ end 'main'
 ### `sizeof` behind a method taken as a value, and read by a field default built from outside
 
 <!-- test: sizeof.error.a-static-of-a-generic-type-is-not-a-function-value -->
-<!-- positions: moved -->
 A method of a generic type is not a function value, so no thunk is ever asked to call one without the descriptor it reads.
 ```maxon
 type Box uses T
@@ -837,7 +836,6 @@ end 'main'
 ```
 
 <!-- test: sizeof.error.a-static-of-a-generic-type-is-not-a-function-value-from-main -->
-<!-- positions: moved -->
 ```maxon
 type Box uses T
 	var n as Count
@@ -862,5 +860,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2078: <fragment>:18:19: 'SmallBox.width' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives SmallBox.width(...)'
+error E2078: specs/sizeof/sizeof.error.a-static-of-a-generic-type-is-not-a-function-value-from-main.maxon:19:19: 'SmallBox.width' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives SmallBox.width(...)'
 ```

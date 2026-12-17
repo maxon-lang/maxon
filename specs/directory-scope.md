@@ -135,7 +135,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: other/<fragment>:11:9: function 'helper' is not exported
+error E3008: other/specs/directory-scope/error.an-unmarked-function-is-not-visible-from-a-sibling-directory.maxon:11:9: 'helper' is not exported from module feature: mark it 'export' to use it from module other
 ```
 
 <!-- test: an-unmarked-field-is-read-and-written-by-another-type-and-a-sibling-files-extension -->
@@ -185,7 +185,6 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-field-is-not-readable-outside-the-subtree -->
-<!-- positions: moved -->
 The TYPE is exported and the FIELD is unmarked, so the reader may name `Box` and may not read `v`.
 ```maxon
 // --- file: feature/box.maxon
@@ -206,7 +205,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3014: other/<fragment>:16:11: field 'Box.v' is not exported
+error E3014: other/specs/directory-scope/error.an-unmarked-field-is-not-readable-outside-the-subtree.maxon:16:11: field 'Box.v' is not exported from module feature: mark it 'export' to use it from module other
 ```
 
 <!-- test: an-unmarked-field-is-readable-from-a-subdirectory -->
@@ -260,7 +259,7 @@ end 'main'
 typealias Count = int(0 to 100)
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:2: Expected 'function' but got 'module'
+error E2010: specs/directory-scope/error.module-before-a-member-is-a-stray-word.maxon:3:2: Expected '@', 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var' but got 'module'
 ```
 
 <!-- test: error.module-after-export-is-a-stray-word -->
@@ -422,7 +421,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:11:9: function 'helper' is not exported
+error E3008: specs/directory-scope/error.an-unmarked-function-is-not-visible-from-the-parent-directory.maxon:11:9: 'helper' is not exported from module feature: mark it 'export' to use it from the project root
 ```
 
 <!-- test: a-type-and-its-fields-are-visible-to-a-sibling-file -->
@@ -545,7 +544,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: other/<fragment>:6:14: Undefined variable 'LIMIT'
+error E2004: other/specs/directory-scope/error.an-unmarked-let-is-not-readable-from-another-directorys-constant-initializer.maxon:6:14: Undefined variable 'LIMIT': a declaration of another module is named with its module, as 'feature.LIMIT'
 ```
 
 <!-- test: error.an-unmarked-let-is-not-readable-from-another-directorys-body -->
@@ -560,7 +559,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: other/<fragment>:7:15: Undefined variable 'LIMIT'
+error E2004: other/specs/directory-scope/error.an-unmarked-let-is-not-readable-from-another-directorys-body.maxon:7:15: Undefined variable 'LIMIT': a declaration of another module is named with its module, as 'feature.LIMIT'
 ```
 
 <!-- test: error.a-sibling-directory-sharing-a-name-prefix-is-outside-the-subtree -->
@@ -579,7 +578,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: feature2/<fragment>:11:9: function 'helper' is not exported
+error E3008: feature2/specs/directory-scope/error.a-sibling-directory-sharing-a-name-prefix-is-outside-the-subtree.maxon:11:9: 'helper' is not exported from module feature: mark it 'export' to use it from module feature2
 ```
 
 <!-- test: error.a-sibling-directory-whose-name-contains-a-dot-is-outside-the-subtree -->
@@ -718,7 +717,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: other/<fragment>:10:10: type 'Color' is not exported
+error E3008: other/specs/directory-scope/error.an-unmarked-enum-binds-nothing-outside-the-subtree.maxon:10:10: 'Color' is not exported from module feature: mark it 'export' to use it from module other
 ```
 
 <!-- test: error.an-unmarked-types-method-is-hidden-outside-the-subtree -->

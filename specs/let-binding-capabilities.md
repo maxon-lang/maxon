@@ -492,7 +492,6 @@ end 'main'
 
 <!-- test: let-binding-capabilities.error.a-let-of-a-var-a-later-closure-captures-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `let x = b` moves `b`, so the closure that captures `b` afterwards uses a moved value.
 
 ```maxon
@@ -2142,7 +2141,7 @@ end 'keep'
 function main() returns ExitCode
 	let shelf = Box.create(7)
 	let kept = keep()
-	return (shelf.read() + kept) as ExitCode
+	return try (shelf.read() + kept) as ExitCode otherwise panic("shelf.read() + kept is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2180,7 +2179,7 @@ function main() returns ExitCode
 	let shelf = Box.create(7)
 	let holder = Holder.wrap(Box.create(1))
 	if holder.box.read() != 1 then return 1
-	return shelf.read() as ExitCode
+	return try shelf.read() as ExitCode otherwise panic("shelf.read() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2321,7 +2320,7 @@ function keep() returns Count
 end 'keep'
 
 function main() returns ExitCode
-	return keep() as ExitCode
+	return try keep() as ExitCode otherwise panic("keep() is not an exit code")
 end 'main'
 ```
 ```exitcode

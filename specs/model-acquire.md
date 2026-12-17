@@ -20,7 +20,6 @@ the day the compiler stops agreeing with a verdict the model pinned. The rule se
 <!-- test: model-finding-n-c2-no-wrapper -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `C2-no-wrapper` of redteamN/cand2.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -80,7 +79,6 @@ error E3202: <fragment>:36:11: 'idb(s.r.bytes)' is mutable and cannot leave the 
 <!-- test: model-finding-n-c2-no-write-after -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `C2-no-write-after` of redteamN/cand2.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -139,7 +137,6 @@ error E3202: <fragment>:36:11: 'idb(s.r.bytes)' is mutable and cannot leave the 
 <!-- test: model-finding-n-c2-read-instead -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `C2-read-instead` of redteamN/cand2.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -199,7 +196,6 @@ error E3202: <fragment>:36:11: 'idb(s.r.bytes)' is mutable and cannot leave the 
 <!-- test: model-finding-n-c2-write-via-m -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `C2-write-via-m` of redteamN/cand2.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -318,7 +314,6 @@ end 'main'
 <!-- test: model-finding-n-c2-mutself-no-wrapper-send -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `C2-mutself-no-wrapper-send` of redteamN/cand2.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -378,7 +373,6 @@ error E3202: <fragment>:36:11: 'idb(s.r.bytes)' is mutable and cannot leave the 
 <!-- test: model-finding-n-d1-direct-alias-then-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `D1-direct-alias-then-write` of redteamN/cand2b.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -434,7 +428,6 @@ error E3202: <fragment>:32:11: 's.r.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-d2-direct-alias-read-after -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `D2-direct-alias-read-after` of redteamN/cand2b.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -491,7 +484,6 @@ error E3202: <fragment>:32:11: 's.r.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-d3-call-alias-then-write-read-after -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `D3-call-alias-then-write-read-after` of redteamN/cand2b.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -552,7 +544,6 @@ error E3202: <fragment>:36:11: 'idb(s.r.bytes)' is mutable and cannot leave the 
 <!-- test: model-finding-n-d4-method-alias -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `D4-method-alias` of redteamN/cand2b.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -667,7 +658,6 @@ end 'main'
 <!-- test: model-finding-n-d6-state-field-alias-two -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `D6-state-field-alias-two` of redteamN/cand2b.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -724,7 +714,6 @@ error E3202: <fragment>:33:11: 's.o.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-e1-replace-then-read-alias -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `E1-replace-then-read-alias` of redteamN/cand2c.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -781,7 +770,6 @@ error E3202: <fragment>:32:11: 's.r.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-e2-method-write-then-read-alias -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `E2-method-write-then-read-alias` of redteamN/cand2c.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -842,7 +830,6 @@ error E3202: <fragment>:36:11: 's.r.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-e3-alias-of-whole-row -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `E3-alias-of-whole-row` of redteamN/cand2c.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -900,7 +887,6 @@ error E3202: <fragment>:32:11: 's.r' is mutable and cannot leave the statement t
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `E4-modify-state-field-block` of redteamN/cand2c.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -960,7 +946,6 @@ error E3202: <fragment>:32:11: 's.r.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-e5-int-field-write-alias-of-other-field -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `E5-int-field-write-alias-of-other-field` of redteamN/cand2c.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -1017,7 +1002,6 @@ error E3202: <fragment>:32:11: 's.r.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-e6-two-states-alias-of-first-write-second-field-of-first -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `E6-two-states-alias-of-first-write-second-field-of-first` of redteamN/cand2c.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -1074,7 +1058,6 @@ error E3202: <fragment>:32:11: 's.r.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-e7-different-states-same -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `E7-different-states-same` of redteamN/cand2c.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -1132,7 +1115,6 @@ error E3202: <fragment>:32:11: 's.r.bytes' is mutable and cannot leave the state
 <!-- test: model-finding-n-rtn-h1-minimal -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `RTN-H1-minimal` of redteamN/hole1min.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -1178,7 +1160,6 @@ error E3202: <fragment>:22:11: 's.r' is mutable and cannot leave the statement t
 <!-- test: model-finding-n-rtn-h1-visible -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `RTN-H1-visible` of redteamN/hole1min.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -1225,7 +1206,6 @@ error E3202: <fragment>:22:11: 's.r' is mutable and cannot leave the statement t
 <!-- test: model-finding-n-rtn-h1-via-m1-mixed-call -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `RTN-H1-via-m1-mixed-call` of redteamN/hole1min.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -1323,7 +1303,6 @@ end 'main'
 <!-- test: model-finding-n-rtn-h1-control-alias-dead-before-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `RTN-H1-control-alias-dead-before-write` of redteamN/hole1min.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -1371,7 +1350,6 @@ error E3202: <fragment>:22:11: 's.r' is mutable and cannot leave the statement t
 <!-- test: model-finding-n-rtn-h1-two-names -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `RTN-H1-two-names` of redteamN/hole1min.txt, in capmodel `reggio/REPORTRTN.txt`.
 
 ```maxon
@@ -1418,7 +1396,6 @@ error E3202: <fragment>:22:11: 's.r' is mutable and cannot leave the statement t
 <!-- test: model-finding-w-w1-minimal-method-view -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `W1-minimal-method-view` of redteamW/min1.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1469,7 +1446,6 @@ error E3202: <fragment>:26:11: 's.peekR()' is mutable and cannot leave the state
 <!-- test: model-finding-w-w1-minimal-method-view-unused -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `W1-minimal-method-view-unused` of redteamW/min1.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1519,7 +1495,6 @@ error E3202: <fragment>:26:11: 's.peekR()' is mutable and cannot leave the state
 <!-- test: model-finding-w-w1-control-fieldread -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `W1-control-fieldread` of redteamW/min1.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1570,7 +1545,6 @@ error E3202: <fragment>:26:11: 's.r' is mutable and cannot leave the statement t
 <!-- test: model-finding-w-w1-two-names-same-service -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `W1-two-names-same-service` of redteamW/min1.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1621,7 +1595,6 @@ error E3202: <fragment>:26:11: 's.peekR()' is mutable and cannot leave the state
 <!-- test: model-finding-w-w1-two-names-same-service-fieldread-control -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `W1-two-names-same-service-fieldread-control` of redteamW/min1.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1672,7 +1645,6 @@ error E3202: <fragment>:26:11: 's.r' is mutable and cannot leave the statement t
 <!-- test: model-finding-w-x1-readonly-view-no-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `X1-readonly-view-no-write` of redteamW/min2.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1727,7 +1699,6 @@ error E3202: <fragment>:31:11: 's.rd' is mutable and cannot leave the statement 
 <!-- test: model-finding-w-x2-clone-across -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `X2-clone-across` of redteamW/min2.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1774,7 +1745,6 @@ error E3197: <fragment>:22:3: cannot write 'r' through 't', which is read-only w
 <!-- test: model-finding-w-x3-two-statement-clone-across -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `X3-two-statement-clone-across` of redteamW/min2.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1870,7 +1840,6 @@ end 'main'
 <!-- test: model-finding-w-x5-one-statement-value-across -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `X5-one-statement-value-across` of redteamW/min3.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1918,7 +1887,6 @@ error E3197: <fragment>:23:3: cannot write 'k' through 't', which is read-only w
 <!-- test: model-finding-w-x6-clone-across-core-m3w-check -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `X6-clone-across-core-m3w-check` of redteamW/min3.txt, in capmodel `reggio/REPORTRTW.txt`.
 
 ```maxon
@@ -1966,7 +1934,6 @@ error E3197: <fragment>:23:3: cannot write 'r' through 't', which is read-only w
 <!-- test: model-finding-x-x1-minimal-call-operands -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `X1-minimal-call-operands` of redteamX/min1.txt, in capmodel `reggio/REPORTRTX.txt`.
 
 ```maxon
@@ -2017,7 +1984,6 @@ error E3201: <fragment>:27:24: one statement reaches through two acquired states
 <!-- test: model-finding-x-x1-minimal-call-operands-distinct-services -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `X1-minimal-call-operands-distinct-services` of redteamX/min1.txt, in capmodel `reggio/REPORTRTX.txt`.
 
 ```maxon
@@ -2069,7 +2035,6 @@ error E3201: <fragment>:27:24: one statement reaches through two acquired states
 <!-- test: model-finding-x-x1-view-kept-in-callee -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `X1-view-kept-in-callee` of redteamX/min1.txt, in capmodel `reggio/REPORTRTX.txt`.
 
 ```maxon
@@ -2121,7 +2086,6 @@ error E3201: <fragment>:28:24: one statement reaches through two acquired states
 <!-- test: model-finding-x-x1-receiver -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `X1-receiver` of redteamX/min1.txt, in capmodel `reggio/REPORTRTX.txt`.
 
 ```maxon
@@ -2172,7 +2136,6 @@ error E3201: <fragment>:27:22: one statement reaches through two acquired states
 <!-- test: model-finding-x-x1-m1-pick -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `X1-m1-pick` of redteamX/min1.txt, in capmodel `reggio/REPORTRTX.txt`.
 
 ```maxon
@@ -2464,7 +2427,6 @@ end 'main'
 <!-- test: model-finding-z-send-view -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R3-SEND`; the compiler refuses it with E3217. Model program `send-view` of redteamZ/p2.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -2523,7 +2485,6 @@ error E3217: <fragment>:44:10: parameter `bV` of the message `Sk.take` is a `Bt`
 <!-- test: model-finding-z-send-view-clone -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R3-SEND`; the compiler refuses it with E3217. Model program `send-view-clone` of redteamZ/p2.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -2582,7 +2543,6 @@ error E3217: <fragment>:44:10: parameter `bV` of the message `Sk.take` is a `Bt`
 <!-- test: model-finding-z-spawn-view -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R3-SEND`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `spawn-view` of redteamZ/p2.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -2639,7 +2599,6 @@ error E3200: <fragment>:32:33: 's.r' is not isolated: only a clean call, a `swap
 <!-- test: model-finding-z-cp-store-iso-local -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `cp-store-iso-local` of redteamZ/p3.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -2695,7 +2654,6 @@ error E3196: <fragment>:29:16: cannot store an isolated 'BtArray' into 'hist', w
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `cp-modify-store-iso-local` of redteamZ/p3.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -2808,7 +2766,6 @@ end 'main'
 <!-- test: model-finding-z-cp-record-slot-clone-inline -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `cp-record-slot-clone-inline` of redteamZ/p3.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -2904,7 +2861,6 @@ end 'main'
 <!-- test: model-finding-z-cp-record-slot-clone-two-lets -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `cp-record-slot-clone-two-lets` of redteamZ/p3.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -2953,7 +2909,6 @@ error E3201: <fragment>:24:13: 'c' is mutable outside 'first'; a store into an i
 <!-- test: model-finding-z-cp-record-slot-clone-iso-two-lets -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `cp-record-slot-clone-iso-two-lets` of redteamZ/p3.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -3049,7 +3004,6 @@ end 'main'
 <!-- test: model-finding-z-modify-iso-swap-then-read-other-state-view -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3199. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `modify-iso-swap-then-read-other-state-view` of redteamZ/p9.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -3111,7 +3065,6 @@ error E3199: <fragment>:36:12: 's.i' cannot be swapped: the value that holds it 
 <!-- test: model-finding-z-modify-iso-read-view-first-then-swap-other -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `modify-iso-read-view-first-then-swap-other` of redteamZ/p9.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -3417,7 +3370,6 @@ end 'main'
 <!-- test: model-finding-aa-send-state-slot-read -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `send-state-slot-read` of redteamAA/p9.txt, in capmodel `reggio/REPORTRTAA.txt`.
 
 ```maxon
@@ -3477,7 +3429,6 @@ error E3214: <fragment>:35:13: cannot hand 's.t' to argument `tV` of the message
 
 <!-- test: model-finding-ad-acq-state-method-discard -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3202. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `acq-state-method-discard` of redteamAD/t11.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -3614,7 +3565,6 @@ end 'main'
 
 <!-- test: model-finding-ad-acq-state-method-pass-through -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `acq-state-method-pass-through` of redteamAD/t11.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -3662,7 +3612,6 @@ error E3201: <fragment>:33:18: 'r' is mutable outside 'a'; a call into an isolat
 
 <!-- test: model-finding-ad-acq-state-method-pass-through-iso -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `acq-state-method-pass-through-iso` of redteamAD/t11.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -3710,7 +3659,6 @@ error E3201: <fragment>:33:18: one statement reaches through two isolated values
 
 <!-- test: model-finding-ad-acq-state-method-pass-through-iso-then -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `acq-state-method-pass-through-iso-then` of redteamAD/t11.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -3759,7 +3707,6 @@ error E3201: <fragment>:33:18: one statement reaches through two isolated values
 
 <!-- test: model-finding-ad-acq-two-states-linear -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `acq-two-states-linear` of redteamAD/t11.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -3807,7 +3754,6 @@ error E3201: <fragment>:34:9: one statement reaches through two isolated values,
 
 <!-- test: model-finding-ad-acq-two-states-linear-two -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `acq-two-states-linear-two` of redteamAD/t11.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -3857,7 +3803,6 @@ error E3201: <fragment>:35:9: one statement reaches through two isolated values,
 
 <!-- test: model-finding-ad-acq-two-states-same-twice -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `acq-two-states-same-twice` of redteamAD/t11.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -3904,7 +3849,6 @@ error E3201: <fragment>:33:9: one statement reaches through two isolated values,
 
 <!-- test: model-finding-ad-acq-two-states-same-twice-eat-twice -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `acq-two-states-same-twice-eat-twice` of redteamAD/t11.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -3953,7 +3897,6 @@ error E3201: <fragment>:33:9: one statement reaches through two isolated values,
 <!-- test: model-finding-ad-recv-wrap-in-acquire-modify -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `recv-wrap-in-acquire-modify` of redteamAD/t12.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4024,7 +3967,6 @@ error E3201: <fragment>:55:9: an isolated value from outside 'm3' cannot be move
 
 <!-- test: model-finding-ad-l-state-method-acquire-window -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `l-state-method-acquire-window` of redteamAD/t6.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4088,7 +4030,6 @@ error E3201: <fragment>:49:8: one statement reaches through two isolated values,
 <!-- test: model-finding-ad-l-state-method-acquire-window-modify -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `l-state-method-acquire-window-modify` of redteamAD/t6.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4160,7 +4101,6 @@ error E3201: <fragment>:55:15: an isolated value from outside 'm3' cannot be mov
 <!-- test: model-finding-ae-outer-plain-union-match-in-acquire -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3207, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `outer-plain-union-match-in-acquire` of redteamAE/p13.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -4229,7 +4169,6 @@ error E3207: <fragment>:51:3: this linear value comes from outside 'a1', where i
 
 <!-- test: model-finding-ae-w-match-consume-acquire -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-match-consume-acquire` of redteamAE/p14.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -4419,7 +4358,6 @@ end 'main'
 
 <!-- test: model-hand-ab-w-acq-moves-outer -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-acq-moves-outer` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -4487,7 +4425,6 @@ error E3223: <fragment>:53:2: the linear value 'r' is live across this wait: a w
 
 <!-- test: model-hand-ab-w-acq-two-values -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-acq-two-values` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -4556,7 +4493,6 @@ error E3223: <fragment>:53:2: the linear value 'r' is live across this wait: a w
 
 <!-- test: model-hand-ab-w-acq-return-in-body -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-acq-return-in-body` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -4700,7 +4636,6 @@ end 'main'
 
 <!-- test: model-hand-ab-w-acq-body-consumes-outer-refill -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-acq-body-consumes-outer-refill` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -4843,7 +4778,6 @@ end 'main'
 
 <!-- test: model-hand-ab-w-acq-state-method-open1 -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-acq-state-method-open1` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -4911,7 +4845,6 @@ error E3201: <fragment>:54:11: one statement reaches through two isolated values
 
 <!-- test: model-hand-ab-w-acq-state-method-open1-both -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-acq-state-method-open1-both` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -4979,7 +4912,6 @@ error E3201: <fragment>:54:11: one statement reaches through two isolated values
 
 <!-- test: model-hand-ab-w-acq-two-names-one-service -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-acq-two-names-one-service` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -5047,7 +4979,6 @@ error E3207: <fragment>:54:5: this linear value comes from outside 'a1', where i
 
 <!-- test: model-hand-ab-w-acq-nested -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R13-NESTED`; the compiler refuses it with E3205. Model program `w-acq-nested` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -5196,7 +5127,6 @@ end 'main'
 
 <!-- test: model-hand-ab-w-acq-yield -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-acq-yield` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -5269,7 +5199,6 @@ error E3223: <fragment>:55:3: the linear value 'r' is live across this wait: a w
 
 <!-- test: model-hand-ab-s-state-method-mk-drop -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3202. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `s-state-method-mk-drop` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -5366,7 +5295,6 @@ error E3202: <fragment>:84:11: 'a.mk()' is mutable and cannot leave the statemen
 
 <!-- test: model-hand-ab-s-acquire-state-mk -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `s-acquire-state-mk` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -5560,7 +5488,6 @@ end 'main'
 
 <!-- test: model-hand-ab-s-acquire-state-mk-leaves -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `s-acquire-state-mk-leaves` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -5660,7 +5587,6 @@ error E3204: <fragment>:86:3: 'keep' holds a linear value from outside 'a1' and 
 
 <!-- test: model-hand-ab-s-acquire-state-mk-leaves-drop -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `s-acquire-state-mk-leaves-drop` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -5759,7 +5685,6 @@ error E3204: <fragment>:86:3: 'keep' holds a linear value from outside 'a1' and 
 
 <!-- test: model-hand-ab-s-acquire-state-mk-in-otherwise -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `s-acquire-state-mk-in-otherwise` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -5921,7 +5846,6 @@ end 'main'
 
 <!-- test: model-hand-ac-li-state-method -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `li-state-method` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -5973,7 +5897,6 @@ error E3201: <fragment>:37:11: one statement reaches through two isolated values
 
 <!-- test: model-hand-ac-li-state-method-twice -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `li-state-method-twice` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -6025,7 +5948,6 @@ error E3201: <fragment>:37:11: one statement reaches through two isolated values
 
 <!-- test: model-hand-ac-min-h1-acquire -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `min-h1-acquire` of redteamAC.hand_ac20, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -6077,7 +5999,6 @@ error E3102: <fragment>:38:3: use of moved value 'r': its ownership moved to ano
 
 <!-- test: model-hand-ac-ld-acquire-lend -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `ld-acquire-lend` of redteamAC.hand_ac3, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -6158,7 +6079,6 @@ end 'main'
 
 <!-- test: model-hand-ac-sm-acquire-local-iso -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `sm-acquire-local-iso` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -6210,7 +6130,6 @@ error E3201: <fragment>:37:10: one statement reaches through two isolated values
 
 <!-- test: model-hand-ac-sm-acquire-local-iso-fn -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `sm-acquire-local-iso-fn` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -6266,7 +6185,6 @@ error E3102: <fragment>:42:3: use of moved value 'r': its ownership moved to ano
 
 <!-- test: model-hand-ad-a-acquire-consume-body -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a-acquire-consume-body` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6329,7 +6247,6 @@ error E3207: <fragment>:49:5: this linear value comes from outside 'a1', where i
 
 <!-- test: model-hand-ad-a-acquire-consume-both -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a-acquire-consume-both` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6392,7 +6309,6 @@ error E3207: <fragment>:49:5: this linear value comes from outside 'a1', where i
 
 <!-- test: model-hand-ad-a-acquire-consume-handler-only -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `a-acquire-consume-handler-only` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6456,7 +6372,6 @@ error E3223: <fragment>:48:2: the linear value 'r' is live across this wait: a w
 
 <!-- test: model-hand-ad-a-acquire-return -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `a-acquire-return` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6587,7 +6502,6 @@ end 'main'
 
 <!-- test: model-hand-ad-a-acquire-in-loop -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a-acquire-in-loop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6654,7 +6568,6 @@ error E3207: <fragment>:51:6: this linear value comes from outside 'a2', where i
 
 <!-- test: model-hand-ad-a-acquire-state-method-consume -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a-acquire-state-method-consume` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6713,7 +6626,6 @@ error E3201: <fragment>:45:9: 'r' is mutable outside 'a'; a call into an isolate
 
 <!-- test: model-hand-ad-a-acquire-state-method-consume-then -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a-acquire-state-method-consume-then` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6773,7 +6685,6 @@ error E3201: <fragment>:45:9: 'r' is mutable outside 'a'; a call into an isolate
 
 <!-- test: model-hand-ad-a-acquire-state-method-result -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `a-acquire-state-method-result` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6832,7 +6743,6 @@ error E3202: <fragment>:44:11: 'a.mk()' is mutable and cannot leave the statemen
 
 <!-- test: model-hand-ad-a-acquire-state-method-result-drop -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `a-acquire-state-method-result-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6890,7 +6800,6 @@ error E3202: <fragment>:44:11: 'a.mk()' is mutable and cannot leave the statemen
 
 <!-- test: model-hand-ad-a-acquire-state-method-result-leak-out -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3204. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a-acquire-state-method-result-leak-out` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -6950,7 +6859,6 @@ error E3204: <fragment>:45:3: 'out' holds a linear value from outside 'a1' and c
 
 <!-- test: model-hand-ad-y-state-method-await-reply -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R2-BLOCKWAIT`; the compiler refuses it with E3205. Model program `y-state-method-await-reply` of redteamAD.hand_ad8, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -7045,7 +6953,6 @@ end 'main'
 
 <!-- test: model-hand-ae-h-msg-acquire -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R13-NESTED`; the compiler refuses it with E3221. Model program `h-msg-acquire` of redteamAE.hand_ae3, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -7100,7 +7007,6 @@ error E3221: <fragment>:27:18: the message 'go' may wait (it acquires services a
 <!-- test: model-hand-af-p1-acquire-cross-state -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `p1-acquire-cross-state` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7176,7 +7082,6 @@ error E3202: <fragment>:56:11: 'Mp.m1(a.k)' is mutable and cannot leave the stat
 <!-- test: model-hand-af-p2-acquire-cross-state-direct -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p2-acquire-cross-state-direct` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7232,7 +7137,6 @@ error E3197: <fragment>:38:3: cannot write 'k' through 'b', which is read-only w
 <!-- test: model-hand-af-p3-acquire-cross-state-local -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `p3-acquire-cross-state-local` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7289,7 +7193,6 @@ error E3202: <fragment>:38:11: 'a.k' is mutable and cannot leave the statement t
 <!-- test: model-hand-af-p4-acquire-cross-state-call -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STATE`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `p4-acquire-cross-state-call` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7345,7 +7248,6 @@ error E3201: <fragment>:38:10: 'a.k' is mutable outside 'b'; a call into an isol
 <!-- test: model-hand-af-p5-acquire-cross-state-via-union-call -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `p5-acquire-cross-state-via-union-call` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7421,7 +7323,6 @@ error E3202: <fragment>:56:11: 'Mp.m1(a.k)' is mutable and cannot leave the stat
 <!-- test: model-hand-af-p8-acquire-state-into-outer-plain -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `p8-acquire-state-into-outer-plain` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7507,7 +7408,6 @@ error E3202: <fragment>:66:11: 'Mp.m1(a.k)' is mutable and cannot leave the stat
 <!-- test: model-hand-af-p9-acquire-state-into-outer-var -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `p9-acquire-state-into-outer-var` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7585,7 +7485,6 @@ error E3202: <fragment>:57:11: 'Mp.m1(a.k)' is mutable and cannot leave the stat
 <!-- test: model-hand-af-p10-acquire-state-keeping-fn -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `p10-acquire-state-keeping-fn` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7675,7 +7574,6 @@ error E3202: <fragment>:70:11: 'Mp.m1(a.k)' is mutable and cannot leave the stat
 <!-- test: model-hand-af-p11-acquire-state-fn-built-union -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p11-acquire-state-fn-built-union` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7754,7 +7652,6 @@ error E3197: <fragment>:62:15: cannot write 'k' through 'b', which is read-only 
 <!-- test: model-hand-af-p24-lent-form-state-plain-store-then-use -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `p24-lent-form-state-plain-store-then-use` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -8086,7 +7983,6 @@ end 'main'
 <!-- test: model-hand-ag-ac-body-keep -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `ac-body-keep` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -8193,7 +8089,6 @@ error E3201: <fragment>:86:29: 'y' is mutable outside 's.item'; a store into an 
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `ac-modify-slot-plain` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -8302,7 +8197,6 @@ error E3197: <fragment>:87:16: cannot write 'plain' through 's', which is read-o
 <!-- test: model-hand-ag-ac-body-plain -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `ac-body-plain` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -8517,7 +8411,6 @@ end 'main'
 <!-- test: model-hand-ag-ac-body-iso-slot -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `ac-body-iso-slot` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -8947,7 +8840,6 @@ end 'main'
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `acr-modify-slot-plain-p` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9057,7 +8949,6 @@ error E3197: <fragment>:87:16: cannot write 'plain' through 's', which is read-o
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `acr-modify-slot-hq` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9166,7 +9057,6 @@ error E3197: <fragment>:87:16: cannot write 'hq' through 's', which is read-only
 <!-- test: model-hand-ag-bm-acquire-other -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R13-NESTED`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `bm-acquire-other` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9295,7 +9185,6 @@ error E3207: <fragment>:89:4: this linear value comes from outside 'a1', where i
 <!-- test: model-hand-ag-f1-control-acquire -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `f1-control-acquire` of redteamAG.hand_ag16, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9377,7 +9266,6 @@ error E3201: <fragment>:65:23: 'y' is mutable outside 's'; a call into an isolat
 <!-- test: model-hand-ag-acq-mp-store -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `acq-mp-store` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9486,7 +9374,6 @@ error E3201: <fragment>:89:25: 'y' is mutable outside 's'; a store into an isola
 <!-- test: model-hand-ag-acq-mp-keepp -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `acq-mp-keepP` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9703,7 +9590,6 @@ end 'main'
 <!-- test: model-hand-ag-acq-mr-store-hq -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `acq-mr-store-hq` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9812,7 +9698,6 @@ error E3201: <fragment>:89:22: 'y' is mutable outside 's'; a store into an isola
 <!-- test: model-hand-ag-acq-mr-store-part -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `acq-mr-store-part` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9921,7 +9806,6 @@ error E3201: <fragment>:89:25: 'y.p' is mutable outside 's'; a store into an iso
 <!-- test: model-hand-ag-acq-mr-keeph -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `acq-mr-keepH` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -10030,7 +9914,6 @@ error E3201: <fragment>:89:23: 'y' is mutable outside 's'; a call into an isolat
 <!-- test: model-hand-ag-acq-mr-keepp-part -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `acq-mr-keepP-part` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -10346,7 +10229,6 @@ end 'main'
 <!-- test: model-hand-ah-f2-acq-copyslot-no -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-acq-copyslot-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -10647,7 +10529,6 @@ end 'main'
 <!-- test: model-hand-ah-m-acq-keepp -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `m-acq-keepP` of redteamAH.hand_ah3, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -10989,7 +10870,6 @@ end 'main'
 <!-- test: model-hand-ah-m-acq-plain -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `m-acq-plain` of redteamAH.hand_ah3, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -11723,7 +11603,6 @@ end 'main'
 <!-- test: model-hand-ah-wg-recover-outer-in-acquire -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `wg-recover-outer-in-acquire` of redteamAH.hand_ah6, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -11793,7 +11672,6 @@ error E3201: <fragment>:52:11: 'w' is mutable outside 's'; a call into an isolat
 <!-- test: model-hand-ai-q1-acquire-consume-outer -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `q1-acquire-consume-outer` of redteamAI.hand_ai4, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -11985,7 +11863,6 @@ end 'main'
 <!-- test: model-hand-ai-q4-acquire-state-match -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `q4-acquire-state-match` of redteamAI.hand_ai4, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -12038,7 +11915,6 @@ error E3198: <fragment>:35:21: 'o' is isolated and cannot be read outside a bloc
 <!-- test: model-hand-ai-q5-acquire-payload-frame-ref -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `q5-acquire-payload-frame-ref` of redteamAI.hand_ai4, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -12226,7 +12102,6 @@ end 'main'
 <!-- test: model-hand-ai-a4-body-consumes-after-read-after -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a4-body-consumes-after-read-after` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -12327,7 +12202,6 @@ error E3102: <fragment>:87:8: use of moved value 'u': its ownership moved to ano
 <!-- test: model-hand-ai-a5-handler-only-consumes-read-after -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a5-handler-only-consumes-read-after` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -12525,7 +12399,6 @@ end 'main'
 <!-- test: model-hand-ai-a7-body-consumes-var-handler-refills -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a7-body-consumes-var-handler-refills` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -12622,7 +12495,6 @@ error E3102: <fragment>:80:8: use of moved value 'u': its ownership moved to ano
 <!-- test: model-hand-ai-a8-body-consumes-and-refills -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `a8-body-consumes-and-refills` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -12813,7 +12685,6 @@ end 'main'
 <!-- test: model-hand-aj-acquire-state-slot -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `acquire-state-slot` of redteamAJ.hand_aj2, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -12941,7 +12812,6 @@ end 'main'
 <!-- test: model-hand-ao-k6-acquire-state-cond-path-match-nb -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k6-acquire-state-cond-path-match-nb` of redteamAO/hand_ao4.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -13189,7 +13059,6 @@ end 'main'
 <!-- test: model-hand-fa14-m-state-method-param -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-state-method-param` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -13394,7 +13263,6 @@ end 'main'
 <!-- test: model-hand-fa19-for-local-acquire-stores-plain-part -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `for-local-acquire-stores-plain-part` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -13533,7 +13401,6 @@ end 'main'
 <!-- test: model-hand-fa19-for-param-acquire-stores-plain-part -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `for-param-acquire-stores-plain-part` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -13687,7 +13554,6 @@ end 'main'
 <!-- test: model-hand-fa19-for-field-acquire-stores-plain-part -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `for-field-acquire-stores-plain-part` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -13770,7 +13636,6 @@ error E3201: <fragment>:62:13: 't.b' is mutable outside 's'; a store into an iso
 <!-- test: model-hand-fa19-n-acquire-arm-state-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `n-acquire-arm-state-write` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon

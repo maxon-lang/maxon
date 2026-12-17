@@ -621,7 +621,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2046: specs/match-statements/error.match-enum-default.maxon:12:3: 'default' in a match on enum 'Color' must be followed by 'throws <error>' or 'panic("message")'
+error E2046: specs/match-statements/error.match-enum-default.maxon:12:3: on an enum or union, 'default' is 'default throws ...' or 'default panic(...)'
 ```
 
 <!-- test: match-enum.expression -->
@@ -1078,7 +1078,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2049: specs/match-statements/error.match-otherwise-block-form.maxon:12:35: block-form 'try ... otherwise 'label' ... end' is not allowed in a match arm; use 'otherwise panic("...")', 'otherwise ignore', or 'otherwise return/throw/...' instead
+error E2049: specs/match-statements/error.match-otherwise-block-form.maxon:12:35: block-form 'try ... otherwise 'label' ... end' is not allowed in a match arm; use 'otherwise panic(...)', 'otherwise ignore', or 'otherwise return/throw/...' instead
 ```
 
 <!-- test: match-string.simple -->
@@ -1686,7 +1686,7 @@ end 'weigh'
 function main() returns ExitCode
 	let a = weigh(Note.text("hello"))
 	let b = weigh(Note.none)
-	return a + b
+	return try (a + b) as ExitCode otherwise panic("a + b is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1800,7 +1800,7 @@ function pick(k Count) returns Count
 end 'pick'
 
 function main() returns ExitCode
-	return pick(1) + pick(2)
+	return try (pick(1) + pick(2)) as ExitCode otherwise panic("pick(1) + pick(2) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2098,7 +2098,6 @@ usable
 
 <!-- test: error.match-expression-arms-on-one-line -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 One arm per line: a second `gives` arm after an arm's value on the same line is refused, not read as a second arm.
 ```maxon
 enum Kind
@@ -2126,7 +2125,6 @@ error E2001: specs/match-statements/error.match-expression-arms-on-one-line.maxo
 
 <!-- test: error.match-statement-arms-on-one-line -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 The same rule for a match statement: a `then` arm's statement ends its line.
 ```maxon
 enum Kind
@@ -2149,7 +2147,6 @@ error E2001: specs/match-statements/error.match-statement-arms-on-one-line.maxon
 
 <!-- test: error.match-diverging-arm-shares-its-line -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 A diverging arm of a match expression ends its line too.
 ```maxon
 enum Kind
@@ -2231,7 +2228,6 @@ error E3058: specs/match-statements/error.stray-otherwise-after-an-expression-ar
 
 <!-- test: error.match-arm-and-end-on-one-line -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 The `end` that closes a match stands on its own line, never after the last arm.
 ```maxon
 enum Kind

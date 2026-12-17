@@ -459,7 +459,6 @@ r=8
 
 
 <!-- test: error.root-declaration-owns-the-bare-key-parameter-defaults -->
-<!-- positions: moved -->
 Parameter defaults are recorded ONLY by a declaration that has one, so a root declaration with no
 default must not borrow the SUBDIRECTORY's: `pick()` would then run the ROOT's body on the
 subdirectory's default and print a number the program does not contain. The root declares one required

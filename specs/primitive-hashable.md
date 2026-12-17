@@ -73,7 +73,7 @@ end 'check'
 function main() returns ExitCode
 	let i = 42
 	let h = i.hash()
-	return h
+	return try h as ExitCode otherwise panic("h is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -407,7 +407,6 @@ end 'main'
 ```
 
 <!-- test: error.float-type-argument-still-refused -->
-<!-- positions: moved -->
 ⚠ **MAKING `float` CONFORM TO `Hashable` DOES NOT OPEN THE GENERIC DOOR, AND THIS CASE IS WHAT KEEPS
 THE TWO APART.** `float.hash` ships as a DIRECT dispatch on a concrete value, and a float element of an
 `Array` reaches the witness form only through the array's own `equals`, `contains` and `hash`, which pass
@@ -433,7 +432,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2062: <fragment>:8:31: Cannot use 'float' as a type argument: a float type argument is not supported yet. A type parameter is an opaque 8-byte general-purpose slot under the compiler's dictionary-passing, and a float value travels in a floating-point register, so it has no way through
+error E2062: specs/primitive-hashable/error.float-type-argument-still-refused.maxon:10:31: Cannot use bare type 'float' as a type argument; use a ranged typealias instead (e.g. typealias MyType = float(...))
 ```
 
 <!-- test: bool.equatable-and-comparable -->

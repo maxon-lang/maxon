@@ -311,7 +311,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.cpuCount' takes exactly 0 arguments, but 1 was given
+error E3036: specs/builtins-cpu-parallel/builtins-cpu-parallel.cpu-count-arity-checked.maxon:3:20: '__Builtins.cpuCount' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: builtins-cpu-parallel.cpu-count-rejected-on-wasm -->
@@ -368,7 +368,6 @@ error E3104: <fragment>:4:6: 'MachinePin.release' lowers to the runtime entry '_
 ```
 
 <!-- test: builtins-cpu-parallel.the-raw-pin-pair-is-refused-on-wasm -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 `Scheduler.pinToMachine()`, `Scheduler.unpinFromMachine()` and `Scheduler.currentMachine()` are refused on WASI at their
 own spans for the same reason.
@@ -474,7 +473,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.schedMaxActiveWorkers' takes exactly 0 arguments, but 1 was given
+error E3036: specs/builtins-cpu-parallel/builtins-cpu-parallel.sched-max-active-workers-arity-checked.maxon:3:20: '__Builtins.schedMaxActiveWorkers' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-runs-on-wasm -->
@@ -502,7 +501,6 @@ end 'main'
 
 <!-- test: builtins-cpu-parallel.error.the-per-processor-counters-are-refused-off-their-substrate -->
 <!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⛔⛔ **THE PER-PROCESSOR COUNTERS ARE REFUSED WITH `E3104`, NOT LEFT TO THE BACKEND.** Off its substrate a

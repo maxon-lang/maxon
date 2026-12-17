@@ -532,7 +532,6 @@ end 'main'
 
 <!-- test: error.a-user-may-not-declare-the-string-index-type -->
 <!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ### `StringIndex` is a name the compiler owns
 ⭐ **THE RESERVATION IS WHAT KEEPS A USER'S LAYOUT OUT OF `slice`.** A user's `type StringIndex` in the
 same bucket would have `slice` read a box through the user's field offsets. The corpus's declaration is
@@ -618,5 +617,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/string-index/error.find-first-without-try.maxon:4:8: throwing function requires try: 'stdlib.String.findFirst'
+error E3057: specs/string-index/error.find-first-without-try.maxon:4:8: throwing function requires try: 'findFirst'
 ```

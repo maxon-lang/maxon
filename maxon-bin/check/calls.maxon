@@ -352,7 +352,7 @@ function refusedCallee(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 			let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).ownerTy
 			if owner != ast.noType 'owned'
 				let origin = ast.originOf(ms.types, reads: p.types, t: owner)
-				return "{ast.typeName(ms.types, reads: p.types, t: origin)}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name}"
+				return "{nameOfType(p, ms: ms, t: origin)}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name}"
 			end 'owned'
 		end 'static'
 	end 'typed'
@@ -1297,7 +1297,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: ParamNames.declared(target), specs: specs, receivers: receiverCount(p, ms: ms, f: target), ordered: ordered, errs: errs) then return ast.noType
 		for i in 0 upto specs.count() 'typed'
 			if (try ordered.get(i) otherwise panic("ordered: index out of range")) == 0 then continue 'typed'
-			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: specs.get(i).ty, errs: errs) == ast.noType 'failed'
+			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: specs.get(i).ty, errs: errs, brand: paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))) == ast.noType 'failed'
 				return ast.noType
 			end 'failed'
 		end 'typed'
@@ -1625,7 +1625,7 @@ function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: t, name: name, node: e, method: method, errs: errs) then return ast.noType
 	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType or not meetsOperator(p, ms: ms, f: method, op: op) 'none'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: diag.comparisonTypeMismatch(gotName(p, ms: ms, t: t), right: gotName(p, ms: ms, t: t)), errs: errs)
+		failAt(c, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: unusableOperatorMethodWords(p, ms: ms, op: op, t: t, method: method), errs: errs)
 		return ast.noType
 	end 'none'
 	if not requireVisible(c, p: p, ms: ms, node: e, target: method, errs: errs) then return ast.noType
@@ -1644,6 +1644,18 @@ function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).result
 	return recordOperatorCall(c, p: p, ms: ms, e: e, callee: "{nameOfType(p, ms: ms, t: t)}.{name}", info: info, errs: errs)
 end 'methodOperatorCall'
+
+// unusableOperatorMethodWords is why the comparison op of two values of the type t is refused where method, the one t's
+// 'equals' or 'compare' names (none when t declares none), is no method the operator can call: an equality operator says that
+// t declares no 'equals', or what its 'equals' returns instead of bool.
+function unusableOperatorMethodWords(p ast.Project, ms ast.ModuleState, op String, t ast.TypeID, method ast.FuncID) returns String
+	if isEqualityOp(op) 'equality'
+		if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType then return diag.equalityWithoutEquals(nameOfType(p, ms: ms, t: t), op: op)
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+		if not entry.isStatic and entry.params.count() == 1 then return diag.equalsResultNotBool(op, method: "{nameOfType(p, ms: ms, t: t)}.{equalsMethod}", returned: nameOfType(p, ms: ms, t: entry.retTy))
+	end 'equality'
+	return diag.comparisonTypeMismatch(nameOfType(p, ms: ms, t: t), right: nameOfType(p, ms: ms, t: t))
+end 'unusableOperatorMethodWords'
 
 // recordOperatorCall binds the right operand of the comparison e to the one parameter of the method that info calls, and
 // records the call at the operator, with the left operand as its receiver.
@@ -1754,8 +1766,8 @@ function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'promise'
 	let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: t)
 	if lacking.missing 'noCopy'
-		let why = lackWhyText(ms.types, reads: p.types, info: lacking, capName: "Copyable")
-		let fix = lackFixText(ms.types, reads: p.types, info: lacking, capName: "Copyable")
+		let why = lackWhyText(p, ms: ms, info: lacking, capName: "Copyable")
+		let fix = lackFixText(p, ms: ms, info: lacking, capName: "Copyable")
 		var change = lackBoundFix(p, ms: ms, fn: c.rootFn, info: lacking, capName: "Copyable")
 		if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) then change = ownerCloneFix(ms.tree(), call: call)
 		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errNotCopyable, msg: "a value of '{nameOfType(p, ms: ms, t: t)}' cannot be copied: {why}; {fix}, or move the value instead of copying it", fix: change, errs: errs)

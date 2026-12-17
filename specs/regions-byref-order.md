@@ -23,7 +23,6 @@ that local, and the hold a read of it takes keeps the value it read alive across
 ## Tests
 
 <!-- test: constructor-argument-before -->
-<!-- positions: moved -->
 A constructor takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -55,7 +54,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:24:38: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/constructor-argument-before.maxon:23:38: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: constructor-argument-after -->
@@ -98,7 +97,6 @@ ok
 
 <!-- test: union-literal-argument-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A union literal takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -179,7 +177,6 @@ ok
 
 <!-- test: tuple-literal-element-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A tuple literal holds the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -235,7 +232,6 @@ ok
 ```
 
 <!-- test: call-argument-before -->
-<!-- positions: moved -->
 A call takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -262,7 +258,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:19:28: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/call-argument-before.maxon:18:28: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: call-argument-after -->
@@ -300,7 +296,6 @@ ok
 
 <!-- test: call-field-read-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A call takes a field read of the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -364,7 +359,6 @@ ok
 ```
 
 <!-- test: method-argument-before -->
-<!-- positions: moved -->
 A method call takes the local and the by-reference call's result as arguments. The read runs before the write.
 
 ```maxon
@@ -405,7 +399,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:33:30: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/method-argument-before.maxon:32:30: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: method-argument-after -->
@@ -456,7 +450,6 @@ ok
 ```
 
 <!-- test: async-argument-before -->
-<!-- positions: moved -->
 An `async` call takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -485,7 +478,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:21:41: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/async-argument-before.maxon:19:41: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: async-argument-after -->
@@ -524,7 +517,6 @@ ok
 ```
 
 <!-- test: field-cell-two-levels-before -->
-<!-- positions: moved -->
 A two-level field cell is handed by reference and the same path read by another operand. The read runs before the write.
 
 ```maxon
@@ -581,7 +573,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:49:38: argument 'w.h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'w.h.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/field-cell-two-levels-before.maxon:48:42: 'w.h.f' is borrowed by the argument 'w.h.f', which the enclosing call holds while this runs; pass a copy: 'w.h.f.clone()', or compute this first into a variable
 ```
 
 <!-- test: field-cell-two-levels-after -->
@@ -649,7 +641,6 @@ ok
 
 <!-- test: ternary-condition-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A ternary wrapping the call has a condition reading the local. The read runs before the write.
 
 ```maxon
@@ -706,7 +697,6 @@ ok
 
 <!-- test: ternary-two-levels-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A ternary wraps a ternary that wraps the call. The read runs before the write.
 
 ```maxon
@@ -763,7 +753,6 @@ ok
 
 <!-- test: ternary-three-levels-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 Three nested ternaries, the read in the outermost condition. The read runs before the write.
 
 ```maxon
@@ -819,7 +808,6 @@ ok
 ```
 
 <!-- test: ternary-in-an-enclosing-call-before -->
-<!-- positions: moved -->
 A ternary condition is an argument of the call beside the argument that reads the local. The read runs before the write.
 
 ```maxon
@@ -846,7 +834,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:19:33: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/ternary-in-an-enclosing-call-before.maxon:18:33: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: ternary-in-an-enclosing-call-after -->
@@ -884,7 +872,6 @@ ok
 
 <!-- test: ternary-chained-else-arm-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The inner ternary sits in the outer one's else arm, and the outer then arm reads the local beside the call: the arms are numbered in order, so the read runs before the write.
 
 ```maxon
@@ -943,7 +930,6 @@ ok
 
 <!-- test: ternary-arms-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The arms of a ternary count in order: the arm that reads the local runs beside the arm that writes it. The read runs before the write.
 
 ```maxon
@@ -1009,7 +995,6 @@ ok
 ```
 
 <!-- test: nested-inner-call-writes-before -->
-<!-- positions: moved -->
 The inner call writes and the outer call reads. The read runs before the write.
 
 ```maxon
@@ -1040,7 +1025,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:23:33: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/nested-inner-call-writes-before.maxon:22:33: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: nested-inner-call-writes-after -->
@@ -1081,7 +1066,6 @@ ok
 ```
 
 <!-- test: nested-three-deep-writes-before -->
-<!-- positions: moved -->
 The innermost of three calls writes. The read runs before the write.
 
 ```maxon
@@ -1112,7 +1096,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:23:43: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/nested-three-deep-writes-before.maxon:22:43: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: nested-three-deep-writes-after -->
@@ -1154,7 +1138,6 @@ ok
 
 <!-- test: nested-outer-call-writes -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The writing call reads the local in its own later operand, which runs before the write.
 
 ```maxon
@@ -1223,7 +1206,6 @@ ok
 
 <!-- test: sibling-by-reference-calls-before -->
 <!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-<!-- positions: moved -->
 Two sibling calls rewrite the local, with another read around them. The read runs before the write.
 
 ```maxon
@@ -1328,7 +1310,6 @@ ok
 ```
 
 <!-- test: inner-call-writes-while-the-outer-lends -->
-<!-- positions: moved -->
 The inner call rewrites the local while the outer call holds its cell.
 
 ```maxon
@@ -1356,12 +1337,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:21:15: argument 'label' is read by another operand of this statement and passed by reference to 'putK' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `var` in an earlier statement (`.clone()` a record, array or string), pass the copy for that operand and store it back into 'label' after the call
+error E3186: specs/regions-byref-order/inner-call-writes-while-the-outer-lends.maxon:19:29: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: read-between-sibling-writes -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A read between two sibling writes of the local.
 
 ```maxon
@@ -1397,7 +1377,6 @@ error E3186: <fragment>:23:48: argument 'label' is read by another operand of th
 
 <!-- test: match-subject-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A match subject reads the local and then rewrites it.
 
 ```maxon
@@ -1631,7 +1610,6 @@ ok
 
 <!-- test: two-locals-read-before-each-write -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 Each local is read before the other's rewrite, one of them rewritten twice.
 
 ```maxon
@@ -1667,7 +1645,6 @@ error E3186: <fragment>:24:48: argument 'label' is read by another operand of th
 ```
 
 <!-- test: field-cell-before -->
-<!-- positions: moved -->
 A field of a local is handed by reference and the same field read by another operand. The read runs before the write.
 
 ```maxon
@@ -1716,7 +1693,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:41:36: argument 'h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/field-cell-before.maxon:40:38: 'h.f' is borrowed by the argument 'h.f', which the enclosing call holds while this runs; pass a copy: 'h.f.clone()', or compute this first into a variable
 ```
 
 <!-- test: field-cell-after -->
@@ -1776,7 +1753,6 @@ ok
 
 <!-- test: field-cell-two-levels-sibling-read-before -->
 <!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A two-level field cell is handed by reference and a sibling of its parent is read before the write.
 
 ```maxon
@@ -1837,7 +1813,6 @@ error E3186: <fragment>:49:38: argument 'w.h.f' is read by another operand of th
 ```
 
 <!-- test: field-cell-two-levels-whole-root-read-before -->
-<!-- positions: moved -->
 A two-level field cell is handed by reference and the whole root is read before the write.
 
 ```maxon
@@ -1889,7 +1864,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:44:25: argument 'w.h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'w' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/field-cell-two-levels-whole-root-read-before.maxon:43:29: 'w.h.f' is borrowed by the argument 'w', which the enclosing call holds while this runs; pass a copy: 'w.clone()', or compute this first into a variable
 ```
 
 <!-- test: field-cell-sibling-read-after -->
@@ -1949,7 +1924,6 @@ ok
 
 <!-- test: field-cell-sibling-read-before -->
 <!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A field is handed by reference and a sibling field read before the write.
 
 ```maxon
@@ -2002,7 +1976,6 @@ error E3186: <fragment>:41:36: argument 'h.f' is read by another operand of this
 ```
 
 <!-- test: field-cell-whole-record-before -->
-<!-- positions: moved -->
 A field is handed by reference and the whole record read before the write.
 
 ```maxon
@@ -2046,7 +2019,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:36:25: argument 'h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/field-cell-whole-record-before.maxon:35:27: 'h.f' is borrowed by the argument 'h', which the enclosing call holds while this runs; pass a copy: 'h.clone()', or compute this first into a variable
 ```
 
 <!-- test: field-cell-whole-record-after -->
@@ -2101,7 +2074,6 @@ ok
 
 <!-- test: field-cell-ternary-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A ternary condition reads the field its arm hands by reference. The read runs before the write.
 
 ```maxon
@@ -2192,7 +2164,6 @@ ok
 
 <!-- test: field-cell-twice-between -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A read of the field between two writes of it.
 
 ```maxon
@@ -2245,7 +2216,6 @@ error E3186: <fragment>:40:44: argument 'h.f' is read by another operand of this
 
 <!-- test: write-between-reads -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A read before and a read after the write: the one before decides.
 
 ```maxon
@@ -2396,7 +2366,6 @@ ok
 
 <!-- test: returned-alias-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 An operand returns the local's own value. The read runs before the write.
 
 ```maxon
@@ -2559,7 +2528,6 @@ ok
 ```
 
 <!-- test: return-statement-before -->
-<!-- positions: moved -->
 A return whose operands read and then write the local.
 
 ```maxon
@@ -2590,7 +2558,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:20:27: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/return-statement-before.maxon:18:27: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: if-condition-after -->
@@ -2625,7 +2593,6 @@ ok
 ```
 
 <!-- test: if-condition-before -->
-<!-- positions: moved -->
 An if condition that reads and then writes the local.
 
 ```maxon
@@ -2650,7 +2617,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:16:23: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/if-condition-before.maxon:15:23: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: while-condition-after -->
@@ -2783,7 +2750,6 @@ ok
 
 <!-- test: async-holds-the-cell-by-reference -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The `async` call hands the local by reference, and a reading operand precedes it in the statement: the coroutine's write is not ordered against any read of the statement.
 
 ```maxon
@@ -2813,7 +2779,6 @@ error E3186: <fragment>:16:63: argument 'label' is read by another operand of th
 
 <!-- test: nested-outer-call-with-an-alias-argument -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The writing call's own later operand returns the local's value.
 
 ```maxon
@@ -2849,7 +2814,6 @@ error E3186: <fragment>:23:15: argument 'label' is read by another operand of th
 
 <!-- test: await-of-an-async-then-a-read -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 An `async` started and awaited inside one operand, the local read by the next operand of the same statement.
 
 ```maxon
@@ -2881,7 +2845,6 @@ error E3186: <fragment>:20:32: argument 'label' is read by another operand of th
 ```
 
 <!-- test: closure-capture-before -->
-<!-- positions: moved -->
 A closure literal capturing the local runs before the write.
 
 ```maxon
@@ -2989,7 +2952,6 @@ ok
 ```
 
 <!-- test: two-parameters-one-local -->
-<!-- positions: moved -->
 One call rewrites the same local through both parameters.
 
 ```maxon
@@ -3022,7 +2984,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:25:34: argument 'label' is read by another operand of this statement and passed by reference to 'put2' (parameter 'b') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `var` in an earlier statement (`.clone()` a record, array or string), pass the copy for that operand and store it back into 'label' after the call
+error E3186: specs/regions-byref-order/two-parameters-one-local.maxon:24:34: 'label' and 'label' overlap, and 'label' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
 <!-- test: by-reference-call-returns-the-old-value -->
@@ -3145,7 +3107,6 @@ ok
 ```
 
 <!-- test: function-value-before -->
-<!-- positions: moved -->
 A function value of `put` writes through its by-reference parameter, and an earlier operand reads the local.
 
 ```maxon
@@ -3173,7 +3134,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:20:29: argument 'label' is read by another operand of this statement and passed by reference to 'step' — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/function-value-before.maxon:19:29: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: function-value-after -->
@@ -3212,7 +3173,6 @@ ok
 
 <!-- test: function-value-ternary-condition -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A ternary condition reads the local before the indirect call writes it.
 
 ```maxon
@@ -3304,7 +3264,6 @@ ok
 ```
 
 <!-- test: function-typed-parameter-before -->
-<!-- positions: moved -->
 A function-typed parameter called with a by-reference variable beside an earlier read.
 
 ```maxon
@@ -3337,7 +3296,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:12:27: argument 'text' is read by another operand of this statement and passed by reference to 'step' — a hold cannot protect a value its by-reference cell overwrites. Copy 'text' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/function-typed-parameter-before.maxon:12:27: 'text' is borrowed by the argument 'text', which the enclosing call holds while this runs; pass a copy: 'text.clone()', or compute this first into a variable
 ```
 
 <!-- test: function-typed-parameter-after -->
@@ -3380,7 +3339,6 @@ ok
 ```
 
 <!-- test: for-binding-field-cell-before -->
-<!-- positions: moved -->
 A field cell of a `for` binding is read beside the by-reference call.
 
 ```maxon
@@ -3433,12 +3391,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:44:34: argument 'e.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'e.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/for-binding-field-cell-before.maxon:44:36: 'e.f' is borrowed by the argument 'e.f', which the enclosing call holds while this runs; pass a copy: 'e.f.clone()', or compute this first into a variable
 ```
 
 <!-- test: for-binding-field-cell-after -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- positions: moved -->
 The twin with the read after the write.
 
 ```maxon
@@ -3804,7 +3761,6 @@ a replaced
 ```
 
 <!-- test: error.let-alias-of-a-var-rebound-on-one-path-is-moved-after-the-branch -->
-<!-- positions: moved -->
 `let h2 = h` moves `h`, so rebinding `h` in only one branch leaves it moved on the path that skipped the branch.
 
 ```maxon
@@ -3846,7 +3802,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:37:37: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-byref-order/error.let-alias-of-a-var-rebound-on-one-path-is-moved-after-the-branch.maxon:34:37: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-alias-source-rebound-to-the-alias -->
@@ -4547,7 +4503,6 @@ b replaced
 ```
 
 <!-- test: closure-parameter-is-the-root-before -->
-<!-- positions: moved -->
 The by-reference cell is a closure's own parameter, read by an earlier operand of the same call inside the closure body.
 
 ```maxon
@@ -4580,7 +4535,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:24:63: argument 's' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/closure-parameter-is-the-root-before.maxon:24:63: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; pass a copy: 's.clone()', or compute this first into a variable
 ```
 
 <!-- test: closure-parameter-is-the-root-with-an-earlier-name -->
@@ -4619,7 +4574,6 @@ end 'main'
 ```
 
 <!-- test: keyword-named-root-before -->
-<!-- positions: moved -->
 The by-reference cell is a parameter named by a keyword, read by an earlier operand.
 
 ```maxon
@@ -4650,12 +4604,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:15:26: argument 'type' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'type' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/keyword-named-root-before.maxon:14:26: 'type' is borrowed by the argument 'type', which the enclosing call holds while this runs; pass a copy: 'type.clone()', or compute this first into a variable
 ```
 
 <!-- test: map-literal-key-reads-the-root -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A map literal's key is an operand that reads the local before the call rewrites it.
 
 ```maxon
@@ -4789,7 +4742,6 @@ end 'main'
 ```
 
 <!-- test: self-field-cell-before -->
-<!-- positions: moved -->
 A bare writable field of `self` is handed by reference and read by an earlier operand. The root is `self`, so the read runs before the write.
 
 ```maxon
@@ -4827,7 +4779,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:25:28: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/self-field-cell-before.maxon:24:28: 'self.label' is borrowed by the argument 'self.label', which the enclosing call holds while this runs; pass a copy: 'self.label.clone()', or compute this first into a variable
 ```
 
 <!-- test: self-field-cell-after -->
@@ -4875,7 +4827,6 @@ ok
 ```
 
 <!-- test: self-field-explicit-cell-before -->
-<!-- positions: moved -->
 The field of `self` spelled `self.label` is the same root as the bare name.
 
 ```maxon
@@ -4913,11 +4864,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:25:33: argument 'self.label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/self-field-explicit-cell-before.maxon:24:38: 'self.label' is borrowed by the argument 'self.label', which the enclosing call holds while this runs; pass a copy: 'self.label.clone()', or compute this first into a variable
 ```
 
 <!-- test: self-field-bare-then-explicit-cell-before -->
-<!-- positions: moved -->
 The bare name and `self.label` name one root, so a read spelled one way refuses a cell spelled the other.
 
 ```maxon
@@ -4955,11 +4905,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:25:33: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/self-field-bare-then-explicit-cell-before.maxon:24:33: 'self.label' is borrowed by the argument 'self.label', which the enclosing call holds while this runs; pass a copy: 'self.label.clone()', or compute this first into a variable
 ```
 
 <!-- test: self-field-path-cell-before -->
-<!-- positions: moved -->
 A field of a record held in a field of `self` is handed by reference and read by an earlier operand.
 
 ```maxon
@@ -5005,11 +4954,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:33:30: argument 'inner.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'inner.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/self-field-path-cell-before.maxon:32:36: 'self.inner.f' is borrowed by the argument 'self.inner.f', which the enclosing call holds while this runs; pass a copy: 'self.inner.f.clone()', or compute this first into a variable
 ```
 
 <!-- test: self-field-explicit-path-cell-before -->
-<!-- positions: moved -->
 The same field path spelled through `self`.
 
 ```maxon
@@ -5055,12 +5003,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:33:35: argument 'self.inner.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'inner.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/self-field-explicit-path-cell-before.maxon:32:46: 'self.inner.f' is borrowed by the argument 'self.inner.f', which the enclosing call holds while this runs; pass a copy: 'self.inner.f.clone()', or compute this first into a variable
 ```
 
 <!-- test: self-field-sibling-field-before -->
 <!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 Another field of `self` read by an earlier operand is a read of the same root, as a sibling field of a local record is.
 
 ```maxon
@@ -5104,7 +5051,6 @@ error E3186: <fragment>:26:28: argument 'label' is read by another operand of th
 
 <!-- test: self-field-method-receiver-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A method called on a field of `self` reads the root before a later operand's write.
 
 ```maxon
@@ -5146,7 +5092,6 @@ error E3186: <fragment>:25:50: argument 'label' is read by another operand of th
 ```
 
 <!-- test: local-var-cell-before -->
-<!-- positions: moved -->
 A local `var` is handed by reference and read by an earlier operand.
 
 ```maxon
@@ -5173,7 +5118,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:19:28: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/local-var-cell-before.maxon:18:28: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: local-var-cell-after -->
@@ -5210,7 +5155,6 @@ ok
 ```
 
 <!-- test: local-var-field-path-cell-before -->
-<!-- positions: moved -->
 A field of a record held in a local `var` is handed by reference and read by an earlier operand.
 
 ```maxon
@@ -5245,12 +5189,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:27:31: argument 'holder.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'holder.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/local-var-field-path-cell-before.maxon:26:38: 'holder.f' is borrowed by the argument 'holder.f', which the enclosing call holds while this runs; pass a copy: 'holder.f.clone()', or compute this first into a variable
 ```
 
 <!-- test: local-var-method-receiver-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A method called on a local `var` reads it before a later operand's write.
 
 ```maxon
@@ -5281,7 +5224,6 @@ error E3186: <fragment>:19:50: argument 'label' is read by another operand of th
 ```
 
 <!-- test: function-value-two-cells-one-local -->
-<!-- positions: moved -->
 One local handed to two `mutable` positions of a call through a function value overlaps itself: nothing names the callee's body, so the ordering rule owns it.
 
 ```maxon
@@ -5299,11 +5241,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:10:7: argument 's' is read by another operand of this statement and passed by reference to 'f' — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `var` in an earlier statement (`.clone()` a record, array or string), pass the copy for that operand and store it back into 's' after the call
+error E3186: specs/regions-byref-order/function-value-two-cells-one-local.maxon:10:7: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
 <!-- test: witness-dispatch-two-cells-one-local -->
-<!-- positions: moved -->
 One local handed to two `mutable` positions of an interface requirement overlaps itself: the callee is not known here, so the ordering rule owns it.
 
 ```maxon
@@ -5338,12 +5279,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:21:15: argument 's' is read by another operand of this statement and passed by reference to 'swap' — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `var` in an earlier statement (`.clone()` a record, array or string), pass the copy for that operand and store it back into 's' after the call
+error E3186: specs/regions-byref-order/witness-dispatch-two-cells-one-local.maxon:21:15: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
 <!-- test: leading-sibling-method-call-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A later argument that leads with the local but is not the whole local is read before the call's write; only a whole local beside a cell is the argument-overlap check's.
 
 ```maxon
@@ -5371,7 +5311,6 @@ error E3186: <fragment>:15:15: argument 'label' is read by another operand of th
 
 <!-- test: call-receiver-write-then-argument-read -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The compiler runs a receiver call before the arguments of the method call, and the program is refused anyway: the order the rule is stated in evaluates a method call's arguments before its receiver, so the receiver call's write follows the argument's read, which no hold can protect.
 
 ```maxon
@@ -5558,7 +5497,6 @@ end 'main'
 ```
 
 <!-- test: witness-candidates-disagree-on-a-cell -->
-<!-- positions: moved -->
 A position that any requirement of the called name takes by reference is lent, though the arity that picks the requirement is known only after the arguments.
 
 ```maxon
@@ -5581,12 +5519,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:12:15: argument 's' is read by another operand of this statement and passed by reference to 'swap' — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `var` in an earlier statement (`.clone()` a record, array or string), pass the copy for that operand and store it back into 's' after the call
+error E3186: specs/regions-byref-order/witness-candidates-disagree-on-a-cell.maxon:12:15: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
 <!-- test: self-field-receiver-beside-a-field-cell -->
 <!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A method called on one field of `self` reads the root before the call that takes another field of `self` by reference writes it.
 
 ```maxon
@@ -5674,7 +5611,6 @@ end 'main'
 
 <!-- test: record-method-result-beside-a-field-cell-before -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A later argument that is a method call on the record whose field the call hands by reference reads the record before the write, whatever the call returns.
 
 ```maxon
@@ -5710,7 +5646,6 @@ error E3186: <fragment>:23:18: argument 'h.n' is read by another operand of this
 
 <!-- test: captured-record-field-cell-before -->
 <!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a closure that hands a capture to a mutates parameter is E3210 before maxon's exclusivity check reaches the operands (docs/DIFFERENCES.md: Function values) -->
-<!-- positions: moved -->
 A field of a captured record is handed by reference inside a closure body and read by an earlier operand of the same statement.
 
 ```maxon
@@ -5791,7 +5726,6 @@ ok
 ```
 
 <!-- test: same-call-sibling-of-a-string-cell-the-callee-appends-to -->
-<!-- positions: moved -->
 A `mutable` value parameter the callee only appends to is still a by-reference cell, so a sibling argument of the same call that reads the local is read before the write.
 
 ```maxon
@@ -5808,7 +5742,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:9:10: argument 's' is read by another operand of this statement and passed by reference to 'fillStr' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/same-call-sibling-of-a-string-cell-the-callee-appends-to.maxon:9:16: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: same-call-sibling-of-a-record-parameter-the-callee-only-writes -->
@@ -5836,7 +5770,6 @@ end 'main'
 ```
 
 <!-- test: two-cells-of-one-local-the-callee-appends-to -->
-<!-- positions: moved -->
 Two `mutable` value positions of one call that name the same local overlap whether or not the callee reassigns either.
 
 ```maxon
@@ -5853,12 +5786,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:9:13: argument 's' is read by another operand of this statement and passed by reference to 'both' (parameter 'b') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `var` in an earlier statement (`.clone()` a record, array or string), pass the copy for that operand and store it back into 's' after the call
+error E3186: specs/regions-byref-order/two-cells-of-one-local-the-callee-appends-to.maxon:9:13: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
 <!-- test: cure-names-the-other-operand-a-sibling-field -->
 <!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The cure names the operand that reads the local, which is not the cell's own path.
 
 ```maxon
@@ -5890,7 +5822,6 @@ error E3186: <fragment>:20:15: argument 'h.n' is read by another operand of this
 ```
 
 <!-- test: cure-names-the-other-operand-a-receiver -->
-<!-- positions: moved -->
 A receiver that reads the record whose field the method takes by reference is the other operand, and the cure names it.
 
 ```maxon
@@ -5916,7 +5847,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:19:19: argument 'h.n' is read by another operand of this statement and passed by reference to 'settle' (parameter 'm') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/cure-names-the-other-operand-a-receiver.maxon:19:21: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: cure-rewrite-of-a-receiver-compiles -->
@@ -6033,7 +5964,6 @@ end 'main'
 
 <!-- test: two-cells-of-one-root-the-cure-is-a-var -->
 <!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 Two `mutable` positions that name fields of one record are two cells of one root; the cure for a cell is a `var` copy stored back, since a `let` at a `mutable` position is refused.
 
 ```maxon
@@ -6199,7 +6129,6 @@ end 'main'
 ```
 
 <!-- test: closure-capture-of-a-cell-lent-in-the-same-call-is-refused -->
-<!-- positions: moved -->
 A closure that captures a `var` moves it in, and the same call has already lent the `var`'s cell by reference.
 
 ```maxon
@@ -6224,7 +6153,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:18:15: use of moved value 'a': its ownership moved to the closure that captures it
+error E3102: specs/regions-byref-order/closure-capture-of-a-cell-lent-in-the-same-call-is-refused.maxon:17:15: use of moved value 'a': its ownership moved to the closure that captures it
 ```
 
 <!-- test: cure-rewrite-of-two-cells-of-one-string-compiles -->
@@ -6276,7 +6205,6 @@ end 'main'
 ```
 
 <!-- test: write-based-callee-assigns-its-cell -->
-<!-- positions: moved -->
 The same call is refused once `look` assigns the parameter.
 
 ```maxon
@@ -6294,11 +6222,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:12:15: argument 's' is read by another operand of this statement and passed by reference to 'look' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-callee-assigns-its-cell.maxon:11:21: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-forwarded-to-a-writer -->
-<!-- positions: moved -->
 A `mutable` parameter that is only forwarded writes through the parameter it is forwarded to, so the outer call lends its cell.
 
 ```maxon
@@ -6320,7 +6247,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:16:16: argument 's' is read by another operand of this statement and passed by reference to 'outer' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-forwarded-to-a-writer.maxon:15:22: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-forwarded-to-a-reader -->
@@ -6351,7 +6278,6 @@ end 'main'
 ```
 
 <!-- test: write-based-forwarded-two-hops-to-a-writer -->
-<!-- positions: moved -->
 The written fact travels through every forwarding hop.
 
 ```maxon
@@ -6377,7 +6303,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:20:16: argument 's' is read by another operand of this statement and passed by reference to 'outer' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-forwarded-two-hops-to-a-writer.maxon:19:22: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-mutual-recursion-neither-writes-ping-first -->
@@ -6447,7 +6373,6 @@ end 'main'
 ```
 
 <!-- test: write-based-mutual-recursion-one-writes-ping-first -->
-<!-- positions: moved -->
 One member of the cycle writes the parameter, so the other writes it through the forward.
 
 ```maxon
@@ -6475,11 +6400,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:24:15: argument 's' is read by another operand of this statement and passed by reference to 'ping' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-mutual-recursion-one-writes-ping-first.maxon:21:21: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-mutual-recursion-one-writes-pong-first -->
-<!-- positions: moved -->
 The same cycle declared in the other order.
 
 ```maxon
@@ -6507,11 +6431,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:24:15: argument 's' is read by another operand of this statement and passed by reference to 'ping' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-mutual-recursion-one-writes-pong-first.maxon:21:21: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-function-value-counts-every-position -->
-<!-- positions: moved -->
 A call through a function value knows no body, so a `mutable` position counts as written even when the function the value names never writes.
 
 ```maxon
@@ -6529,11 +6452,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:11:12: argument 's' is read by another operand of this statement and passed by reference to 'f' — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-function-value-counts-every-position.maxon:11:15: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-interface-requirement-counts-every-position -->
-<!-- positions: moved -->
 A call through an interface requirement counts a `mutable` position as written even when every conformer only reads it.
 
 ```maxon
@@ -6568,7 +6490,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:22:17: argument 's' is read by another operand of this statement and passed by reference to 'look' — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-interface-requirement-counts-every-position.maxon:22:23: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-callee-in-another-file -->
@@ -6595,7 +6517,6 @@ end 'main'
 ```
 
 <!-- test: write-based-callee-in-another-file-writes -->
-<!-- positions: moved -->
 The same call to the sibling that assigns the parameter.
 
 ```maxon
@@ -6613,7 +6534,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: app/<fragment>:11:14: argument 's' is read by another operand of this statement and passed by reference to 'rewrite' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: app/specs/regions-byref-order/write-based-callee-in-another-file-writes.maxon:11:20: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-async-callee-never-writes -->
@@ -6644,7 +6565,6 @@ end 'main'
 ```
 
 <!-- test: write-based-async-callee-writes -->
-<!-- positions: moved -->
 The coroutine that writes the parameter writes the caller's local.
 
 ```maxon
@@ -6665,11 +6585,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:13:27: argument 's' is read by another operand of this statement and passed by reference to 'look' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-async-callee-writes.maxon:12:33: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-two-cells-only-one-written -->
-<!-- positions: moved -->
 Two `mutable` positions name one local and the callee writes only the second: the first is a read of the local before that write.
 
 ```maxon
@@ -6686,7 +6605,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:9:13: argument 's' is read by another operand of this statement and passed by reference to 'both' (parameter 'b') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-two-cells-only-one-written.maxon:9:13: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
 <!-- test: write-based-two-cells-neither-written -->
@@ -6715,7 +6634,6 @@ ab
 
 <!-- test: a-send-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A message operand reads a cell-resident `var`, and a later operand hands the same cell to a callee that overwrites it. The send would take the record the first operand read out of a cell that was stored into in between, so the statement is refused at the hand-over and never reaches the take.
 
 ```maxon
@@ -6793,7 +6711,6 @@ end 'main'
 
 <!-- test: a-spawn-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 A service factory operand takes a cell-resident `var` the same way a message does, so a later operand that overwrites the cell is refused before the take.
 
 ```maxon
@@ -6868,7 +6785,6 @@ end 'main'
 ```
 
 <!-- test: an-async-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
-<!-- positions: moved -->
 A coroutine argument takes a cell-resident `var` as a message does, so a later operand that overwrites the cell is refused before the take.
 
 ```maxon
@@ -6892,7 +6808,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:16:37: argument 'a' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'a' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/an-async-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused.maxon:15:37: 'a' is borrowed by the argument 'a', which the enclosing call holds while this runs; pass a copy: 'a.clone()', or compute this first into a variable
 ```
 
 <!-- test: an-async-after-an-operand-read-of-the-cell-and-a-reading-hand-over-runs -->
@@ -6949,7 +6865,6 @@ true ab
 
 <!-- test: write-based-generic-template-forwarding-to-a-writer-is-refused -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 A template that forwards its `mutable T` parameter to a by-reference parameter its callee reassigns writes the caller's local.
 
 ```maxon
@@ -6997,7 +6912,6 @@ true ab
 
 <!-- test: write-based-generic-template-second-position-written-through-a-forward-is-refused -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 The second position forwarded to a writer is refused at the second position and not the first.
 
 ```maxon
@@ -7092,7 +7006,6 @@ end 'main'
 ```
 
 <!-- test: write-based-transitive-append-through-a-forward-is-refused -->
-<!-- positions: moved -->
 A write-through that rebinds the cell travels along the forwarding edge like a reassignment: `outer` forwards its parameter to a callee that appends to it.
 
 ```maxon
@@ -7114,11 +7027,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:16:16: argument 's' is read by another operand of this statement and passed by reference to 'outer' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-transitive-append-through-a-forward-is-refused.maxon:15:22: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-forwarding-to-a-function-value-position-the-callee-may-write-is-refused -->
-<!-- positions: moved -->
 A parameter handed to a `mutable` position of a function value is written by the unknown body the value may name.
 
 ```maxon
@@ -7142,7 +7054,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:17:16: argument 's' is read by another operand of this statement and passed by reference to 'outer' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-forwarding-to-a-function-value-position-the-callee-may-write-is-refused.maxon:17:35: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-forwarding-to-a-by-value-position-of-a-function-value-writes-nothing -->
@@ -7181,7 +7093,6 @@ abc
 ```
 
 <!-- test: write-based-forwarding-to-an-interface-requirement-position-is-refused -->
-<!-- positions: moved -->
 A parameter handed to a `mutable` position of an interface requirement is written by a conformer the call may reach.
 
 ```maxon
@@ -7217,11 +7128,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:29:16: argument 's' is read by another operand of this statement and passed by reference to 'outer' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-forwarding-to-an-interface-requirement-position-is-refused.maxon:28:28: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-nested-outer-written-inner-not -->
-<!-- positions: moved -->
 `f(s, b: g(s))`: the outer call overwrites its cell and the inner call only reads its own, so the outer lend is read by the inner argument.
 
 ```maxon
@@ -7243,11 +7153,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:16:12: argument 's' is read by another operand of this statement and passed by reference to 'f' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-nested-outer-written-inner-not.maxon:15:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; pass a copy: 's.clone()', or compute this first into a variable
 ```
 
 <!-- test: write-based-nested-inner-written-outer-not -->
-<!-- positions: moved -->
 The inner call overwrites its cell and the outer only reads its own: the outer cell is a read of the local before the inner write.
 
 ```maxon
@@ -7269,11 +7178,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:16:20: argument 's' is read by another operand of this statement and passed by reference to 'g' (parameter 'x') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-nested-inner-written-outer-not.maxon:15:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; pass a copy: 's.clone()', or compute this first into a variable
 ```
 
 <!-- test: write-based-nested-both-written -->
-<!-- positions: moved -->
 Both calls overwrite their cells; the outer cell is lent across the inner call, so the statement is refused.
 
 ```maxon
@@ -7296,7 +7204,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:18:12: argument 's' is read by another operand of this statement and passed by reference to 'f' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `var` in an earlier statement (`.clone()` a record, array or string), pass the copy for that operand and store it back into 's' after the call
+error E3186: specs/regions-byref-order/write-based-nested-both-written.maxon:16:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; pass a copy: 's.clone()', or compute this first into a variable
 ```
 
 <!-- test: write-based-nested-neither-written -->
@@ -7328,7 +7236,6 @@ end 'main'
 ```
 
 <!-- test: write-based-tuple-assignment-writes-both-cells -->
-<!-- positions: moved -->
 A tuple assignment to two `mutable` parameters reassigns each, so a sibling read of the first is refused.
 
 ```maxon
@@ -7347,11 +7254,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:13:18: argument 's' is read by another operand of this statement and passed by reference to 'swapped' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-tuple-assignment-writes-both-cells.maxon:12:30: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-assignment-in-a-try-handler-writes-the-cell -->
-<!-- positions: moved -->
 An assignment inside a `try ... otherwise` handler is a write of the parameter.
 
 ```maxon
@@ -7381,11 +7287,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:24:18: argument 's' is read by another operand of this statement and passed by reference to 'recover' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-assignment-in-a-try-handler-writes-the-cell.maxon:23:24: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-assignment-in-a-match-arm-writes-the-cell -->
-<!-- positions: moved -->
 An assignment in a `match` arm is a write of the parameter.
 
 ```maxon
@@ -7406,11 +7311,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:15:15: argument 's' is read by another operand of this statement and passed by reference to 'pick' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-assignment-in-a-match-arm-writes-the-cell.maxon:14:21: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-assignment-in-a-loop-body-writes-the-cell -->
-<!-- positions: moved -->
 An assignment inside a loop body is a write of the parameter.
 
 ```maxon
@@ -7430,7 +7334,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:14:15: argument 's' is read by another operand of this statement and passed by reference to 'spin' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-byref-order/write-based-assignment-in-a-loop-body-writes-the-cell.maxon:13:21: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-isolated-occupant-at-a-send-beside-a-by-reference-hand-over-is-sent -->
@@ -7549,7 +7453,6 @@ end 'main'
 
 <!-- test: write-based-ternary-arms-are-both-operands-of-the-statement -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-<!-- positions: moved -->
 The arms of a conditional expression are numbered as operands in source order, whichever is taken, so a read in one arm and a by-reference write in the other are refused.
 
 ```maxon

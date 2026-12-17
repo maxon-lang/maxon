@@ -2071,7 +2071,6 @@ roots=true now=true purpose=serverAuth authenticates=true
 ```
 
 <!-- test: tls-handshake.a-user-program-cannot-name-the-replay-seam -->
-<!-- positions: moved -->
 A program outside `stdlib/` cannot name `TlsClientReplay`, the test seam's driver: it is test code of `stdlib/net/tls` (a `.maxtest` file), which only that module's tests and the programs staged in it compile with.
 ```maxon
 function main() returns ExitCode
@@ -2084,7 +2083,6 @@ error E2004: <fragment>:3:13: Undefined variable 'TlsClientReplay'
 ```
 
 <!-- test: tls-handshake.a-user-program-cannot-name-the-unauthenticated-peer -->
-<!-- positions: moved -->
 A program outside `stdlib/` cannot name `TlsUnauthenticatedPeer`, the peer that skips every check: it is test code of `stdlib/net/tls` (a `.maxtest` file), which only that module's tests and the programs staged in it compile with.
 ```maxon
 function main() returns ExitCode
@@ -2097,7 +2095,6 @@ error E2004: <fragment>:3:13: Undefined variable 'TlsUnauthenticatedPeer'
 ```
 
 <!-- test: tls-handshake.a-user-program-cannot-name-the-replaced-client-hello -->
-<!-- positions: moved -->
 A program outside `stdlib/` cannot name `TlsReplacedClientHello`, the source that replaces the ClientHello: it is test code of `stdlib/net/tls` (a `.maxtest` file), which only that module's tests and the programs staged in it compile with.
 ```maxon
 function main() returns ExitCode

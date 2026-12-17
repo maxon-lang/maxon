@@ -352,7 +352,6 @@ error E2045: <fragment>:8:14: Function calls are not allowed in global variable 
 ```
 
 <!-- test: circular-dependency-error -->
-<!-- positions: moved -->
 ```maxon
 let A = B + 1
 
@@ -363,7 +362,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2012: <fragment>:3:5: Circular dependency detected among global constants: A, B
+error E2012: specs/top-level-let/circular-dependency-error.maxon:4:5: Circular dependency detected among global constants: A, B
 ```
 
 <!-- test: export-let-cross-file -->
@@ -411,7 +410,6 @@ end 'main'
 
 <!-- test: error.file-private-same-name-three-directories-every-kind -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Tag.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: a/a.maxon
@@ -723,7 +721,6 @@ end 'main'
 
 <!-- test: error.a-tuple-argument-of-a-top-level-factory -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
@@ -873,7 +870,6 @@ end 'main'
 
 <!-- test: error.parenthesised-records-and-tuples-at-file-scope -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
@@ -926,7 +922,6 @@ end 'main'
 ```
 
 <!-- test: error.a-top-level-tuple-literal-in-an-array-of-scalars -->
-<!-- positions: moved -->
 A tuple literal is a tuple wherever it stands, so an array of `Word` refuses it as the same array literal in a
 function body does.
 ```maxon
@@ -941,11 +936,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:5:25: Cannot cast from (int, int) to int
+error E3009: specs/top-level-let/error.a-top-level-tuple-literal-in-an-array-of-scalars.maxon:6:25: Cannot cast from (int, int) to Word
 ```
 
 <!-- test: error.a-tuple-literal-in-an-array-of-scalars-in-a-body -->
-<!-- positions: moved -->
 ```maxon
 typealias Word = bits(64)
 
@@ -957,7 +951,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:6:26: Cannot cast from (int, int) to int
+error E3009: specs/top-level-let/error.a-tuple-literal-in-an-array-of-scalars-in-a-body.maxon:7:26: Cannot cast from (int, int) to Word
 ```
 
 <!-- test: an-array-of-element-alias-casts-in-a-body -->
@@ -969,7 +963,7 @@ typealias Items = Array with Item
 
 function main() returns ExitCode
 	let xs = Items from [7 as Item]
-	return (try xs.get(0) otherwise 0) as ExitCode
+	return try (try xs.get(0) otherwise 0) as ExitCode otherwise panic("try xs.get(0) otherwise 0 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -986,7 +980,7 @@ typealias Items = Array with Item
 let xs = Items from [7 as Item]
 
 function main() returns ExitCode
-	return (try xs.get(0) otherwise 0) as ExitCode
+	return try (try xs.get(0) otherwise 0) as ExitCode otherwise panic("try xs.get(0) otherwise 0 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1051,7 +1045,6 @@ let ROOT = 10
 ```
 
 <!-- test: error.circular-dependency-cross-file -->
-<!-- positions: moved -->
 A cycle among top-level constants is reported as a circular dependency even when the cycle spans
 files.
 
@@ -1071,7 +1064,7 @@ end 'main'
 export let B = app.A + 1
 ```
 ```maxoncstderr
-error E2012: app/<fragment>:3:12: Circular dependency detected among global constants: B, A
+error E2012: app/specs/top-level-let/error.circular-dependency-cross-file.maxon:3:20: modules depend on each other in a cycle: api -> app -> api
 ```
 
 <!-- test: error.file-private-constant-cross-file -->
@@ -1094,7 +1087,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: app/specs/top-level-let/error.file-private-constant-cross-file.maxon:10:12: Undefined variable 'SECRET'
+error E2004: app/specs/top-level-let/error.file-private-constant-cross-file.maxon:10:12: Undefined variable 'SECRET': a declaration of another module is named with its module, as 'api.SECRET'
 ```
 
 <!-- test: error.file-private-constant-read-in-a-body-cross-file -->
@@ -1113,7 +1106,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: app/<fragment>:11:13: Undefined variable 'SECRET'
+error E2004: app/specs/top-level-let/error.file-private-constant-read-in-a-body-cross-file.maxon:11:13: Undefined variable 'SECRET': a declaration of another module is named with its module, as 'api.SECRET'
 ```
 
 <!-- test: cross-file-exported-reads-own-private-declared-last -->
@@ -1280,7 +1273,6 @@ error E2001: <fragment>:13:23: unexpected token: 'zzz'
 
 <!-- test: error.a-top-level-let-is-initialized-by-a-directory-types-static -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Calc.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: sub/calc.maxon
@@ -1386,7 +1378,6 @@ error E3220: <fragment>:2:12: the initializer of 'head' calls 'Array.slice': a m
 
 <!-- test: error.a-module-let-copying-a-module-let-record-is-a-call -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The `clone` of a record that owns a `String` is the compiler's generated deep copy, and it is a call: the program is
 refused (E3220).
 ```maxon
@@ -1410,7 +1401,6 @@ error E3220: <fragment>:11:12: the initializer of 'copy' calls 'Pair.clone': a m
 
 <!-- test: error.a-module-let-rendering-a-number-is-a-call -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1427,7 +1417,6 @@ error E3220: <fragment>:5:13: the initializer of 'label' calls 'Tally.toString':
 ```
 
 <!-- test: error.a-call-through-a-module-function-value-in-a-constant-is-not-a-constant -->
-<!-- positions: moved -->
 `doubler` is a module-level function value; calling it in another top-level `let`'s initializer is a call,
 not a constant, and it is refused as one rather than as an undefined function.
 ```maxon
@@ -1446,7 +1435,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2045: <fragment>:9:11: Function calls are not allowed in global variable initializers; 'doubler()' is not a constant expression
+error E2045: specs/top-level-let/error.a-call-through-a-module-function-value-in-a-constant-is-not-a-constant.maxon:10:11: Function calls are not allowed in global variable initializers; 'doubler()' is not a constant expression
 ```
 
 <!-- test: error.a-static-initializer-calling-a-sibling-static-is-not-a-constant -->
@@ -1501,7 +1490,6 @@ end 'main'
 
 <!-- test: error.a-generic-call-in-a-constant-is-not-a-constant -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 A generic function's call in a top-level `let`'s initializer is a call, and it is refused as one under the generic function's own name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1522,7 +1510,6 @@ error E3220: <fragment>:8:11: the initializer of 'big' calls 'larger': a module-
 
 
 <!-- test: error.a-static-initializer-calling-a-sibling-static-past-a-hidden-free-function-is-not-a-constant -->
-<!-- positions: moved -->
 Another directory declares an unmarked free `makeSeed`; inside `Registry` the bare call means
 the sibling static, as a body call would, so it is refused as a call rather than as a hidden function.
 ```maxon
@@ -1769,8 +1756,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: a/<fragment>:6:7: Expected '=' but got ':'
-error E3005: b/<fragment>:18:15: argument type mismatch for 'n': expected 'b.Digit', got 'bool'
+error E2010: a/specs/top-level-let/error.a-failed-file-beside-a-same-named-function-reports-the-healthy-files-argument-mistake.maxon:6:7: Expected '=' but got ':'
+error E3005: b/specs/top-level-let/error.a-failed-file-beside-a-same-named-function-reports-the-healthy-files-argument-mistake.maxon:18:15: argument type mismatch for 'n': expected 'Digit', got 'bool'
 ```
 
 <!-- test: error.a-failed-file-beside-a-same-named-private-function-reports-the-healthy-declarations-refusal -->
@@ -1795,8 +1782,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: a/<fragment>:4:7: Expected '=' but got ':'
-error E3004: b/<fragment>:15:9: call to undefined function 'helper'
+error E2010: a/specs/top-level-let/error.a-failed-file-beside-a-same-named-private-function-reports-the-healthy-declarations-refusal.maxon:4:7: Expected '=' but got ':'
+error E3004: b/specs/top-level-let/error.a-failed-file-beside-a-same-named-private-function-reports-the-healthy-declarations-refusal.maxon:15:9: call to undefined function 'helper': a declaration of another module is named with its module, as 'a.helper' or 'c.helper'
 ```
 
 <!-- test: error.a-failed-file-beside-a-same-named-type-reports-the-healthy-files-mistake -->
@@ -1832,7 +1819,6 @@ error E3004: b/<fragment>:20:15: call to undefined function 'Shape.nothere'
 
 <!-- test: error.a-failed-file-leaves-a-healthy-callers-ownership-unjudged -->
 <!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- positions: moved -->
 The file that fails to parse declares `pick`, which hands back a record. A healthy file binds a `let` to
 `pick`'s result while it also writes the record it handed `pick`. Nothing is known of what a refused
 declaration returns, so no ownership mistake is the healthy caller's: only the parse errors are reported.
@@ -1868,7 +1854,6 @@ error E2001: a/<fragment>:14:1: Expected function declaration, got 'end'
 
 <!-- test: error.a-failed-file-leaves-a-healthy-callers-function-argument-unjudged -->
 <!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- positions: moved -->
 A healthy file passes the result of a refused declaration, called with a record it still writes, to a
 function-typed parameter. What a refused declaration returns is unknown, so the pass is not judged: only the parse
 errors are reported.
@@ -2028,7 +2013,6 @@ error E3001: No 'main' function found
 ```
 
 <!-- test: error.a-parse-error-in-a-declaration-head-beside-an-undefined-call-in-another-function-reports-both -->
-<!-- positions: moved -->
 A parse error outside every body abandons only the declaration it is in: the declarations after it are read,
 so an undefined call in a later function of the same file is reported beside it.
 ```maxon
@@ -2045,12 +2029,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:2: Expected ')' but got 'return'
-error E3004: <fragment>:7:10: call to undefined function 'nothere'
+error E2010: specs/top-level-let/error.a-parse-error-in-a-declaration-head-beside-an-undefined-call-in-another-function-reports-both.maxon:2:34: Expected ')' but got 'return'
+error E3004: specs/top-level-let/error.a-parse-error-in-a-declaration-head-beside-an-undefined-call-in-another-function-reports-both.maxon:6:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.an-unclosed-parameter-list-with-a-default-value-abandons-only-its-declaration -->
-<!-- positions: moved -->
 An unclosed `(` after a parameter with a default value fails at the token that cannot continue the list, as it
 does without a default, and abandons only its own declaration: a second such head is reported beside the
 first, and the undefined call in a later function is reported too.
@@ -2071,9 +2054,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:2:35: Expected ')' but got 'returns'
-error E2010: <fragment>:6:39: Expected ')' but got 'returns'
-error E3004: <fragment>:11:10: call to undefined function 'nothere'
+error E2010: specs/top-level-let/error.an-unclosed-parameter-list-with-a-default-value-abandons-only-its-declaration.maxon:2:35: Expected ')' but got 'returns'
+error E2010: specs/top-level-let/error.an-unclosed-parameter-list-with-a-default-value-abandons-only-its-declaration.maxon:5:39: Expected ')' but got 'returns'
+error E3004: specs/top-level-let/error.an-unclosed-parameter-list-with-a-default-value-abandons-only-its-declaration.maxon:9:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-parse-error-in-a-type-body-beside-an-undefined-call-in-a-later-function-reports-both -->
@@ -2103,13 +2086,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:4:18: Expected '=' but got 'ExitCode'
-error E3004: <fragment>:16:10: call to undefined function 'nothere'
+error E2010: specs/top-level-let/error.a-parse-error-in-a-type-body-beside-an-undefined-call-in-a-later-function-reports-both.maxon:4:18: Expected '=' or 'as' but got 'ExitCode'
+error E3004: specs/top-level-let/error.a-parse-error-in-a-type-body-beside-an-undefined-call-in-a-later-function-reports-both.maxon:16:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-malformed-declaration-line-between-two-functions-reports-only-itself -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 A line that begins no declaration is abandoned to the next declaration; `main` calls the functions on both
 sides of it, and neither call is a mistake.
 ```maxon
@@ -2137,7 +2119,6 @@ error E2001: <fragment>:6:1: Expected function declaration, got 'zzz'
 ```
 
 <!-- test: error.a-call-to-a-function-whose-head-failed-to-parse-reports-only-the-parse-error -->
-<!-- positions: moved -->
 `broken` is abandoned with its head, so its signature is gone; the call to it is the parse error's consequence
 and is not reported.
 ```maxon
@@ -2149,11 +2130,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:2: Expected ')' but got 'return'
+error E2010: specs/top-level-let/error.a-call-to-a-function-whose-head-failed-to-parse-reports-only-the-parse-error.maxon:2:34: Expected ')' but got 'return'
 ```
 
 <!-- test: error.a-function-whose-head-failed-to-parse-used-as-a-function-value-reports-only-the-parse-error -->
-<!-- positions: moved -->
 `broken` is abandoned with its head, so its signature is gone; passing it as a function value is the parse error's consequence and is not reported.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2172,11 +2152,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:10:2: Expected ')' but got 'return'
+error E2010: specs/top-level-let/error.a-function-whose-head-failed-to-parse-used-as-a-function-value-reports-only-the-parse-error.maxon:10:34: Expected ')' but got 'return'
 ```
 
 <!-- test: error.a-file-with-many-independent-refusals-reports-every-one -->
-<!-- positions: moved -->
 Fourteen independent errors in one file, in all three kinds of region a parse refusal can be confined to (a function body, a declaration head, a top-level binding) and in a body that reads an undefined name, are each reported once and in source order. The valid declarations between them, which instantiate a generic type, build closures and take parameter defaults, are read in full, and the functions whose bodies were abandoned still accept the calls `main` makes to them.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -2355,25 +2334,24 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:50:7: Expected '=' but got ':'
-error E2010: <fragment>:55:2: Expected ')' but got 'return'
-error E3005: <fragment>:58:20: Value 10 is outside the range of 'Digit' (int(0 to 9))
-error E2004: <fragment>:61:9: Undefined variable 'missing0'
-error E2010: <fragment>:96:7: Expected '=' but got ':'
-error E2010: <fragment>:100:22: Expected '(' but got 'returns'
-error E3005: <fragment>:104:20: Value 11 is outside the range of 'Digit' (int(0 to 9))
-error E2010: <fragment>:107:7: Expected '=' but got ':'
-error E2010: <fragment>:112:2: Expected ')' but got 'return'
-error E3005: <fragment>:115:20: Value 12 is outside the range of 'Digit' (int(0 to 9))
-error E2004: <fragment>:118:9: Undefined variable 'missing1'
-error E2010: <fragment>:153:7: Expected '=' but got ':'
-error E2010: <fragment>:158:2: Expected ')' but got 'return'
-error E3005: <fragment>:161:20: Value 13 is outside the range of 'Digit' (int(0 to 9))
+error E2010: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:49:7: Expected '=' but got ':'
+error E2010: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:53:36: Expected ')' but got 'return'
+error E3005: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:56:20: Value 10 is outside the range of 'Digit' (int(0 to 9))
+error E2004: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:59:9: Undefined variable 'missing0'
+error E2010: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:92:7: Expected '=' but got ':'
+error E2010: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:96:22: Expected '(' but got 'returns'
+error E3005: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:100:20: Value 11 is outside the range of 'Digit' (int(0 to 9))
+error E2010: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:103:7: Expected '=' but got ':'
+error E2010: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:107:36: Expected ')' but got 'return'
+error E3005: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:110:20: Value 12 is outside the range of 'Digit' (int(0 to 9))
+error E2004: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:113:9: Undefined variable 'missing1'
+error E2010: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:146:7: Expected '=' but got ':'
+error E2010: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:150:36: Expected ')' but got 'return'
+error E3005: specs/top-level-let/error.a-file-with-many-independent-refusals-reports-every-one.maxon:153:20: Value 13 is outside the range of 'Digit' (int(0 to 9))
 ```
 
 <!-- test: error.a-constant-reading-a-refused-call-constant-reports-the-call-once -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 `H` reads `G`, whose initializer is a refused call: the call is reported once, and `H` is not given a value.
 ```maxon
 let H = G + 1
@@ -2390,7 +2368,6 @@ error E3220: <fragment>:3:9: the initializer of 'G' calls 'nothere': a module-le
 
 <!-- test: error.a-constant-read-after-a-refused-call-constant-reports-the-call-once -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The same, with `G` declared first.
 ```maxon
 let G = nothere(7)
@@ -2406,7 +2383,6 @@ error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-static-initializer-calling-a-sibling-instance-method-bare-has-no-receiver -->
-<!-- positions: moved -->
 `fresh` is an instance method, so a `static let` initializer calling it bare has no receiver to call it on,
 and is refused as the same call in a static method's body is.
 ```maxon
@@ -2430,7 +2406,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3193: <fragment>:7:22: 'fresh' is an instance method of 'Holder' and needs a receiver: call it on a value, such as 'value.fresh(...)', or make it `static`
+error E3193: specs/top-level-let/error.a-static-initializer-calling-a-sibling-instance-method-bare-has-no-receiver.maxon:6:22: 'fresh' is an instance method of 'Holder' and needs a receiver: call it on a value, such as 'value.fresh(...)', or make it `static`
 ```
 
 <!-- test: error.a-static-method-body-calling-a-sibling-instance-method-bare-has-no-receiver -->
@@ -2505,7 +2481,6 @@ error E3220: <fragment>:2:9: the initializer of 'f' calls 'nothere': a module-le
 
 <!-- test: error.a-type-read-after-a-refused-call-constant-is-used -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 `H` stops at its read of `G`, whose initializer is a refused call; `Small`, named after that read, still
 counts as used.
 ```maxon
@@ -2543,7 +2518,6 @@ error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-le
 
 <!-- test: error.a-factory-initializer-past-a-same-named-constant-in-another-file-folds -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: main.maxon
@@ -2585,7 +2559,6 @@ error E3220: <fragment>:17:9: the initializer of 'G' calls 'make': a module-leve
 
 <!-- test: error.a-field-assignment-through-a-refused-call-static-var-reports-the-call-once -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 `Holder.shared`'s initializer is a refused call, so writing one of its fields is not reported again.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2611,7 +2584,6 @@ error E3220: <fragment>:7:22: the initializer of 'Holder.shared' calls 'nothere'
 
 <!-- test: error.a-static-initializer-folds-its-sibling-factory-past-a-same-named-constant -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2644,7 +2616,6 @@ error E3220: <fragment>:9:22: the initializer of 'Box.origin' calls 'Box.make': 
 
 <!-- test: error.a-static-initializer-calling-a-generic-sibling-is-not-a-constant -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 `pick` is a generic sibling static, so the initializer's bare call means it and is refused as a call under the sibling's own name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2670,7 +2641,6 @@ error E3220: <fragment>:5:20: the initializer of 'Registry.seed' calls 'Registry
 ```
 
 <!-- test: error.a-top-level-initializer-call-to-a-hidden-generic-is-not-exported -->
-<!-- positions: moved -->
 The only `larger` is an unmarked generic in `other/`, so `main.maxon`, outside it, cannot name it.
 ```maxon
 // --- file: main.maxon
@@ -2692,7 +2662,7 @@ export function useLarger() returns Integer
 end 'useLarger'
 ```
 ```maxoncstderr
-error E3008: <fragment>:3:11: function 'larger' is not exported
+error E3008: specs/top-level-let/error.a-top-level-initializer-call-to-a-hidden-generic-is-not-exported.maxon:3:11: 'larger' is not exported from module other: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-refused-call-inside-a-record-literal-reports-the-call-alone -->
@@ -2746,7 +2716,6 @@ error E3004: <fragment>:14:37: call to undefined function 'nothere'
 
 <!-- test: error.uses-of-a-refused-call-constant-report-the-call-once -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 Every use of `G` below meets a constant whose initializer is a refused call: only the call is reported.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2776,7 +2745,6 @@ error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-le
 
 <!-- test: error.a-static-initializer-calling-a-function-valued-binding-past-a-sibling-calls-the-binding -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2821,7 +2789,6 @@ error E3220: <fragment>:18:22: the initializer of 'Box.origin' calls 'Box.make':
 
 <!-- test: error.a-static-method-body-calling-a-function-valued-binding-past-a-sibling-calls-the-binding -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2917,7 +2884,6 @@ end 'main'
 
 <!-- test: error.a-call-around-a-closure-in-a-top-level-let-is-still-refused -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The closure's body is not the initializer, but the call that receives the closure is: `wrap` runs while the
 initializer builds its value, so the initializer calls a function, and the refusal names `wrap`, not the `doubled` the
 closure's body calls.
@@ -3019,7 +2985,6 @@ end 'apply'
 
 <!-- test: error.a-static-initializer-calling-a-function-valued-binding-past-a-sibling-with-a-parameter-calls-the-binding -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
@@ -3060,7 +3025,6 @@ error E3220: <fragment>:18:22: the initializer of 'Box.origin' calls 'Box.make':
 
 <!-- test: error.a-static-method-body-calling-a-function-valued-binding-past-a-sibling-with-a-parameter -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
@@ -3101,7 +3065,6 @@ error E3220: <fragment>:13:12: the initializer of 'make' calls 'makerOf': a modu
 
 <!-- test: error.a-static-initializer-calling-a-sibling-past-a-same-named-constant-reports-the-siblings-defect -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
@@ -3133,7 +3096,6 @@ error E3220: <fragment>:9:22: the initializer of 'Box.origin' calls 'Box.make': 
 ```
 
 <!-- test: error.a-static-method-calling-a-sibling-past-a-same-named-constant-reports-the-siblings-defect -->
-<!-- positions: moved -->
 The same call in a static method's body, reported at the same token, the callee's name.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -3208,7 +3170,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
+error E3005: specs/top-level-let/error.a-top-level-exit-code-constant-is-refused-where-a-ranged-alias-is-required.maxon:11:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.an-exit-code-local-is-refused-where-a-ranged-alias-is-required -->
@@ -3225,11 +3187,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
+error E3005: specs/top-level-let/error.an-exit-code-local-is-refused-where-a-ranged-alias-is-required.maxon:10:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-constant-derived-from-a-top-level-exit-code-constant-is-refused-where-a-ranged-alias-is-required -->
-<!-- positions: moved -->
 Arithmetic over an `ExitCode` constant is an `ExitCode` constant, as it is in a body.
 ```maxon
 typealias Small = int(0 to 255)
@@ -3247,7 +3208,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
+error E3005: specs/top-level-let/error.a-constant-derived-from-a-top-level-exit-code-constant-is-refused-where-a-ranged-alias-is-required.maxon:13:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — 'Small' does not hold every value of 'ExitCode': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-derived-exit-code-local-is-refused-where-a-ranged-alias-is-required -->
@@ -3265,12 +3226,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:9: Value 4294967296 is outside the range of 'Small' (int(0 to 255)) — 'Small' does not hold every value of 'int(1 to 4294967296)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
+error E3005: specs/top-level-let/error.a-derived-exit-code-local-is-refused-where-a-ranged-alias-is-required.maxon:11:9: Value 4294967296 is outside the range of 'Small' (int(0 to 255)) — 'Small' does not hold every value of 'int(1 to 4294967296)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
 <!-- test: error.a-match-expression-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `tag`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 enum Mode
@@ -3362,7 +3322,6 @@ next
 
 <!-- test: error.a-handler-block-otherwise-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `parse`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 enum ParseError implements Error
@@ -3562,7 +3521,6 @@ error E3081: <fragment>:13:3: use 'value' instead of 'value(_)' to ignore associ
 ```
 
 <!-- test: error.a-program-that-folds-twice-with-an-explained-consequence-does-not-panic -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3580,7 +3538,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: <fragment>:3:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/top-level-let/error.a-program-that-folds-twice-with-an-explained-consequence-does-not-panic.maxon:4:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
 ```
 
 <!-- test: error.a-broken-body-keeps-a-discarded-pure-result-elsewhere -->
@@ -3627,7 +3585,6 @@ error E3064: <fragment>:10:2: result of pure function 'same' must be used
 ```
 
 <!-- test: error.a-generic-services-function-valued-reply-is-reported-once-at-the-handler -->
-<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -3649,14 +3606,14 @@ end 'Maker'
 function main() returns ExitCode
 	let h = spawn Maker.create(1 as Tally)
 	let op = try await h.make() otherwise panic("the maker is running")
-	let result = op(1) as ExitCode
+	let result = try op(1) as ExitCode otherwise panic("op(1) is not an exit code")
 	h.handle.shutdown()
 	h.wait()
 	return result
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:19:10: the message `Maker.make` returns a function value, a closure record that owns what it captures and does not cross to another thread, and this `spawn` makes `Maker` a service — whose reply is handed to the green thread that awaits it. `await` a promise in the handler and return the result it yields, return a value whose graph holds no function value or thread-bound handle, or drop the `returns` clause
+error E3217: specs/top-level-let/error.a-generic-services-function-valued-reply-is-reported-once-at-the-handler.maxon:13:18: the message 'make' replies with a 'Op', which cannot cross back to the sender: 'Op' is a function value, a closure that a message could call only by waiting on what it cannot see; reply with the value it is derived from
 ```
 
 <!-- test: error.a-spawn-refusal-beside-another-methods-abandoned-body-is-still-reported -->
@@ -3796,7 +3753,6 @@ error E3004: <fragment>:9:9: call to undefined function 'nothere'
 
 <!-- test: error.an-unclosed-bracket-ends-at-a-column-one-default-declaration -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3818,7 +3774,6 @@ error E3011: <fragment>:8:9: Unknown type 'Feed'
 
 <!-- test: error.an-abandoned-declaration-ends-at-a-default-declaration -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3854,7 +3809,6 @@ error E2015: <fragment>:4:16: Unsupported: a typealias over 'newline' (a typeali
 ```
 
 <!-- test: error.a-fold-redone-after-a-refused-binding-with-an-explained-consequence-does-not-panic -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3881,12 +3835,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:5:16: Cannot operate on int and String
-error E2015: <fragment>:22:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
+error E2004: specs/top-level-let/error.a-fold-redone-after-a-refused-binding-with-an-explained-consequence-does-not-panic.maxon:6:16: Cannot operate on int and String
+error E2015: specs/top-level-let/error.a-fold-redone-after-a-refused-binding-with-an-explained-consequence-does-not-panic.maxon:23:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
 ```
 
 <!-- test: error.a-body-reading-a-refused-global-keeps-its-own-independent-member-access -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3908,12 +3861,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:5:16: Cannot operate on int and String
-error E2015: <fragment>:17:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
+error E2004: specs/top-level-let/error.a-body-reading-a-refused-global-keeps-its-own-independent-member-access.maxon:6:16: Cannot operate on int and String
+error E2015: specs/top-level-let/error.a-body-reading-a-refused-global-keeps-its-own-independent-member-access.maxon:18:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
 ```
 
 <!-- test: error.a-parameter-sharing-a-refused-globals-name-keeps-its-bodys-member-access -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3938,12 +3890,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:5:15: Cannot operate on int and String
-error E2015: <fragment>:17:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
+error E2004: specs/top-level-let/error.a-parameter-sharing-a-refused-globals-name-keeps-its-bodys-member-access.maxon:6:15: Cannot operate on int and String
+error E2015: specs/top-level-let/error.a-parameter-sharing-a-refused-globals-name-keeps-its-bodys-member-access.maxon:17:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
 ```
 
 <!-- test: error.a-refused-global-named-like-the-member-keeps-the-member-access -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3964,8 +3915,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:5:11: Cannot operate on int and String
-error E2015: <fragment>:16:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
+error E2004: specs/top-level-let/error.a-refused-global-named-like-the-member-keeps-the-member-access.maxon:6:11: Cannot operate on int and String
+error E2015: specs/top-level-let/error.a-refused-global-named-like-the-member-keeps-the-member-access.maxon:17:18: Unsupported: a member access 'x' on a 'function' value — only a struct, a generic instance and the byte records (`String`, `Character`) carry members here
 ```
 
 <!-- test: error.a-refused-global-keeps-an-undefined-method-of-the-same-member-name -->
@@ -4032,7 +3983,6 @@ error E2001: <fragment>:2:1: Expected function declaration, got 'main'
 ```
 
 <!-- test: error.a-fold-redone-with-a-stdlib-body-demand-reports-only-the-width -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -4051,7 +4001,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3148: <fragment>:3:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
+error E3148: specs/top-level-let/error.a-fold-redone-with-a-stdlib-body-demand-reports-only-the-width.maxon:4:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2, 4, 8, 16, 32 or 64 — the widths a slot or a sub-byte packed field can hold
 ```
 
 <!-- test: error.a-refused-extension-keeps-an-undefined-call-on-an-unrelated-type -->
@@ -4091,7 +4041,6 @@ error E3004: <fragment>:27:14: call to undefined function 'Bar.missing'
 ```
 
 <!-- test: error.a-refused-extension-keeps-a-method-miss-on-a-list-not-built-from-the-extended-type -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -4121,8 +4070,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:15:12: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box`
-error E4006: <fragment>:24:5: Type 'List' has no method named 'pushh'
+error E3061: specs/top-level-let/error.a-refused-extension-keeps-a-method-miss-on-a-list-not-built-from-the-extended-type.maxon:16:12: Duplicate typealias 'Items': `Box.Items` is already declared in the body of `Box`
+error E4006: specs/top-level-let/error.a-refused-extension-keeps-a-method-miss-on-a-list-not-built-from-the-extended-type.maxon:25:5: Type 'List' has no method named 'pushh'
 ```
 
 <!-- test: error.a-refused-extension-keeps-a-missing-static-method-whose-argument-came-from-the-refused-producer -->
@@ -4282,7 +4231,6 @@ error E2015: <fragment>:21:19: Unsupported: parameter 'amount' with no type — 
 ```
 
 <!-- test: error.a-call-to-a-function-with-an-abandoned-body-from-a-conformer-reports-only-the-syntax-error -->
-<!-- positions: moved -->
 The body of `scaled` is abandoned at its syntax error, so whether it waits is unknown: `Ruler.measure`, which calls it
 and satisfies a requirement that never waits, is not reported as one that may wait. `other` is an independent
 error and stays reported.
@@ -4324,12 +4272,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:21:18: Expected expression but got ')'
-error E2004: <fragment>:26:11: Cannot operate on Tally and String
+error E2004: specs/top-level-let/error.a-call-to-a-function-with-an-abandoned-body-from-a-conformer-reports-only-the-syntax-error.maxon:21:17: Expected expression but got ')'
+error E2004: specs/top-level-let/error.a-call-to-a-function-with-an-abandoned-body-from-a-conformer-reports-only-the-syntax-error.maxon:26:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-function-value-naming-a-function-with-an-abandoned-body-reports-only-the-syntax-error -->
-<!-- positions: moved -->
 `scaled` is passed by name where a function type never waits. Its body is abandoned at the syntax error, so whether it
 waits is unknown and the function value is not reported as one that may wait. `other` stays reported.
 ```maxon
@@ -4357,12 +4304,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:6:18: Expected expression but got ')'
-error E2004: <fragment>:11:11: Cannot operate on Tally and String
+error E2004: specs/top-level-let/error.a-function-value-naming-a-function-with-an-abandoned-body-reports-only-the-syntax-error.maxon:7:17: Expected expression but got ')'
+error E2004: specs/top-level-let/error.a-function-value-naming-a-function-with-an-abandoned-body-reports-only-the-syntax-error.maxon:12:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-result-of-a-function-with-an-abandoned-body-stored-into-a-frozen-array-reports-only-the-syntax-error -->
-<!-- positions: moved -->
 `pick` is abandoned at its syntax error, so what its result holds is unknown: storing the result into an array of
 `immutable Box` is not reported as storing mutable data. Storing it into an array of `Box` is clean, and `other`
 stays reported.
@@ -4404,12 +4350,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:15:34: Expected expression but got ')'
-error E2004: <fragment>:20:11: Cannot operate on Tally and String
+error E2004: specs/top-level-let/error.a-result-of-a-function-with-an-abandoned-body-stored-into-a-frozen-array-reports-only-the-syntax-error.maxon:17:33: Expected expression but got ')'
+error E2004: specs/top-level-let/error.a-result-of-a-function-with-an-abandoned-body-stored-into-a-frozen-array-reports-only-the-syntax-error.maxon:22:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.an-undefined-call-as-the-result-of-a-function-stored-into-a-frozen-array-reports-only-the-undefined-call -->
-<!-- positions: moved -->
 `pick` returns the result of `nothere`, which does not exist, so that result is unknown: nothing is concluded about what
 `pick` returns or about the stores of it into either array. `other` stays reported.
 ```maxon
@@ -4450,12 +4395,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:15:15: call to undefined function 'nothere'
-error E2004: <fragment>:20:11: Cannot operate on Tally and String
+error E3004: specs/top-level-let/error.an-undefined-call-as-the-result-of-a-function-stored-into-a-frozen-array-reports-only-the-undefined-call.maxon:17:15: call to undefined function 'nothere'
+error E2004: specs/top-level-let/error.an-undefined-call-as-the-result-of-a-function-stored-into-a-frozen-array-reports-only-the-undefined-call.maxon:22:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-result-passed-through-a-wrapper-of-an-abandoned-function-stored-into-a-frozen-array-reports-only-the-syntax-error -->
-<!-- positions: moved -->
 `pick` is abandoned at its syntax error, and `wrap` returns the result of calling it, so what `wrap` returns is unknown
 too: storing the result of `wrap` into an array of `immutable Box` is not reported as storing mutable data. Storing it
 into an array of `Box` is clean, and `other` stays reported.
@@ -4501,8 +4445,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:15:34: Expected expression but got ')'
-error E2004: <fragment>:24:11: Cannot operate on Tally and String
+error E2004: specs/top-level-let/error.a-result-passed-through-a-wrapper-of-an-abandoned-function-stored-into-a-frozen-array-reports-only-the-syntax-error.maxon:17:33: Expected expression but got ')'
+error E2004: specs/top-level-let/error.a-result-passed-through-a-wrapper-of-an-abandoned-function-stored-into-a-frozen-array-reports-only-the-syntax-error.maxon:26:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-call-to-a-function-whose-head-lost-its-keyword-reports-only-the-lost-head -->
@@ -4584,8 +4528,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:2:21: Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`)
-error E2004: <fragment>:17:11: Cannot operate on ExitCode and String
+error E2015: specs/top-level-let/error.a-typealias-of-an-unknown-type-written-at-several-declarations-reports-the-refusal-once.maxon:2:21: Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`): write 'Missing' itself where 'Reading' is used
+error E2004: specs/top-level-let/error.a-typealias-of-an-unknown-type-written-at-several-declarations-reports-the-refusal-once.maxon:17:11: Cannot operate on ExitCode and String
 ```
 
 <!-- test: error.a-result-of-a-function-returning-an-unknown-type-reports-only-the-unknown-type -->
@@ -4649,7 +4593,6 @@ error E2004: <fragment>:19:11: Cannot operate on ExitCode and String
 ```
 
 <!-- test: error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type -->
-<!-- positions: moved -->
 The reused label in `Counter.make` is reported without losing any fact about `Counter`, so an undefined static
 member and a wrong-arity call to another method of `Counter` are both reported beside it.
 ```maxon
@@ -4684,13 +4627,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2081: <fragment>:13:16: Block label 'outer' is already the label of an enclosing block or declaration (line 12, column 15); an `end 'outer'` could close either, so rename the inner block's label
-error E3004: <fragment>:27:18: call to undefined function 'Counter.nothere'
-error E3036: <fragment>:29:12: 'Counter.bump' expects 2 argument(s) but 3 were provided
+error E2081: specs/top-level-let/error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type.maxon:13:16: Block label 'outer' is already the label of an enclosing block or declaration (line 12, column 15); an `end 'outer'` could close either, so rename the inner block's label
+error E3004: specs/top-level-let/error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type.maxon:26:18: call to undefined function 'Counter.nothere'
+error E3036: specs/top-level-let/error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type.maxon:28:12: 'Counter.bump' expects 2 argument(s) but 3 were provided
 ```
 
 <!-- test: error.a-refused-member-typealias-after-a-method-refuses-the-whole-type -->
-<!-- positions: moved -->
 A member typealias is part of the type, not of the method written above it, so its unknown type refuses `Holder` and
 the read of a missing field of `Holder` is a consequence of that refusal. `other` stays reported.
 ```maxon
@@ -4718,8 +4660,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3011: <fragment>:9:29: Unknown type 'Nowhere'
-error E2004: <fragment>:18:16: Cannot operate on String and int
+error E3011: specs/top-level-let/error.a-refused-member-typealias-after-a-method-refuses-the-whole-type.maxon:8:29: Unknown type 'Nowhere'
+error E2004: specs/top-level-let/error.a-refused-member-typealias-after-a-method-refuses-the-whole-type.maxon:17:16: Cannot operate on String and int
 ```
 
 <!-- test: error.a-refused-extension-supplying-a-required-method-reports-only-the-refusal -->
@@ -4761,7 +4703,6 @@ error E2004: <fragment>:23:11: Cannot operate on Digit and String
 ```
 
 <!-- test: error.a-generic-alias-written-only-inside-an-abandoned-body-of-another-file-reports-only-the-syntax-error -->
-<!-- positions: moved -->
 `collect` spells `Tallies` after its syntax error, so the body is abandoned before the name is read. The spelling that
 was lost is not evidence that `Tallies` is unused. The undefined call in `main` stays reported.
 ```maxon
@@ -4783,12 +4724,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:15: Expected expression but got ')'
-error E3004: <fragment>:14:10: call to undefined function 'nothere'
+error E2004: specs/top-level-let/error.a-generic-alias-written-only-inside-an-abandoned-body-of-another-file-reports-only-the-syntax-error.maxon:9:14: Expected expression but got ')'
+error E3004: specs/top-level-let/error.a-generic-alias-written-only-inside-an-abandoned-body-of-another-file-reports-only-the-syntax-error.maxon:15:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-generic-alias-written-only-in-a-file-that-fails-outright-reports-only-that-failure -->
-<!-- positions: moved -->
 A syntax error inside a generic body fails its whole file, so every name that file spells is lost with it. `larger`
 spells `Tallies` after its syntax error, and the lost spelling is not evidence that `Tallies` is unused. The undefined
 call in `main.maxon` stays reported.
@@ -4816,8 +4756,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:15: Expected expression but got ')'
-error E3004: <fragment>:19:10: call to undefined function 'nothere'
+error E2004: specs/top-level-let/error.a-generic-alias-written-only-in-a-file-that-fails-outright-reports-only-that-failure.maxon:9:14: Expected expression but got ')'
+error E3004: specs/top-level-let/error.a-generic-alias-written-only-in-a-file-that-fails-outright-reports-only-that-failure.maxon:20:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-closure-handed-to-a-refused-function-type-alias-reports-only-the-refusal -->
@@ -4884,7 +4824,6 @@ error E3004: <fragment>:10:9: call to undefined function 'nothere'
 ```
 
 <!-- test: error.constants-initialized-by-a-match-are-each-refused -->
-<!-- positions: moved -->
 A `match` expression is not a constant expression, so a constant whose initializer holds one is refused, and every such constant in the file is reported, the second as well as the first.
 
 ```maxon
@@ -4910,8 +4849,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2045: <fragment>:2:13: Global initializer for 'first' is not a constant expression: '(match 2 'pickFirst'newline 1 gives 10newline 2 gives 20newline default gives 0newline end 'pickFirst')' cannot be evaluated at compile time
-error E2045: <fragment>:8:14: Global initializer for 'second' is not a constant expression: '(match 3 'pickSecond'newline 1 gives 11newline 3 gives 33newline default gives 0newline end 'pickSecond')' cannot be evaluated at compile time
+error E2045: specs/top-level-let/error.constants-initialized-by-a-match-are-each-refused.maxon:2:18: Global initializer for 'firstBlock' is not a constant expression: 'match 2 'pickFirst'' cannot be evaluated at compile time
+error E2045: specs/top-level-let/error.constants-initialized-by-a-match-are-each-refused.maxon:10:19: Global initializer for 'secondBlock' is not a constant expression: 'match 3 'pickSecond'' cannot be evaluated at compile time
 ```
 
 <!-- test: error.a-constant-refused-for-an-unknown-type-leaves-another-files-use-of-it-unreported -->

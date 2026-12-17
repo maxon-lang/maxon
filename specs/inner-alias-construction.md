@@ -152,7 +152,6 @@ names a cure owes a case that takes it"*. So the surface is one spelling over, t
 the author to write.
 
 <!-- test: error.inner-set-alias-literal-keeps-e3076 -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -178,7 +177,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3076: <fragment>:9:16: type 'Nums' can only be constructed from within its own methods; use a static factory method instead
+error E3076: specs/inner-alias-construction/error.inner-set-alias-literal-keeps-e3076.maxon:10:11: type 'Set with ExitCode' can only be constructed from within its own methods; use a static factory method instead
 ```
 
 ### An inner `Set` alias's `create()` builds the same container the literal does
@@ -294,7 +293,6 @@ end 'main'
 A top-level `typealias` is declared in no body, so no body is its own — E3076 stands.
 
 <!-- test: top-level-alias-is-still-restricted -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -311,7 +309,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3076: <fragment>:6:15: type 'Nums' can only be constructed from within its own methods; use a static factory method instead
+error E3076: specs/inner-alias-construction/top-level-alias-is-still-restricted.maxon:7:10: type 'Nums' can only be constructed from within its own methods; use a static factory method instead
 ```
 
 ### Another type's inner alias is still restricted
@@ -320,7 +318,6 @@ The widening is about the body that DECLARES the alias. `Other` did not declare 
 construct it.
 
 <!-- test: another-types-inner-alias-is-restricted -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -352,7 +349,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3076: <fragment>:16:16: type 'Nums' can only be constructed from within its own methods; use a static factory method instead
+error E3076: specs/inner-alias-construction/another-types-inner-alias-is-restricted.maxon:17:11: type 'Nums' can only be constructed from within its own methods; use a static factory method instead
 ```
 
 ### A free function may not construct another type's inner alias
@@ -360,7 +357,6 @@ error E3076: <fragment>:16:16: type 'Nums' can only be constructed from within i
 The same rule from outside every type body.
 
 <!-- test: free-function-inner-alias-is-restricted -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -386,7 +382,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3076: <fragment>:15:15: type 'Nums' can only be constructed from within its own methods; use a static factory method instead
+error E3076: specs/inner-alias-construction/free-function-inner-alias-is-restricted.maxon:16:10: type 'Nums' can only be constructed from within its own methods; use a static factory method instead
 ```
 
 ### An inner alias naming a USER type's generic instance keeps E3076
@@ -397,7 +393,6 @@ here `IntPair.create(…)` — is real. The widening does not reach it: only the
 outside the declaring type may mint.
 
 <!-- test: user-generic-inner-alias-keeps-e3076 -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -423,7 +418,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3076: <fragment>:16:19: type 'IntPair' can only be constructed from within its own methods; use a static factory method instead
+error E3076: specs/inner-alias-construction/user-generic-inner-alias-keeps-e3076.maxon:16:19: type 'Pair with ExitCode' can only be constructed from within its own methods; use a static factory method instead
 ```
 
 ### ⭐ …and the CURE THAT DIAGNOSTIC PRESCRIBES ACTUALLY WORKS
@@ -827,7 +822,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:11: Unsupported: a struct literal naming `Idx`, a ranged numeric typealias declared by `Plain` — a number declares no fields to write, so write the number itself. `{}` on an inner alias builds the EMPTY CONTAINER a container alias denotes, and a numeric alias denotes no container
+error E2015: specs/inner-alias-construction/ranged-inner-alias-has-nothing-to-construct.maxon:8:11: Unsupported: a literal of 'Idx', a typealias of a number, which has no fields to write: write the number itself
 ```
 
 ### A written field is refused — the literal is the EMPTY container
@@ -836,7 +831,6 @@ error E2015: <fragment>:8:11: Unsupported: a struct literal naming `Idx`, a rang
 between the braces is refused where it stands rather than checked against a layout that does not exist.
 
 <!-- test: written-field-on-a-container-alias-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -860,7 +854,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:9:16: Unsupported: a field written inside `Nums{…}` — the literal builds the EMPTY container `Nums.create()` builds, and a builtin container has no user-writable fields; fill it after creating it
+error E2015: specs/inner-alias-construction/written-field-on-a-container-alias-is-refused.maxon:10:16: Unsupported: a field written in a literal of the container typealias 'Nums', which builds the empty container its create builds: write the literal with no fields
 ```
 
 ### An opaque inner array alias inside a CLOSURE is constructed
@@ -1006,7 +1000,6 @@ static call and in `<Alias> from [...]`. Each refusal below is the one the same 
 file-scope alias beside it.
 
 <!-- test: error.an-inner-alias-shadows-a-file-scope-alias-at-the-static-door -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 99)
 
@@ -1038,7 +1031,6 @@ error E3004: <fragment>:15:20: call to undefined function 'Plain.Items.create'
 ```
 
 <!-- test: error.an-inner-ranged-alias-has-no-static-create -->
-<!-- positions: moved -->
 ```maxon
 type Plain
 	typealias Items = int(0 to 9)
@@ -1060,11 +1052,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:12:20: call to undefined function 'Plain.Items.create'
+error E3004: specs/inner-alias-construction/error.an-inner-ranged-alias-has-no-static-create.maxon:11:20: call to undefined function 'Plain.Items.create'
 ```
 
 <!-- test: error.an-inner-alias-shadows-a-file-scope-alias-at-the-from-door -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 99)
 
@@ -1092,11 +1083,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:15:14: Undefined variable 'Items'
+error E2004: specs/inner-alias-construction/error.an-inner-alias-shadows-a-file-scope-alias-at-the-from-door.maxon:15:14: 'Items' is a type, not a value
 ```
 
 <!-- test: error.an-inner-ranged-alias-takes-no-from -->
-<!-- positions: moved -->
 ```maxon
 type Plain
 	typealias Items = int(0 to 9)
@@ -1118,5 +1108,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:12:14: Undefined variable 'Items'
+error E2004: specs/inner-alias-construction/error.an-inner-ranged-alias-takes-no-from.maxon:11:14: 'Items' is a type, not a value
 ```

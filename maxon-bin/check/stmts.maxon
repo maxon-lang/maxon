@@ -1145,10 +1145,10 @@ function forVariableType(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if not requireSigned64(c, off: lowerOff, t: lowerTy, p: p, ms: ms, errs: errs) then return ast.noType
 	let upperOff = offsetOf(c, p: p, ms: ms, node: ast.forStmtTo(ms.tree(), id: s))
 	if not requireSigned64(c, off: upperOff, t: upperTy, p: p, ms: ms, errs: errs) then return ast.noType
-	let lo = rangeLo(ms.types, reads: p.types, t: lowerTy)
-	var hi = rangeHi(ms.types, reads: p.types, t: upperTy)
+	let lo = heldLo(ms.types, reads: p.types, t: lowerTy)
+	var hi = heldHi(ms.types, reads: p.types, t: upperTy)
 	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
-	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: lo.clone(), maxVal: ast.maxI128(lo, b: hi), inferred: true)
+	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(lo.clone(), hi: ast.maxI128(lo, b: hi)), inferred: true)
 end 'forVariableType'
 
 function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
@@ -1181,7 +1181,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	// A let is a constant that each use fits, so one above i64.max waits for its uses: a literal written so needs one that
 	// admits it (refuseUnadmittedLets), and any other constant, folded from smaller ones, is refused where a use does not
 	// hold it.
-	let wide = not isVar and isConstInt(p, ms: ms, t: t) and ast.typeEntry(ms.types, reads: p.types, t: t).minVal.gt(ast.I128.i64Max())
+	let wide = not isVar and isConstInt(p, ms: ms, t: t) and heldLo(ms.types, reads: p.types, t: t).gt(ast.I128.i64Max())
 	if not wide and not requireSigned64(c, off: initOff, t: t, p: p, ms: ms, errs: errs) 'wide'
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
 		return
@@ -1235,7 +1235,7 @@ export typealias WideLetList = Array with WideLet
 // admitWide notes that the value of e, a constant above i64.max, goes where an integer type holds it: where e reads a let
 // bound to a literal above i64.max, or a closure's capture of one, the literal is admitted.
 function admitWide(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID)
-	if c.wideLets.count() == 0 or not isConstInt(p, ms: ms, t: t) or not ast.typeEntry(ms.types, reads: p.types, t: t).minVal.gt(ast.I128.i64Max()) 'none'
+	if c.wideLets.count() == 0 or not isConstInt(p, ms: ms, t: t) or not heldLo(ms.types, reads: p.types, t: t).gt(ast.I128.i64Max()) 'none'
 		return
 	end 'none'
 	let node = ast.through(ms.tree(), e: e)
@@ -1310,7 +1310,7 @@ function keptAlias(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.N
 	if arithmetic != node 'fallback'
 		let value = ast.tryFallback(ms.tree(), e: node)
 		let given = ast.nodeType(c.typing, node: value) if value != 0 else ast.noType
-		if value != 0 and given != p.builtins.neverTy and not (isConstInt(p, ms: ms, t: given) and intRangeHolds(ms.types, reads: p.types, dst: alias, v: rangeLo(ms.types, reads: p.types, t: given))) 'outside'
+		if value != 0 and given != p.builtins.neverTy and not (isConstInt(p, ms: ms, t: given) and intRangeHolds(ms.types, reads: p.types, dst: alias, v: heldLo(ms.types, reads: p.types, t: given))) 'outside'
 			return t
 		end 'outside'
 	end 'fallback'
@@ -1501,11 +1501,12 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		return
 	end 'badTarget'
 	ast.setNodeType(c.typing, node: targetNode, ty: target)
-	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: target, errs: errs)
+	let placeBrand = brandOf(c, p: p, ms: ms, e: targetNode)
+	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: target, errs: errs, brand: placeBrand)
 	if value == ast.noType then return
 	if k == ast.NodeKind.nameExpr and not namesAssignable(c, node: targetNode) then return
 	let at = ms.tree().nameExprStart(targetNode) if deferredField else placeOffset(c, p: p, ms: ms, place: targetNode)
-	if not coerce(c, p: p, ms: ms, node: valueNode, at: at, src: value, target: target, wrong: wrong, errs: errs) 'refused'
+	if not coerce(c, p: p, ms: ms, node: valueNode, at: at, src: value, target: target, wrong: wrong, errs: errs, brand: placeBrand) 'refused'
 		return
 	end 'refused'
 	_ = refusesAssignedBrand(c, p: p, ms: ms, target: targetNode, value: valueNode, wrong: wrong, at: at, errs: errs)
@@ -1606,7 +1607,8 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'typed'
 		return
 	end 'inferred'
-	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs)
+	let retBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retBrand
+	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs, brand: retBrand)
 	if t == ast.noType then return
 	if refusesRefusedConstant(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, errs: errs) then return
 	if convertsInteger(p, ms: ms, src: t, dst: ret) or convertsFloat(p, ms: ms, src: t, dst: ret) 'converts'
@@ -1616,14 +1618,15 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: ret, kind: ast.TypeKind.funcTy) 'function'
 		// A return re-brands a function value of the right shape, as in maxon.
 		if not shapeFits(p, ms: ms, src: t, dst: ret) 'shape'
-			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.functionShapeReturned(clashName(p, ms: ms, t: ret, other: t), got: clashName(p, ms: ms, t: t, other: ret)), errs: errs)
+			let names = clashNames(p, ms: ms, a: ret, b: t)
+			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.functionShapeReturned(names.first, got: names.second), errs: errs)
 		end 'shape'
 		return
 	end 'function'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).result == ast.ResultConv.resultBorrowed and lendsContents(p, ms: ms, t: t, want: ret) 'contents'
 		return
 	end 'contents'
-	_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, wrong: Mismatch.returned, errs: errs)
+	_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, wrong: Mismatch.returned, errs: errs, brand: retBrand)
 end 'checkReturn'
 
 // checkThrow types a throw, which fails with a case of an error enum or a value of an error union.
@@ -1734,7 +1737,7 @@ function requireErrorsEnded(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	for error in errors 'errors'
 		let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: error)
 		if lacking.missing 'cannotDrop'
-			let why = lackWhyText(ms.types, reads: p.types, info: lacking, capName: "Droppable")
+			let why = lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
 			failAt(c, p: p, ms: ms, node: node, code: diag.errNotDroppable, msg: "this try drops the error it catches without naming it, but '{nameOfType(p, ms: ms, t: error)}' cannot be dropped ({why}): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value", errs: errs)
 			return
 		end 'cannotDrop'

@@ -42,7 +42,6 @@ end 'main'
 
 <!-- test: error.a-registry-segment-cannot-be-closed-by-a-reader -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 Every thread reads a registry `default`, so no thread may unmap it under the others.
 ```maxon
 // TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)

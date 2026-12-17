@@ -162,7 +162,7 @@ end 'Keeper'
 
 function main() returns ExitCode
 	let k = Keeper.make(tag: 3)
-	return (k.bag.n + k.tag) as ExitCode
+	return try (k.bag.n + k.tag) as ExitCode otherwise panic("k.bag.n + k.tag is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -179,7 +179,7 @@ function add(_ Num = 1, _ Num = 2, tag Num) returns Num
 end 'add'
 
 function main() returns ExitCode
-	return add(tag: 3) as ExitCode
+	return try add(tag: 3) as ExitCode otherwise panic("add(tag: 3) is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -210,7 +210,7 @@ end 'Keeper'
 
 function main() returns ExitCode
 	let k = Keeper.make(tag: 3)
-	return (k.bag.n + k.tag) as ExitCode
+	return try (k.bag.n + k.tag) as ExitCode otherwise panic("k.bag.n + k.tag is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -264,7 +264,7 @@ function main() returns ExitCode
 	total = try total + sides(Shape.rect(2, height: 7)) otherwise panic("out of range")
 	total = try total + sides(Shape.circle(9)) otherwise panic("out of range")
 	_ = bump()
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("total is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -287,7 +287,7 @@ function f(_ Small = 3, _ SourceLineNumber = __line__, tag Num) returns Num
 end 'f'
 
 function main() returns ExitCode
-	return f(tag: 7) as ExitCode
+	return try f(tag: 7) as ExitCode otherwise panic("f(tag: 7) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -312,7 +312,7 @@ function f(_ Small = 3, _ Big = wide(), tag Num) returns Num
 end 'f'
 
 function main() returns ExitCode
-	return f(tag: 7) as ExitCode
+	return try f(tag: 7) as ExitCode otherwise panic("f(tag: 7) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -374,7 +374,7 @@ end 'f'
 function main() returns ExitCode
 	let p = async f(tag: 5)
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("r is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -397,7 +397,7 @@ function fText(_ Small = 3, _ SourceLineNumber = __line__, tag String) returns N
 end 'fText'
 
 function main() returns ExitCode
-	return (f(tag: 7) + fText(tag: "two")) as ExitCode
+	return try (f(tag: 7) + fText(tag: "two")) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -428,7 +428,7 @@ typealias NumBox = Box with Num
 function main() returns ExitCode
 	let b = NumBox.create(4)
 	let got = b.put(value: 6)
-	return got as ExitCode
+	return try got as ExitCode otherwise panic("got is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -467,7 +467,6 @@ kept
 
 <!-- test: error.a-message-whose-handler-writes-its-parameter-after-a-discard-refuses-a-shared-value -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The message's first parameter is a defaulted `_`, so `p` is the second parameter and the second payload slot. A handler that writes `p` may not be sent a read-only value both threads reach.
 ```maxon
 typealias Cells = Array with Integer
@@ -539,7 +538,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: error.a-message-with-an-interface-parameter-before-a-discard-refuses-a-shared-value -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An interface-typed first parameter takes a witness half in the payload slot after its own, so `p` is the fourth payload slot but the third parameter.
 ```maxon
 interface Describable
@@ -746,7 +744,7 @@ end 'Gadget'
 
 function main() returns ExitCode
 	let g = Gadget.create()
-	return (g.m(tag: 3) + g.mText(tag: "s")) as ExitCode
+	return try (g.m(tag: 3) + g.mText(tag: "s")) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -774,7 +772,7 @@ end 'f'
 
 function main() returns ExitCode
 	let x = 5
-	return f(x, tag: 1) as ExitCode
+	return try f(x, tag: 1) as ExitCode otherwise panic("f(x, tag: 1) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -805,7 +803,7 @@ end 'g'
 
 function main() returns ExitCode
 	let x = 5
-	return g(x, shape: Shape.rect(2, height: 7)) as ExitCode
+	return try g(x, shape: Shape.rect(2, height: 7)) as ExitCode otherwise panic("g(x, shape: Shape.rect(2, height: 7)) is not an exit code")
 end 'main'
 ```
 ```exitcode

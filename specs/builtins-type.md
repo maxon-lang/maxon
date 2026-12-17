@@ -229,7 +229,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:21: '__Builtins.bitsToFloat' requires an argument of type int, but its argument is float
+error E3005: specs/builtins-type/builtins-type.error.bits-to-float-float-arg.maxon:3:21: '__Builtins.bitsToFloat' requires an integer, but its argument is float
 ```
 
 <!-- test: builtins-type.error.bits-to-float-managed-arg -->
@@ -246,7 +246,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:21: '__Builtins.bitsToFloat' requires an argument of type int, but its argument is String
+error E3005: <fragment>:3:21: '__Builtins.bitsToFloat' requires an argument of type FullRangeInt, but its argument is String
 ```
 
 <!-- test: builtins-type.error.bits-to-float-bool-arg -->
@@ -259,7 +259,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:21: '__Builtins.bitsToFloat' requires an argument of type int, but its argument is bool
+error E3005: <fragment>:3:21: '__Builtins.bitsToFloat' requires an argument of type FullRangeInt, but its argument is bool
 ```
 
 <!-- test: builtins-type.error.float-to-bits-int-arg -->

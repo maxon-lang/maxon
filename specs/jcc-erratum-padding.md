@@ -59,7 +59,7 @@ function spin(rounds Rounds) returns Rounds
 end 'spin'
 
 function main() returns ExitCode
-	return spin(1000)
+	return try spin(1000) as ExitCode otherwise panic("spin(1000) is not an exit code")
 end 'main'
 ```
 ```exitcode

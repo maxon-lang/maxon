@@ -337,7 +337,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-leaf-type.maxon:14:2: Unsupported: field 'label' of the `Inner` backing is declared `String`, which has no constant a struct backing can hold — a backing field is an integer, a `bool`, a float, a PAYLOAD-FREE enum, or a declared `type` whose own fields are again those, because the select that reads one field produces a single i64 per case and a nested record is DESCENDED INTO rather than selected. A `String`, a `Character`, an array, an interface, a function, or a payload-bearing union is a heap value that i64 would only be an address of
+error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-leaf-type.maxon:14:2: Unsupported: the constant written for field 'label' of the `Inner` backing, which is declared `String` — a backing field takes an INT literal for an integer field, a `true`/`false` for a `bool` field, an int or float literal for a float field, `<ThatEnum>.<case>` of THAT enum for a field of a declared enum, and a nested constant of THAT type (a literal or a factory call) for a field of a declared `type`
 ```
 
 ### Error: a nested constant short of one of ITS fields
@@ -532,7 +532,6 @@ identity check rather than by the domain — the constant written for it can nev
 compiler-minted type.
 
 <!-- test: error.nested-struct-backing-tuple-field -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -552,7 +551,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-tuple-field.maxon:11:2: Unsupported: the constant written for field 'pair' of the `Meta` backing, which is declared `(Wide, Wide)` — a backing field takes an INT literal for an integer field, a `true`/`false` for a `bool` field, an int or float literal for a float field, `<ThatEnum>.<case>` of THAT enum for a field of a declared enum, and a nested constant of THAT type (a literal or a factory call) for a field of a declared `type`
+error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-tuple-field.maxon:12:2: Unsupported: the constant written for field 'pair' of the `Meta` backing, which is declared `(Wide, Wide)` — a backing field takes an INT literal for an integer field, a `true`/`false` for a `bool` field, an int or float literal for a float field, `<ThatEnum>.<case>` of THAT enum for a field of a declared enum, and a nested constant of THAT type (a literal or a factory call) for a field of a declared `type`
 ```
 
 ### Error: a field typed by a LISTED STDLIB record

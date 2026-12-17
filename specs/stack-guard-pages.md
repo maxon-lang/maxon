@@ -46,7 +46,6 @@ On `wasm32-wasi` the engine owns the stack, and running out of it is wasmtime's 
 
 <!-- test: error.a-recursion-among-unguarded-functions-fails-the-build -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 `__probe_descend` is tier source, so its prologue carries no stack guard and its stack never grows; a
 recursion there would run on whatever stack it was entered from until it ran off the bottom. No margin bounds
 a recursion, so the build refuses it at the function that reaches itself. The crossing from `main` goes through
@@ -81,7 +80,6 @@ error E5004: <fragment>:7:10: '__probe_descend' has no stack guard and reaches i
 
 <!-- test: error.an-unguarded-chain-wider-than-the-guard-margin-fails-the-build -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 ⭐ **THE BOUND IS ON THE WHOLE CHAIN, NOT ON ONE FRAME.** `__probe_wide` keeps two hundred words live across
 its call to `__probe_leaf`, so its frame alone is over a kilobyte, and the chain `__probe_enter` →
 `__probe_wide` → `__probe_leaf` runs below the last guarded frame with nothing to grow the stack under it. The

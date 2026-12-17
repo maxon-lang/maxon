@@ -19,7 +19,6 @@ is counted, so it is dropped once.
 ## Tests
 
 <!-- test: an-awaited-async-result-keeps-the-immutable-return -->
-<!-- positions: moved -->
 `fetch` returns `immutable Box`, so the awaited result is frozen and a write through it is refused.
 
 ```maxon
@@ -46,7 +45,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:19:2: cannot write 'n' through 'b', which is immutable
+error E3197: specs/moves-across-awaits/an-awaited-async-result-keeps-the-immutable-return.maxon:19:2: 'b.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
 <!-- test: an-awaited-async-result-of-an-immutable-return-is-read -->
@@ -82,7 +81,6 @@ end 'main'
 ```
 
 <!-- test: a-unique-payload-handed-to-a-consuming-constructor-ends-its-union -->
-<!-- positions: moved -->
 `Box.wrap` stores the `token` payload, which moves it out of the `var` union `slot`, so `tally(slot)` reads a union whose payload has left.
 
 ```maxon
@@ -131,7 +129,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:42:68: use of moved value 'slot': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/moves-across-awaits/a-unique-payload-handed-to-a-consuming-constructor-ends-its-union.maxon:41:68: use of moved value 'slot': its ownership moved to a 'match consumes'
 ```
 
 <!-- test: a-let-bound-to-a-borrowed-call-result-is-written-like-a-var -->

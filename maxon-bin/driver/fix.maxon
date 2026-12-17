@@ -8,9 +8,6 @@ let trapSkipLine = "<!-- skip: language difference: arithmetic that can fail nee
 
 let panicWord = "panic"
 
-// positionsMovedLine tells the runner to compare the diagnostics of a fixed test without their positions, which the fixes moved.
-let positionsMovedLine = "<!-- positions: moved -->\n"
-
 // CodeSkipKind is what a row of the skip table matches a test by.
 enum CodeSkipKind
 	// pair is the first code that maxon expects and the first code that minimaxon reports for the same program.
@@ -157,17 +154,15 @@ let everyTestOfFile = "*"
 typealias Flags = Array with bool
 
 // Kept is what fix leaves alone in a test that expects a compile error and that minimaxon refuses with the code it expects:
-// the errors the test expects, as diagnosticPlaces writes them, and every diagnostic but a missing try, an owner of a service
-// left unended and a message that calls through an interface that does not require service. The check reports every missing
-// try of a function, so where maxon's test has one that it is about and a later operation that maxon checks at run time, both
-// are reported, and only the second gets its try; maxon's test lets its services run on past main, whose ends the conversion
+// the errors the test expects, as the places its block names them (namedPlace), and every diagnostic but a missing try, an owner
+// of a service left unended and a message that calls through an interface that does not require service. The check reports every
+// missing try of a function, so where maxon's test has one that it is about and a later operation that maxon checks at run time,
+// both are reported, and only the second gets its try; maxon's test lets its services run on past main, whose ends the conversion
 // writes as it does in a test that runs; and maxon's message may call through any interface, which is one that requires
-// service here. A diagnostic is an expected one when it names the
-// expected place, or only its line where the test's positions are moved, whose columns are not minimaxon's; an expectation
-// that names no place keeps every error of its code.
+// service here. A diagnostic is an expected one when it is of the code of an expected error and on its line, whose column is not
+// minimaxon's; an expectation that names no place keeps every error of its code.
 type Kept
 	var places as StringArray
-	var moved as bool
 	var sections as SourceSections
 	// tryOnly is whether the fixes made are only the missing tries, the ends of owners, the requirements of service and the
 	// copies that maxon makes where minimaxon writes them, the ones that never touch an error a test is about, which
@@ -175,13 +170,18 @@ type Kept
 	var tryOnly as bool
 
 	static function none() returns Kept
-		return Kept{places: StringArray.create(0), moved: false, sections: SourceSections.create(0), tryOnly: false}
+		return Kept{places: StringArray.create(0), sections: SourceSections.create(0), tryOnly: false}
 	end 'none'
 
 	// of is what a test whose maxoncstderr block is expected keeps, display naming its spec file.
 	static function of(test SpecTest, expected String, display String, sections SourceSections, tryOnly bool) returns Kept
+		var places = StringArray.create(0)
 		let wanted = trimSpace(replaceText(expected, needle: "specs/{fileStem(display)}/{test.name}.maxon", replacement: fragmentToken)).clone()
-		return Kept{places: diagnosticPlaces(wanted).split(newlineText), moved: test.positionsMoved, sections: sections.clone(), tryOnly: tryOnly}
+		for line in wanted.split(newlineText) 'lines'
+			let named = namedPlace(line)
+			if named.isSome() then places.push(named.unwrap())
+		end 'lines'
+		return Kept{places: places, sections: sections.clone(), tryOnly: tryOnly}
 	end 'of'
 
 	// isActive is whether the program is a test's that keeps its expected errors.
@@ -195,22 +195,44 @@ type Kept
 	function leaves(e diag.CompileError) returns bool
 		if e.fix.isKind(diag.FixKind.cast) then return true
 		if tryOnly and e.code != diag.errUncheckedFailure and not isOwnerFix(e.fix) and not e.fix.isKind(diag.FixKind.requiresService) and not e.fix.isKind(diag.FixKind.copyClone) then return true
-		let got = diagnosticPlaces(diagnosticText(e, sections: sections))
+		let named = namedPlace(diagnosticText(e, sections: sections))
+		if not named.isSome() then return false
+		let got = named.unwrap()
 		for want in places 'places'
 			if got == want or got.startsWith("{want}{placeEnd}") then return true
-			if moved and withoutColumn(got) == withoutColumn(want) then return true
 		end 'places'
 		return false
 	end 'leaves'
 end 'Kept'
 
-// withoutColumn is a place `<fragment>:line:column` without its column, and any other place as it is.
+// placeEnd ends the place of a diagnostic, before its message.
+let placeEnd = ": "
+
+// namedPlace is the code of the error that a line of a maxoncstderr block lists and the line of the fragment that it names, or
+// its code alone where it names none, and nothing for a line that lists no error. fix mends a test whose block is another
+// compiler's text, whose words and columns are not this compiler's, so which error the block expects is what a code and a line say.
+function namedPlace(line String) returns Option with String
+	let codeEnd = offsetBy(errorLinePrefix.byteLength(), by: diagnosticCodeWidth)
+	if not line.startsWith(errorLinePrefix) or line.byteLength() < codeEnd then return Option.none
+	let head = line.sliceBytes(0, endPos: codeEnd)
+	if not matchesAt(line, at: codeEnd, needle: placeEnd) then return Option.some(head.clone())
+	let placeStart = offsetBy(codeEnd, by: placeEnd.byteLength())
+	var at = placeStart
+	while at < line.byteLength() and not matchesAt(line, at: at, needle: placeEnd) 'place'
+		at = offsetBy(at, by: 1)
+	end 'place'
+	let place = line.sliceBytes(placeStart, endPos: at)
+	if not place.contains(fragmentToken) then return Option.some(head.clone())
+	return Option.some("{head}{placeEnd}{withoutColumn(place)}")
+end 'namedPlace'
+
+// withoutColumn is a place `<fragment>:line:column` without its column, and a place that has none as it is.
 function withoutColumn(place String) returns String
 	var at = place.byteLength()
 	while at > 0 and place.byteAt(at - 1) != colonByte 'colon'
 		at = at - 1
 	end 'colon'
-	if at == 0 or not place.contains(fragmentToken) then return place.clone()
+	if at == 0 then return place.clone()
 	return place.sliceBytes(0, endPos: at - 1).clone()
 end 'withoutColumn'
 
@@ -225,7 +247,7 @@ type FixProgram
 	var inLibrary as bool
 	// stagedModule is the library module the program is staged in, when it is in the library tier (ast.ModuleTier.stagedModule).
 	var stagedModule as String
-	// targets are the targets the program is checked for (fixTargets).
+	// targets are the targets the program is checked for: every one it may run on, since the range of ExitCode and a conditional's branch are the target's.
 	var targets as ast.TargetList
 	// kept is the errors that a test expects, which fix leaves alone (Kept).
 	var kept as Kept
@@ -248,8 +270,7 @@ type FixProgram
 	var entry as ast.ProgramEntry
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
-		let targets = fixTargets(candidates, files: files)
-		return FixProgram{base: given.blank(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, entry: ast.ProgramEntry.main()}
+		return FixProgram{base: given.blank(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: candidates.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, entry: ast.ProgramEntry.main()}
 	end 'make'
 
 	function fileIndex(path String) returns Option with Count
@@ -365,21 +386,6 @@ type FixOutcome
 	end 'fileAt'
 end 'FixOutcome'
 
-// fixTargets are the targets fix checks a program for, of the candidates it may run on: each of them when a file holds a
-// conditional, whose branches differ by target, so that every branch is fixed whatever system fix runs on, and otherwise
-// the first, since the program then checks the same for each.
-function fixTargets(candidates ast.TargetList, files project.SourceFileList) returns ast.TargetList
-	for i in 0 upto files.count() 'files'
-		if files.get(i).text.contains(conditionalMark) then return candidates.clone()
-	end 'files'
-	var first = ast.TargetList.create(0)
-	first.push((try candidates.get(0) otherwise panic("candidates: index out of range")).clone())
-	return first
-end 'fixTargets'
-
-// conditionalMark begins a conditional of the source (`#if os(...)`).
-let conditionalMark = "#if"
-
 // SharedLibraryOption is the library checked once for a target, or nothing when each check checks it again.
 typealias SharedLibraryOption = Option with SharedLibrary
 
@@ -421,7 +427,7 @@ end 'knownTargetIndex'
 function checkFixing(prog FixProgram, libraries FixLibraries) returns diag.ErrorList
 	var all = diag.ErrorList.create(0)
 	for t in 0 upto prog.targets.count() 'targets'
-		let errs = checkFixingFor(prog, libraries: libraries, target: prog.targets.get(t))
+		let errs = checkFixingFor(prog, libraries: libraries, target: prog.targets.get(t), reported: t == 0)
 		for i in 0 upto errs.count() 'errors'
 			if not holdsError(all, e: errs.get(i)) then all.push(errs.get(i).clone())
 		end 'errors'
@@ -441,10 +447,13 @@ function holdsError(errs diag.ErrorList, e diag.CompileError) returns bool
 end 'holdsError'
 
 // checkFixingFor is the diagnostics of the program compiled for a target, located in its files, on the library the run shares
-// for the target when there is one and the program gets the library.
-function checkFixingFor(prog FixProgram, libraries FixLibraries, target ast.Target) returns diag.ErrorList
+// for the target when there is one and the program gets the library. Only the compile that is reported prints its timings: the
+// text of a report is allocated before the next compile reads the process's heap figures (HeapUse), so a second report would
+// make those figures depend on its digits.
+function checkFixingFor(prog FixProgram, libraries FixLibraries, target ast.Target, reported bool) returns diag.ErrorList
 	var errs = diag.ErrorList.create(0)
 	var loaded = loadedForFixing(prog, libraries: libraries, target: target, errs: errs)
+	loaded.options.timings = loaded.options.timings and reported
 	compileLoaded(loaded.project, first: loaded.first, ready: Ready.none(), output: "", options: loaded.options, errs: errs)
 	diag.sortErrors(errs)
 	return errs
@@ -1304,13 +1313,18 @@ end 'prepareSharedRuntimes'
 // fixTargetOf is the target fix compiles a spec test for when it asks what the test's program reports: the first the test
 // runs for (runTargets), by its place among the compiler's targets, so that the answer is the same on every system.
 function fixTargetOf(test SpecTest) returns Count
-	let target = (try runTargets(test).get(0) otherwise panic("runTargets: index out of range")).name()
+	let target = fixTarget(test).name()
 	let known = ast.knownTargets()
 	for i in 0 upto known.count() 'targets'
 		if known.get(i).name() == target then return i
 	end 'targets'
 	panic("fix: {target} is no target of the compiler")
 end 'fixTargetOf'
+
+// fixTarget is the target that fixTargetOf places, whose maxoncstderr block a fixed test is held to and minted into.
+function fixTarget(test SpecTest) returns ast.Target
+	return (try runTargets(test).get(0) otherwise panic("runTargets: index out of range")).clone()
+end 'fixTarget'
 
 // gateHonours is what the gate's run of the spec tests honours, whichever host fix runs on, so that fix mends the tests that run
 // there: no test that reaches a real external host, as maxon's runner runs none by default, and every capability of a host, since
@@ -1325,7 +1339,7 @@ function codeMismatchOf(shared SharedRuntimes, exe String, test SpecTest, text S
 	if not test.hasSource or skipReasonFor(test, text: text, target: try ast.knownTargets().get(at) otherwise panic("knownTargets: index out of range"), honours: gateHonours).isSome() 'unrun'
 		return Option.none
 	end 'unrun'
-	let expected = expectedFirstCode(test, text: text)
+	let expected = expectedFirstCode(test, text: text, target: fixTarget(test))
 	if not expected.isSome() then return Option.none
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	compileAsRun(shared, exe: exe, test: test, source: source, sections: splitSections(source), errs: found)
@@ -1350,7 +1364,7 @@ function expectedRuleSkip(skips CodeSkips, file String, test SpecTest, text Stri
 	end 'unrun'
 	let named = skipLineOf(skips, probe: CodeSkip.naming(file.clone(), test: test.name.clone(), line: ""))
 	if named.isSome() then return named
-	for code in expectedCodes(test, text: text) 'codes'
+	for code in expectedCodes(test, text: text, target: fixTarget(test)) 'codes'
 		let line = skipLineOf(skips, probe: CodeSkip.expecting(code.clone(), line: ""))
 		if line.isSome() then return line
 	end 'codes'
@@ -1464,15 +1478,16 @@ function fixSpecTestPass(shared SharedRuntimes, libraries FixLibraries, given Op
 		// A code that the table pairs with the expected one skips the test only where fixing does not get past it
 		// (unreachedSkipLine): a fix of an earlier diagnostic that reaches the expected error is the test's to run.
 		let pair = mismatch.unwrap()
-		fixSpecTest(libraries, given: given, test: test, text: text, display: display, skips: skips, expected: Option.some(pair.expected.clone()), result: result, choices: choices)
+		fixSpecTest(shared, libraries: libraries, given: given, exe: exe, test: test, text: text, display: display, skips: skips, expected: Option.some(pair.expected.clone()), result: result, choices: choices)
 		return result
 	end 'mismatched'
-	if stopsElsewhereInGrammar(test, text: text, display: display, found: found) 'grammar'
-		result.edits.push(syntax.Edit.make(test.markerEnd, until: test.markerEnd, replacement: positionsMovedLine))
+	let grammar = grammarMint(test, text: text, display: display, found: found)
+	if grammar.count() > 0 'grammar'
+		result.edits.append(grammar.clone())
 		return result
 	end 'grammar'
 	if isFixable(test, text: text) 'runs'
-		fixSpecTest(libraries, given: given, test: test, text: text, display: display, skips: skips, expected: Option.none, result: result, choices: choices)
+		fixSpecTest(shared, libraries: libraries, given: given, exe: exe, test: test, text: text, display: display, skips: skips, expected: Option.none, result: result, choices: choices)
 	end 'runs' else if isFixableBlock(test, text: text) and not passesAsRun(test, text: text, display: display, found: found) 'refused'
 		fixAroundExpected(shared, libraries: libraries, given: given, exe: exe, test: test, text: text, display: display, result: result, choices: choices)
 	end 'refused'
@@ -1481,25 +1496,31 @@ end 'fixSpecTestPass'
 
 // passesAsRun is whether a test that expects a compile error gets what it expects from found, what the runner's compile of it
 // reported, so that fixing has nothing to mend.
-function passesAsRun(test SpecTest, text String, display String, found diag.ErrorList) returns bool
-	let fence = fenceText(test, text: text, base: compilerErrorFence, target: hostTarget())
-	if not fence.isSome() then return false
-	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
-	return checkSpecError(test, expected: fence.unwrap(), stem: fileStem(display), errs: found, sections: splitSections(source)).outcome == TestOutcome.testPassed
+function passesAsRun(test SpecTest, text String, display String, mutates found diag.ErrorList) returns bool
+	let checked = checkedAsRun(test, text: text, display: display, found: found)
+	if not checked.isSome() then return false
+	return checked.unwrap().outcome == TestOutcome.testPassed
 end 'passesAsRun'
 
-// stopsElsewhereInGrammar is whether a test that expects maxon's parser to refuse its source gets the syntax error it expects
-// from found, what the runner's compile of it reported, at another place: each parser stops where its own grammar does (docs/DIFFERENCES.md,
-// Where it differs from Maxon: A syntax error is the grammar's), so its positions are marked moved, and only where they differ.
-function stopsElsewhereInGrammar(test SpecTest, text String, display String, found diag.ErrorList) returns bool
-	if test.positionsMoved or found.count() == 0 or found.get(0).code != diag.errExpectedToken then return false
-	let expected = expectedFirstCode(test, text: text)
-	if not expected.isSome() or expected.unwrap() != diag.errExpectedToken then return false
-	if passesAsRun(test, text: text, display: display, found: found) then return false
-	var moved = test.clone()
-	moved.positionsMoved = true
-	return passesAsRun(moved, text: text, display: display, found: found)
-end 'stopsElsewhereInGrammar'
+// checkedAsRun is how the diagnostics found, what the runner's compile of the test reported, meet the test's maxoncstderr block of
+// the fix target, or nothing for a test that has none.
+function checkedAsRun(test SpecTest, text String, display String, mutates found diag.ErrorList) returns Option with TestResult
+	if not resultFence(test, base: compilerErrorFence, target: fixTarget(test)).isSome() then return Option.none
+	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
+	return Option.some(checkSpecError(test, text: text, stem: fileStem(display), target: fixTarget(test), errs: found, sections: splitSections(source)))
+end 'checkedAsRun'
+
+// grammarMint is the edit that gives a test that expects maxon's parser to refuse its source the syntax error that found, what the
+// runner's compile of it reported, holds, where its block lists that error at another place or in other words: each parser stops where
+// its own grammar does (docs/DIFFERENCES.md, Where it differs from Maxon: A syntax error is the grammar's).
+function grammarMint(test SpecTest, text String, display String, mutates found diag.ErrorList) returns syntax.Edits
+	if found.count() == 0 or found.get(0).code != diag.errExpectedToken then return syntax.Edits.create(0)
+	let expected = expectedFirstCode(test, text: text, target: fixTarget(test))
+	if not expected.isSome() or expected.unwrap() != diag.errExpectedToken then return syntax.Edits.create(0)
+	let checked = checkedAsRun(test, text: text, display: display, found: found)
+	if not checked.isSome() then return syntax.Edits.create(0)
+	return checked.unwrap().mint.clone()
+end 'grammarMint'
 
 // fixAroundExpected adds to edits the fixes, the missing tries and the language's other differences, of a test that expects a
 // compile error and that minimaxon refuses with the code it expects beside others, but for the errors the test expects (Kept).
@@ -1513,7 +1534,7 @@ end 'fixAroundExpected'
 
 // mendAroundExpected is one try of fixAroundExpected, of the fixes that tryOnly allows, and says whether it changed the test.
 function mendAroundExpected(shared SharedRuntimes, libraries FixLibraries, given Options, exe String, test SpecTest, text String, display String, tryOnly bool, mutates result FixResult, choices bool) returns bool
-	let fence = fenceText(test, text: text, base: compilerErrorFence, target: hostTarget())
+	let fence = fenceText(test, text: text, base: compilerErrorFence, target: fixTarget(test))
 	if not fence.isSome() then return false
 	let expected = fence.unwrap().clone()
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
@@ -1523,22 +1544,32 @@ function mendAroundExpected(shared SharedRuntimes, libraries FixLibraries, given
 	let outcome = fixProgram(prog, libraries: libraries, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
 	if not outcome.anyChanged() then return false
 	let fixed = fixedBlock(source, sections: sections, outcome: outcome)
-	let fixedSections = splitSections(fixed)
-	var errs = diag.ErrorList.create(0)
-	compileAsRun(shared, exe: exe, test: test, source: fixed, sections: fixedSections, errs: errs)
-	if errs.count() == 0 then result.left = discarded(exe)
-	// The layout of a file the fixes changed may move the lines of the files after it, and then the test's positions are marked
-	// moved, as fixSpecTest marks them.
-	var moved = test.clone()
-	moved.positionsMoved = true
-	let stays = checkSpecError(test, expected: expected, stem: fileStem(display), errs: errs, sections: fixedSections).outcome == TestOutcome.testPassed
-	if not stays and checkSpecError(moved, expected: expected, stem: fileStem(display), errs: errs, sections: fixedSections).outcome != TestOutcome.testPassed then return false
+	let verdict = checkedFixed(shared, exe: exe, test: test, text: text, display: display, fixed: fixed, result: result)
+	if verdict.outcome != TestOutcome.testPassed and verdict.mint.count() == 0 then return false
 	result.say(outcome.said)
 	result.tally.countChange(outcome)
-	if not stays and not test.positionsMoved then result.edits.push(syntax.Edit.make(test.markerEnd, until: test.markerEnd, replacement: positionsMovedLine))
-	result.edits.push(syntax.Edit.make(test.sourceStart, until: test.sourceFinish, replacement: fixed))
+	pushFixed(result, test: test, fixed: fixed, mint: verdict.mint)
 	return true
 end 'mendAroundExpected'
+
+// checkedFixed compiles fixed, the fixed source of a test, as the runner does, and holds its diagnostics to the test's maxoncstderr
+// block of the fix target: how they meet it, with the rewrite of the block where only its text differs.
+function checkedFixed(shared SharedRuntimes, exe String, test SpecTest, text String, display String, fixed String, mutates result FixResult) returns TestResult
+	let sections = splitSections(fixed)
+	var errs = diag.ErrorList.create(0)
+	compileAsRun(shared, exe: exe, test: test, source: fixed, sections: sections, errs: errs)
+	if errs.count() == 0 then result.left = discarded(exe)
+	return checkSpecError(test, text: text, stem: fileStem(display), target: fixTarget(test), errs: errs, sections: sections)
+end 'checkedFixed'
+
+// pushFixed adds to the edits of a test the fixed source of its program and the minted blocks, in the order of the file: an edit may
+// not begin before the end of the one before it.
+function pushFixed(mutates result FixResult, test SpecTest, fixed String, mint syntax.Edits)
+	var placed = mint.clone()
+	placed.push(syntax.Edit.make(test.sourceStart, until: test.sourceFinish, replacement: fixed.clone()))
+	placed.sortBy(function(a syntax.Edit, b syntax.Edit) gives table.countOrder(a.begin, b: b.begin))
+	result.edits.append(placed)
+end 'pushFixed'
 
 // unparsedSkipPrefix starts the skip line that the conversion gives a test whose converted source minimaxon does not parse,
 // with the parser's message after it (tools/convert/spec.maxon, rejectedKindPrefix).
@@ -1635,11 +1666,11 @@ function foundSkip(skips CodeSkips, left FixLeft, expected Option with String) r
 end 'foundSkip'
 
 // fixSpecTest adds to edits what fixing one test comes to. A test that expects a compile error is changed only when its fixes
-// make the first error the expected one or leave the program clean, and then its positions are marked as moved, which the
-// fixes did; otherwise it is skipped when the table names why for the first code the fixes leave (unreachedSkipLine), the
+// make the first error the expected one or leave the program clean, and then its block is minted when the fixed program's
+// diagnostics are the codes it lists, in order; otherwise it is skipped when the table names why for the first code the fixes leave (unreachedSkipLine), the
 // fixes stopping at a code that makes a pair of the table with the expected one. A program that is clean after the fixes is
 // changed so that the test fails for the one thing missing: the diagnostic.
-function fixSpecTest(libraries FixLibraries, given Options, test SpecTest, text String, display String, skips CodeSkips, expected Option with String, mutates result FixResult, choices bool)
+function fixSpecTest(shared SharedRuntimes, libraries FixLibraries, given Options, exe String, test SpecTest, text String, display String, skips CodeSkips, expected Option with String, mutates result FixResult, choices bool)
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	let sections = splitSections(source)
 	let outcome = fixProgram(specProgram(test, display: display, source: source, sections: sections, given: given), libraries: libraries, expected: expected, watches: haltCodes(skips, expected: expected), only: Option.none, choices: choices)
@@ -1668,8 +1699,8 @@ function fixSpecTest(libraries FixLibraries, given Options, test SpecTest, text 
 		return
 	end 'trap'
 	result.tally.countChange(outcome)
-	if expected.isSome() and not test.positionsMoved 'moved'
-		result.edits.push(syntax.Edit.make(test.markerEnd, until: test.markerEnd, replacement: positionsMovedLine))
-	end 'moved'
-	result.edits.push(syntax.Edit.make(test.sourceStart, until: test.sourceFinish, replacement: fixedBlock(source, sections: sections, outcome: outcome)))
+	let fixed = fixedBlock(source, sections: sections, outcome: outcome)
+	var mint = syntax.Edits.create(0)
+	if expected.isSome() then mint = checkedFixed(shared, exe: exe, test: test, text: text, display: display, fixed: fixed, result: result).mint.clone()
+	pushFixed(result, test: test, fixed: fixed, mint: mint)
 end 'fixSpecTest'

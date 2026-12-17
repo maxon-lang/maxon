@@ -303,7 +303,7 @@ function main() returns ExitCode
 		end 'empty'
 		refusals = refusals + (cursor.current() as Count)
 	end 'many'
-	return refusals as ExitCode
+	return try refusals as ExitCode otherwise panic("refusals is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -395,7 +395,6 @@ end 'main'
 ```
 
 <!-- test: error.the-cursor-roster-is-the-surface -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The refusal RENDERS the roster the dispatch consults, so the sentence cannot claim a member
 the arms do not serve — and a roster member with no arm reaches a panic naming the list
@@ -415,7 +414,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:9:16: Unsupported: `__ManagedMemoryCursor` member 'frobnicate' — the compiler provides current/index/advance/retreat/seek/peek; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-cursor/error.the-cursor-roster-is-the-surface.maxon:10:16: Unsupported: `__ManagedMemoryCursor` member 'frobnicate' — the compiler provides current/index/advance/retreat/seek/peek; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: current-after-the-source-is-cleared-panics -->
@@ -674,7 +673,6 @@ end 'main'
 ```
 
 <!-- test: error.a-cursor-alias-cannot-be-created -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### `Cur.create()` is REFUSED, never a compiler PANIC
 ⛔⛔ **A REFUSAL, NOT A STACK TRACE IN FRONT OF AN AUTHOR.** A cursor is
@@ -697,11 +695,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:6:14: `__ManagedMemoryCursor` static method 'create' — a cursor has no static surface at all, not even `create()`: one exists only because a `__ManagedMemory` handed it out, and `createCursor()` is what mints one
+error E2073: specs/managed-memory-cursor/error.a-cursor-alias-cannot-be-created.maxon:7:14: `__ManagedMemoryCursor` static method 'create' — a cursor has no static surface at all, not even `create()`: one exists only because a `__ManagedMemory` handed it out, and `createCursor()` is what mints one
 ```
 
 <!-- test: error.a-cursor-alias-has-no-other-static-either -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The same sentence for a static that was never going to exist
 The second half of the same defect, through the OTHER door: an unknown static reaches
@@ -719,11 +716,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:6:14: `__ManagedMemoryCursor` static method 'frobnicate' — a cursor has no static surface at all, not even `create()`: one exists only because a `__ManagedMemory` handed it out, and `createCursor()` is what mints one
+error E2073: specs/managed-memory-cursor/error.a-cursor-alias-has-no-other-static-either.maxon:7:14: `__ManagedMemoryCursor` static method 'frobnicate' — a cursor has no static surface at all, not even `create()`: one exists only because a `__ManagedMemory` handed it out, and `createCursor()` is what mints one
 ```
 
 <!-- test: error.a-cursor-alias-create-is-refused-as-a-value -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The READ door asks the same roster as the call door, so `Cur.create` is the cursor's own refusal and never a
 claim that `create` is a method.
@@ -738,11 +734,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:6:14: `__ManagedMemoryCursor` static method 'create' — a cursor has no static surface at all, not even `create()`: one exists only because a `__ManagedMemory` handed it out, and `createCursor()` is what mints one
+error E2073: specs/managed-memory-cursor/error.a-cursor-alias-create-is-refused-as-a-value.maxon:7:14: `__ManagedMemoryCursor` static method 'create' — a cursor has no static surface at all, not even `create()`: one exists only because a `__ManagedMemory` handed it out, and `createCursor()` is what mints one
 ```
 
 <!-- test: error.a-cursor-alias-create-is-refused-as-a-store -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The STORE door is the third reader of the roster.
 ```maxon
@@ -756,5 +751,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:6:6: `__ManagedMemoryCursor` static method 'create' — a cursor has no static surface at all, not even `create()`: one exists only because a `__ManagedMemory` handed it out, and `createCursor()` is what mints one
+error E2073: specs/managed-memory-cursor/error.a-cursor-alias-create-is-refused-as-a-store.maxon:7:6: `__ManagedMemoryCursor` static method 'create' — a cursor has no static surface at all, not even `create()`: one exists only because a `__ManagedMemory` handed it out, and `createCursor()` is what mints one
 ```

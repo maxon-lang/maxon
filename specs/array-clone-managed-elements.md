@@ -116,7 +116,6 @@ end 'main'
 
 <!-- test: error.clone-of-a-struct-holding-a-compiler-owned-handle-is-refused -->
 <!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔⛔ **THE DEEP-CLONE GATE AND THE CLONE STRATEGY MUST AGREE ABOUT THE COMPILER'S OWN AGGREGATES.**
 `CharacterSet`, `__ManagedFile` and `__ManagedDirectory` have a REGISTERED layout — they need

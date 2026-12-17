@@ -125,7 +125,6 @@ end 'main'
 ```
 
 <!-- test: error.a-type-in-another-directory-cannot-read-an-unmarked-field -->
-<!-- positions: moved -->
 `Box` is exported and its field `v` is unmarked, so a method of a type in another directory may name `Box` and
 may not read `v`. The diagnostic points at the FIELD token, never at the value it is read from.
 ```maxon
@@ -157,11 +156,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3014: app/<fragment>:21:12: field 'Box.v' is not exported
+error E3014: app/specs/field-visibility-is-directory-scoped/error.a-type-in-another-directory-cannot-read-an-unmarked-field.maxon:21:12: field 'Box.v' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-type-in-another-directory-cannot-write-an-unmarked-field -->
-<!-- positions: moved -->
 The WRITE half, refused at the same token for the same reason.
 ```maxon
 // --- file: lib/box.maxon
@@ -193,7 +191,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3014: app/<fragment>:21:5: field 'Box.v' is not exported
+error E3014: app/specs/field-visibility-is-directory-scoped/error.a-type-in-another-directory-cannot-write-an-unmarked-field.maxon:21:5: field 'Box.v' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type -->

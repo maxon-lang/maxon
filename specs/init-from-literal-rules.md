@@ -55,7 +55,6 @@ reported by the parser, where the type is known.
 ## Tests
 
 <!-- test: error.from-literal-requires-the-conformance -->
-<!-- positions: moved -->
 ```maxon
 type Wrapper
 	export let value as String
@@ -144,11 +143,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:7: type mismatch: 'cannot compare Box with Box'
+error E3005: specs/init-from-literal-rules/error.struct-equality-without-an-equals-method.maxon:15:7: cannot compare two values of 'Box' with '==': 'Box' declares no 'equals', so the comparison would be answered by the two values' addresses; declare 'equals', or compare the contents explicitly
 ```
 
 <!-- test: error.comparing-two-generic-instances-without-equals-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -168,7 +166,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:27: cannot compare two values of 'IntBox' with '==': 'IntBox' declares no 'equals', so the comparison would be answered by the two values' addresses; declare 'equals', or compare the contents explicitly
+error E3005: <fragment>:15:27: cannot compare two values of 'Box with Count' with '==': 'Box with Count' declares no 'equals', so the comparison would be answered by the two values' addresses; declare 'equals', or compare the contents explicitly
 ```
 
 <!-- test: error.struct-ordering-is-not-an-equals-dispatch -->
@@ -398,7 +396,6 @@ end 'main'
 ```
 
 <!-- test: error.a-module-scope-array-literal-init-element-outside-its-range -->
-<!-- positions: moved -->
 At module scope the literal is built at the array its `init` declares, so an element is held to that array's
 element range exactly as a struct field's constant is held to the field's.
 ```maxon

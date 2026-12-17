@@ -271,7 +271,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/parsable-interface/error.missing-throws.maxon:6:6: Method 'Value.fromString' must throw 'Error' as required by interface 'Parsable'
+error E3016: specs/parsable-interface/error.missing-throws.maxon:6:6: Partial interface implementation: type 'Value' has 1 method(s) with wrong signature:
+  - static fromString(input String) returns Value (expected static fromString(input String) returns Value throws ParseError)
 ```
 
 <!-- test: error.throws-non-error-type -->
@@ -297,7 +298,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/parsable-interface/error.throws-non-error-type.maxon:10:6: Method 'Value.fromString' throws 'NotAnError' which does not conform to Error
+error E3016: specs/parsable-interface/error.throws-non-error-type.maxon:10:6: Partial interface implementation: type 'Value' has 1 method(s) with wrong signature:
+  - static fromString(input String) returns Value throws NotAnError (expected static fromString(input String) returns Value throws ParseError)
 ```
 
 <!-- test: parsable.throws-a-compiler-synthesized-error-enum -->
@@ -697,7 +699,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:18: 'int.fromString' expects 1 argument(s) but 0 were provided
+error E3036: specs/parsable-interface/error.minted-callee-arity-names-the-source-spelling.maxon:3:18: 'Self.fromString' expects 2 argument(s) but 0 were provided
 ```
 
 <!-- test: error.minted-callee-missing-try-names-the-source-spelling -->
@@ -714,7 +716,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:3:14: throwing function requires try: 'int.fromString'
+error E3057: specs/parsable-interface/error.minted-callee-missing-try-names-the-source-spelling.maxon:3:14: throwing function requires try: 'fromString'
 ```
 
 <!-- test: error.int-from-string-is-a-full-range-int -->

@@ -361,7 +361,6 @@ end 'main'
 ```
 
 <!-- test: error.enum-not-exhaustive -->
-<!-- positions: moved -->
 ```maxon
 enum Color
 	red
@@ -402,7 +401,6 @@ error E2026: specs/enum-match-exhaustive/error.union-not-exhaustive.maxon:13:2: 
 ```
 
 <!-- test: error.enum-not-exhaustive-lists-every-missing-case -->
-<!-- positions: moved -->
 ```maxon
 enum Color
 	red
@@ -425,7 +423,6 @@ error E2026: specs/enum-match-exhaustive/error.enum-not-exhaustive-lists-every-m
 ```
 
 <!-- test: error.enum-default-without-throws -->
-<!-- positions: moved -->
 ```maxon
 enum Color
 	red
@@ -442,11 +439,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2046: specs/enum-match-exhaustive/error.enum-default-without-throws.maxon:12:3: 'default' in a match on enum 'Color' must be followed by 'throws <error>' or 'panic("message")'
+error E2046: specs/enum-match-exhaustive/error.enum-default-without-throws.maxon:12:3: on an enum or union, 'default' is 'default throws ...' or 'default panic(...)'
 ```
 
 <!-- test: error.enum-gap-in-ranges -->
-<!-- positions: moved -->
 ```maxon
 enum Priority
 	low
@@ -470,7 +466,6 @@ error E2026: specs/enum-match-exhaustive/error.enum-gap-in-ranges.maxon:15:2: ma
 
 <!-- test: error.enum-overlapping-ranges -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 ```maxon
 enum Priority
 	low
@@ -497,7 +492,6 @@ error E2027: specs/enum-match-exhaustive/error.enum-overlapping-ranges.maxon:15:
 
 <!-- test: error.enum-explicit-overlaps-range -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 ```maxon
 enum Color
 	red
@@ -586,7 +580,6 @@ end 'main'
 ```
 
 <!-- test: error.enum-qualified-case-name -->
-<!-- positions: moved -->
 ```maxon
 enum Color
 	red
@@ -795,7 +788,6 @@ enum and reports E2027 at the offending arm's line/column.
 
 <!-- test: error.cross-file-range-genuine-overlap -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 ```maxon
 // --- file: ops.maxon
 export union WideOp

@@ -617,7 +617,6 @@ end 'main'
 ```
 
 <!-- test: error.a-string-moved-on-every-iteration-is-used-after-its-move -->
-<!-- positions: moved -->
 A `String` declared outside a loop and moved on every trip is read, on the second trip, after the first moved it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -638,7 +637,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:11: use of moved value 's': it was moved in an earlier iteration of this loop
+error E3102: specs/conditional-move-drops/error.a-string-moved-on-every-iteration-is-used-after-its-move.maxon:12:11: use of moved value 's': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: a-binding-reassigned-before-its-move-on-every-trip-is-legal -->
@@ -779,7 +778,6 @@ built value 3 padded out long enough to heap allocate
 ```
 
 <!-- test: a-read-through-a-merge-that-may-hold-the-moved-header-value-is-use-after-move -->
-<!-- positions: moved -->
 `s` is moved on every back edge, and after the `if` with no `else` it may still be the value the previous trip moved, so reading it is E3102.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -803,7 +801,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:19:11: use of moved value 's': it was moved in an earlier iteration of this loop
+error E3102: specs/conditional-move-drops/a-read-through-a-merge-that-may-hold-the-moved-header-value-is-use-after-move.maxon:16:11: use of moved value 's': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: reassigning-a-value-that-may-be-the-moved-header-value-releases-only-the-fresh-one -->
@@ -1128,7 +1126,6 @@ filled 3 padded out long enough to heap allocate!
 ```
 
 <!-- test: a-cell-resident-var-moved-in-a-loop-and-read-next-trip-is-use-after-move -->
-<!-- positions: moved -->
 `fill(word, …)` at the top of the next trip reads the contents the previous trip's send moved.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1167,7 +1164,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:8: use of moved value 'word': it was moved in an earlier iteration of this loop
+error E3102: specs/conditional-move-drops/a-cell-resident-var-moved-in-a-loop-and-read-next-trip-is-use-after-move.maxon:28:8: use of moved value 'word': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: a-cell-resident-var-handed-to-async-in-a-loop-is-read-next-trip -->
@@ -1211,7 +1208,6 @@ filled 4 padded out long enough to heap allocate!
 ```
 
 <!-- test: a-cell-resident-var-restored-on-some-trips-only-is-use-after-move -->
-<!-- positions: moved -->
 The cell is re-stored on even trips only, so on an odd trip the send reads the contents the previous trip's send moved.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1253,7 +1249,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:32: use of moved value 'word': it was moved in an earlier iteration of this loop
+error E3102: specs/conditional-move-drops/a-cell-resident-var-restored-on-some-trips-only-is-use-after-move.maxon:32:32: use of moved value 'word': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: a-cell-resident-var-restored-on-some-trips-only-and-handed-to-async-is-read-each-trip -->

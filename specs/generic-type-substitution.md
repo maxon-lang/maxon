@@ -712,7 +712,6 @@ end 'main'
 
 <!-- test: error.a-name-the-scope-does-not-bind-binds-nothing -->
 <!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-<!-- positions: moved -->
 ### A parameter name the enclosing scope does not declare binds nothing
 `Inner uses U` inside `type Outer uses T` has no `U` for the scope to stand for, so the bare
 `Inner` is left alone and stays the base. `make`'s slot is `Array with U`, written over the base's own
@@ -772,7 +771,6 @@ error E3162: <fragment>:22:16: 'Inner' is named without type arguments inside 't
 
 <!-- test: error.a-bare-generic-base-may-not-be-fed-the-enclosing-types-parameter -->
 <!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-<!-- positions: moved -->
 ### A base the scope does not bind may not be handed a value of the scope's parameter
 `Box uses Element` binds nothing inside `type Outer uses T`, so `inner` holds the base and `Box.create(first)`
 fixes no instance. `Outer with String`'s drop reaches `inner` through the base, whose `Element` owns nothing,
@@ -812,7 +810,6 @@ error E3162: <fragment>:15:26: 'Box' is named without type arguments inside 'typ
 
 <!-- test: error.a-bare-generic-base-may-not-take-a-layout-needing-call -->
 <!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-<!-- positions: moved -->
 ### A base the scope does not bind may not take a layout-needing call
 `Holder.create` sizes a `FixedArray with 4 Element`, so it is handed a layout descriptor. The bare `Holder` has
 none, and the enclosing frame's describes `Outer`'s parameters rather than `Holder`'s.
@@ -943,7 +940,6 @@ error E3162: <fragment>:24:14: 'Tag' is named without type arguments inside 'typ
 
 <!-- test: error.a-bare-generic-base-outside-a-generic-body-may-not-take-a-layout-needing-call -->
 <!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
-<!-- positions: moved -->
 ### Outside a generic body a bare base's layout-needing static has no descriptor either
 `main` has no type parameters to bind `Holder` over and `create` takes no argument that could fix
 `Element`, so the call names the base, and a frame that is no generic body has no descriptor to hand on.
@@ -1003,7 +999,6 @@ error E3162: <fragment>:18:11: 'Tag' is named without type arguments and nothing
 
 <!-- test: error.a-bare-generic-base-call-is-judged-by-the-member-it-names -->
 <!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-<!-- positions: moved -->
 ### A factory is judged by the member the call names
 `items` is an `Array with T`, so the call `Box.create(items)` hands the bare base's `Element` slot a value typed at
 `Outer`'s parameter. `createFrom` takes no such value, and it is not the member the call names.
@@ -1138,7 +1133,6 @@ end 'main'
 ```
 
 <!-- test: error.a-managed-instantiation-a-later-body-mints-refuses-the-fixed-array-body-first -->
-<!-- positions: moved -->
 ### …and at a MANAGED argument the fixed array is refused, though the instance is minted below the body that asks
 `Holder with String` is written nowhere: `Outer`'s body mints it, below `Holder`'s. A parse asks whether some
 instantiation makes the fixed array's element managed while it emits `Slot.create()`, and the answer it acts on must
@@ -1182,11 +1176,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:21: 'FixedArray.create' cannot publish slots of a type parameter: 'StrOuter' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/generic-type-substitution/error.a-managed-instantiation-a-later-body-mints-refuses-the-fixed-array-body-first.maxon:9:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: error.a-managed-instantiation-a-later-body-mints-refuses-the-fixed-array-use-first -->
-<!-- positions: moved -->
 The same program with the minting body ABOVE the fixed array's, which the file's own rows answered all along.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1226,7 +1219,7 @@ type Holder uses Element
 end 'Holder'
 ```
 ```maxoncstderr
-error E3106: <fragment>:31:21: 'FixedArray.create' cannot publish slots of a type parameter: 'StrOuter' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/generic-type-substitution/error.a-managed-instantiation-a-later-body-mints-refuses-the-fixed-array-use-first.maxon:30:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: own-name-in-a-generic-body-is-still-Self -->

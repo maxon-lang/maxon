@@ -422,7 +422,6 @@ end 'main'
 
 <!-- test: error.binding-contradicts-the-conformers -->
 <!-- skip: language difference: a binding of an associated type is said by the interface value's type, and no search is made over the conformers of the program for the binding they agree on (docs/DIFFERENCES.md: E3119), so a written binding that no conformer shares is not refused (E3125) -->
-<!-- positions: moved -->
 ⭐⭐ **A WRITTEN BINDING IS A CLAIM, AND A FALSE ONE IS REFUSED RATHER THAN IGNORED.** The conformers bind
 `Element` to `Integer`; the use site writes `Text`. Nothing in the program could make that true — one
 dispatched interface has one binding — so accepting it would type every dispatch off a claim no conformer
@@ -552,7 +551,6 @@ end 'main'
 ```
 
 <!-- test: error.associated-type-bound-to-an-existential-alias -->
-<!-- positions: moved -->
 ⚠ **E3120 MUST STILL CATCH THE BINDING WHEN IT IS SPELLED AS AN ALIAS**, and what makes it do so is a
 RENDERING rather than a second predicate: `ProgramSignatures.declaredNameIsFatPointer` knows only the bare
 interface name, and `Parser.readConformanceWithArg` renders `IntegerSeq` to exactly that — `Seq` — so the
@@ -615,7 +613,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3120: <fragment>:35:6: 'Runner' binds 'Taker's associated type 'Element' to the interface type 'Seq', and 'Element' reaches the calling convention of a requirement this program DISPATCHES through a receiver that does not say which binding it holds — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a witness call carries one machine word per argument and one per result — so the second word is dropped and the impl reads a witness that was never passed. Bind the associated type to a concrete type
+error E3120: specs/parameterized-existential/error.associated-type-bound-to-an-existential-alias.maxon:48:11: 'Taker.take' names the associated type 'Element', and a value of the bare 'Taker' holds a value of any type that implements it, whatever that type binds 'Element' to, so nothing here says what the call takes or gives: declare the value at 'Taker with <binding>', which says it
 ```
 
 <!-- test: a-call-result-carries-the-instance-its-declared-return-names -->

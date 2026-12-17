@@ -94,7 +94,7 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	m.whereList = bounds
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
 	if m.isStatic and ast.typeKind(ms.types, reads: p.types, t: key) == ast.TypeKind.interfaceTy 'static'
-		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: interfaceStaticRefusal("function", name: ast.typeName(ms.types, reads: p.types, t: key)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: interfaceStaticRefusal("function", name: nameOfType(p, ms: ms, t: key)), errs: errs)
 		return
 	end 'static'
 	if m.receiver == ast.Convention.convDestructs.keyword() 'destructor'
@@ -103,7 +103,7 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'destructor'
 	if refusesSupplied(c, p: p, ms: ms, t: key, declared: DeclaredMember.method, name: m.name, off: off, errs: errs) then return
 	if ast.methodIn(ms.tables, owner: key, name: m.name).isSome() 'dup'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: ast.typeName(ms.types, reads: p.types, t: key)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: nameOfType(p, ms: ms, t: key)), errs: errs)
 		return
 	end 'dup'
 	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
@@ -209,7 +209,7 @@ end 'checkExtensionConformances'
 function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: entry.owner, iface: entry.iface) 'source'
-		ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: offsetOf(c, p: p, ms: ms, node: entry.site), typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, errs: errs)
+		ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: offsetOf(c, p: p, ms: ms, node: entry.site), typeName: nameOfType(p, ms: ms, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, errs: errs)
 		found(_) then break
 		absent then panic("the conformance of an extension of {ast.typeName(ms.types, reads: p.types, t: entry.owner)} is not seen from its own module")
 	end 'source'
@@ -217,7 +217,7 @@ function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms 
 	if not requireOnceInModule(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs) then return
 	var lacks = Shortfall.new()
 	checkInterface(c, p: p, ms: ms, site: entry.site, nt: entry.owner, iface: entry.iface, conditions: entry.conditions, lacks: lacks, errs: errs)
-	failIncomplete(c, p: p, ms: ms, site: entry.site, owner: entry.owner, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), lacks: lacks, errs: errs)
+	failIncomplete(c, p: p, ms: ms, site: entry.site, owner: entry.owner, typeName: nameOfType(p, ms: ms, t: entry.owner), lacks: lacks, errs: errs)
 end 'checkExtensionConformance'
 
 // requireOnceInModule refuses the conformance entry that an extension of the module declares where an earlier one of them
@@ -226,7 +226,7 @@ end 'checkExtensionConformance'
 function requireOnceInModule(mutates c Checker, p ast.Project, ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList) returns bool
 	for other in earlier 'earlier'
 		if other.owner == entry.owner and (ast.extendsInterface(ms.types, reads: p.types, have: other.iface, want: entry.iface) or ast.extendsInterface(ms.types, reads: p.types, have: entry.iface, want: other.iface)) 'same'
-			let typeName = ast.typeName(ms.types, reads: p.types, t: entry.owner)
+			let typeName = nameOfType(p, ms: ms, t: entry.owner)
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.site), code: diag.errAmbiguousConformance, msg: "'{typeName}' implements {spelled(c, p: p, ms: ms, iface: entry.iface)} twice in {ast.describeModule(p, modID: c.modID)}: by this extension and by an earlier one, which already says '{typeName}' implements {spelled(c, p: p, ms: ms, iface: other.iface)}; remove one of them", errs: errs)
 			return false
 		end 'same'
@@ -240,7 +240,7 @@ export function verifyExtensions(mutates c Checker, p ast.Project, ms ast.Module
 	for k in 0 upto ms.tables.partCount() 'parts'
 		for entry in ms.tables.extMethodsAt(k) 'each'
 			if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
-				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner)), errs: errs)
+				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: nameOfType(p, ms: ms, t: entry.owner)), errs: errs)
 			end 'dup'
 		end 'each'
 	end 'parts'
@@ -263,7 +263,7 @@ function verifyExtensionStatic(mutates c Checker, p ast.Project, ms ast.ModuleSt
 		return
 	end 'free'
 	let node = ast.declNodeID(p, ref: ast.DeclRef.make(c.modID, ordinal: entry.ordinal))
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateStatic(entry.name, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), declaredBy: declaredBy), errs: errs)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateStatic(entry.name, typeName: nameOfType(p, ms: ms, t: entry.owner), declaredBy: declaredBy), errs: errs)
 end 'verifyExtensionStatic'
 
 // bodyDeclaresValue is whether the declaration of the type owner has a field, a case or a static let of that name.
@@ -369,7 +369,7 @@ function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleSta
 		return true
 	end 'perInstance'
 	if ast.bodyAlias(p, ms: ms, t: nt, member: a.name).isSome() 'declared'
-		let owner = ast.typeName(ms.types, reads: p.types, t: key)
+		let owner = nameOfType(p, ms: ms, t: key)
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: a.id), code: diag.errDuplicateTypeAlias, msg: diag.duplicateTypeAlias(a.name, qualified: ast.nestedAliasName(owner, name: a.name), declaredBy: "in the body of `{owner}`"), errs: errs)
 		return true
 	end 'declared'
@@ -429,7 +429,7 @@ function handleTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			if not ast.typeEntry(ms.types, reads: p.types, t: declared).isService and ast.typeKind(ms.types, reads: p.types, t: declared) != ast.TypeKind.interfaceTy 'unspawned'
 				return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: declared, owner: isOwner, errs: errs)
 			end 'unspawned'
-			let state = writtenInstance(c, p: p, ms: ms, tr: tr, off: ms.tree().startOf(tr), tName: ast.typeName(ms.types, reads: p.types, t: declared), target: declared, selfTy: selfTy, errs: errs)
+			let state = writtenInstance(c, p: p, ms: ms, tr: tr, off: ms.tree().startOf(tr), tName: nameOfType(p, ms: ms, t: declared), target: declared, selfTy: selfTy, errs: errs)
 			if state == ast.noType then return Option.some(ast.noType)
 			return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: state, owner: isOwner, errs: errs)
 		end 'hit'
@@ -482,13 +482,13 @@ end 'bindMemberOf'
 // refuseAbsentMember refuses a type written Owner.member that names no typealias of the type ownerTy.
 function refuseAbsentMember(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList)
 	if refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs) then return
-	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ast.typeName(ms.types, reads: p.types, t: ownerTy)}.{member}"), errs: errs)
+	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{nameOfType(p, ms: ms, t: ownerTy)}.{member}"), errs: errs)
 end 'refuseAbsentMember'
 
 // refusesGenericMemberOwner refuses Owner.member where Owner is generic, and is whether it did.
 function refusesGenericMemberOwner(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns bool
 	if ast.typeEntry(ms.types, reads: p.types, t: ownerTy).typeParams.count() == 0 then return false
-	let ownerName = ast.typeName(ms.types, reads: p.types, t: ownerTy)
+	let ownerName = nameOfType(p, ms: ms, t: ownerTy)
 	checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: '{ownerName}.{member}' names a typealias through the generic type '{ownerName}', whose typealiases are at its own type parameters: write it inside the type or an extension of it", errs: errs)
 	return true
 end 'refusesGenericMemberOwner'
@@ -543,7 +543,7 @@ function extensionMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleSta
 end 'extensionMemberAlias'
 
 function refuseAmbiguousMember(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, first diag.ModuleID, second diag.ModuleID, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
-	let ownerName = ast.typeName(ms.types, reads: p.types, t: ownerTy)
+	let ownerName = nameOfType(p, ms: ms, t: ownerTy)
 	checkFail(c.modID, off: off, code: diag.errAmbiguousExtension, msg: "'{ownerName}.{member}' is ambiguous here: an extension in {ast.describeModule(p, modID: first)} and an extension in {ast.describeModule(p, modID: second)} both add the typealias '{member}' to '{ownerName}', and {ast.describeModule(p, modID: c.modID)} sees both; a type cannot name it through its module, so rename or remove one of the two", errs: errs)
 	return MemberAlias.refused
 end 'refuseAmbiguousMember'

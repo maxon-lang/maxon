@@ -118,7 +118,6 @@ end 'main'
 ```
 
 <!-- test: a-local-receiver-rewritten-by-its-own-argument-is-refused -->
-<!-- positions: moved -->
 `label.equals(rewrite(label))`: `rewrite` replaces `label` through its by-reference parameter, and the receiver, a local the call reads before its arguments, would be held across the write.
 
 ```maxon
@@ -135,5 +134,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:10:34: argument 'label' is read by another operand of this statement and passed by reference to 'rewrite' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/regions-receiver-order/a-local-receiver-rewritten-by-its-own-argument-is-refused.maxon:9:34: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```

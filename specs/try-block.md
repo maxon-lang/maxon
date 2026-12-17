@@ -255,7 +255,6 @@ end 'main'
 
 <!-- test: error.try-block-no-throws -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 A try block with no throwing calls is a compile error.
 ```maxon
 function main() returns ExitCode
@@ -274,7 +273,6 @@ error E3083: specs/try-block/error.try-block-no-throws.maxon:3:5: try block cont
 ```
 
 <!-- test: error.try-block-no-match -->
-<!-- positions: moved -->
 The otherwise body must match on the binding.
 ```maxon
 typealias Score = int(0 to 100)
@@ -299,12 +297,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3084: specs/try-block/error.try-block-no-match.maxon:18:19: otherwise block must contain a match on the error binding 'e'
+error E3084: specs/try-block/error.try-block-no-match.maxon:14:2: otherwise block must contain a match on the error binding 'e'
 ```
 
 <!-- test: error.try-block-non-exhaustive-union -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 Non-exhaustive match on an error union must fail with a specific missing-cases list.
 ```maxon
 typealias Score = int(0 to 100)
@@ -353,7 +350,6 @@ error E2026: specs/try-block/error.try-block-non-exhaustive-union.maxon:37:9: ma
 
 <!-- test: error.try-block-default-plain-union -->
 <!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
-<!-- positions: moved -->
 A plain `default then ...` arm in an error-union match must be rejected. Adding a new error variant must surface as a compile error so handlers stay honest; only `default throws` / `default panic` opt out.
 ```maxon
 typealias Score = int(0 to 100)
@@ -447,7 +443,6 @@ end 'main'
 
 <!-- test: error.try-block-ambiguous-bare -->
 <!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
-<!-- positions: moved -->
 Bare case names fail when shared between union members.
 ```maxon
 typealias Score = int(0 to 100)
@@ -542,7 +537,7 @@ function main() returns ExitCode
 			bad(code) then sum = code
 		end 'k'
 	end 'h'
-	return sum
+	return try sum as ExitCode otherwise panic("sum is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -920,7 +915,6 @@ end 'main'
 
 <!-- test: error.try-block-multi-union-assoc-wrong-binding-count -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 Wrong binding count on an error-union assoc-value pattern: error E3035 fires.
 ```maxon
 typealias Score = int(0 to 1000)
@@ -1194,7 +1188,7 @@ function main() returns ExitCode
 	let a = try dispatch(Kind.alpha) otherwise panic("alpha escaped")
 	let b = try dispatch(Kind.beta) otherwise panic("beta escaped")
 	let c = try dispatch(Kind.gamma) otherwise panic("gamma escaped")
-	return a + b + c
+	return try (a + b + c) as ExitCode otherwise panic("a + b + c is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1398,7 +1392,7 @@ function main() returns ExitCode
 	total = total + classify(3)
 	total = try total + classify(4) otherwise panic("out of range")
 	total = try total + classify(900) otherwise panic("out of range")
-	return total
+	return try total as ExitCode otherwise panic("total is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1499,7 +1493,6 @@ end 'main'
 ```
 
 <!-- test: error.mismatched-try-end-label -->
-<!-- positions: moved -->
 A label written after `end` must repeat the `try` block's opening label.
 ```maxon
 enum MyError implements Error
@@ -1596,7 +1589,6 @@ end 'main'
 
 <!-- test: error.try-block-or-arm-within-one-union-member-reads-a-payload-one-alternative-lacks -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 An arm whose alternatives all belong to one error type is held to the ordinary `or`-arm rule: `worse` binds
 nothing at slot 0, so on its path the body would read a `code` no pattern bound, and the arm is refused.
 ```maxon
@@ -1724,7 +1716,6 @@ end 'main'
 
 <!-- test: error.try-block-or-arm-across-error-types-binds-a-payload -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 An arm naming cases of two error types cannot bind a payload: `ErrB.splat` is an enum ordinal, not a box with a
 slot 0. The refusal names `code`, the binding that reads, rather than the `_` before it.
 ```maxon
@@ -1894,7 +1885,6 @@ end 'main'
 
 <!-- test: error.try-block-combined-error-matched-again-inside-an-arm-naming-several-types -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A `match e` inside an arm of the `match e` that already ran is a second match on that path: the arm naming
 several error types released the box as it was entered, so the inner arm would read a released box.
 ```maxon
@@ -1965,7 +1955,6 @@ error E3161: <fragment>:44:28: 'e' may hold a boxed error, which only the arm of
 
 <!-- test: error.try-block-combined-error-matched-again-inside-a-boxed-member-arm -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A second `match e` inside the arm that keeps one boxed error type's box is refused too, though that arm still
 holds the box: the inner match's arms release boxes of their own.
 ```maxon
@@ -2101,7 +2090,6 @@ sum 11
 
 <!-- test: error.try-block-combined-error-matched-twice-in-sequence -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 Two `match e` statements in sequence match one combined error twice on one path, and the first already
 released the box.
 ```maxon
@@ -2162,7 +2150,6 @@ error E3161: <fragment>:42:3: 'e' may hold a boxed error, which only the arm of 
 
 <!-- test: error.try-block-combined-error-matched-on-one-path-only -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A combined error matched on only one path through its handler is never released on the other, so the join
 the two paths reach is refused.
 ```maxon
@@ -2220,7 +2207,6 @@ error E3161: <fragment>:37:3: 'e' may hold a boxed error, which only the arm of 
 
 <!-- test: error.try-block-combined-error-matched-inside-a-loop -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A `match e` inside a loop the handler opened runs once per iteration — never, if the loop does not run, and
 again on a box the first iteration released if it runs twice.
 ```maxon
@@ -2274,7 +2260,6 @@ error E3161: <fragment>:34:4: 'e' may hold a boxed error, which only the arm of 
 
 <!-- test: error.try-block-combined-error-returns-before-its-match -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A `return` that leaves the handler before its `match e` never releases a boxed error in flight.
 ```maxon
 typealias Score = int(0 to 1000)
@@ -2328,7 +2313,6 @@ error E3161: <fragment>:34:4: 'e' may hold a boxed error, which only the arm of 
 
 <!-- test: error.try-block-combined-error-breaks-out-before-its-match -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A `break` out of a loop around the whole `try` leaves the handler too, and before its `match e` it never releases
 a boxed error in flight.
 ```maxon
@@ -2472,7 +2456,6 @@ sum 11
 
 <!-- test: error.try-block-combined-error-matched-on-the-right-of-and -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A `match e` on the right of `and` runs only when the left is true, so the path that skips it leaves the handler
 without having matched `e`.
 ```maxon
@@ -2526,7 +2509,6 @@ error E3161: <fragment>:33:25: 'e' may hold a boxed error, which only the arm of
 
 <!-- test: error.try-block-combined-error-matched-in-a-while-condition -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A `match e` in a `while` condition runs on every trip, so a second trip matches a box the first released.
 ```maxon
 typealias Score = int(0 to 1000)
@@ -2579,7 +2561,6 @@ error E3161: <fragment>:33:3: 'e' may hold a boxed error, which only the arm of 
 
 <!-- test: error.try-block-combined-error-matched-between-two-calls-of-an-inner-try -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 A `match e` between two throwing calls of a `try` block inside the handler is matched on the second call's
 error path and not on the first's, which reach the inner handler together.
 ```maxon
@@ -2651,7 +2632,6 @@ error E3161: <fragment>:45:3: 'e' may hold a boxed error, which only the arm of 
 
 <!-- test: error.try-block-combined-error-matched-in-an-arm-another-arm-falls-from -->
 <!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
-<!-- positions: moved -->
 An `and fallthrough` arm reached both from an arm that matched `e` and straight from the dispatch arrives with
 `e` matched on one edge and not on the other.
 ```maxon
@@ -2759,7 +2739,7 @@ typealias PointBox = Box with Point
 
 function main() returns ExitCode
 	let b = PointBox.create(Point.create(3))
-	return b.itemDigest()
+	return try b.itemDigest() as ExitCode otherwise panic("b.itemDigest() is not an exit code")
 end 'main'
 ```
 ```exitcode

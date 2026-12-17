@@ -14,10 +14,6 @@ let manualKey = "manual"
 // which gives its executable slowToolDeadlineMs on every host: the row describes the test, whatever tool its reason names.
 let deadlineKey = "deadline"
 
-let positionsKey = "positions"
-
-let positionsMoved = "moved"
-
 // frontMatterFence opens a spec file's front matter on its first line and closes it, and featureKey names the feature the file
 // specifies there.
 let frontMatterFence = "---"
@@ -103,6 +99,8 @@ let droppedPrefix = "DROPPED"
 
 let passPrefix = "PASS"
 
+let mintPrefix = "MINT"
+
 let failPrefix = "FAIL"
 
 let skipPrefix = "SKIP"
@@ -183,6 +181,9 @@ type SpecOptions
 	var unshared as bool
 	// onlyErrors runs only the tests that expect a compile error (commandline.onlyErrorsFlag).
 	var onlyErrors as bool
+	// updatesErrors has the run write the compiler's text into the maxoncstderr block of each test that fails only on that text
+	// (commandline.updateErrorsFlag, errorsMint), and count the test as passed.
+	var updatesErrors as bool
 	// filters are the patterns of commandline.filterFlag, one of which the label of a test that runs holds, and shard the part of the spec
 	// files the run takes (commandline.shardFlag).
 	var filters as ast.StringList
@@ -193,7 +194,7 @@ type SpecOptions
 
 	// new is a run that does what a bare `spec-test` does.
 	static function new() returns SpecOptions
-		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, filters: ast.StringList.create(0), shard: SpecShard.whole(), lists: false, json: false}
+		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, updatesErrors: false, filters: ast.StringList.create(0), shard: SpecShard.whole(), lists: false, json: false}
 	end 'new'
 
 	// resultFlags are the flags given that keep, read or judge the results of a run, which a listing runs no test to give.
@@ -201,6 +202,7 @@ type SpecOptions
 		var given = ast.StringList.create(0)
 		if record then given.push(commandline.recordPassedFlag.clone())
 		if requirePassed then given.push(commandline.requirePassedFlag.clone())
+		if updatesErrors then given.push(commandline.updateErrorsFlag.clone())
 		if saves() then given.push("{commandline.saveResultsFlag}{savePath}")
 		if replays() then given.push("{commandline.replayResultsFlag}{replayPath}")
 		return given
@@ -212,10 +214,10 @@ type SpecOptions
 		return tests >= sharedLibraryFromTests and not unshared
 	end 'sharesLibraryFor'
 
-	// changesCompiles is whether the run has a flag of the spec files that is not about the list or the kept results.
-	function changesCompiles() returns bool
-		return unshared or onlyErrors
-	end 'changesCompiles'
+	// hasSpecFlag is whether the run has a flag of the spec files that is not about the list or the kept results.
+	function hasSpecFlag() returns bool
+		return unshared or onlyErrors or updatesErrors
+	end 'hasSpecFlag'
 
 	// saves is whether the run keeps the result of each test.
 	function saves() returns bool
@@ -284,14 +286,18 @@ type SpecOptions
 	end 'reportsNew'
 end 'SpecOptions'
 
-// SpecFence is a fenced block of a test that is not its source: what the block is called, and where its text is in the file.
+// SpecFence is a fenced block of a test that is not its source: what the block is called, the line of its opening fence and
+// where that line starts in the file, where its text is, and where the text after the block's closing fence starts.
 type SpecFence
 	var name as String
+	var line as Count
+	var open as Count
 	var start as Count
 	var finish as Count
+	var after as Count
 
-	static function make(consumes name String, start Count, finish Count) returns SpecFence
-		return SpecFence{name: name, start: start, finish: finish}
+	static function make(consumes name String, line Count, open Count, start Count, finish Count, after Count) returns SpecFence
+		return SpecFence{name: name, line: line, open: open, start: start, finish: finish, after: after}
 	end 'make'
 end 'SpecFence'
 
@@ -307,7 +313,6 @@ type SpecTest
 	// skips are the kinds of skip line that the conversion wrote, and directives the other comment lines.
 	var skips as ast.StringList
 	var directives as ast.StringList
-	var positionsMoved as bool
 	// manual is whether the test is run by hand (manualKey).
 	var manual as bool
 	// longDeadline is whether the test starts a tool that takes most of ten seconds to start (deadlineKey).
@@ -320,7 +325,7 @@ type SpecTest
 	var facilities as ast.StringList
 
 	static function make(consumes name String) returns SpecTest
-		return SpecTest{name: name, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), positionsMoved: false, manual: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
+		return SpecTest{name: name, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), manual: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
 	end 'make'
 
 	function setSource(mutates self, text String, start Count, finish Count)
@@ -964,76 +969,6 @@ function replaceText(text String, needle String, replacement String) returns Str
 	return String.from(out)
 end 'replaceText'
 
-// withoutPositions is the diagnostics with the line and column taken out of each `<fragment>:line:column:`, for a test whose
-// expectation counts lines that the conversion moved.
-function withoutPositions(text String) returns String
-	var out = ByteArray.create(0)
-	let token = "{fragmentToken}:"
-	var at = 0 as Count
-	let n = text.byteLength()
-	while at < n 'scan'
-		if matchesAt(text, at: at, needle: token) 'token'
-			let lineAt = offsetBy(at, by: token.byteLength())
-			let lineEnd = digitsEnd(text, start: lineAt)
-			if lineEnd > lineAt and lineEnd < n and text.byteAt(lineEnd) == colonByte 'column'
-				let columnAt = offsetBy(lineEnd, by: 1)
-				let columnEnd = digitsEnd(text, start: columnAt)
-				if columnEnd > columnAt and columnEnd < n and text.byteAt(columnEnd) == colonByte 'positioned'
-					out.append(fragmentToken.toByteArray())
-					at = columnEnd
-					continue 'scan'
-				end 'positioned'
-			end 'column'
-		end 'token'
-		out.push(text.byteAt(at))
-		at = offsetBy(at, by: 1)
-	end 'scan'
-	return String.from(out)
-end 'withoutPositions'
-
-// diagnosticPlaces is the diagnostics as the runner compares them: each error's code and the place in the fragment that it
-// names, one line each, without its message, its notes or the lines that continue it. minimaxon words its diagnostics
-// differently from maxon (docs/DIFFERENCES.md, "Where it differs from Maxon"), so only what the program decides, which error and where,
-// is maxon's. An error that names no place in the fragment is its code alone.
-function diagnosticPlaces(text String) returns String
-	let lines = text.split(newlineText)
-	var out = ast.StringList.create(0)
-	for i in 0 upto lines.count() 'lines'
-		let line = lines.get(i).clone()
-		let codeEnd = offsetBy(errorLinePrefix.byteLength(), by: diagnosticCodeWidth)
-		if not line.startsWith(errorLinePrefix) or line.byteLength() < codeEnd then continue 'lines'
-		let head = line.sliceBytes(0, endPos: codeEnd)
-		let placeStart = offsetBy(codeEnd, by: placeEnd.byteLength())
-		if not matchesAt(line, at: codeEnd, needle: placeEnd) 'unplaced'
-			out.push(head.clone())
-			continue 'lines'
-		end 'unplaced'
-		var at = placeStart
-		while at < line.byteLength() and not matchesAt(line, at: at, needle: placeEnd) 'place'
-			at = offsetBy(at, by: 1)
-		end 'place'
-		let place = line.sliceBytes(placeStart, endPos: at)
-		if place.contains(fragmentToken) 'placed'
-			out.push("{head}{placeEnd}{place}")
-		end 'placed' else 'elsewhere'
-			out.push(head.clone())
-		end 'elsewhere'
-	end 'lines'
-	return out.joined(separator: newlineText)
-end 'diagnosticPlaces'
-
-// placeEnd ends the place of a diagnostic, before its message.
-let placeEnd = ": "
-
-// digitsEnd is where the run of decimal digits that starts at start ends.
-function digitsEnd(text String, start Count) returns Count
-	var at = start
-	while at < text.byteLength() and text.byteAt(at) >= zeroByte and text.byteAt(at) <= nineByte 'digits'
-		at = offsetBy(at, by: 1)
-	end 'digits'
-	return at
-end 'digitsEnd'
-
 // isContinuationByte is whether c continues a character of UTF-8, so that a cut before it would split the character.
 function isContinuationByte(c Byte) returns bool
 	return c >= continuationFirst and c <= continuationLast
@@ -1087,6 +1022,18 @@ function maxCount(a Count, b Count) returns Count
 	return b
 end 'maxCount'
 
+// SpecMint is the edits of the spec file numbered file that a run's failure makes (TestResult.mint).
+type SpecMint
+	var file as Count
+	var edits as syntax.Edits
+
+	static function make(file Count, consumes edits syntax.Edits) returns SpecMint
+		return SpecMint{file: file, edits: edits}
+	end 'make'
+end 'SpecMint'
+
+typealias SpecMints = Array with SpecMint
+
 // SpecRun is the tally of a run over spec files, and what it knows of the list of the tests that passed before.
 type SpecRun
 	var options as SpecOptions
@@ -1122,6 +1069,10 @@ type SpecRun
 	var listPath as String
 	// saved is the line of results of each test taken in, which a run that saves them writes at the end.
 	var saved as ast.StringList
+	// paths are the paths of the run's spec files by the number a job gives its file, and minted the edits of those files that
+	// the run's failures make (SpecRun.settled), which finishSpecs writes.
+	var paths as ast.StringList
+	var minted as SpecMints
 	// slowest keeps the time of each test that passed, for the report of the slowest (commandline.slowestFlag).
 	var slowest as Slowest
 	// toolRuns are the key and the time of the run of each test that has a deadline row (longDeadline) and passed, in the order of the
@@ -1145,7 +1096,7 @@ type SpecRun
 			if not options.selectsTest(keyFile(row.key), test: keyTest(row.key)) then unselected.push(row.key.clone())
 		end 'rows'
 		let recordsHere = recordsList(host)
-		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, made: Option.none}
+		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), paths: ast.StringList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, made: Option.none}
 	end 'make'
 
 	// countSkip counts a skipped test under its reason.
@@ -1231,47 +1182,57 @@ type SpecRun
 		print(recordLine(lostPrefix, key: key, detail: what))
 	end 'noteLost'
 
+	// settled is the result the run counts for the test of job: where the run updates errors, a failure that only the text of the
+	// test's maxoncstderr block causes is a pass, and its rewrite is kept for finishSpecs to write.
+	function settled(mutates self, job SpecJob, result TestResult) returns TestResult
+		if not options.updatesErrors or result.mint.count() == 0 then return result.clone()
+		minted.push(SpecMint.make(job.file, edits: result.mint.clone()))
+		print("{mintPrefix} {job.key}\n")
+		return TestResult.of(TestOutcome.testPassed)
+	end 'settled'
+
 	// take counts the result of the test of job and prints what the run says of it. A test of the list stays in it unless
 	// the conversion now skips it, which is a change of the language or of the conversion, never a regression.
 	function take(mutates self, job SpecJob, result TestResult)
-		if options.saves() then saved.push(resultLine(job.key, result: result))
+		let counted = self.settled(job, result: result)
+		if options.saves() then saved.push(resultLine(job.key, result: counted))
 		let inList = listed.has(job.key)
 		let holds = held.has(job.key)
 		if job.listed 'known'
 			self.countSkip(self.leftOutReason(job))
 			if inList then keptKeys.push(job.key.clone())
-		end 'known' else if result.outcome == TestOutcome.testManual 'byHand'
+		end 'known' else if counted.outcome == TestOutcome.testManual 'byHand'
 			// Left out, and named in the summary: a test of the list stays in it and is not lost.
 			byHand.push(job.key.clone())
 			if inList then keptKeys.push(job.key.clone())
-		end 'byHand' else if result.outcome == TestOutcome.testFailed 'failed'
+		end 'byHand' else if counted.outcome == TestOutcome.testFailed 'failed'
 			failed = offsetBy(failed, by: 1)
 			if holds and options.requirePassed 'lost'
-				self.noteLost(job.key, what: result.detail)
+				self.noteLost(job.key, what: counted.detail)
 			end 'lost' else 'new'
-				print(recordLine(failPrefix, key: job.key, detail: result.detail))
+				print(recordLine(failPrefix, key: job.key, detail: counted.detail))
 			end 'new'
 			if inList then keptKeys.push(job.key.clone())
-		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
-			self.countSkip(result.detail)
-			if options.verbose then print(recordLine(skipPrefix, key: job.key, detail: result.detail))
+		end 'failed' else if counted.outcome == TestOutcome.testUnsupported 'unsupported'
+			self.countSkip(counted.detail)
+			if options.verbose then print(recordLine(skipPrefix, key: job.key, detail: counted.detail))
 			if inList and job.test.skips.count() > 0 'converted'
 				if options.record 'dropped'
-					print(recordLine(droppedPrefix, key: job.key, detail: result.detail))
+					print(recordLine(droppedPrefix, key: job.key, detail: counted.detail))
 				end 'dropped' else if holds and options.requirePassed 'lost'
-					self.noteLost(job.key, what: "skipped: {result.detail}")
+					self.noteLost(job.key, what: "skipped: {counted.detail}")
 				end 'lost'
 			end 'converted' else if inList 'kept'
 				keptKeys.push(job.key.clone())
 				if holds and options.requirePassed and not self.skippedForHost(job.test) 'lost'
-					self.noteLost(job.key, what: "skipped: {result.detail}")
+					self.noteLost(job.key, what: "skipped: {counted.detail}")
 				end 'lost'
 			end 'kept'
 		end 'unsupported' else 'passed'
 			self.notePass(job)
-			slowest.note(job.key, result: result)
-			if job.test.longDeadline and result.runs > 0 'tool'
-				toolRuns.push("{job.key} {millisText(result.runNanos / result.runs)} ms")
+			slowest.note(job.key, result: counted)
+			if job.test.longDeadline and counted.runs > 0 'tool'
+				toolRuns.push("{job.key} {millisText(counted.runNanos / counted.runs)} ms")
 			end 'tool'
 		end 'passed'
 	end 'take'
@@ -1305,6 +1266,10 @@ function finishSpecs(tally SpecRun) returns ExitCode throws ast.OutputRefusal
 	end 'left'
 	if tally.options.record then try writePassedList(tally.listPath, tally: tally)
 	if tally.options.saves() then try writeResults(tally.options.savePath, lines: tally.saved)
+	if tally.options.updatesErrors 'minted'
+		print("{counted(tally.minted.count(), one: "maxoncstderr block", many: "maxoncstderr blocks")} minted\n")
+		try writeMints(tally)
+	end 'minted'
 	var code = 0 as ExitCode
 	if tally.options.requirePassed and tally.lost > 0 'lost'
 		print("{counted(tally.lost, one: "test", many: "tests")} of {passedListName} did not pass\n")
@@ -1314,6 +1279,19 @@ function finishSpecs(tally SpecRun) returns ExitCode throws ast.OutputRefusal
 	if left.count() > 0 or stuck.count() > 0 then code = diagnosticsExitCode
 	return code
 end 'finishSpecs'
+
+// writeMints writes each spec file of the run that holds a block the run minted, with the blocks as the edits give them.
+function writeMints(tally SpecRun) throws ast.OutputRefusal
+	for file in 0 upto tally.paths.count() 'files'
+		var edits = syntax.Edits.create(0)
+		for mint in tally.minted 'minted'
+			if mint.file == file then edits.append(mint.edits.clone())
+		end 'minted'
+		if edits.count() == 0 then continue 'files'
+		edits.sortBy(function(a syntax.Edit, b syntax.Edit) gives table.countOrder(a.begin, b: b.begin))
+		try ast.writeOutputText(tally.paths.get(file), content: syntax.applyEdits(readText(tally.paths.get(file)), edits: edits))
+	end 'files'
+end 'writeMints'
 
 // specsEnded is finishSpecs for a run whose board ends it on a service, which must not end the process: a list or a file of
 // results it cannot write is printed as the run's error, and is the code the run exits with.
@@ -1563,7 +1541,10 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		return commandline.refusedExitCodeOf(commandline.specTestCommandName)
 	end 'unmatched'
 	for spec in loaded 'files'
-		if options.selectsFile(spec.display) then addSpecJobs(spec, file: files.count(), tally: tally, kept: kept, jobs: jobs, files: files)
+		if options.selectsFile(spec.display) 'selected'
+			addSpecJobs(spec, file: files.count(), tally: tally, kept: kept, jobs: jobs, files: files)
+			tally.paths.push(spec.path.clone())
+		end 'selected'
 	end 'files'
 	if options.replays() 'replayed'
 		let refusal = replayRefusal(jobs, kept: kept)
@@ -2054,7 +2035,7 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	end 'traced' else 'untraced'
 		compileSpecSource(runtimes.shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
 	end 'untraced'
-	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, errs: errs, sections: sections)
+	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, target: options.target, errs: errs, sections: sections)
 	if options.compilesOnly 'compiledOnly'
 		if carriesDirective(job.test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
 		let built = errs.count() == 0
@@ -2081,17 +2062,21 @@ end 'stageSpecTest'
 // the compile for the target made when built, as the host's may.
 function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, exe String, built bool, source String, sections SourceSections, failure TestResult, options CorpusOptions) returns Staged
 	if options.target.name() == hostTarget().name() 'host'
-		return doneBuilt(TestResult.unsupported(hostFailsReason), exe: exe, built: built)
+		var skipped = TestResult.unsupported(hostFailsReason)
+		skipped.mint = failure.mint.clone()
+		return doneBuilt(skipped, exe: exe, built: built)
 	end 'host'
 	var errs = diag.ErrorList.create(0)
 	compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, errs: errs)
 	let hostBuilt = errs.count() == 0
 	if carriesDirective(test, key: debugInfoDirective) and hostBuilt then discardSidecar(exe)
-	let checked = checkSpecTest(test, text: file.text, stem: file.stem, errs: errs, sections: sections)
+	let checked = checkSpecTest(test, text: file.text, stem: file.stem, target: hostTarget(), errs: errs, sections: sections)
 	if checked.isSome() and checked.unwrap().outcome == TestOutcome.testFailed 'hostFails'
 		return doneBuilt(TestResult.unsupported(hostFailsReason), exe: exe, built: built or hostBuilt)
 	end 'hostFails'
-	return doneBuilt(TestResult.failed("compiles as expected for {hostTarget().name()} and not for {options.target.name()}: {failure.detail}"), exe: exe, built: built or hostBuilt)
+	var differs = TestResult.failed("compiles as expected for {hostTarget().name()} and not for {options.target.name()}: {failure.detail}")
+	differs.mint = failure.mint.clone()
+	return doneBuilt(differs, exe: exe, built: built or hostBuilt)
 end 'compiledOnlyFailure'
 
 // hostFailsReason is the skip of a spec test that a compile-only run found compiling as its blocks say for no target.
@@ -2149,13 +2134,10 @@ function expectsCompileError(test SpecTest) returns bool
 	return resultFence(test, base: compilerErrorFence, target: hostTarget()).isSome()
 end 'expectsCompileError'
 
-// expectedCodes is the codes of the errors that the test's maxoncstderr block lists, in order, none when the test expects no
-// compile error.
-function expectedCodes(test SpecTest, text String) returns ast.StringList
+// listedCodes is the codes of the errors that a block of diagnostics lists, in order.
+function listedCodes(block String) returns ast.StringList
 	var codes = ast.StringList.create(0)
-	let expected = fenceText(test, text: text, base: compilerErrorFence, target: hostTarget())
-	if not expected.isSome() then return codes
-	let lines = trimSpace(expected.unwrap()).split(newlineText)
+	let lines = trimSpace(block).split(newlineText)
 	let codeEnd = offsetBy(errorLinePrefix.byteLength(), by: diagnosticCodeWidth)
 	for i in 0 upto lines.count() 'lines'
 		if lines.get(i).startsWith(errorLinePrefix) and lines.get(i).byteLength() >= codeEnd 'listed'
@@ -2163,22 +2145,37 @@ function expectedCodes(test SpecTest, text String) returns ast.StringList
 		end 'listed'
 	end 'lines'
 	return codes
+end 'listedCodes'
+
+function sameCodes(a ast.StringList, b ast.StringList) returns bool
+	if a.count() != b.count() then return false
+	for i in 0 upto a.count() 'codes'
+		if a.get(i) != b.get(i) then return false
+	end 'codes'
+	return true
+end 'sameCodes'
+
+// expectedCodes is the codes of the errors that the test's maxoncstderr block for target lists, in order, none when the test
+// expects no compile error there.
+function expectedCodes(test SpecTest, text String, target ast.Target) returns ast.StringList
+	let expected = fenceText(test, text: text, base: compilerErrorFence, target: target)
+	if not expected.isSome() then return ast.StringList.create(0)
+	return listedCodes(expected.unwrap())
 end 'expectedCodes'
 
-// expectedFirstCode is the code of the first error that the test's maxoncstderr block lists, or nothing when the test
-// expects no compile error.
-function expectedFirstCode(test SpecTest, text String) returns Option with String
-	let codes = expectedCodes(test, text: text)
+// expectedFirstCode is the code of the first error that the test's maxoncstderr block for target lists, or nothing when the
+// test expects no compile error there.
+function expectedFirstCode(test SpecTest, text String, target ast.Target) returns Option with String
+	let codes = expectedCodes(test, text: text, target: target)
 	if codes.count() == 0 then return Option.none
 	return Option.some(codes.get(0).clone())
 end 'expectedFirstCode'
 
-// checkSpecTest is whether a compile that gave errs is what the result blocks of the test say, or nothing when the compile
-// made an executable that is to say it (checkSpecRun).
-function checkSpecTest(test SpecTest, text String, stem String, errs diag.ErrorList, sections SourceSections) returns Option with TestResult
-	let expected = fenceText(test, text: text, base: compilerErrorFence, target: hostTarget())
-	if expected.isSome() 'expectsError'
-		return Option.some(checkSpecError(test, expected: expected.unwrap(), stem: stem, errs: errs, sections: sections))
+// checkSpecTest is whether a compile for target that gave errs is what the result blocks of the test say, or nothing when the
+// compile made an executable that is to say it (checkSpecRun).
+function checkSpecTest(test SpecTest, text String, stem String, target ast.Target, mutates errs diag.ErrorList, sections SourceSections) returns Option with TestResult
+	if resultFence(test, base: compilerErrorFence, target: target).isSome() 'expectsError'
+		return Option.some(checkSpecError(test, text: text, stem: stem, target: target, errs: errs, sections: sections))
 	end 'expectsError'
 	if errs.count() > 0 'failed'
 		return Option.some(TestResult.failed("unexpected compile error: {oneLine(errs.get(0).code, limit: detailLimit)} {oneLine(errs.get(0).message, limit: detailLimit)}"))
@@ -2186,39 +2183,102 @@ function checkSpecTest(test SpecTest, text String, stem String, errs diag.ErrorL
 	return Option.none
 end 'checkSpecTest'
 
-// checkSpecError is whether the diagnostics are what the maxoncstderr block says, by code and place (diagnosticPlaces),
-// with the positions left out when the conversion moved them.
-function checkSpecError(test SpecTest, expected String, stem String, errs diag.ErrorList, sections SourceSections) returns TestResult
-	if errs.count() == 0 'compiled'
-		return TestResult.failed("compiled, but expected {oneLine(trimSpace(expected), limit: detailLimit)}")
-	end 'compiled'
-	var lines = ast.StringList.create(0)
-	for i in 0 upto errs.count() 'errors'
-		lines.push(diagnosticText(errs.get(i), sections: sections))
-	end 'errors'
-	var actual = trimSpace(lines.joined(separator: newlineText)).clone()
-	var wanted = trimSpace(replaceText(expected, needle: "specs/{stem}/{test.name}.maxon", replacement: fragmentToken)).clone()
-	if test.positionsMoved 'moved'
-		actual = withoutPositions(actual)
-		wanted = withoutPositions(wanted)
-	end 'moved'
-	actual = diagnosticPlaces(actual)
-	wanted = diagnosticPlaces(wanted)
-	if placesAgree(wanted, actual: actual) then return TestResult.of(TestOutcome.testPassed)
-	return TestResult.failed("wrong compile error: {firstDifference(wanted, actual: actual)}")
+// checkSpecError is whether the diagnostics are the text of the test's maxoncstderr block for target, trimmed: the lines the
+// command line prints for them, sorted as it sorts them (diagnosticsText). A block that lists their codes in order and words or
+// places them otherwise fails with the rewrite that gives it the compiler's text (errorsMint).
+function checkSpecError(test SpecTest, text String, stem String, target ast.Target, mutates errs diag.ErrorList, sections SourceSections) returns TestResult
+	let fence = match resultFence(test, base: compilerErrorFence, target: target) 'fence'
+		some(found) gives found.clone()
+		none gives panic("spec: {test.name} has no {compilerErrorFence} block for {target.name()}")
+	end 'fence'
+	let expected = text.sliceBytes(fence.start, endPos: fence.finish)
+	if errs.count() == 0 then return TestResult.failed("compiled, but expected {oneLine(trimSpace(expected), limit: detailLimit)}")
+	let actual = trimSpace(diagnosticsText(errs, sections: sections)).clone()
+	let wanted = trimSpace(replaceText(expected, needle: "specs/{stem}/{test.name}.maxon", replacement: fragmentToken)).clone()
+	if wanted == actual then return TestResult.of(TestOutcome.testPassed)
+	var result = TestResult.failed("wrong compile error: {firstDifference(wanted, actual: actual)}")
+	result.mint = errorsMint(test, text: text, fence: fence, target: target, wanted: wanted, actual: replaceText(actual, needle: fragmentToken, replacement: "specs/{stem}/{test.name}.maxon"))
+	return result
 end 'checkSpecError'
 
-// placesAgree is whether the diagnostics, as diagnosticPlaces gives them, are the ones expected, one for one: the same
-// code at the same place, or at any place where maxon named none.
-function placesAgree(wanted String, actual String) returns bool
-	let want = wanted.split(newlineText)
-	let got = actual.split(newlineText)
-	if want.count() != got.count() then return false
-	for i in 0 upto want.count() 'each'
-		if want.get(i) != got.get(i) and not got.get(i).startsWith("{want.get(i)}{placeEnd}") then return false
-	end 'each'
-	return true
-end 'placesAgree'
+// compilerErrorTargetFence is the name of a block of the compiler's errors for one target, which follows targetSeparator and
+// the target.
+let compilerErrorTargetFence = "Maxoncstderr"
+
+// errorsMint is the edits that give the test's maxoncstderr block the compiler's text actual for target, when the block's text
+// wanted lists the codes of actual in order, and none when it lists others: minting rewords and moves an error, and never
+// changes which errors a program has. The block that holds for target is rewritten when it is target's own or when target is the
+// one the unqualified block is written for (unqualifiedTarget); for any other target the unqualified block is the other targets' text, so
+// the text of target is a block of its own after it. A block qualified for a target never has the text of the unqualified block
+// (repeatsUnqualified): the target's own block that would is deleted, and where the unqualified block is rewritten, so is every
+// qualified block that now has its text.
+function errorsMint(test SpecTest, text String, fence SpecFence, target ast.Target, wanted String, actual String) returns syntax.Edits
+	var edits = syntax.Edits.create(0)
+	if not sameCodes(listedCodes(wanted), b: listedCodes(actual)) then return edits
+	if fenceTarget(fence.name) == target.name() 'own'
+		if unqualifiedHas(test, text: text, base: compilerErrorFence, block: actual) 'repeats'
+			edits.push(deletedFence(fence))
+			return edits
+		end 'repeats'
+		edits.push(rewrittenFence(text, fence: fence, actual: actual))
+		return edits
+	end 'own'
+	if target.name() == unqualifiedTarget(test).name() 'plain'
+		edits.push(rewrittenFence(text, fence: fence, actual: actual))
+		for held in test.fences 'held'
+			if fenceBase(held.name) == compilerErrorFence and not fenceTarget(held.name).isEmpty() and blockText(text, fence: held) == actual then edits.push(deletedFence(held))
+		end 'held'
+		edits.sortBy(function(a syntax.Edit, b syntax.Edit) gives table.countOrder(a.begin, b: b.begin))
+		return edits
+	end 'plain'
+	edits.push(syntax.Edit.make(fence.after, until: fence.after, replacement: "```{compilerErrorTargetFence}{targetSeparator}{target.name()}\n{actual}\n```\n"))
+	return edits
+end 'errorsMint'
+
+// rewrittenFence is the edit that gives the block fence the text actual.
+function rewrittenFence(text String, fence SpecFence, actual String) returns syntax.Edit
+	let endsLine = fence.finish < text.byteLength() and text.byteAt(fence.finish) == newlineByte
+	return syntax.Edit.make(fence.start, until: fence.finish, replacement: actual.clone() if endsLine else "{actual}\n")
+end 'rewrittenFence'
+
+// deletedFence is the edit that deletes the block fence with its fences.
+function deletedFence(fence SpecFence) returns syntax.Edit
+	return syntax.Edit.make(fence.open, until: fence.after, replacement: "")
+end 'deletedFence'
+
+// unqualifiedHas is whether the test has an unqualified block of kind base whose text, trimmed, is block.
+function unqualifiedHas(test SpecTest, text String, base String, block String) returns bool
+	for fence in test.fences 'fences'
+		if fenceBase(fence.name) == base and fenceTarget(fence.name).isEmpty() and blockText(text, fence: fence) == block then return true
+	end 'fences'
+	return false
+end 'unqualifiedHas'
+
+// blockText is the text of a result block, trimmed.
+function blockText(text String, fence SpecFence) returns String
+	return trimSpace(text.sliceBytes(fence.start, endPos: fence.finish)).clone()
+end 'blockText'
+
+// repeatsUnqualified is whether a block qualified for a target has the text of the unqualified block of its kind, which holds on
+// the target as it stands: the block says nothing the target needs.
+function repeatsUnqualified(test SpecTest, text String, fence SpecFence) returns bool
+	if fenceTarget(fence.name).isEmpty() then return false
+	return unqualifiedHas(test, text: text, base: fenceBase(fence.name), block: blockText(text, fence: fence))
+end 'repeatsUnqualified'
+
+// unqualifiedTarget is the first target the test runs for that has no maxoncstderr block of its own: the one whose run writes the
+// unqualified block, so that a run on any system leaves the same text there.
+function unqualifiedTarget(test SpecTest) returns ast.Target
+	let runs = runTargets(test)
+	for i in 0 upto runs.count() 'runs'
+		let held = match resultFence(test, base: compilerErrorFence, target: runs.get(i)) 'held'
+			some(found) gives fenceTarget(found.name) == runs.get(i).name()
+			none gives false
+		end 'held'
+		if not held then return runs.get(i).clone()
+	end 'runs'
+	panic("spec: {test.name} has a {compilerErrorFence} block for every target it runs for, so none is unqualified")
+end 'unqualifiedTarget'
 
 // How long the executable of a spec test that starts a slow tool may run, in milliseconds, where any other test's has
 // testRunDeadlineMs. A start of Windows PowerShell on a machine whose cores are shared takes most of ten seconds (the test of

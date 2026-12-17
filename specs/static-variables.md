@@ -235,7 +235,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:12:9: Unsupported: a `let` declaration in an `extension` body — an extension adds methods to types other declarations named and declares no storage of its own, so there is no type for this binding to belong to; declare it in the `type` body as a `static let`
+error E2015: specs/static-variables/error.static-binding-in-an-extension.maxon:12:9: Unsupported: a `static let` in an extension of the interface 'Tagged' — such an extension adds methods to the values of the types that implement 'Tagged', and a static belongs to no value; declare it in each type, or make it a function
 ```
 
 ### A static member's initializer is the TOP-LEVEL initializer grammar, not a subset of it
@@ -269,7 +269,6 @@ the compiler's OWN WORDING OF THESE TWO DIAGNOSTICS** — which is the arrangeme
 above already makes for E2013, and for the same reason.
 
 <!-- test: error.static-struct-literal-unknown-field -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -290,11 +289,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3018: <fragment>:8:39: type 'Pair' has no field named 'c'
+error E3018: specs/static-variables/error.static-struct-literal-unknown-field.maxon:7:39: type 'Pair' has no field named 'c'
 ```
 
 <!-- test: error.static-struct-literal-missing-field -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -315,7 +313,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3086: <fragment>:8:26: Field 'b' of type 'Pair' is not initialized (provide in literal, add a default value on the declaration, or assign via self.field in a static factory)
+error E3086: specs/static-variables/error.static-struct-literal-missing-field.maxon:7:26: Field 'b' of type 'Pair' is not initialized (provide in literal, add a default value on the declaration, or assign via self.field in a static factory)
 ```
 
 <!-- test: error.struct-literal-missing-field-in-a-static-method -->
@@ -350,7 +348,6 @@ number, and a number written into a managed one is a wild pointer. The range hal
 field value outside the field's range is refused at compile time, as the same literal in a function body is.
 
 <!-- test: error.static-struct-literal-field-type-mismatch -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -371,11 +368,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:27: cannot assign a value of type 'String' to field 'a' of 'Pair', which holds 'Count'
+error E3005: specs/static-variables/error.static-struct-literal-field-type-mismatch.maxon:7:27: cannot assign a value of type 'String' to field 'a' of 'Pair', which holds 'Count'
 ```
 
 <!-- test: error.static-struct-literal-field-out-of-range -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(0 to 100)
 
@@ -395,7 +391,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:27: Value 500 is outside the range of 'Percent' (int(0 to 100))
+error E3005: specs/static-variables/error.static-struct-literal-field-out-of-range.maxon:6:27: Value 500 is outside the range of 'Percent' (int(0 to 100))
 ```
 
 ### The slot a field's constant must suit is the one the field DECLARES, never the width it is STORED at
@@ -409,7 +405,6 @@ method BODY are refused.
 The two cases below are pinned against the compiler's own wording, for the reason the pair above is.
 
 <!-- test: error.static-struct-literal-enum-field -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -436,7 +431,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:25: cannot assign a value of type 'int' to field 'c' of 'Paint', which holds 'Color'
+error E3005: specs/static-variables/error.static-struct-literal-enum-field.maxon:13:25: cannot assign a value of type 'int' to field 'c' of 'Paint', which holds 'Color'
 ```
 
 An `interface`-typed field is a widening site at module scope exactly as it is in a function body:
@@ -446,7 +441,6 @@ address only the lowering can name.
 
 <!-- test: error.static-struct-literal-interface-field -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Square.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -516,7 +510,6 @@ true
 
 <!-- test: error.static-struct-literal-interface-field-non-conformer -->
 <!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 A value that does not conform is refused as it is in a body, by the whole-program widening check.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -823,7 +816,6 @@ error E3207: <fragment>:7:4: 'push' needs a writable receiver; 'b' is immutable
 
 <!-- test: error.top-level-let-field-map-var-alias -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Holder.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Key = int(0 to 1000)
@@ -856,7 +848,6 @@ error E3220: <fragment>:16:9: the initializer of 'H' calls 'Holder.create': a mo
 
 <!-- test: error.top-level-let-field-accessor-read-only -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Holder.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Key = int(0 to 1000)
@@ -893,7 +884,6 @@ error E3209: <fragment>:19:2: a return does not fit the declared result: the ret
 
 <!-- test: error.top-level-let-field-accessor-result-write -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Holder.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Key = int(0 to 1000)
@@ -932,7 +922,6 @@ error E3207: <fragment>:24:2: 'upsert' writes its receiver (line 170: `try value
 
 <!-- test: error.top-level-let-array-ternary-alias -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 And through a value MERGE, which is the door that costs one extra keyword. The mark that refuses the two
 above rides the VALUE, and a merge mints a NEW value — so the phi has to inherit it, or `var pick = A if c
 else M` launders exactly what `var pick = A` is refused for. Without that inheritance this program would
@@ -954,7 +943,6 @@ error E3207: <fragment>:7:7: 'push' needs a writable receiver; 'pick' is immutab
 
 <!-- test: error.top-level-let-array-match-arm-alias -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same merge, through the `match`-expression door rather than the ternary — one `finalizeMatchMerge`
 serves both, so a phi that inherits the mark for one inherits it for the other by construction.
 ```maxon
@@ -983,7 +971,6 @@ error E3207: <fragment>:16:7: 'push' needs a writable receiver; 'pick' is immuta
 
 <!-- test: error.top-level-let-array-handed-back-as-a-map-miss-fallback -->
 <!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-<!-- positions: moved -->
 And through a call whose `otherwise` fallback is the `let` array: `pick` hands back `Empty`'s own record
 whenever the lookup misses, so its result mixes frozen and mutable data and is read-only for the caller: the write through `var mine` is E3197.
 ```maxon
@@ -1031,7 +1018,6 @@ end 'main'
 
 <!-- test: error.top-level-let-struct-accessor-read-only -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1061,7 +1047,6 @@ error E3209: <fragment>:14:3: a return does not fit the declared result: the ret
 
 <!-- test: error.let-global-accessor-result-field-write -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1093,7 +1078,6 @@ error E3197: <fragment>:20:2: cannot write 'n' through 'a', which is immutable
 
 <!-- test: error.let-global-accessor-result-two-hops-of-return -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1232,7 +1216,6 @@ error E3220: <fragment>:24:9: the initializer of 'G' calls 'Holder.make': a modu
 
 <!-- test: error.let-global-to-a-callee-that-pushes-into-a-container-a-call-hands-back-from-inside-it -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1268,7 +1251,6 @@ error E3220: <fragment>:13:9: the initializer of 'G' calls 'Holder.make': a modu
 
 <!-- test: error.let-global-to-a-callee-that-pushes-into-a-var-merged-from-inside-it -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1312,7 +1294,6 @@ error E3220: <fragment>:21:9: the initializer of 'G' calls 'Holder.make': a modu
 
 <!-- test: error.a-let-global-held-by-a-record-a-callee-builds-is-not-written-by-writing-that-record -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Guards.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1356,7 +1337,6 @@ error E3207: <fragment>:31:15: 'mint' takes `immutable` 'guards' (line 25: `var 
 
 <!-- test: error.let-global-accessor-result-to-field-writing-callee -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1443,7 +1423,6 @@ error E3207: <fragment>:7:4: 'push' needs a writable receiver; 'b' is immutable
 
 <!-- test: error.let-global-alias-captured-by-a-closure -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ⛔⛔ **A CLOSURE MUST NOT LAUNDER THE TAINT.** A closure body is its own SSA space, so the per-value marks are
 swapped out at its boundary — correctly, since an id means nothing there — and the read of the module-level `let`
 that `expose()` hands back inside the closure has to be marked again in the closure's own space, or the write
@@ -1483,7 +1462,6 @@ error E3207: <fragment>:21:42: 'grow' writes 'xs' (line 12: `xs.push("zz")`); 'e
 
 <!-- test: error.let-global-alias-across-an-if-merge -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ⛔ **A MERGE THAT REBINDS A NAME MUST CARRY THE MARK, NOT ONLY THE MERGES THAT PRODUCE A VALUE.**
 The ternary and `match … gives` merges carry it
 (`propagateImmutableGlobalReadToPhi`, and `error.top-level-let-array-owned-merge-alias` above pins one);
@@ -1521,7 +1499,6 @@ error E3207: <fragment>:20:15: 'grow' writes 'xs' (line 11: `xs.push("zz")`); 'b
 
 <!-- test: error.let-global-alias-carried-by-a-loop -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ⛔ **AND A LOOP IS THE SAME MERGE WITH THE EDGE PUSHED BEFORE THE PHI IS NAMED.** On a back edge the binding's own value IS the pushed value, so
 the header phi — which is what every read of `b` after the loop resolves to — is a THIRD name for the
 record and gets the mark from neither end (unmarked, the global is mutated and the program exits 6). It
@@ -1584,7 +1561,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:2:14: argument type mismatch for 'value': expected 'int', got 'String'
+error E3005: specs/static-variables/error.top-level-array-mixed-elements.maxon:2:14: argument type mismatch for 'value': expected 'int(1 to 1)', got 'String'
 ```
 
 <!-- test: a-body-array-bool-element -->
@@ -1632,7 +1609,6 @@ Ada
 
 <!-- test: error.a-let-initializer-may-read-another-let -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 type Box
@@ -1672,7 +1648,6 @@ carried through calls, witness dispatches and calls through function values.
 
 <!-- test: error.a-local-var-may-not-write-through-a-lets-record-a-call-hands-back -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 type Box
@@ -1706,7 +1681,6 @@ error E3197: <fragment>:18:2: cannot write 'n' through 'w', which is immutable
 
 <!-- test: error.a-lets-record-a-call-handed-back-may-not-go-to-a-writing-parameter -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 type Box
@@ -1747,7 +1721,6 @@ error E3207: <fragment>:25:7: 'bump' writes 'b' (line 17: `b.n = 9`); 'Box.curre
 
 <!-- test: error.a-local-var-may-not-write-through-a-lets-record-an-await-hands-back -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 type Box
@@ -1790,7 +1763,6 @@ error E3197: <fragment>:27:2: cannot write 'n' through 'b', which is immutable
 
 <!-- test: error.a-local-var-may-not-write-through-a-lets-record-a-map-miss-hands-back -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 type Box
@@ -1881,7 +1853,6 @@ error E3006: <fragment>:6:7: duplicate definition of 'Move' — already declared
 ```
 
 <!-- test: error.top-level-let-and-array-alias-of-one-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1896,7 +1867,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:5:5: duplicate definition of 'IntArray' — already declared as `typealias IntArray`
+error E3006: specs/static-variables/error.top-level-let-and-array-alias-of-one-name.maxon:6:5: duplicate definition of 'IntArray' — already declared as `typealias IntArray`
 ```
 
 <!-- test: top-level-let-scalar-reassign-error -->
@@ -1921,7 +1892,6 @@ error E2013: <fragment>:5:2: 'origin' is a let and cannot be reassigned
 
 <!-- test: top-level-let-struct-reassign-error -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Point.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias SmallInt = int(0 to u8.max)
@@ -1967,7 +1937,6 @@ error E2045: <fragment>:8:13: Function calls are not allowed in global variable 
 ```
 
 <!-- test: top-level-let-duplicate-declaration-error -->
-<!-- positions: moved -->
 Declaring the same top-level `let` name twice is a duplicate definition (E3006), positioned at the
 LATER declaration — the top-level twin of the duplicate-function check. `recordDecl` is first-wins, so
 the first declaration keeps the name and the diagnostic names the redeclaration to remove. A duplicate
@@ -1983,7 +1952,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:3:5: duplicate definition of 'A' — already declared as `let A`
+error E3006: specs/static-variables/top-level-let-duplicate-declaration-error.maxon:4:5: duplicate definition of 'A' — already declared as `let A`
 ```
 
 <!-- test: error.top-level-let-array-owned-merge-alias -->
@@ -2201,7 +2170,6 @@ omitted=0
 
 <!-- test: a-defaulted-global-may-not-reach-a-mutating-parameter -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ⭐ **THE CONTROL FOR THE NAME, AND IT IS THE HALF THAT MUST NOT BREAK.** Admitting the default is only
 half of the rule; the other half is that the refusal is at the write rather than dropped. The
 callee pushes, so the omitted argument is refused at the CALL by the capability checker, as the written-out
@@ -2230,7 +2198,6 @@ error E3207: <fragment>:13:12: 'grow' writes 'names' (line 8: `names.push(1)`); 
 
 <!-- test: a-defaulted-accessor-call-may-not-reach-a-mutating-parameter -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ⭐⭐ **THE CONTROL FOR THE ACCESSOR — AND ITS FAILURE WOULD BE A WRONG ANSWER, NOT A REFUSAL.** Identical to
 the case above but for the default naming the global through `shared()`: accepted, the `push` would mutate
 the global. It is refused for the reason the written-out `grow(shared())` is.
@@ -2265,7 +2232,6 @@ error E3207: <fragment>:17:12: 'grow' writes 'names' (line 12: `names.push(1)`);
 
 <!-- test: a-field-default-naming-a-let-global-is-still-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ⛔⛔ **A FIELD DEFAULT THAT NAMES A MODULE-LEVEL `let` STORES THE GLOBAL'S RECORD INTO A MUTABLE FIELD, AND IS
 REFUSED.** A parameter default hands the record to a call argument, where a mutating callee is refused. A
 field default hands it to a struct slot, and a write through that field would mutate a global declared
@@ -2354,7 +2320,6 @@ input.txt
 ```
 
 <!-- test: error.a-top-level-string-literal-init-still-needs-the-conformance -->
-<!-- positions: moved -->
 ⭐ **THE CONTROL, AND IT IS THE HALF A SILENT ACCEPTANCE WOULD COST.** The only difference from the
 case above is the missing `implements` clause. Same code, same sentence, same anchor as the body
 spelling.
@@ -2619,7 +2584,6 @@ count=4 sum=28 first=7
 ```
 
 <!-- test: error.a-boxed-union-constant-cannot-be-read-through-a-payload-less-alternative -->
-<!-- positions: moved -->
 An `or` pattern binds a payload only on the alternative that names it. `none or some(n)` reads `n` on the
 `none` path too, where no pattern bound it, so the arm is refused (E3129) — for a union constant as for any
 other scrutinee. Give `none` an arm of its own.
@@ -2645,7 +2609,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3129: <fragment>:14:9: the payload binding 'n' cannot be honoured: case 'none' of `union Counter` binds nothing at payload slot 0, so on that case's path the arm body would read a value no pattern bound. Give 'none' an arm of its own
+error E3129: specs/static-variables/error.a-boxed-union-constant-cannot-be-read-through-a-payload-less-alternative.maxon:14:3: an arm that binds a payload covers exactly one case, since on another case's path it would read a value no pattern bound; give each case an arm of its own
 ```
 
 <!-- test: error.a-case-the-union-does-not-declare-is-still-refused -->
@@ -2782,7 +2746,6 @@ error E3005: specs/static-variables/error.an-array-literal-may-not-mix-two-enums
 ### A STATIC MEMBER'S VISIBILITY IS THE MEMBER'S, NOT ITS TYPE'S
 
 <!-- test: error.an-unmarked-static-read-from-another-directory -->
-<!-- positions: moved -->
 An unmarked static member is visible in the declaring directory's subtree only, while the type
 around it stays exported and nameable everywhere. A reader outside the subtree may therefore write
 `Config` and must still be refused `used`, at the member token — the base is not the problem here and a
@@ -2800,7 +2763,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: dir_b/<fragment>:9:16: static 'Config.used' is not exported
+error E3008: dir_b/specs/static-variables/error.an-unmarked-static-read-from-another-directory.maxon:9:22: 'Config.used' is not exported from module dir_a: mark it 'export' to use it from module dir_b
 ```
 
 <!-- test: error.static-bound-name-on-a-struct-base -->
@@ -2857,7 +2820,6 @@ end 'main'
 
 <!-- test: error.global-bytestring-map-with-union-array -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `KeywordInfo.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Kind = int(0 to 100)
@@ -2924,7 +2886,6 @@ end 'main'
 
 <!-- test: error.live-global-survives-dead-global-pruning -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `describe`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Kind = int(0 to 100)
@@ -3061,7 +3022,6 @@ second word as a `__ManagedMemory` length.
 
 <!-- test: error.const-fold-map-into-array-field -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Map.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
@@ -3089,7 +3049,6 @@ error E3220: <fragment>:14:9: the initializer of 'H' calls 'Map.create': a modul
 ```
 
 <!-- test: error.map-into-array-field-in-a-function-body -->
-<!-- positions: moved -->
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -3111,12 +3070,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:17: argument type mismatch for 'xs': expected 'NumArray', got 'Counts'
+error E3005: specs/static-variables/error.map-into-array-field-in-a-function-body.maxon:17:17: argument type mismatch for 'xs': expected 'NumArray', got 'Counts'
 ```
 
 <!-- test: error.let-global-alias-receives-a-self-writing-container-method-on-a-field -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -3295,7 +3253,6 @@ error E3220: <fragment>:24:9: the initializer of 'G' calls 'Holder.make': a modu
 
 <!-- test: error.let-global-container-field-passed-to-a-pushing-callee -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -3327,7 +3284,6 @@ error E3220: <fragment>:13:9: the initializer of 'G' calls 'Holder.make': a modu
 
 <!-- test: error.let-global-alias-container-field-passed-to-a-pushing-callee -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -3552,7 +3508,6 @@ xé
 
 <!-- test: error.a-match-expression-in-a-call-argument-of-a-static-let -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `tag`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 enum Mode
@@ -3607,7 +3562,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2080: <fragment>:15:3: `return` has no function to leave in the initializer of 'Config.LEVEL' — end a handler there with `panic(…)`, or give the `try` a fallback value with `otherwise <expr>`
+error E2080: specs/static-variables/error.a-return-in-a-handler-block-of-a-static-let-names-the-initializer.maxon:15:3: `return` has no function to leave in the initializer of 'LEVEL' — end a handler there with `panic(…)`, or give the `try` a fallback value with `otherwise <expr>`
 ```
 
 <!-- test: error.a-return-in-a-handler-block-of-a-static-record-let-names-the-initializer -->
@@ -3643,5 +3598,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2080: <fragment>:23:3: `return` has no function to leave in the initializer of 'Settings.CONFIG' — end a handler there with `panic(…)`, or give the `try` a fallback value with `otherwise <expr>`
+error E2080: specs/static-variables/error.a-return-in-a-handler-block-of-a-static-record-let-names-the-initializer.maxon:23:3: `return` has no function to leave in the initializer of 'CONFIG' — end a handler there with `panic(…)`, or give the `try` a fallback value with `otherwise <expr>`
 ```

@@ -60,7 +60,6 @@ end 'main'
 ```
 
 <!-- test: double-negation -->
-<!-- positions: moved -->
 `- -x` fails at the second `-`: a unary operand is a primary, and a leading `-` is
 not a primary.
 ```maxon
@@ -71,7 +70,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:4:12: Expected expression but got '-'
+error E2004: specs/unary-operators/double-negation.maxon:4:11: Expected expression but got '-'
 ```
 
 <!-- test: negate-int -->

@@ -416,7 +416,6 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-narrow-var-at-a-wider-requirement-formal-is-refused-at-the-call -->
-<!-- positions: moved -->
 The declared alias of the requirement's position is `Wide`; the variable is `Narrow`, and a conformer may write any `Wide` through the position, so the call is refused.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -462,7 +461,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:30:18: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/witness-by-reference/witness-by-reference.error.a-narrow-var-at-a-wider-requirement-formal-is-refused-at-the-call.maxon:31:13: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: witness-by-reference.a-narrow-var-written-within-its-range-needs-no-adapter-check -->
@@ -518,7 +517,6 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-let-at-a-written-position-is-refused -->
-<!-- positions: moved -->
 A `let` handed to a position some conformer writes is refused, as it is at a direct call.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -562,11 +560,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:29:13: 'x' is a let and cannot be passed to a `mutable` parameter; bind it to a `var`
+error E2013: specs/witness-by-reference/witness-by-reference.error.a-let-at-a-written-position-is-refused.maxon:29:18: 'x' cannot be changed because 'x' is a let; declare it with 'var'
 ```
 
 <!-- test: witness-by-reference.error.a-let-handed-to-an-existential-at-a-written-position-is-refused -->
-<!-- positions: moved -->
 The same refusal through a value held at the interface.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -598,7 +595,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:22:4: 'x' is a let and cannot be passed to a `mutable` parameter; bind it to a `var`
+error E2013: specs/witness-by-reference/witness-by-reference.error.a-let-handed-to-an-existential-at-a-written-position-is-refused.maxon:22:9: 'x' cannot be changed because 'x' is a let; declare it with 'var'
 ```
 
 <!-- test: witness-by-reference.a-let-is-accepted-where-no-conformer-writes-the-position -->
@@ -763,7 +760,6 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-requirement-two-conformers-write-under-different-names-is-refused-once -->
-<!-- positions: moved -->
 Two conformers write the position under different parameter names, and the call is refused once: the refusal names the `let` and the `mutable` position, not a parameter.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -822,12 +818,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:41:13: 'x' is a let and cannot be passed to a `mutable` parameter; bind it to a `var`
+error E2013: specs/witness-by-reference/witness-by-reference.error.a-requirement-two-conformers-write-under-different-names-is-refused-once.maxon:41:18: 'x' cannot be changed because 'x' is a let; declare it with 'var'
 ```
 
 <!-- test: witness-by-reference.error.a-narrow-var-at-an-associated-type-formal-is-refused-at-the-call -->
 <!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
-<!-- positions: moved -->
 A requirement formal that names an associated type declares no alias of its own, so each conformer binds it and may write any value of the type it binds, which a variable naming a ranged alias cannot be shown to hold.
 ```maxon
 typealias Wide = int(0 to 10000)
@@ -982,7 +977,6 @@ put
 ```
 
 <!-- test: witness-by-reference.error.an-impl-taking-a-wider-alias-than-its-requirement-is-refused -->
-<!-- positions: moved -->
 A conformer's parameter names the requirement's alias exactly, so no conformer can take a wider one than the requirement states.
 ```maxon
 typealias Wide = int(0 to 10000)
@@ -1028,7 +1022,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:9:6: Partial interface implementation: type 'Impl' has 1 method(s) with wrong signature:
+error E3016: specs/witness-by-reference/witness-by-reference.error.an-impl-taking-a-wider-alias-than-its-requirement-is-refused.maxon:10:6: Partial interface implementation: type 'Impl' has 1 method(s) with wrong signature:
   - bump(n mutable Wide) returns void (expected bump(n mutable Narrow) returns void)
 ```
 
@@ -1088,7 +1082,6 @@ end 'main'
 
 <!-- test: witness-by-reference.error.a-conformance-declared-on-a-generic-instance-alias-is-refused -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so the narrow var that the generic body hands to the requirement's by-reference parameter is refused in the body here, where maxon checks the body only for its one instance, which it refuses (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 An alias of a generic instance cannot declare a conformance, so no conformer is ever filed under an alias name.
 ```maxon
 typealias Wide = int(0 to 10000)
@@ -1143,7 +1136,6 @@ error E3017: <fragment>:39:11: Type 'WideBox' does not satisfy constraint 'Bumpe
 ```
 
 <!-- test: witness-by-reference.error.a-float-var-handed-to-an-integer-requirement-formal-is-refused-before-any-cell-is-shared -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -1188,11 +1180,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:30:13: argument type mismatch for 'k': expected 'Count', got 'Real'
+error E3005: specs/witness-by-reference/witness-by-reference.error.a-float-var-handed-to-an-integer-requirement-formal-is-refused-before-any-cell-is-shared.maxon:31:13: argument type mismatch for 'k': expected 'Count', got 'Real'
 ```
 
 <!-- test: witness-by-reference.error.an-integer-var-handed-to-a-float-requirement-formal-is-refused-before-any-cell-is-shared -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -1237,11 +1228,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:30:13: argument type mismatch for 'k': expected 'Real', got 'Count'
+error E3005: specs/witness-by-reference/witness-by-reference.error.an-integer-var-handed-to-a-float-requirement-formal-is-refused-before-any-cell-is-shared.maxon:31:13: argument type mismatch for 'k': expected 'Real', got 'Count'
 ```
 
 <!-- test: witness-by-reference.error.a-static-function-is-not-an-impl-of-an-instance-requirement -->
-<!-- positions: moved -->
 Only an instance method, whose receiver is its first parameter, can satisfy a requirement, so no impl is ever filed without a receiver.
 ```maxon
 typealias Wide = int(0 to 10000)

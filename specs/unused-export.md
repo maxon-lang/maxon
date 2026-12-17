@@ -738,7 +738,6 @@ end 'main'
 ```
 
 <!-- test: error.unused-exported-element-nothing-outside-reaches -->
-<!-- positions: moved -->
 ⭐⭐ **THE DISCRIMINATING CONTROL FOR THE TWO CASES ABOVE.** The count happens inside `api/store.maxon`
 instead of `app/main.maxon` reading `it.n`, and the verdict flips back. Nothing outside `api/store.maxon` reaches INTO an `Item`, so nothing outside needs it
 visible, and the finding is correct. Crediting every type merely REACHABLE from one a file names would
@@ -792,7 +791,6 @@ error E3092: api/<fragment>:3:13: exported type 'Item' is never referenced outsi
 ```
 
 <!-- test: error.unused-exported-union-nothing-outside-reaches -->
-<!-- positions: moved -->
 ⭐⭐ **THE DISCRIMINATING CONTROL FOR THE THREE `match` / ACCESSOR CASES ABOVE.** An `Answer` is produced,
 held and matched entirely inside `api/answer.maxon`; `app/main.maxon` gets a number. Nothing outside the
 declaring directory names the union or reaches into one, so the finding is correct — and it is the credit taken
@@ -930,7 +928,6 @@ end 'main'
 ## A finding may not depend on WHICH INTERNER an id is resolved in
 
 <!-- test: error.unused-exported-type-when-the-two-interners-disagree -->
-<!-- positions: moved -->
 ⛔⛔ **A PROGRAM'S VERDICT MUST NOT MOVE WHEN AN UNRELATED FILE IS ADDED, AND THIS IS THE SMALLEST PROGRAM
 THAT SHOWS HOW IT COULD.** A merged function's `maxonParamTypes` carry ids minted against the PROJECT interner
 (`ParseStaging.remapArtifact`, then `TypeResolution.resolveNamedType`); the whole-program signature index
@@ -985,7 +982,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3092: records/<fragment>:20:13: exported type 'Victim' is never referenced outside its declaring directory
+error E3092: records/specs/unused-export/error.unused-exported-type-when-the-two-interners-disagree.maxon:21:13: exported type 'Victim' is never referenced outside its declaring directory
 ```
 
 ## A one-file program is audited like any other
@@ -1059,7 +1056,6 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-library-function-no-sibling-file-names -->
-<!-- positions: moved -->
 The negative control: the declaration is the same, and no other library file spells its name, so the
 audit says what it says of any unmarked declaration nothing in its directory names.
 ```maxon
@@ -1170,7 +1166,6 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-library-function-no-excluded-branch-names -->
-<!-- positions: moved -->
 The negative control: the excluded branch exists and does not spell the name.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
@@ -1266,7 +1261,6 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-function-spelled-only-in-a-string-of-a-generic-function-nothing-instantiates -->
-<!-- positions: moved -->
 The negative control: only an identifier is a reference, so a template that holds the name in a string
 literal leaves the declaration unreferenced.
 ```maxon
@@ -1291,7 +1285,6 @@ error E3219: <fragment>:3:10: unused function: 'helper' is not exported and noth
 ```
 
 <!-- test: error.an-unmarked-function-no-inactive-branch-names -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib.maxon
 function helper() returns ExitCode

@@ -262,7 +262,6 @@ end 'main'
 ```
 
 <!-- test: error.non-generic-with -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -277,11 +276,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: <fragment>:6:17: Type 'Plain' has no associated types
+error E2055: specs/generic-types/error.non-generic-with.maxon:8:17: Type 'Plain' has no associated types
 ```
 
 <!-- test: error.wrong-arity -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -297,7 +295,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:7:17: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.wrong-arity.maxon:9:17: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
 ```
 
 <!-- test: error.an-instance-with-more-than-sixty-four-type-arguments-is-refused -->
@@ -1494,7 +1492,6 @@ s-2 x-2
 ```
 
 <!-- test: error.instance-arg-wrong-instance -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1533,7 +1530,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:26:9: argument type mismatch for '_': expected 'LeafBox', got 'OtherBox'
+error E3005: specs/generic-types/error.instance-arg-wrong-instance.maxon:35:9: argument type mismatch for '_': expected 'LeafBox', got 'OtherBox'
 ```
 
 ### ⚠ `Box with Leaf` BELOW IS THE INSTANCE'S SOURCE FORM — and the `typealias` line is the tell
@@ -1550,7 +1547,6 @@ The discriminator is mechanical: add `typealias LeafBox = Box with Leaf` to one 
 type would be a bug; one with no such declaration is the rule working.**
 
 <!-- test: error.type-parameter-arg-wrong-instance -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1586,11 +1582,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:23: argument type mismatch for 'v': expected 'Box with Leaf', got 'OtherBox'
+error E3005: specs/generic-types/error.type-parameter-arg-wrong-instance.maxon:31:23: argument type mismatch for 'v': expected 'Box with Leaf', got 'OtherBox'
 ```
 
 <!-- test: error.type-parameter-arg-wrong-instance-bound -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1627,11 +1622,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:24:23: argument type mismatch for 'v': expected 'Box with Leaf', got 'OtherBox'
+error E3005: specs/generic-types/error.type-parameter-arg-wrong-instance-bound.maxon:32:23: argument type mismatch for 'v': expected 'Box with Leaf', got 'OtherBox'
 ```
 
 <!-- test: error.method-arg-wrong-instance -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1679,11 +1673,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:33:11: argument type mismatch for '_': expected 'LeafBox', got 'OtherBox'
+error E3005: specs/generic-types/error.method-arg-wrong-instance.maxon:44:11: argument type mismatch for '_': expected 'LeafBox', got 'OtherBox'
 ```
 
 <!-- test: error.return-wrong-instance -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1723,11 +1716,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:2: Cannot return 'OtherBox' from function declared to return 'LeafBox'
+error E3005: specs/generic-types/error.return-wrong-instance.maxon:31:2: Cannot return 'OtherBox' from function declared to return 'LeafBox'
 ```
 
 <!-- test: error.reassign-wrong-instance -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1764,11 +1756,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:24:2: cannot assign a value of type 'OtherBox' to variable 'b', which holds 'LeafBox'
+error E3005: specs/generic-types/error.reassign-wrong-instance.maxon:32:2: cannot assign a value of type 'OtherBox' to variable 'b', which holds 'LeafBox'
 ```
 
 <!-- test: error.struct-field-wrong-instance -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1812,11 +1803,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:15: cannot assign a value of type 'OtherBox' to field 'b' of 'Holder', which holds 'LeafBox'
+error E3005: specs/generic-types/error.struct-field-wrong-instance.maxon:34:15: cannot assign a value of type 'OtherBox' to field 'b' of 'Holder', which holds 'LeafBox'
 ```
 
 <!-- test: error.plain-struct-into-instance-arg -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1845,11 +1835,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:19:9: argument type mismatch for '_': expected 'LeafBox', got 'Leaf'
+error E3005: specs/generic-types/error.plain-struct-into-instance-arg.maxon:25:9: argument type mismatch for '_': expected 'LeafBox', got 'Leaf'
 ```
 
 <!-- test: error.nested-pair-arg-wrong-instance -->
-<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
@@ -1888,11 +1877,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:15: argument type mismatch for 'v': expected 'Pair with (LeafBox, Box with LeafBox)', got 'WrongPair'
+error E3005: specs/generic-types/error.nested-pair-arg-wrong-instance.maxon:34:15: argument type mismatch for 'v': expected 'Pair with (Box with Leaf, Box with (Box with Leaf))', got 'WrongPair'
 ```
 
 <!-- test: error.two-aliases-one-instance-are-two-brands -->
-<!-- positions: moved -->
 Two aliases over one instance are two BRANDS, and a `LeafBoxAgain` does not reach a `LeafBox` parameter
 unasked (`nominal-generic-alias.md`); `create` returns `Self`, so its result carries the receiver's brand.
 ```maxon
@@ -1926,7 +1914,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:9: argument type mismatch for 'b': expected 'LeafBox', got 'LeafBoxAgain'
+error E3005: specs/generic-types/error.two-aliases-one-instance-are-two-brands.maxon:28:9: argument type mismatch for 'b': expected 'LeafBox', got 'LeafBoxAgain'
 ```
 
 <!-- test: two-aliases-one-instance-agree-through-as -->
@@ -2610,7 +2598,6 @@ end 'main'
 ```
 
 <!-- test: error.a-bare-generic-factory-argument-from-an-undefined-call-is-the-only-report -->
-<!-- positions: moved -->
 An argument whose type nothing knows fixes no `T`, and it has already been refused at its own call, so the
 factory call reports nothing.
 ```maxon
@@ -2631,7 +2618,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:10:22: call to undefined function 'nowhere'
+error E3004: specs/generic-types/error.a-bare-generic-factory-argument-from-an-undefined-call-is-the-only-report.maxon:13:22: call to undefined function 'nowhere'
 ```
 
 <!-- test: a-throwing-generic-factory-releases-a-consumed-managed-argument -->
@@ -2832,7 +2819,6 @@ end 'main'
 ```
 
 <!-- test: error.self-cycle-alias -->
-<!-- positions: moved -->
 ```maxon
 type S0
 	export var s as String
@@ -2857,11 +2843,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2012: <fragment>:14:24: Circular typealias dependency: A
+error E2012: specs/generic-types/error.self-cycle-alias.maxon:18:24: Circular typealias dependency: A
 ```
 
 <!-- test: error.mutual-cycle-alias -->
-<!-- positions: moved -->
 ```maxon
 type S0
 	export var s as String
@@ -2888,11 +2873,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2012: <fragment>:14:11: Circular typealias dependency: A -> B -> A
+error E2012: specs/generic-types/error.mutual-cycle-alias.maxon:20:24: Circular typealias dependency: A -> B -> A
 ```
 
 <!-- test: error.self-cycle-alias-used -->
-<!-- positions: moved -->
 ```maxon
 type S0
 	export var s as String
@@ -2918,11 +2902,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2012: <fragment>:14:24: Circular typealias dependency: A
+error E2012: specs/generic-types/error.self-cycle-alias-used.maxon:18:24: Circular typealias dependency: A
 ```
 
 <!-- test: error.field-access-on-builtin-array-base -->
-<!-- positions: moved -->
 ⭐⭐ **A MISSING FIELD ON AN `Array` INSTANCE IS AN UNKNOWN FIELD, NOT AN UNIMPLEMENTED CONSTRUCT.**
 `stdlib/Array.maxon` is LISTED, it IS compiled, and its `type Array` declaration carries a field table
 with exactly one entry in it — `managed`.
@@ -2950,11 +2933,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3018: <fragment>:8:13: type 'Array' has no field named 'value'
+error E3018: specs/generic-types/error.field-access-on-builtin-array-base.maxon:9:13: type 'Array with Int' has no field named 'value'
 ```
 
 <!-- test: error.field-access-on-undeclared-generic-base -->
-<!-- positions: moved -->
 The other way a generic base has no `StructLayout`: nothing declares it. A parameter
 typed by such an alias reaches the same field-access door, and must say what is
 actually wrong — the `with` — rather than crash. (`checkGenericInstance` records E2055
@@ -2973,11 +2955,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: <fragment>:3:22: Type 'Nonexistent' has no associated types
+error E2055: specs/generic-types/error.field-access-on-undeclared-generic-base.maxon:4:22: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.field-reads-of-an-undeclared-generic-base-report-only-the-with -->
-<!-- positions: moved -->
 Two reads of a value whose type is the refused alias, in two functions, and a `sizeof` of it: each is a consequence of
 the one E2055 recorded at the `with`, so the `with` is reported once and nothing else is.
 ```maxon
@@ -2998,11 +2979,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: <fragment>:3:22: Type 'Nonexistent' has no associated types
+error E2055: specs/generic-types/error.field-reads-of-an-undeclared-generic-base-report-only-the-with.maxon:4:22: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.field-read-of-a-qualified-undeclared-generic-base-reports-only-the-with -->
-<!-- positions: moved -->
 A base written through a directory is judged under that spelling, and the field read that follows is a consequence of
 the one E2055 recorded at the `with`.
 ```maxon
@@ -3025,7 +3005,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: <fragment>:9:19: Type 'alpha.Nonexistent' has no associated types
+error E2055: specs/generic-types/error.field-read-of-a-qualified-undeclared-generic-base-reports-only-the-with.maxon:10:19: Type 'alpha.Nonexistent' has no associated types
 ```
 
 <!-- test: a-directory-qualified-generic-base-names-that-directorys-type -->
@@ -3149,7 +3129,6 @@ error E2055: <fragment>:12:17: Type 'Plain' has no associated types
 ```
 
 <!-- test: error.a-directory-qualified-generic-base-the-directory-does-not-export -->
-<!-- positions: moved -->
 A qualified base is a reference to the type, so a type the directory keeps to itself is refused at the base.
 ```maxon
 // --- file: lib/pair.maxon
@@ -3173,11 +3152,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:13:18: type 'lib.Pair' is not exported
+error E3008: specs/generic-types/error.a-directory-qualified-generic-base-the-directory-does-not-export.maxon:13:18: 'Pair' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.undeclared-generic-base-reaches-no-layout-query -->
-<!-- positions: moved -->
 An instance is interned for whatever base a `with` names, declared or not, so the
 whole-program instance walks (`noteDestructorUsage`'s managed-opaque-element rooting
 among them) meet an undeclared base with no fields to read. They must answer "no
@@ -3197,7 +3175,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: <fragment>:3:20: Type 'Nonexistent' has no associated types
+error E2055: specs/generic-types/error.undeclared-generic-base-reaches-no-layout-query.maxon:4:20: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.field-write-on-builtin-base-a-declaration-also-claims -->
@@ -3271,7 +3249,6 @@ error E2015: <fragment>:12:9: Unsupported: a field access on 'v': `FixedArray` i
 ```
 
 <!-- test: error.sizeof-of-undeclared-generic-base -->
-<!-- positions: moved -->
 The other query that assumes an instance's base exists, and it is NOT the field walks'
 gate: `genericInstanceBoxSize` answers for a BUILTIN (the fixed 48-byte record) as happily
 as for a declared base, and has nothing to say only when the base is neither. `sizeof`
@@ -3290,11 +3267,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: <fragment>:3:20: Type 'Nonexistent' has no associated types
+error E2055: specs/generic-types/error.sizeof-of-undeclared-generic-base.maxon:4:20: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.bare-int-type-arg -->
-<!-- positions: moved -->
 ⭐ **A BARE `int` IS NOT A TYPE ARGUMENT (E2061).** Everywhere else in the language a numeric
 domain has to be DECLARED — that is the whole of the ranged-typealias rule — and a `with` clause
 is no exception. `parseTypeReference` mints a bare keyword as a CONCRETE tag, so it never enters the
@@ -3316,11 +3292,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2061: <fragment>:8:29: Cannot use bare type 'int' as a type argument; use a ranged typealias instead (e.g. typealias MyType = int(...))
+error E2061: specs/generic-types/error.bare-int-type-arg.maxon:10:29: Cannot use bare type 'int' as a type argument; use a ranged typealias instead (e.g. typealias MyType = int(...))
 ```
 
 <!-- test: error.float-type-arg -->
-<!-- positions: moved -->
 ⭐ **A FLOAT TYPE ARGUMENT IS REFUSED HOWEVER IT IS SPELLED (E2062).** A monomorphizing compiler would
 give the instantiation a genuine f64 slot and the question would never arise. The compiler
 DICTIONARY-PASSES: a type
@@ -3347,12 +3322,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2062: <fragment>:8:31: Cannot use 'float' as a type argument: a float type argument is not supported yet. A type parameter is an opaque 8-byte general-purpose slot under the compiler's dictionary-passing, and a float value travels in a floating-point register, so it has no way through
+error E2062: specs/generic-types/error.float-type-arg.maxon:10:31: Cannot use bare type 'float' as a type argument; use a ranged typealias instead (e.g. typealias MyType = float(...))
 ```
 
 <!-- test: error.float-alias-type-arg -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-<!-- positions: moved -->
 ⭐ **THE CASE THAT CLOSES THE SECOND SPELLING, AND THE REASON E2062 IS ASKED BEFORE E2061.**
 A ranged FLOAT typealias reaches the identical backend assertion — the alias is not the problem, the
 float is — so refusing only the bare keyword would leave the crash reachable through the very
@@ -3404,7 +3378,6 @@ error E2062: <fragment>:9:31: Cannot use 'Real' as a type argument: a float type
 
 <!-- test: error.float-type-arg-builtin-generic -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-<!-- positions: moved -->
 Both float spellings again on a BUILTIN base: the rule is about the ARGUMENT, so a synthesized base
 reaches it through the same `parseGenericArgNode` a declared generic does. Only the FIRST offending
 argument in a file is shown here because each alias is its own declaration — two declarations, two
@@ -3456,7 +3429,6 @@ end 'main'
 ```
 
 <!-- test: error.bare-float-type-arg-on-a-buffer-base -->
-<!-- positions: moved -->
 ### A BARE `float` on a buffer base is E2061, and only there is its advice true
 The rules overlap on the bare keyword, and the order between them decides which sentence a reader
 gets. Off a buffer base E2062 claims it, because *"declare a ranged typealias"* would send the reader
@@ -3474,7 +3446,6 @@ error E2061: <fragment>:2:35: Cannot use bare type 'float' as a type argument; u
 ```
 
 <!-- test: error.bare-type-arg-builtin-generic -->
-<!-- positions: moved -->
 The rule is about the ARGUMENT, so it does not care what the base is: a BUILTIN generic (`Array`,
 whose runtime record the compiler synthesizes rather than declaring) reaches the identical check, because
 every `Base with Args` — builtin base or declared base — parses its arguments through the one
@@ -3492,7 +3463,6 @@ error E2061: <fragment>:2:33: Cannot use bare type 'int' as a type argument; use
 ```
 
 <!-- test: error.bare-type-arg-nested -->
-<!-- positions: moved -->
 A NESTED argument is checked by the same call, which is what makes one edit cover every reachable
 position: `parseGenericArgNode` recurses into an inner `with` and every LEAF it reaches — at any
 depth — goes through `checkGenericArgType`. The diagnostic points at the offending `int` rather
@@ -3514,7 +3484,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2061: <fragment>:8:40: Cannot use bare type 'int' as a type argument; use a ranged typealias instead (e.g. typealias MyType = int(...))
+error E2061: specs/generic-types/error.bare-type-arg-nested.maxon:10:40: Cannot use bare type 'int' as a type argument; use a ranged typealias instead (e.g. typealias MyType = int(...))
 ```
 
 <!-- test: bool-type-arg-admitted -->
@@ -3634,7 +3604,6 @@ end 'main'
 ```
 
 <!-- test: error.float-actual-at-opaque-formal -->
-<!-- positions: moved -->
 A `float` actual meeting a `T`-typed formal is refused by the type the INSTANCE substitutes for `T`,
 not by the formal's own spelling. `IntBox`'s `T` is `Integer`, so this is the identical E3009 the
 non-generic `takeInt(1.5)` gives -- one rule, both paths. Without the substitution the front
@@ -3660,11 +3629,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:11:17: argument 'v': cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
+error E3009: specs/generic-types/error.float-actual-at-opaque-formal.maxon:15:17: argument 'v': cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
 ```
 
 <!-- test: error.float-actual-at-opaque-formal-string -->
-<!-- positions: moved -->
 The same rule where the substituted type is not numeric at all: `StrBox`'s `T` is `String`, so a
 float actual is a plain type mismatch (E3005), matching the non-generic `takeStr(1.5)`. This case
 exists because the panic is NOT specific to `Integer`, so a check
@@ -3686,7 +3654,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:17: argument type mismatch for 'v': expected 'String', got 'float'
+error E3005: specs/generic-types/error.float-actual-at-opaque-formal-string.maxon:13:17: argument type mismatch for 'v': expected 'String', got 'float'
 ```
 
 <!-- test: int-actual-at-opaque-formal-still-works -->
@@ -3717,7 +3685,6 @@ end 'main'
 
 <!-- test: error.per-instance-alias-actual-at-opaque-formal -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 The OTHER value door out of the same check, and the one the two float tests above do not reach: a
 per-instance alias actual (`IntWrapper.Idx` — a nominal wrapper over a plain `int`) meeting a
 `T`-typed formal whose instance substitutes a STRUCT. The scalar half of the argument rule does not
@@ -3821,7 +3788,6 @@ end 'main'
 ```
 
 <!-- test: error.opaque-field-read-of-a-struct-argument-is-not-an-integer -->
-<!-- positions: moved -->
 ⚠ **THE SAME READ, AND THE WORST OF ITS FACES: ARITHMETIC AGAINST A POINTER.** Typed
 `int`, `q + 0` would compile and PRINT THE RAW HEAP ADDRESS — a silent wrong answer where a
 refusing face at least stops. The correct verdict is the one a plain struct gets from
@@ -3856,7 +3822,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:19:12: Cannot operate on Point and int
+error E2004: specs/generic-types/error.opaque-field-read-of-a-struct-argument-is-not-an-integer.maxon:25:12: Cannot operate on Point and int
 ```
 
 <!-- test: opaque-field-read-of-a-generic-alias-argument-is-that-instance -->
@@ -4030,7 +3996,6 @@ end 'main'
 ```
 
 <!-- test: error.opaque-field-write-on-a-concrete-instance-refuses-another-struct -->
-<!-- positions: moved -->
 ⭐⭐ **THE REFUSAL THE TWO CASES ABOVE NEED, AND WITHOUT IT THE WRITE THEY PIN IS A WILD ONE.**
 `b.value = <a Label>` is legal on a `Box with Label` because the instance binds `T`;
 `b.value = <an Other>` is the same door with the identity that binds it VIOLATED.
@@ -4076,11 +4041,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:4: cannot assign a value of type 'Other' to field 'value' of 'Box', which holds 'Label'
+error E3005: specs/generic-types/error.opaque-field-write-on-a-concrete-instance-refuses-another-struct.maxon:33:4: cannot assign a value of type 'Other' to field 'value' of 'Box', which holds 'Label'
 ```
 
 <!-- test: error.opaque-field-write-in-the-shared-body-refuses-a-concrete-value -->
-<!-- positions: moved -->
 ⭐⭐ **THE OTHER HALF OF THAT DOOR: A SHARED BODY CANNOT NAME A CONCRETE TYPE FOR `T`.** `Box uses T`'s
 body is compiled ONCE for every instantiation, so `self.value = Label.create(77)` claims that every
 `Box with X` holds a `Label` — true of at most one instantiation and unjustifiable for the rest. Here the
@@ -4121,7 +4085,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:8: cannot assign a value of type 'Label' to field 'value' of 'Box', which holds 'T'
+error E3005: specs/generic-types/error.opaque-field-write-in-the-shared-body-refuses-a-concrete-value.maxon:20:8: cannot assign a value of type 'Label' to field 'value' of 'Box', which holds 'T': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: generic-alias-union-payload-round-trips -->
@@ -4464,7 +4428,6 @@ end 'main'
 ```
 
 <!-- test: error.a-field-chain-through-a-builtin-instance-field-is-still-refused -->
-<!-- positions: moved -->
 ⛔⛔ **THE MEMORY-SAFETY GATE, CARRIED ACROSS TO THE HOP DOOR.** `structLayoutOfType` does not ask `structOf`
 for an instance — it asks `genericInstanceHasBaseLayout` first, and its header records what happens without
 that, with no diagnostic anywhere and a compile that exits 0: `a.value` on an `Array with Integer`
@@ -4505,7 +4468,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3018: <fragment>:12:14: type 'Array' has no field named 'value'
+error E3018: specs/generic-types/error.a-field-chain-through-a-builtin-instance-field-is-still-refused.maxon:16:14: type 'Array with Integer' has no field named 'value'
 ```
 
 <!-- test: generic-managed-return-round-trips -->
@@ -5347,7 +5310,6 @@ ok=11 err=1
 ```
 
 <!-- test: error.a-type-parameter-belongs-to-the-type-that-declares-it -->
-<!-- positions: moved -->
 ⭐⭐ **`Array with U` IN ONE GENERIC TYPE AND `Array with V` IN ANOTHER ARE TWO TYPES, AND A DIAGNOSTIC
 MUST SAY WHICH.** A `typeParameter` is identified by a digest of `(declaring type, parameter name)`
 (`ProgramSignatures.typeParamTokenFor`), not by its POSITION in its declaring type's `uses` list. Keyed
@@ -5424,11 +5386,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:40:11: argument type mismatch for 'other': expected 'Nums', got 'Strs'
+error E3005: specs/generic-types/error.a-type-parameter-belongs-to-the-type-that-declares-it.maxon:43:11: argument type mismatch for 'other': expected 'Nums', got 'HoldB.Items'
 ```
 
 <!-- test: error.a-type-parameter-belongs-to-the-type-that-declares-it-swapped -->
-<!-- positions: moved -->
 The RED-GATE CONTROL of the case above: the same program with the two type declarations exchanged, and
 the same pinned sentence, to the byte. `HoldA` is 14 lines and `HoldB` is 10 either way, so
 `a.total(b.items)` sits at the same line in both — which is what leaves declaration order as the only
@@ -5479,7 +5440,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:40:11: argument type mismatch for 'other': expected 'Nums', got 'Strs'
+error E3005: specs/generic-types/error.a-type-parameter-belongs-to-the-type-that-declares-it-swapped.maxon:43:11: argument type mismatch for 'other': expected 'Nums', got 'HoldB.Items'
 ```
 
 <!-- test: an-inner-alias-field-crosses-into-a-parameter-of-its-own-instance -->
@@ -5615,7 +5576,6 @@ them `error.` cases whose own subject it masks; separating the sound instances f
 instantiation fold this rule deliberately does without.
 
 <!-- test: error.opaque-type-parameter-at-a-concrete-aggregate-argument -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -5694,7 +5654,6 @@ error E3005: <fragment>:12:10: argument type mismatch for 's': expected 'String'
 ```
 
 <!-- test: error.opaque-type-parameter-at-a-concrete-aggregate-argument-is-refused-at-a-matching-instantiation -->
-<!-- positions: moved -->
 ⭐ **THE CONTROL, AND IT IS A REFUSAL.** The first case's program with its ONE instantiation changed to
 `Outer with String`, so `T` is bound to exactly the type the formal declares — without this rule it would
 compile and print `3`. It is refused, for the reason the section above gives: the body is checked once,
@@ -5822,7 +5781,6 @@ error E3005: <fragment>:20:10: argument type mismatch for 'm': expected 'Message
 ```
 
 <!-- test: error.concrete-value-passed-to-a-type-parameter-parameter -->
-<!-- positions: moved -->
 The mirror of `error.opaque-field-write-in-the-shared-body-refuses-a-concrete-value`, one door along: a
 concrete `Label` handed to a parameter the shared body declares as `T`. Both are the same rule about
 the same thing — a `T` place is opaque inside the shared body — and both are decided by the one
@@ -5875,11 +5833,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:24:10: argument type mismatch for 'v': expected 'type parameter', got 'Label': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
+error E3005: <fragment>:24:10: argument type mismatch for 'v': expected 'T', got 'Label': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: error.a-nested-datatype-is-refused-rather-than-instantiated-forever -->
-<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -5914,11 +5871,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3184: <fragment>:18:16: field 'deeper' of generic type 'Nest' is declared 'Nest.Deeper', which holds 'Nest' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion
+error E3184: specs/generic-types/error.a-nested-datatype-is-refused-rather-than-instantiated-forever.maxon:17:16: field 'deeper' of generic type 'Nest' is declared 'Nest.Deeper', which holds 'Nest' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion
 ```
 
 <!-- test: error.a-wrong-arity-instance-inside-a-field-reports-the-arity-error -->
-<!-- positions: moved -->
 ```maxon
 type Pair uses A, B
 	export var first as A
@@ -5945,7 +5901,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:10:20: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-instance-inside-a-field-reports-the-arity-error.maxon:12:20: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
 ```
 
 <!-- test: error.a-wrong-arity-alias-in-a-type-reports-the-arity-error-instead-of-panicking -->
@@ -6029,7 +5985,6 @@ error E2056: <fragment>:7:17: generic type 'Pair' expects 2 type argument(s), bu
 ```
 
 <!-- test: error.a-wrong-arity-extension-alias-every-conformer-overrides-still-reports-the-arity-error -->
-<!-- positions: moved -->
 An interface extension's alias is refused for its arity where it is written, even when every conformer declares its
 own member of that name and so the extension's alias is never what a conformer reads.
 ```maxon
@@ -6071,7 +6026,6 @@ error E2056: <fragment>:14:27: generic type 'Pair' expects 2 type argument(s), b
 ```
 
 <!-- test: error.a-wrong-arity-alias-in-a-conditional-extension-no-conformer-meets-reports-the-arity-error -->
-<!-- positions: moved -->
 The same refusal when the alias sits in a conditional extension whose `where` clause no conformer meets: the alias is
 judged where it is written, whether or not any conformer ever reads it.
 ```maxon
@@ -6266,7 +6220,6 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-over-a-nested-alias-of-an-unfixed-type-parameter-is-not-typed -->
-<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -6293,11 +6246,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:23:37: Unsupported: parameter '_' with no type — the compiler infers an omitted parameter type only for a closure literal passed where the parameter is declared with a function type; every other parameter declares its type
+error E2015: specs/generic-types/error.a-closure-over-a-nested-alias-of-an-unfixed-type-parameter-is-not-typed.maxon:22:37: the closure parameter '_' has no type, which only a closure written where a function type is expected may leave out; write it: 'function(_ Count) gives ...'
 ```
 
 <!-- test: error.mutually-recursive-generics-growing-through-another-base -->
-<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -6329,11 +6281,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3184: <fragment>:14:21: field 'next' of generic type 'A' is declared 'A.Next', which holds 'A' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion
+error E3184: specs/generic-types/error.mutually-recursive-generics-growing-through-another-base.maxon:13:21: field 'next' of generic type 'A' is declared 'A.Next', which holds 'A' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion
 ```
 
 <!-- test: error.mutually-recursive-generics-growing-through-another-base-across-files -->
-<!-- positions: moved -->
 ```maxon
 // --- file: grows.maxon
 export typealias Val = int(i64.min to i64.max)
@@ -6367,7 +6318,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3184: <fragment>:15:21: field 'next' of generic type 'A' is declared 'A.Next', which holds 'A' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion
+error E3184: specs/generic-types/error.mutually-recursive-generics-growing-through-another-base-across-files.maxon:14:21: field 'next' of generic type 'A' is declared 'A.Next', which holds 'A' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion
 ```
 
 <!-- test: error.generic-value-passed-at-two-consuming-arguments -->
@@ -7125,7 +7076,6 @@ spare payload long enough to allocate
 
 <!-- test: error.a-generic-factory-over-a-promise-stores-its-argument-in-a-loop -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 A shared generic body means what it means at a concrete type: a `T` argument stored on every iteration of a loop is
 refused when some instantiation of `T` is a promise, exactly as the same body over a promise parameter is.
 ```maxon
@@ -7165,7 +7115,6 @@ error E3102: <fragment>:19:23: use of moved value 'item': it was moved in an ear
 ```
 
 <!-- test: error.a-concrete-factory-stores-a-promise-argument-in-a-loop -->
-<!-- positions: moved -->
 The concrete twin of the case above, refused with the same sentence.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
@@ -7203,7 +7152,6 @@ error E3102: <fragment>:19:23: use of moved value 'item': it was moved in an ear
 
 <!-- test: error.a-generic-factory-over-a-promise-stores-its-argument-twice -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 A `T` argument stored in two records is refused when some instantiation of `T` is a promise, as a promise
 parameter stored twice is: a green thread has one owner.
 ```maxon
@@ -7238,7 +7186,6 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-concrete-factory-stores-a-promise-argument-twice -->
-<!-- positions: moved -->
 The concrete twin of the case above, refused with the same sentence.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
@@ -7266,12 +7213,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/generic-types/error.a-concrete-factory-stores-a-promise-argument-twice.maxon:17:21: use of moved value 'item': its ownership moved to field 'slot'
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-hands-its-argument-back-through-a-closure -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 A `T` argument captured by a closure that gives it away is refused when some instantiation of `T` is a promise,
 as a captured promise is: the closure owns its capture and its body may run any number of times.
 ```maxon
@@ -7310,7 +7256,6 @@ error E3141: <fragment>:15:22: a promise cannot be borrowed through 'item': it o
 
 <!-- test: error.a-factory-reached-through-a-declaration-view-of-a-promise-stores-its-argument-twice -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 A promise reaches a shared body only through a view: `Holder with U` inside `Outer uses U`, with `Holder` never
 written at a promise and no field of `Outer` holding one. Its factory storing the `T` argument twice is refused
 with the sentence the same factory gets when `Holder` is written at the promise.
@@ -7362,7 +7307,6 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 
 <!-- test: error.a-factory-reached-through-a-declaration-view-of-a-promise-stores-its-argument-in-a-loop -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The loop twin of the case above: a `T` argument stored on every iteration is refused through the view with the
 sentence it gets when `Holder` is written at the promise.
 ```maxon
@@ -7491,7 +7435,6 @@ end 'main'
 
 <!-- test: error.a-factory-reached-through-a-ring-of-flipped-declaration-views-of-a-promise-stores-its-argument-twice -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 A promise reaches a shared body only around a ring: `RingLeft` and `RingRight` name each other at `(V, U)`, and
 `Holder with U` inside `RingLeft` is a promise only because `main` names `RingRight` with the promise second.
 Its factory storing the `T` argument twice is refused with the sentence the same factory gets when `Holder` is
@@ -7559,7 +7502,6 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 
 <!-- test: error.a-factory-reached-through-a-ring-of-flipped-declaration-views-of-a-promise-in-another-file-stores-its-argument-twice -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The same ring with the promise named only in a second file: the generics' file names no promise, and the
 refusal still lands on the factory's second store.
 ```maxon
@@ -7625,7 +7567,6 @@ error E3102: <fragment>:11:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-field-reaching-its-owner-through-a-held-container-nests-without-end -->
-<!-- positions: moved -->
 `Nest.kids` holds an array of `Nest` over a type built from `U`, which no value of `U` is stored in; the instances are laid out all the same, so the nesting never ends.
 
 ```maxon

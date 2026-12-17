@@ -847,7 +847,6 @@ end 'main'
 
 <!-- test: let-record-of-a-let-global-through-a-call -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 A `static let` never moves, and its record is image data, so a write through a value derived from it is refused.
 
 ```maxon
@@ -907,7 +906,6 @@ lit7?
 ```
 
 <!-- test: error.let-record-assigned-to-a-var-moves-it -->
-<!-- positions: moved -->
 Assignment into a `var` from a `let` moves the record, as a `var` binding does, so the later read of `a` is refused.
 
 ```maxon
@@ -931,7 +929,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:18:9: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/var-should-be-let/error.let-record-assigned-to-a-var-moves-it.maxon:18:13: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 <!-- test: let-record-assigned-through-a-call -->
@@ -1069,7 +1067,6 @@ end 'main'
 ```
 
 <!-- test: error.let-record-bound-to-a-var-moves-it -->
-<!-- positions: moved -->
 Binding a `var` from a `let` moves the record, so a later read of the `let` is refused.
 
 ```maxon
@@ -1092,7 +1089,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:17:9: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/var-should-be-let/error.let-record-bound-to-a-var-moves-it.maxon:17:13: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-record-pushed-and-popped-while-still-read -->
@@ -1453,7 +1450,6 @@ end 'main'
 ```
 
 <!-- test: a-let-a-closure-captured-is-read-when-the-closure-is-called -->
-<!-- positions: moved -->
 A closure that captures `s` takes ownership of it, so pushing `s` afterwards uses a moved value.
 ```maxon
 

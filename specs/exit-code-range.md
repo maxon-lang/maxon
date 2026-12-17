@@ -37,8 +37,11 @@ element:
 
 - **A value known at compile time** that does not fit is a **compile error (E3005)**, naming the value,
   the type and its bounds. `return -1` from a `returns ExitCode` function never builds.
-- **A value the compiler cannot fold** gets a **runtime range check** where it lands. Out of range, the
-  program panics naming `ExitCode`, exactly as it would name any other alias.
+- **A value the compiler cannot fold** that it cannot prove inside the target's range is **E3057** until a
+  `try ... as ExitCode otherwise ...` converts it, which checks it where it lands. That `try` is no needless
+  `try` (E3944) on a target where the conversion cannot fail, as long as it can fail on another, so one
+  program builds for every target; and a value OF `ExitCode` is taken to lie anywhere in `0` to `u32.max`
+  on every target, so narrowing one takes a `try` or a guard on Linux and macOS too.
 
 ### ⚠ Why this needs saying at all
 
@@ -124,7 +127,6 @@ either file finds it rather than re-deriving the appeal.
 ## Tests
 
 <!-- test: error.negative-literal-return -->
-<!-- positions: moved -->
 The reproducer. `-1` is a literal, `ExitCode` starts at 0 on every platform, and the two facts are both
 in hand at the `return`. The **lower** bound is the one part of the range no target argues about, so this
 case would read identically on every lane were the diagnostic not obliged to print the whole range — which
@@ -142,14 +144,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:3: Value -1 is outside the range of 'ExitCode' (int(0 to 255))
+error E3005: specs/exit-code-range/error.negative-literal-return.maxon:3:2: Value -1 is outside the range of 'ExitCode' (int(0 to 255))
 ```
 ```Maxoncstderr:x64-windows
-error E3005: <fragment>:3:3: Value -1 is outside the range of 'ExitCode' (int(0 to 4294967295))
+error E3005: specs/exit-code-range/error.negative-literal-return.maxon:3:2: Value -1 is outside the range of 'ExitCode' (int(0 to 4294967295))
 ```
 
 <!-- test: error.negative-literal-cast -->
-<!-- positions: moved -->
 The same rule at an explicit `as`. A cast to `ExitCode` names a ranged type and is checked against it,
 exactly as a cast to a user alias is.
 ```maxon
@@ -160,14 +161,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:14: Value -1 is outside the range of 'ExitCode' (int(0 to 255))
+error E3005: specs/exit-code-range/error.negative-literal-cast.maxon:3:13: Value -1 is outside the range of 'ExitCode' (int(0 to 255))
 ```
 ```Maxoncstderr:x64-windows
-error E3005: <fragment>:3:14: Value -1 is outside the range of 'ExitCode' (int(0 to 4294967295))
+error E3005: specs/exit-code-range/error.negative-literal-cast.maxon:3:13: Value -1 is outside the range of 'ExitCode' (int(0 to 4294967295))
 ```
 
 <!-- test: error.literal-past-the-upper-bound -->
-<!-- positions: moved -->
 And at the top of the range — the bound that is **platform-shaped**, unlike the `0` the two cases above
 meet. `4294967296`
 is chosen because it is past the upper bound on *every* target and is therefore one case rather than
@@ -186,14 +186,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:3: Value 4294967296 is outside the range of 'ExitCode' (int(0 to 255))
+error E3005: specs/exit-code-range/error.literal-past-the-upper-bound.maxon:3:2: Value 4294967296 is outside the range of 'ExitCode' (int(0 to 255))
 ```
 ```Maxoncstderr:x64-windows
-error E3005: <fragment>:3:3: Value 4294967296 is outside the range of 'ExitCode' (int(0 to 4294967295))
+error E3005: specs/exit-code-range/error.literal-past-the-upper-bound.maxon:3:2: Value 4294967296 is outside the range of 'ExitCode' (int(0 to 4294967295))
 ```
 
 <!-- test: error.literal-argument -->
-<!-- positions: moved -->
 A call ARGUMENT owes the compile-time half at its own site, exactly as it does for a user alias — the
 runtime half of that door lives at the callee's entry.
 ```maxon
@@ -206,10 +205,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:10: Value -3 is outside the range of 'ExitCode' (int(0 to 255))
+error E3005: specs/exit-code-range/error.literal-argument.maxon:7:9: Value -3 is outside the range of 'ExitCode' (int(0 to 255))
 ```
 ```Maxoncstderr:x64-windows
-error E3005: <fragment>:7:10: Value -3 is outside the range of 'ExitCode' (int(0 to 4294967295))
+error E3005: specs/exit-code-range/error.literal-argument.maxon:7:9: Value -3 is outside the range of 'ExitCode' (int(0 to 4294967295))
 ```
 
 <!-- test: in-range-literal-is-unchanged -->
@@ -275,6 +274,181 @@ end 'main'
 ```
 ```stdout
 low=0 high=255
+```
+
+<!-- test: computed-wide-exit-code-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A value that only the run knows is held to the range of the target it runs on, where it becomes an `ExitCode`: on Windows that
+range is `int(0 to u32.max)`, so `300` is an exit code and the process ends with it.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+function opaque(n Integer) returns Integer
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return try opaque(300) as ExitCode otherwise panic("not an exit code")
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: computed-wide-exit-code-panics-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The POSIX half of the pair above. On Linux and macOS the range is `int(0 to 255)`, the low byte the system keeps of a status, so
+`300` is no exit code: the cast fails where the value lands, the program's own `otherwise` panics (exit code `2`), and no
+truncated status of `44` is ever handed to the system.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+function opaque(n Integer) returns Integer
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return try opaque(300) as ExitCode otherwise panic("not an exit code")
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at computed-wide-exit-code-panics-on-posix.test:9: not an exit code
+```
+
+<!-- test: a-wide-computed-code-returned-bare-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+Each target holds a value going into `ExitCode` to its own range. On Windows every value of `Wide` is an exit code, so a bare
+`return` of one needs nothing, and the process ends with `300`.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return opaque(300)
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-wide-computed-code-returned-bare-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The same program on Linux and macOS, where `ExitCode` is `int(0 to 255)`: the value may not fit, and nothing handles the
+failure.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return opaque(300)
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.a-wide-computed-code-returned-bare-is-unchecked-on-posix.maxon:9:15: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: a-try-that-only-posix-can-fail-builds-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+The conversion cannot fail on Windows, but it can on Linux and macOS, so the `try` that makes the program build there is no
+needless `try` here (no E3944): one source builds for every target. Windows has no check to make, and ends with `300`.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return try opaque(300) as ExitCode otherwise panic("not an exit code")
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: a-try-that-only-posix-can-fail-panics-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The POSIX half of the pair above: `300` is no exit code there, so the conversion fails and the handler panics.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return try opaque(300) as ExitCode otherwise panic("not an exit code")
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at a-try-that-only-posix-can-fail-panics-on-posix.test:9: not an exit code
+```
+
+<!-- test: error.a-try-into-exit-code-no-target-can-fail-is-needless -->
+Every value of `Percent` is an exit code on every target, so the `try` handles a failure that never happens, on Windows as on
+Linux and macOS.
+```maxon
+typealias Percent = int(0 to 100)
+
+function opaque(n Percent) returns Percent
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return try opaque(30) as ExitCode otherwise panic("not an exit code")
+end 'main'
+```
+```maxoncstderr
+error E3944: specs/exit-code-range/error.a-try-into-exit-code-no-target-can-fail-is-needless.maxon:9:9: 'opaque(30) as ExitCode' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+```
+
+<!-- test: error.narrowing-an-exit-code-is-unchecked-on-every-target -->
+A value of `ExitCode` may be any exit code some target has, up to `u32.max`, so narrowing one to `int(0 to 255)` may fail on
+every target, the ones whose `ExitCode` is that range included.
+```maxon
+typealias Low = int(0 to 255)
+
+function low(c ExitCode) returns Low
+	return c
+end 'low'
+
+function main() returns ExitCode
+	print("{low(7)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.narrowing-an-exit-code-is-unchecked-on-every-target.maxon:5:9: the value may not fit Low (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: narrowing-an-exit-code-with-try-builds-on-every-target -->
+The narrowing above with its `try`: it can fail on every target, so the `try` is needless on none of them.
+```maxon
+typealias Low = int(0 to 255)
+
+function low(c ExitCode) returns Low
+	return try c as Low otherwise panic("not a byte")
+end 'low'
+
+function main() returns ExitCode
+	print("{low(7)}\n")
+	return 0
+end 'main'
+```
+```stdout
+7
 ```
 
 <!-- test: computed-negative-return-panics -->
@@ -676,5 +850,1334 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3002: Function 'main' must return ExitCode
+error E3002: specs/exit-code-range/error.main-returning-an-authors-exit-code-wider-than-the-builtin-is-refused.maxon:4:10: Function 'main' must return ExitCode
+```
+
+### Every door a value meets `ExitCode` by, on each target
+
+A value goes into `ExitCode` against the range of the target compiled for, and a value of `ExitCode` is taken to be any exit
+code some target has. Each pair below is one program: the Windows half ends with `300`, the Linux and macOS half refuses it
+or fails its `try`. Each door is a return, an argument, a payload, a function value's position, a loop, a constant or an
+operation.
+
+<!-- test: a-sum-on-an-exit-code-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A sum over an `ExitCode` is held to the range of the target it runs on where its result becomes one: `200 + 100` is an exit code on Windows and fails its `try` on Linux and macOS.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function code() returns ExitCode
+	return try opaque(200) as ExitCode otherwise panic("first")
+end 'code'
+
+function main() returns ExitCode
+	let c = code()
+	return try c + 100 otherwise panic("sum")
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: a-sum-on-an-exit-code-past-posix-panics-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function code() returns ExitCode
+	return try opaque(200) as ExitCode otherwise panic("first")
+end 'code'
+
+function main() returns ExitCode
+	let c = code()
+	return try c + 100 otherwise panic("sum")
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at a-sum-on-an-exit-code-past-posix-panics-on-posix.test:14: sum
+```
+
+<!-- test: a-product-on-an-exit-code-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+The same door for a product returned under its `try`: `150 * 2` is an exit code on Windows, and fails on Linux and macOS.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let k = try opaque(150) as ExitCode otherwise panic("cast")
+	return try k * 2 otherwise panic("product")
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: a-product-on-an-exit-code-past-posix-panics-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let k = try opaque(150) as ExitCode otherwise panic("cast")
+	return try k * 2 otherwise panic("product")
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at a-product-on-an-exit-code-past-posix-panics-on-posix.test:10: product
+```
+
+<!-- test: a-sum-of-a-known-exit-code-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+Operands the analysis knows are judged where the result becomes an `ExitCode`: `255 + 45` fits Windows' range and, with no `try`, is refused on Linux and macOS.
+```maxon
+function main() returns ExitCode
+	let k = 255 as ExitCode
+	return k + 45
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-sum-of-a-known-exit-code-past-posix-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+function main() returns ExitCode
+	let k = 255 as ExitCode
+	return k + 45
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.a-sum-of-a-known-exit-code-past-posix-is-unchecked-on-posix.maxon:4:11: the result of '+' may be above the maximum of ExitCode, 255; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: a-default-argument-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A parameter's default is a constant held to the target's range: `300` is an exit code on Windows, outside the range on Linux and macOS.
+```maxon
+function f(c ExitCode = 300) returns ExitCode
+	return c
+end 'f'
+
+function main() returns ExitCode
+	return f()
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-default-argument-past-posix-is-refused-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+function f(c ExitCode = 300) returns ExitCode
+	return c
+end 'f'
+
+function main() returns ExitCode
+	return f()
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-default-argument-past-posix-is-refused-on-posix.maxon:2:25: Value 300 is outside the range of 'ExitCode' (int(0 to 255))
+```
+
+<!-- test: a-raw-value-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+An enum's raw value returned as an `ExitCode` is a constant: `300` on Windows, refused on Linux and macOS.
+```maxon
+enum E
+	a = 300
+end 'E'
+
+function main() returns ExitCode
+	return E.a.rawValue
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-raw-value-past-posix-is-refused-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+enum E
+	a = 300
+end 'E'
+
+function main() returns ExitCode
+	return E.a.rawValue
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-raw-value-past-posix-is-refused-on-posix.maxon:7:2: Value 300 is outside the range of 'ExitCode' (int(0 to 255))
+```
+
+<!-- test: a-try-around-a-constant-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A constant that does not fit is refused whatever handles it: on Windows `300` fits, and the `try` is not needless since Linux and macOS cannot convert it; there the constant is refused.
+```maxon
+function main() returns ExitCode
+	return try 300 as ExitCode otherwise 1
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-try-around-a-constant-past-posix-is-refused-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+function main() returns ExitCode
+	return try 300 as ExitCode otherwise 1
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-try-around-a-constant-past-posix-is-refused-on-posix.maxon:3:17: Value 300 is outside the range of 'ExitCode' (int(0 to 255))
+```
+
+<!-- test: a-global-constant-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+The same rule for a top-level constant.
+```maxon
+let k = try 300 as ExitCode otherwise panic("cast")
+
+function main() returns ExitCode
+	return k
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-global-constant-past-posix-is-refused-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+let k = try 300 as ExitCode otherwise panic("cast")
+
+function main() returns ExitCode
+	return k
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-global-constant-past-posix-is-refused-on-posix.maxon:2:17: Value 300 is outside the range of 'ExitCode' (int(0 to 255))
+```
+
+<!-- test: a-global-computed-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A top-level value the run computes is converted where it is initialised, against the target's range.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+let w = 300 as Wide
+let k = try w as ExitCode otherwise panic("cast")
+
+function main() returns ExitCode
+	return k
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: a-global-computed-past-posix-panics-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+let w = 300 as Wide
+let k = try w as ExitCode otherwise panic("cast")
+
+function main() returns ExitCode
+	return k
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at a-global-computed-past-posix-panics-on-posix.test:5: cast
+```
+
+<!-- test: a-closure-giving-a-wide-value-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A closure's result goes into its function type's `ExitCode` as a `return` does: bare on Windows, refused without a `try` on Linux and macOS.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+typealias Make = function() returns ExitCode
+
+function call(f Make) returns ExitCode
+	return f()
+end 'call'
+
+function main() returns ExitCode
+	return call(function() gives opaque(300))
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-closure-giving-a-wide-value-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+typealias Make = function() returns ExitCode
+
+function call(f Make) returns ExitCode
+	return f()
+end 'call'
+
+function main() returns ExitCode
+	return call(function() gives opaque(300))
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.a-closure-giving-a-wide-value-is-unchecked-on-posix.maxon:15:37: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: a-function-of-a-wide-result-is-an-exit-code-maker-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A function returning `Wide` stands for a `function() returns ExitCode` only where `ExitCode` holds every `Wide`, Windows.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+typealias Make = function() returns ExitCode
+
+function wide() returns Wide
+	return opaque(300)
+end 'wide'
+
+function call(f Make) returns ExitCode
+	return f()
+end 'call'
+
+function main() returns ExitCode
+	return call(wide)
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-function-of-a-wide-result-is-no-exit-code-maker-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+typealias Make = function() returns ExitCode
+
+function wide() returns Wide
+	return opaque(300)
+end 'wide'
+
+function call(f Make) returns ExitCode
+	return f()
+end 'call'
+
+function main() returns ExitCode
+	return call(wide)
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-function-of-a-wide-result-is-no-exit-code-maker-on-posix.maxon:19:9: argument type mismatch for 'f': expected 'fn() returns ExitCode', got 'fn() returns Wide'
+```
+
+<!-- test: a-function-of-an-exit-code-takes-a-wide-argument-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A function over an `ExitCode` parameter stands for a `function(Wide)` only where every `Wide` is an `ExitCode`, Windows: on Linux and macOS a call through the value would hand it `300`.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+typealias Take = function(Wide) returns ExitCode
+
+function code(c ExitCode) returns ExitCode
+	return c
+end 'code'
+
+function call(f Take) returns ExitCode
+	return f(opaque(300))
+end 'call'
+
+function main() returns ExitCode
+	return call(code)
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-function-of-an-exit-code-takes-no-wide-argument-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+typealias Take = function(Wide) returns ExitCode
+
+function code(c ExitCode) returns ExitCode
+	return c
+end 'code'
+
+function call(f Take) returns ExitCode
+	return f(opaque(300))
+end 'call'
+
+function main() returns ExitCode
+	return call(code)
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-function-of-an-exit-code-takes-no-wide-argument-on-posix.maxon:19:9: argument type mismatch for 'f': expected 'fn(Wide) returns ExitCode', got 'fn(ExitCode) returns ExitCode'
+```
+
+<!-- test: a-generic-result-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A generic function instantiated with `Wide` returns a `Wide`, converted where it becomes an `ExitCode`.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function pick(consumes a T) uses T returns T
+	return a
+end 'pick'
+
+function main() returns ExitCode
+	return pick(opaque(300))
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-generic-result-past-posix-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function pick(consumes a T) uses T returns T
+	return a
+end 'pick'
+
+function main() returns ExitCode
+	return pick(opaque(300))
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.a-generic-result-past-posix-is-unchecked-on-posix.maxon:13:13: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: an-async-result-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+An `async` function's `return` is the same door as any function's.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function compute() returns ExitCode
+	_ = File.exists(FilePath from "noyield.txt")
+	return opaque(300)
+end 'compute'
+
+function main() returns ExitCode
+	let promise = async compute()
+	return await promise
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.an-async-result-past-posix-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function compute() returns ExitCode
+	_ = File.exists(FilePath from "noyield.txt")
+	return opaque(300)
+end 'compute'
+
+function main() returns ExitCode
+	let promise = async compute()
+	return await promise
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.an-async-result-past-posix-is-unchecked-on-posix.maxon:10:15: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: an-awaited-wide-value-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+So is the `return` of an awaited `Wide`.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function compute() returns Wide
+	_ = File.exists(FilePath from "noyield.txt")
+	return opaque(300)
+end 'compute'
+
+function main() returns ExitCode
+	let promise = async compute()
+	return await promise
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.an-awaited-wide-value-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function compute() returns Wide
+	_ = File.exists(FilePath from "noyield.txt")
+	return opaque(300)
+end 'compute'
+
+function main() returns ExitCode
+	let promise = async compute()
+	return await promise
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.an-awaited-wide-value-is-unchecked-on-posix.maxon:15:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: a-tuple-of-exit-codes-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A tuple of `ExitCode`s holds values that passed the cast: on Linux and macOS the cast fails before the tuple is built.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let c = try opaque(300) as ExitCode otherwise panic("code")
+	let pair = (c, c)
+	return pair.0
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: a-tuple-of-exit-codes-panics-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let c = try opaque(300) as ExitCode otherwise panic("code")
+	let pair = (c, c)
+	return pair.0
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at a-tuple-of-exit-codes-panics-on-posix.test:9: code
+```
+
+<!-- test: a-bit-pattern-cast-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A `bits(32)` value cast to `ExitCode` is checked against the target's range like any integer.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+typealias B32 = bits(32)
+
+function main() returns ExitCode
+	let b = opaque(300) as B32
+	return try b as ExitCode otherwise panic("cast")
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: a-bit-pattern-cast-past-posix-panics-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+typealias B32 = bits(32)
+
+function main() returns ExitCode
+	let b = opaque(300) as B32
+	return try b as ExitCode otherwise panic("cast")
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at a-bit-pattern-cast-past-posix-panics-on-posix.test:12: cast
+```
+
+<!-- test: a-match-on-a-wide-exit-code-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A match over an `ExitCode` past `255` exists only on Windows; on Linux and macOS the cast that makes it fails.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let c = try opaque(300) as ExitCode otherwise panic("cast")
+	let s = match c 'm'
+		0 to 255 gives "low"
+		default gives "high"
+	end 'm'
+	print("{s}\n")
+	return c
+end 'main'
+```
+```exitcode
+300
+```
+```stdout
+high
+```
+
+<!-- test: a-match-on-a-wide-exit-code-panics-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let c = try opaque(300) as ExitCode otherwise panic("cast")
+	let s = match c 'm'
+		0 to 255 gives "low"
+		default gives "high"
+	end 'm'
+	print("{s}\n")
+	return c
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic at a-match-on-a-wide-exit-code-panics-on-posix.test:9: cast
+```
+
+<!-- test: a-match-arm-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A `return` of a `match` converts each arm's value: bare on Windows, refused without a `try` on Linux and macOS.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function pick(n Wide) returns ExitCode
+	return match n 'm'
+		0 gives 0
+		default gives n
+	end 'm'
+end 'pick'
+
+function main() returns ExitCode
+	return pick(opaque(300))
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-match-arm-past-posix-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function pick(n Wide) returns ExitCode
+	return match n 'm'
+		0 gives 0
+		default gives n
+	end 'm'
+end 'pick'
+
+function main() returns ExitCode
+	return pick(opaque(300))
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.a-match-arm-past-posix-is-unchecked-on-posix.maxon:9:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: a-conditional-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+So does a `return` of a conditional expression.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function pick(n Wide) returns ExitCode
+	return n if n > 0 else 1
+end 'pick'
+
+function main() returns ExitCode
+	return pick(opaque(300))
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-conditional-past-posix-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function pick(n Wide) returns ExitCode
+	return n if n > 0 else 1
+end 'pick'
+
+function main() returns ExitCode
+	return pick(opaque(300))
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.a-conditional-past-posix-is-unchecked-on-posix.maxon:9:11: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: a-guard-at-300-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A guard proves what it says: `n <= 300` is enough on Windows and not on Linux and macOS.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function clampTo(n Wide) returns ExitCode
+	if n <= 300 then return n
+	return 255
+end 'clampTo'
+
+function main() returns ExitCode
+	return clampTo(opaque(300))
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-guard-at-300-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function clampTo(n Wide) returns ExitCode
+	if n <= 300 then return n
+	return 255
+end 'clampTo'
+
+function main() returns ExitCode
+	return clampTo(opaque(300))
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.a-guard-at-300-is-unchecked-on-posix.maxon:9:26: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: an-accumulator-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+An accumulator of a loop is bounded by its trip count, judged against the target's range.
+```maxon
+function main() returns ExitCode
+	var total = 0 as ExitCode
+	for i in 1 to 300 'l'
+		total = total + 1
+	end 'l'
+	return total
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.an-accumulator-past-posix-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+function main() returns ExitCode
+	var total = 0 as ExitCode
+	for i in 1 to 300 'l'
+		total = total + 1
+	end 'l'
+	return total
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.an-accumulator-past-posix-is-unchecked-on-posix.maxon:5:17: the result of '+' may be above the maximum of ExitCode, 255; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: a-range-loop-past-posix-is-the-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A counted loop from an `ExitCode` to `300` counts in `ExitCode`: its bound is refused on Linux and macOS.
+```maxon
+function main() returns ExitCode
+	var last = 0 as ExitCode
+	for c in last to 300 'l'
+		last = c
+	end 'l'
+	return last
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-range-loop-past-posix-is-refused-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+function main() returns ExitCode
+	var last = 0 as ExitCode
+	for c in last to 300 'l'
+		last = c
+	end 'l'
+	return last
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-range-loop-past-posix-is-refused-on-posix.maxon:4:2: an operand of int does not fit ExitCode; cast it with 'as ExitCode'
+```
+
+<!-- test: a-loop-counter-past-posix-is-an-argument-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A counter of `0 to 300` is an anonymous range, which goes into an `ExitCode` parameter only where every value fits.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function takes(c ExitCode) returns ExitCode
+	return c
+end 'takes'
+
+function main() returns ExitCode
+	var last = 0 as ExitCode
+	for i in 0 to 300 'l'
+		last = takes(i)
+	end 'l'
+	return last
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-loop-counter-past-posix-is-no-argument-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function takes(c ExitCode) returns ExitCode
+	return c
+end 'takes'
+
+function main() returns ExitCode
+	var last = 0 as ExitCode
+	for i in 0 to 300 'l'
+		last = takes(i)
+	end 'l'
+	return last
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-loop-counter-past-posix-is-no-argument-on-posix.maxon:11:10: Value 300 is outside the range of 'ExitCode' (int(0 to 255)) — 'ExitCode' does not hold every value of 'int(0 to 300)': cast it with 'as ExitCode', which fails or converts a value outside 'ExitCode', or give it a type that 'ExitCode' holds
+```
+
+<!-- test: a-loop-counter-past-posix-is-a-payload-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+The same for a union's payload.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+union Outcome
+	done(code ExitCode)
+	failed
+end 'Outcome'
+
+function main() returns ExitCode
+	var last = Outcome.failed
+	for i in 0 to 300 'l'
+		last = Outcome.done(i)
+	end 'l'
+	return match last 'm'
+		done(c) gives c
+		failed gives 1
+	end 'm'
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-loop-counter-past-posix-is-no-payload-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+union Outcome
+	done(code ExitCode)
+	failed
+end 'Outcome'
+
+function main() returns ExitCode
+	var last = Outcome.failed
+	for i in 0 to 300 'l'
+		last = Outcome.done(i)
+	end 'l'
+	return match last 'm'
+		done(c) gives c
+		failed gives 1
+	end 'm'
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-loop-counter-past-posix-is-no-payload-on-posix.maxon:12:24: Value 300 is outside the range of 'ExitCode' (int(0 to 255)) — 'ExitCode' does not hold every value of 'int(0 to 300)': cast it with 'as ExitCode', which fails or converts a value outside 'ExitCode', or give it a type that 'ExitCode' holds
+```
+
+<!-- test: a-loop-counter-past-posix-is-assigned-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+The same for an assignment.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function main() returns ExitCode
+	var last = 0 as ExitCode
+	for i in 0 to 300 'l'
+		last = i
+	end 'l'
+	return last
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-loop-counter-past-posix-is-not-assigned-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function main() returns ExitCode
+	var last = 0 as ExitCode
+	for i in 0 to 300 'l'
+		last = i
+	end 'l'
+	return last
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-loop-counter-past-posix-is-not-assigned-on-posix.maxon:7:3: Value 300 is outside the range of 'ExitCode' (int(0 to 255)) — 'ExitCode' does not hold every value of 'int(0 to 300)': cast it with 'as ExitCode', which fails or converts a value outside 'ExitCode', or give it a type that 'ExitCode' holds
+```
+
+<!-- test: a-loop-counter-past-posix-is-an-option-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+The same for an `Option with ExitCode`.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function main() returns ExitCode
+	var o = Option.some(0 as ExitCode)
+	for i in 0 to 300 'l'
+		o = Option.some(i)
+	end 'l'
+	return o.unwrap()
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.a-loop-counter-past-posix-is-no-option-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function main() returns ExitCode
+	var o = Option.some(0 as ExitCode)
+	for i in 0 to 300 'l'
+		o = Option.some(i)
+	end 'l'
+	return o.unwrap()
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-loop-counter-past-posix-is-no-option-on-posix.maxon:7:20: Value 300 is outside the range of 'ExitCode' (int(0 to 255)) — 'ExitCode' does not hold every value of 'int(0 to 300)': cast it with 'as ExitCode', which fails or converts a value outside 'ExitCode', or give it a type that 'ExitCode' holds
+```
+
+<!-- test: an-authors-exit-code-to-1000-is-an-entry-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+An author's `ExitCode` is an entry's return type where the builtin holds its range: `int(0 to 1000)` on Windows, not on Linux and macOS.
+```maxon
+typealias ExitCode = int(0 to 1000)
+
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return try opaque(300) as ExitCode otherwise panic("cast")
+end 'main'
+```
+```exitcode
+300
+```
+
+<!-- test: error.an-authors-exit-code-to-1000-is-no-entry-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+typealias ExitCode = int(0 to 1000)
+
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	return try opaque(300) as ExitCode otherwise panic("cast")
+end 'main'
+```
+```maxoncstderr
+error E3002: specs/exit-code-range/error.an-authors-exit-code-to-1000-is-no-entry-on-posix.maxon:10:10: Function 'main' must return ExitCode
+```
+
+<!-- test: halving-an-exit-code-is-an-exit-code-on-windows -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A value of `ExitCode` may be any exit code some target has, so even `c / 2` may not fit `int(0 to 255)`: Linux and macOS refuse it without a `try`, which the case below writes.
+```maxon
+function half(c ExitCode) returns ExitCode
+	return c / 2
+end 'half'
+
+function main() returns ExitCode
+	return half(9)
+end 'main'
+```
+```exitcode
+4
+```
+
+<!-- test: error.halving-an-exit-code-is-unchecked-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+The Linux and macOS half of the case above.
+```maxon
+function half(c ExitCode) returns ExitCode
+	return c / 2
+end 'half'
+
+function main() returns ExitCode
+	return half(9)
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.halving-an-exit-code-is-unchecked-on-posix.maxon:3:11: the result of '/' may be above the maximum of ExitCode, 255; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: halving-an-exit-code-with-try-builds-on-every-target -->
+The halving above with its `try`, which no target finds needless.
+```maxon
+function half(c ExitCode) returns ExitCode
+	return try c / 2 otherwise panic("half")
+end 'half'
+
+function main() returns ExitCode
+	return half(9)
+end 'main'
+```
+```exitcode
+4
+```
+
+<!-- test: a-guard-at-255-makes-an-exit-code-on-every-target -->
+A guard at `255` proves the conversion on every target.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function clampTo(n Wide) returns ExitCode
+	if n <= 255 then return n
+	return 255
+end 'clampTo'
+
+function main() returns ExitCode
+	return clampTo(opaque(300))
+end 'main'
+```
+```exitcode
+255
+```
+
+<!-- test: comparing-an-exit-code-with-255-is-allowed-on-every-target -->
+A comparison past `255` is no refusal on Linux and macOS: the analysis takes an `ExitCode` to be any exit code of some target.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let c = try opaque(7) as ExitCode otherwise panic("cast")
+	if c > 255 'big'
+		return 1
+	end 'big'
+	return c
+end 'main'
+```
+```exitcode
+7
+```
+
+<!-- test: error.a-try-around-a-constant-every-target-holds-is-needless -->
+`200` is an exit code on every target, so its `try` is needless on each.
+```maxon
+function main() returns ExitCode
+	return try 200 as ExitCode otherwise 1
+end 'main'
+```
+```maxoncstderr
+error E3944: specs/exit-code-range/error.a-try-around-a-constant-every-target-holds-is-needless.maxon:3:9: '200 as ExitCode' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+```
+
+<!-- test: error.a-try-around-a-product-of-exit-codes-is-needless -->
+A product of an `ExitCode` is computed in a word, which `150 * 2` cannot overflow, and is converted where it is used.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let k = try opaque(150) as ExitCode otherwise panic("cast")
+	let m = try k * 2 otherwise panic("product")
+	print("{m}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3944: specs/exit-code-range/error.a-try-around-a-product-of-exit-codes-is-needless.maxon:10:10: 'k * 2' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+```
+
+<!-- test: error.a-wide-value-to-exit-is-refused-on-every-target -->
+A `Wide` argument is no `ExitCode` without a cast, on every target, Windows' range holding it or not.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	Process.exit(opaque(300))
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-wide-value-to-exit-is-refused-on-every-target.maxon:9:10: argument type mismatch for 'code': expected 'ExitCode', got 'Wide' — 'ExitCode' does not hold every value of 'Wide': cast it with 'as ExitCode', which fails or converts a value outside 'ExitCode', or give it a type that 'ExitCode' holds
+error E3071: specs/exit-code-range/error.a-wide-value-to-exit-is-refused-on-every-target.maxon:10:2: unreachable code after 'Process.exit'
+```
+```Maxoncstderr:x64-windows
+error E3005: specs/exit-code-range/error.a-wide-value-to-exit-is-refused-on-every-target.maxon:9:10: argument type mismatch for 'code': expected 'ExitCode', got 'Wide' — cast the argument with 'as ExitCode'
+error E3071: specs/exit-code-range/error.a-wide-value-to-exit-is-refused-on-every-target.maxon:10:2: unreachable code after 'Process.exit'
+```
+
+<!-- test: error.a-wide-payload-is-refused-on-every-target -->
+The same for a union's payload.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+union Outcome
+	done(code ExitCode)
+	failed
+end 'Outcome'
+
+function outcome() returns Outcome
+	return Outcome.done(opaque(300))
+end 'outcome'
+
+function main() returns ExitCode
+	return match outcome() 'm'
+		done(c) gives c
+		failed gives 1
+	end 'm'
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/exit-code-range/error.a-wide-payload-is-refused-on-every-target.maxon:14:33: type mismatch: 'expected ExitCode, got Wide' — 'ExitCode' does not hold every value of 'Wide': cast it with 'as ExitCode', which fails or converts a value outside 'ExitCode', or give it a type that 'ExitCode' holds
+```
+```Maxoncstderr:x64-windows
+error E3005: specs/exit-code-range/error.a-wide-payload-is-refused-on-every-target.maxon:14:33: type mismatch: 'expected ExitCode, got Wide' — cast the value with 'as ExitCode'
+```
+
+<!-- test: error.a-let-of-a-sum-is-unchecked-on-every-target -->
+The `try` covers the sum, whose type is no `ExitCode`: its `return` is converted against each target's range.
+```maxon
+typealias Wide = int(0 to u32.max)
+
+function opaque(n Wide) returns Wide
+	return n
+end 'opaque'
+
+function main() returns ExitCode
+	let k = try opaque(150) as ExitCode otherwise panic("cast")
+	let m = try k + 200 otherwise 7
+	print("{m}\n")
+	return m
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/exit-code-range/error.a-let-of-a-sum-is-unchecked-on-every-target.maxon:12:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+```Maxoncstderr:x64-windows
+error E3057: specs/exit-code-range/error.a-let-of-a-sum-is-unchecked-on-every-target.maxon:12:9: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```

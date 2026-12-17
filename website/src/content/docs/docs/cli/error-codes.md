@@ -575,6 +575,8 @@ The compiler reports it as:
 - `cannot assign a value of type '{got}' to {place}, which holds '{expected}' — cast the value with 'as {expected}'`
 - `argument type mismatch for {label}: expected '{expected}', got '{got}'`
 - `argument type mismatch for {label}: expected '{expected}', got '{got}' — cast the argument with 'as {expected}'`
+- `'{callee}' requires an argument of type {expected}, but its argument is {got}`
+- `'{callee}' requires an argument of type {expected}, but its argument is {got} — cast the argument with 'as {expected}'`
 - `'{expected}' does not hold every value of '{got}': cast it with 'as {expected}', which fails or converts a value outside '{expected}', or give it a type that '{expected}' holds`
 - `type '{got}' does not implement interface '{iface}'`
 - `argument type mismatch for {label}: type '{got}' does not implement interface '{iface}'`
@@ -592,6 +594,8 @@ The compiler reports it as:
 - `Mismatched type bounds: '{low}' and '{high}' must reference the same type`
 - `Integer range cannot span both negative values and above i64.max: 'int({low} to {high})' is not representable in 64 bits; use 'i64.min to i64.max' or '0 to u64.max' instead`
 - `type mismatch: 'cannot compare {left} with {right}'`
+- `cannot compare two values of '{type}' with '{op}': '{type}' declares no 'equals', so the comparison would be answered by the two values' addresses; declare 'equals', or compare the contents explicitly`
+- `Operator '{op}' dispatches '{method}', which returns '{returned}' — an equality operator requires the 'bool' result 'Equatable' declares`
 - `operator '{op}' requires both operands to be the same type (both bool or both int)`
 - `'{keyword}' requires a bool condition, got '{got}'`
 - `throw requires an error enum value`
@@ -613,6 +617,7 @@ The compiler reports it as:
 - `Cannot return 'function' from function declared to return '{expected}': {hint}`
 - `function type mismatch assigning to {place}: expected '{expected}', got '{got}'`
 - `function type mismatch in return: expected '{expected}', got '{got}'`
+- `one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known`
 - `a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known`
 - `argument type mismatch for {label}: expected '{expected}', got 'type parameter': {reason}`
 - `'await' requires a promise value from 'async', got {got}`
@@ -782,7 +787,7 @@ The compiler reports it as:
 
 ### E3057 — `throwingFunctionRequiresTry`
 
-A call that can fail is made without 'try' where nothing catches the failure.
+A call that can fail is made without 'try' where nothing catches the failure, or an operation or conversion the range analysis cannot prove inside the range of its type: for ExitCode, the range of the target compiled for.
 
 The compiler reports it as:
 
@@ -1444,7 +1449,7 @@ A place that an async call lent its coroutine to read is changed or moved before
 
 ### E3944 — `needlessTry`
 
-A 'try', a 'try' block or an 'if try' covers nothing that can fail: an operation the range analysis proves cannot, an access it proves inside its collection, or a call of a function that does not throw (docs/DIFFERENCES.md, "Where it differs from Maxon").
+A 'try', a 'try' block or an 'if try' covers nothing that can fail: an operation the range analysis proves cannot, an access it proves inside its collection, or a call of a function that does not throw (docs/DIFFERENCES.md, "Where it differs from Maxon"). A conversion to a type whose range depends on the target (ExitCode) can fail when it can on any target.
 
 ### E3945 — `loopInvariant`
 

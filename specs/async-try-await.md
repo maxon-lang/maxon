@@ -299,7 +299,6 @@ end 'main'
 ```
 
 <!-- test: async-try-await.error.propagate-type-mismatch -->
-<!-- positions: moved -->
 A bare `try await p` re-throws the awaited thunk's error through the enclosing function's error-return ABI.
 If the two error types differ the caller would decode one enum's ordinals as another's tags — a silent
 miscompile — so the mismatch is refused (E3059), exactly as it is for a `try` CALL.
@@ -331,11 +330,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3059: <fragment>:17:10: try propagates 'AError' but enclosing function throws 'BError' — add 'otherwise' to convert
+error E3059: specs/async-try-await/async-try-await.error.propagate-type-mismatch.maxon:17:10: type mismatch: 'try propagates 'AError' but enclosing function throws 'BError' — add 'otherwise' to convert'
 ```
 
 <!-- test: async-try-await.error.double-try-await -->
-<!-- positions: moved -->
 `try await` is LINEAR exactly as plain `await` is — awaiting one throwing promise twice would release its
 green thread twice. The linearity pass counts `tryAwait` sites, not only plain `await`, so the second
 `try await` of the same promise is refused. This locks in the soundness that the exhaustive

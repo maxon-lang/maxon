@@ -1202,7 +1202,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:3:24: throwing subprocess call requires try: wrap `__Builtins.runProcess(…)` as `try __Builtins.runProcess(…) otherwise …` — a bare call drops the spawn-failure error
+error E3057: specs/async-subprocess/async-subprocess.error.bare-call-requires-try.maxon:3:24: throwing function requires try: 'runProcess'
 ```
 
 <!-- test: async-subprocess.error.rejected-on-wasm -->
@@ -1222,7 +1222,6 @@ error E3104: <fragment>:3:28: this construct lowers to the runtime entry '__gt_p
 ```
 
 <!-- test: async-subprocess.rejected-on-wasm-when-unreached -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 **An unreached call is refused too, and that is the half worth pinning.** `spawner` is never called,

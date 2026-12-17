@@ -100,7 +100,6 @@ error E2051: specs/reserved-double-underscore/function-parameter.maxon:4:13: ide
 ```
 
 <!-- test: type-declaration -->
-<!-- positions: moved -->
 ```maxon
 type __Hidden
 	export var x as Integer
@@ -117,7 +116,6 @@ error E2051: specs/reserved-double-underscore/type-declaration.maxon:2:6: identi
 ```
 
 <!-- test: type-field -->
-<!-- positions: moved -->
 ```maxon
 type Point
 	export var __x as Integer
@@ -712,7 +710,6 @@ end 'main'
 
 <!-- test: error.stdlib-overlay-write-stdout-collides-at-the-std-tier -->
 <!-- skip: language difference: a declaration's link name starts with its module, so no name the library declares is a symbol the compiler emits or roots, and maxon's E4015 does not arise (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-<!-- positions: moved -->
 
 ⭐ **THE STD-TIER `FunctionNameIndex` DOOR — the only one no earlier
 index can reach.** `__write_stdout` is USAGE-GATED: the compiler installs its own copy because the program
@@ -792,7 +789,6 @@ end 'main'
 
 <!-- test: error.stdlib-overlay-mm-leak-check-takes-a-rooted-name -->
 <!-- skip: language difference: a declaration's link name starts with its module, so no name the library declares is a symbol the compiler emits or roots, and maxon's E4015 does not arise (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-<!-- positions: moved -->
 
 ⭐ **THE ROOTED-NAME DOOR — the same rule where there is NO PAIR TO COUNT.** `__mm_leak_check` is one of the four
 names `DeadFunctionElimination.seedRoots` roots into EVERY program's reachability set, so a heap-free

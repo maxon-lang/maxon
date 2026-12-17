@@ -261,7 +261,6 @@ end 'main'
 
 <!-- test: block-keywords-as-parameter-names-beside-real-blocks -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 The same keywords in the PARAMETER position, which is the shape whose miscount is a spurious closer
 rather than a spurious opener, and LABELLED at the call site, which is the shape whose miscount is a
 spurious opener. The body of the function that declares them runs a real `while` and a real `if`, and
@@ -718,7 +717,6 @@ a=7 b=5 c=2
 ```
 
 <!-- test: error.a-bare-read-of-end-in-a-first-method-is-the-only-diagnostic -->
-<!-- positions: moved -->
 ```maxon
 // --- file: span.maxon
 type Span

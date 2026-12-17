@@ -240,7 +240,6 @@ error E2008: <fragment>:16:1: Mismatched end label: expected 'Box', got 'Bag'
 ```
 
 <!-- test: error.an-if-end-label-names-another-block -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -251,11 +250,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2008: <fragment>:7:2: Mismatched end label: expected 'empty', got 'full'
+error E2008: specs/end-labels/error.an-if-end-label-names-another-block.maxon:6:2: Mismatched end label: expected 'empty', got 'full'
 ```
 
 <!-- test: error.an-else-end-label-names-another-block -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -268,11 +266,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2008: <fragment>:9:2: Mismatched end label: expected 'other', got 'one'
+error E2008: specs/end-labels/error.an-else-end-label-names-another-block.maxon:8:2: Mismatched end label: expected 'other', got 'one'
 ```
 
 <!-- test: error.a-while-end-label-names-another-block -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -283,11 +280,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2008: <fragment>:7:2: Mismatched end label: expected 'grow', got 'shrink'
+error E2008: specs/end-labels/error.a-while-end-label-names-another-block.maxon:6:2: Mismatched end label: expected 'grow', got 'shrink'
 ```
 
 <!-- test: error.a-for-end-label-names-another-block -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -298,11 +294,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2008: <fragment>:7:2: Mismatched end label: expected 'eachStep', got 'eachItem'
+error E2008: specs/end-labels/error.a-for-end-label-names-another-block.maxon:6:2: Mismatched end label: expected 'eachStep', got 'eachItem'
 ```
 
 <!-- test: error.a-try-block-end-label-names-another-block -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -329,11 +324,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2008: <fragment>:20:2: Mismatched end label: expected 'work', got 'job'
+error E2008: specs/end-labels/error.a-try-block-end-label-names-another-block.maxon:19:2: Mismatched end label: expected 'work', got 'job'
 ```
 
 <!-- test: error.an-otherwise-handler-end-label-names-another-block -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -356,12 +350,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2008: <fragment>:19:2: Mismatched end label: expected 'failed', got 'recovered'
+error E2008: specs/end-labels/error.an-otherwise-handler-end-label-names-another-block.maxon:18:2: Mismatched end label: expected 'failed', got 'recovered'
 ```
 
 <!-- test: error.a-stray-closer-in-a-method-is-refused-where-it-stands -->
 <!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(0 to 100)
 
@@ -392,7 +385,6 @@ error E2008: <fragment>:13:2: Mismatched end label: expected 'show', got 'noEncl
 
 <!-- test: error.a-missing-closer-in-a-method-is-refused-where-the-next-one-stands -->
 <!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(0 to 100)
 
@@ -444,7 +436,6 @@ error E2008: <fragment>:6:1: Mismatched end label: expected 'helper', got 'noEnc
 
 <!-- test: error.another-files-syntax-error-is-reported-beside-a-misclosure -->
 <!-- skip: language difference: the layout ends a block at its dedent, so a block whose end is missing is a syntax error (E2010) at the line that dedents, where maxon reads the lines after it into the block and refuses what it finds there (E3071) (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 A misclosed block can swallow the declarations that follow it in its own file, so another file's error that
 names one of them may be a consequence and is held back. An error that names none of them is that file's own,
 and is reported beside the misclosure.
@@ -535,7 +526,6 @@ end 'main'
 ```
 
 <!-- test: error.a-block-reuses-its-functions-name -->
-<!-- positions: moved -->
 ```maxon
 function flipped(x ExitCode) returns ExitCode
 	if x > 0 'flipped'
@@ -553,7 +543,6 @@ error E2081: <fragment>:3:11: Block label 'flipped' is already the label of an e
 ```
 
 <!-- test: error.a-block-reuses-its-methods-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -581,7 +570,6 @@ error E2081: <fragment>:12:17: Block label 'bump' is already the label of an enc
 ```
 
 <!-- test: error.a-block-in-a-method-reuses-its-types-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -609,7 +597,6 @@ error E2081: <fragment>:12:17: Block label 'Box' is already the label of an encl
 ```
 
 <!-- test: error.a-block-in-a-union-method-reuses-the-unions-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -631,11 +618,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2081: <fragment>:11:15: Block label 'Shade' is already the label of an enclosing block or declaration (line 4, column 7); an `end 'Shade'` could close either, so rename the inner block's label
+error E2081: specs/end-labels/error.a-block-in-a-union-method-reuses-the-unions-name.maxon:10:15: Block label 'Shade' is already the label of an enclosing block or declaration (line 4, column 7); an `end 'Shade'` could close either, so rename the inner block's label
 ```
 
 <!-- test: error.a-block-in-an-enum-method-reuses-the-enums-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -660,7 +646,6 @@ error E2081: <fragment>:9:24: Block label 'Color' is already the label of an enc
 ```
 
 <!-- test: error.a-block-in-an-extension-method-reuses-the-extended-types-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -690,7 +675,6 @@ error E2081: <fragment>:14:17: Block label 'Box' is already the label of an encl
 ```
 
 <!-- test: error.a-nested-block-reuses-an-outer-blocks-label -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -704,11 +688,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2081: <fragment>:6:17: Block label 'scan' is already the label of an enclosing block or declaration (line 5, column 18); an `end 'scan'` could close either, so rename the inner block's label
+error E2081: specs/end-labels/error.a-nested-block-reuses-an-outer-blocks-label.maxon:5:17: Block label 'scan' is already the label of an enclosing block or declaration (line 4, column 18); an `end 'scan'` could close either, so rename the inner block's label
 ```
 
 <!-- test: error.a-label-reused-two-levels-down -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -724,11 +707,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2081: <fragment>:7:18: Block label 'outer' is already the label of an enclosing block or declaration (line 5, column 20); an `end 'outer'` could close either, so rename the inner block's label
+error E2081: specs/end-labels/error.a-label-reused-two-levels-down.maxon:6:18: Block label 'outer' is already the label of an enclosing block or declaration (line 4, column 20); an `end 'outer'` could close either, so rename the inner block's label
 ```
 
 <!-- test: error.a-match-reuses-an-enclosing-blocks-label -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -742,11 +724,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2081: <fragment>:6:15: Block label 'scan' is already the label of an enclosing block or declaration (line 5, column 18); an `end 'scan'` could close either, so rename the inner block's label
+error E2081: specs/end-labels/error.a-match-reuses-an-enclosing-blocks-label.maxon:5:15: Block label 'scan' is already the label of an enclosing block or declaration (line 4, column 18); an `end 'scan'` could close either, so rename the inner block's label
 ```
 
 <!-- test: error.an-else-branch-reuses-an-enclosing-blocks-label -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -761,7 +742,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2081: <fragment>:8:20: Block label 'scan' is already the label of an enclosing block or declaration (line 5, column 18); an `end 'scan'` could close either, so rename the inner block's label
+error E2081: specs/end-labels/error.an-else-branch-reuses-an-enclosing-blocks-label.maxon:7:20: Block label 'scan' is already the label of an enclosing block or declaration (line 4, column 18); an `end 'scan'` could close either, so rename the inner block's label
 ```
 
 <!-- test: error.a-method-named-like-its-type -->
@@ -790,7 +771,6 @@ error E2081: <fragment>:11:11: Block label 'Box' is already the label of an encl
 
 <!-- test: error.a-reused-label-in-a-function-leaves-its-callers-unreported -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The reuse is the only error: `remake` keeps its declared `mutable` result, so storing the result of `remake(source)` into the array is not refused beside it.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -825,7 +805,6 @@ error E2081: <fragment>:14:18: Block label 'remake' is already the label of an e
 ```
 
 <!-- test: error.every-reused-label-of-one-declaration-is-reported -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -842,6 +821,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2081: <fragment>:6:17: Block label 'scan' is already the label of an enclosing block or declaration (line 5, column 18); an `end 'scan'` could close either, so rename the inner block's label
-error E2081: <fragment>:10:17: Block label 'scan' is already the label of an enclosing block or declaration (line 5, column 18); an `end 'scan'` could close either, so rename the inner block's label
+error E2081: specs/end-labels/error.every-reused-label-of-one-declaration-is-reported.maxon:5:17: Block label 'scan' is already the label of an enclosing block or declaration (line 4, column 18); an `end 'scan'` could close either, so rename the inner block's label
+error E2081: specs/end-labels/error.every-reused-label-of-one-declaration-is-reported.maxon:8:17: Block label 'scan' is already the label of an enclosing block or declaration (line 4, column 18); an `end 'scan'` could close either, so rename the inner block's label
 ```

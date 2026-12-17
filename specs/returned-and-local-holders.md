@@ -113,7 +113,6 @@ end 'main'
 
 <!-- test: error.write-through-a-returned-holder-built-from-a-frozen-argument-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The record `make` returns holds the frozen `Box`, so writing the box through it is refused.
 
 ```maxon
@@ -146,7 +145,6 @@ error E3197: <fragment>:21:2: cannot write 'count' through 'h.box', which is rea
 
 <!-- test: error.a-returned-holder-whose-parameter-is-also-written-needs-a-mutable-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `reset` writes the box it also holds in the record it returns, so the frozen argument is refused.
 
 ```maxon
@@ -331,7 +329,6 @@ end 'main'
 
 <!-- test: error.read-only-data-into-a-function-that-builds-a-record-from-it-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `Holder.make` builds a record that holds `box`, and `row` is outer data that `'fill'` pauses, so passing it inside the block is refused.
 
 ```maxon
@@ -370,7 +367,6 @@ error E3207: <fragment>:25:23: 'make' builds a record that holds 'row', so it ta
 
 <!-- test: error.read-only-data-into-a-function-value-inside-modify-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team Q1: the oracle sees a record built inside the block holding outer data, a non-entry edge between regions. `Probe` is a function value whose body cannot be seen, so it may build a record from `row`, and `row` is read-only while `'fill'` is open.
 
 ```maxon
@@ -419,7 +415,6 @@ error E3207: <fragment>:31:16: 'Probe' needs a parameter it may build a record f
 
 <!-- test: error.read-only-data-into-an-interface-requirement-inside-modify-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team Q1: the same through an interface requirement. `scan` is dispatched to a conformer that builds a record from its argument, and the call site cannot see it.
 
 ```maxon
@@ -482,7 +477,6 @@ error E3207: <fragment>:45:19: 'Scanner.scan' needs a parameter it may build a r
 
 <!-- test: error.a-ring-of-three-functions-building-a-record-refuses-read-only-data-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team Q2: a record built three calls down a cycle. The fixpoint must learn that `f0`'s `row` builds one, so the call inside the block is refused.
 
 ```maxon
@@ -540,7 +534,6 @@ error E3207: <fragment>:47:19: 'f0' builds a record that holds 'row', so it take
 
 <!-- test: error.a-closure-returning-a-record-built-from-its-parameter-refuses-read-only-data-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team Q3: a closure returns a record holding its parameter. The result is reached from the parameter, so the call inside the block that hands it read-only data is refused.
 
 ```maxon
@@ -590,7 +583,6 @@ error E3210: <fragment>:37:6: function value for 'Maker' returns data reached fr
 
 <!-- test: error.a-closure-building-a-record-from-its-capture-is-refused-when-called-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team R1: `g` builds a `Reader` from the `row` it captured. `row` is outer data that `'fill'` pauses, and a closure's captures are not arguments, so the call `g()` inside the block is refused for the closure itself.
 
 ```maxon
@@ -634,7 +626,6 @@ error E3207: <fragment>:30:12: the function value builds a record from data it c
 
 <!-- test: error.a-closure-building-a-record-from-its-capture-is-refused-when-handed-to-a-callee-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team R1: the same closure handed to `runIt`, which invokes it. The callee is judged by its parameter, which says nothing about the closure's captures, so the closure operand is judged for what it builds.
 
 ```maxon
@@ -685,7 +676,6 @@ error E3207: <fragment>:36:11: 'g' builds a record from data it captured, and th
 
 <!-- test: error.a-wrapper-lending-read-only-data-to-a-generic-method-that-calls-a-function-value-is-refused-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team R2: `App.run` hands its `T` argument to a function value whose body is not visible, and `h` lends its parameter `p` to `run`. `x` is a `T` parameter of `App with Row`, whose element slot is writable, so `h` needs `p` writable and the read-only `row` is refused at the call to `h`.
 
 ```maxon
@@ -748,7 +738,6 @@ error E3207: <fragment>:50:16: 'h' needs a writable parameter 'p' (line 41: 'App
 
 <!-- test: error.a-wrapper-lending-read-only-data-to-a-generic-method-whose-parameter-is-not-a-type-parameter-is-refused-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team R2: `App.run` takes a `Row`, not a `T`, so no element slot is involved. It hands the `Row` to a function value whose body is not visible, and `h` lends its parameter `p` to `run`. The function value may build a record from `p`, so `h` takes no read-only data and the read-only `row` is refused at the call to `h`.
 
 ```maxon
@@ -812,7 +801,6 @@ error E3207: <fragment>:51:16: 'h' builds a record that holds 'p', so it takes n
 
 <!-- test: error.a-generic-method-calling-a-function-value-with-its-own-item-refuses-a-paused-receiver-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Red team R2: no `T` argument at all. `go` calls the function value with `self.item`, so the receiver `a` carries the data the closure builds from, and `h2` passes its paused receiver two wrappers down.
 
 ```maxon
@@ -938,7 +926,6 @@ end 'main'
 
 <!-- test: error.write-through-a-returned-holder-built-from-a-callee-result-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The `Outer` holds the frozen `Box` through the `Inner` it was built from, so a method that writes the box through it is refused.
 
 ```maxon
@@ -988,7 +975,6 @@ error E3207: <fragment>:37:2: 'bump' writes its receiver (it calls 'bump', which
 
 <!-- test: error.a-local-holder-built-from-a-callee-result-pins-the-parameter-it-writes -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A holder built from a callee result and written through in the same function writes the parameter, so the frozen argument is refused.
 
 ```maxon
@@ -1092,7 +1078,6 @@ end 'main'
 
 <!-- test: error.a-parameter-held-by-a-record-and-written-through-it-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Without the `clone()` the record holds the parameter itself, so writing through it writes the frozen argument.
 
 ```maxon
@@ -1231,7 +1216,6 @@ error E3210: <fragment>:30:10: function value for 'Probe' builds a record from d
 
 <!-- test: error.a-mutable-function-returned-from-a-function-is-refused-when-called-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 M3V: `makeProbe` returns the closure under a `mutates captures` type. The caller's `g` holds data from outside `'fill'`, which the block pauses, so calling it inside the block is refused.
 
 ```maxon
@@ -1281,7 +1265,6 @@ error E3211: <fragment>:35:12: 'Probe' mutates captures and cannot be called thr
 
 <!-- test: error.a-mutable-function-held-in-a-field-is-refused-when-called-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 M3V: the closure is held in a field of an outer record under a `mutates captures` type. The record is paused inside `'fill'`, so calling the function value read out of it is refused.
 
 ```maxon
@@ -1335,7 +1318,6 @@ error E3211: <fragment>:39:23: 'Probe' mutates captures and cannot be called thr
 
 <!-- test: error.a-mutable-function-held-in-an-array-is-refused-when-called-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 M3V: the closure is an element of an outer array whose element type is a `mutates captures` function type. The element read inside `'fill'` is paused data, so calling it is refused.
 
 ```maxon
@@ -1385,7 +1367,6 @@ error E3211: <fragment>:34:12: 'Probe' mutates captures and cannot be called thr
 
 <!-- test: error.a-mutable-function-held-in-a-frozen-holder-is-refused-when-called -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 M3V: a `mutates captures` function value read out of frozen data cannot be called, whatever the closure does.
 
 ```maxon
@@ -1413,7 +1394,6 @@ error E3211: <fragment>:13:21: 'Probe' mutates captures and cannot be called thr
 
 <!-- test: error.a-closure-writing-its-capture-is-refused-when-called-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 M3V: a closure that writes data it captured needs a mutable `self` as well. `g` writes `counter`, which `'fill'` pauses, so the call inside the block is refused for the closure itself.
 
 ```maxon
@@ -1490,7 +1470,6 @@ end 'main'
 
 <!-- test: error.a-closure-writing-its-capture-returned-under-a-mutates-captures-type-is-refused-when-called-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 M3V: `makeBump` returns the capture-writing closure under a `mutates captures` type. `g` holds data from outside `'fill'`, which the block pauses, so calling it inside the block is refused.
 
 ```maxon

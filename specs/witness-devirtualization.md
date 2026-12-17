@@ -160,7 +160,7 @@ function main() returns ExitCode
 	let firstOdd = OddGuard.create(Odd.create(3))
 	let secondOdd = OddGuard.create(Odd.create(5))
 	let total = (try firstEven.check() otherwise 100) + (try secondEven.check() otherwise 100) + (try firstOdd.check() otherwise 100) + (try secondOdd.check() otherwise 100)
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("total is not an exit code")
 end 'main'
 ```
 ```exitcode

@@ -175,7 +175,7 @@ function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.Node
 	if not ast.isIntType(ms.types, reads: p.types, t: t) then return Option.none
 	var v = noSpan()
 	if isConstInt(p, ms: ms, t: t) 'literalType'
-		v = typeSpan(ms.types, reads: p.types, t: t)
+		v = heldSpan(ms.types, reads: p.types, t: t)
 	end 'literalType' else if ms.tree().kindOf(e) == ast.NodeKind.intLit 'literal'
 		v = Span.exactly(ast.intLitValue(ms.tree(), id: e))
 	end 'literal' else if ms.tree().kindOf(e) == ast.NodeKind.nameExpr and nameInfoOf(r.typing, node: e).kind == ast.NameKind.nameConst 'constant'
@@ -270,7 +270,7 @@ end 'rangeSidePeek'
 
 function rangeOffsetSpan(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, o Offset, since Count) returns Span
 	if changedIn(o.at, written: r.written, since: since) or not o.exact 'unknown'
-		return typeSpan(ms.types, reads: p.types, t: typeOf(r, e: e))
+		return heldSpan(ms.types, reads: p.types, t: typeOf(r, e: e))
 	end 'unknown'
 	return shiftedSpan(rangeSpanAt(r, p: p, ms: ms, s: s, place: o.at, t: typeOf(r, e: o.node)), by: o.by)
 end 'rangeOffsetSpan'
@@ -317,13 +317,13 @@ end 'rangeRelateBy'
 // its type's.
 function rangePeek(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID) returns Span
 	let t = typeOf(r, e: e)
-	if isConstInt(p, ms: ms, t: t) then return typeSpan(ms.types, reads: p.types, t: t)
+	if isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
 	match consumes rangeKnownSpan(r, p: p, ms: ms, s: s, e: e, t: t) 'known'
 		some(v) then return v
 		none then break
 	end 'known'
-	if ms.tree().kindOf(e) == ast.NodeKind.callExpr and r.typing.calls.has(e as Count) then return lengthBounded(r, e: e, typed: typeSpan(ms.types, reads: p.types, t: t))
-	return typeSpan(ms.types, reads: p.types, t: t)
+	if ms.tree().kindOf(e) == ast.NodeKind.callExpr and r.typing.calls.has(e as Count) then return lengthBounded(r, e: e, typed: heldSpan(ms.types, reads: p.types, t: t))
+	return heldSpan(ms.types, reads: p.types, t: t)
 end 'rangePeek'
 
 // rangeKnownSpan is what the state s knows of the expression e of the type t: its place's span where the analysis follows its
@@ -346,7 +346,7 @@ function rangeReadSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID
 	if not ast.isIntType(ms.types, reads: p.types, t: t) then return noSpan()
 	return match consumes rangeKnownSpan(r, p: p, ms: ms, s: r.st, e: e, t: t) 'known'
 		some(v) gives v
-		none gives typeSpan(ms.types, reads: p.types, t: t)
+		none gives heldSpan(ms.types, reads: p.types, t: t)
 	end 'known'
 end 'rangeReadSpan'
 
@@ -361,7 +361,7 @@ end 'constSpan'
 // rangeTyped is the span of a value that the analysis knows nothing more of than its type.
 function rangeTyped(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let t = typeOf(r, e: e)
-	if ast.isIntType(ms.types, reads: p.types, t: t) then return typeSpan(ms.types, reads: p.types, t: t)
+	if ast.isIntType(ms.types, reads: p.types, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
 	return noSpan()
 end 'rangeTyped'
 
@@ -382,7 +382,7 @@ end 'rangeEval'
 // rangeExprSpan walks the expression e, but for the calls it makes with no call syntax (rangeNodeCalls).
 function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let t = typeOf(r, e: e)
-	if isConstInt(p, ms: ms, t: t) then return typeSpan(ms.types, reads: p.types, t: t)
+	if isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.intLit then return Span.exactly(ast.intLitValue(ms.tree(), id: e))
 	if k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.selfExpr or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit 'nothing'
@@ -493,7 +493,7 @@ end 'rangeStructLit'
 // columns can fail, as a cast of a tuple records them at the cast.
 function rangeLiteralConversions(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, elements ast.NodeIDList)
 	let ty = typeOf(r, e: e)
-	var fails = ast.failNone
+	var fails = ConversionFails.same(ast.failNone)
 	for i in 0 upto elements.count() 'each'
 		let src = typeOf(r, e: elements.get(i))
 		// A constant element was cast to its column where it was typed (check.castConstant), which refuses one it does not hold.
@@ -502,7 +502,7 @@ function rangeLiteralConversions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 		let column = ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(i)
 		let form = ast.castForm(ms.types, reads: p.types, src: src, target: column)
 		if form.recovers() and not isDead(r, s: r.st) then rangeFallible(r, p: p, ms: ms, site: elements.get(i), err: p.builtins.castErrorTy, why: Unchecked.recovered(src, ty: column))
-		fails = fails or castConversionFails(p, ms: ms, src: src, ty: column, form: form)
+		fails = fails.with(castConversionFails(p, ms: ms, src: src, ty: column, form: form))
 	end 'each'
 	rangeFail(r, p: p, ms: ms, e: e, fails: fails, why: Unchecked.cast(ty))
 end 'rangeLiteralConversions'
@@ -996,12 +996,12 @@ function rangeAddedSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeI
 	let l = rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprL(t, id: e), since: since)
 	let rs = rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprR(t, id: e), since: since)
 	if not l.isSome() or not rs.isSome() then return Option.none
-	return Option.some(arithmetic(op, l: l.unwrap(), r: rs.unwrap()).span.clamp(typeSpan(ms.types, reads: p.types, t: ty)))
+	return Option.some(arithmetic(op, l: l.unwrap(), r: rs.unwrap()).span.clamp(heldSpan(ms.types, reads: p.types, t: ty)))
 end 'rangeAddedSpan'
 
 // rangeAddedPlaceSpan is what the state knows of an integer place, or what its type says where it changed since.
 function rangeAddedPlaceSpan(r Ranges, p ast.Project, ms ast.ModuleState, place Place, ty ast.TypeID, since Count) returns Span
-	if changedIn(place, written: r.written, since: since) then return typeSpan(ms.types, reads: p.types, t: ty)
+	if changedIn(place, written: r.written, since: since) then return heldSpan(ms.types, reads: p.types, t: ty)
 	return rangeSpanAt(r, p: p, ms: ms, s: r.st, place: place, t: ty)
 end 'rangeAddedPlaceSpan'
 
@@ -1278,7 +1278,7 @@ function rangeOperate(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	var exact = computed.span.clone()
 	var fails = computed.fails
 	if ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand) and ast.wrapsAtWidth(op) 'wrapping'
-		exact = typeSpan(ms.types, reads: p.types, t: arithOf(r, e: e).operand)
+		exact = heldSpan(ms.types, reads: p.types, t: arithOf(r, e: e).operand)
 		fails = fails and (ast.failDivZero or ast.failShift)
 	end 'wrapping'
 	match bound 'bound'
@@ -1288,13 +1288,31 @@ function rangeOperate(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	if op == "-" and not isDead(r, s: r.st) and not ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand) 'difference'
 		exact.lo = rangeDifferenceLow(r, p: p, ms: ms, e: e, low: exact.lo)
 	end 'difference'
-	var known = ""
 	let leftTy = typeOf(r, e: ast.binaryExprL(ms.tree(), id: e))
 	let rightTy = typeOf(r, e: ast.binaryExprR(ms.tree(), id: e))
-	let aliased = checkedAtOperation(p, ms: ms, op: op, operand: leftTy) or checkedAtOperation(p, ms: ms, op: op, operand: rightTy)
-	if aliased and isOneValue(l) and isOneValue(rs) then known = "{l.lo.toString()} {op} {rs.lo.toString()}"
+	var known as Option with KnownOperation
+	known = Option.none
+	if isOneValue(l) and isOneValue(rs) 'operands'
+		let written = "{l.lo.toString()} {op} {rs.lo.toString()}"
+		if checkedAtOperation(p, ms: ms, op: op, operand: leftTy) 'left'
+			known = Option.some(KnownOperation.make(written, alias: leftTy))
+		end 'left' else if checkedAtOperation(p, ms: ms, op: op, operand: rightTy) 'right'
+			known = Option.some(KnownOperation.make(written, alias: rightTy))
+		end 'right'
+	end 'operands'
 	return rangeResult(r, p: p, ms: ms, e: e, op: op, exact: exact, fails: fails, word: word, known: known)
 end 'rangeOperate'
+
+// KnownOperation is an operation checked where it is computed whose operands the analysis knows: how it is written with
+// them, and the alias that makes it checked there, which its result must stay in.
+type KnownOperation
+	var text as String
+	var alias as ast.TypeID
+
+	static function make(consumes text String, alias ast.TypeID) returns KnownOperation
+		return KnownOperation{text: text, alias: alias}
+	end 'make'
+end 'KnownOperation'
 
 // rangeRequireWord refuses an operation in the unsigned word (operandWord) of an operand whose type may be negative where
 // the state does not prove it is not, as no 64-bit word then holds both operands. l and rs are the operands' spans. A shift
@@ -1371,21 +1389,19 @@ end 'arithOf'
 // rangeResult judges an operation whose exact result has the span exact: it fails where that leaves the word it computes
 // in or the range of its type, and gives the span of the values it can give. known writes the operation with its operands
 // where the analysis knows each to be one value, and is empty elsewhere.
-function rangeResult(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, exact Span, fails Byte, word Span, known String) returns Span
+function rangeResult(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, exact Span, fails Byte, word Span, consumes known Option with KnownOperation) returns Span
 	let ty = typeOf(r, e: e)
-	let t = typeSpan(ms.types, reads: p.types, t: ty)
+	let held = heldSpan(ms.types, reads: p.types, t: ty)
 	if refusesKnownValue(r, p: p, ms: ms, e: e, v: exact, ty: ty, known: known) or refusesCounterCast(r, p: p, ms: ms, operand: e, v: exact, ty: ty) 'refused'
-		return exact.clamp(t)
+		return exact.clamp(held)
 	end 'refused'
-	var f = fails
+	var f = ConversionFails.same(fails)
 	if not exact.isEmpty() 'reached'
-		if not exact.within(word) then f = f or ast.failOverflow
-		let inWord = exact.clamp(word)
-		if inWord.lo.lt(t.lo) then f = f or ast.failBelow
-		if inWord.hi.gt(t.hi) then f = f or ast.failAbove
+		if not exact.within(word) then f = f.with(ConversionFails.same(ast.failOverflow))
+		f = f.with(spanFails(p, ms: ms, seen: exact.clamp(word), ty: ty))
 	end 'reached'
-	rangeFail(r, p: p, ms: ms, e: e, fails: f, why: Unchecked.operation(op.clone(), fails: f, node: e, ty: ty))
-	return exact.clamp(t)
+	rangeFail(r, p: p, ms: ms, e: e, fails: f, why: Unchecked.operation(op.clone(), fails: f.here, node: e, ty: ty))
+	return exact.clamp(held)
 end 'rangeResult'
 
 // refusesKnownValue refuses an operation checked at the operation whose operands the analysis knows, as known writes
@@ -1393,14 +1409,14 @@ end 'rangeResult'
 // it can only fail, which maxon refuses as it does a literal outside the type (E3005), where a failure it may not make is
 // the missing try's (E3057). Under a try the failure is the handler's, as any other is. An operation that is not checked
 // there, or whose operands are not known, has an empty known and is judged as any other.
-function refusesKnownValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, ty ast.TypeID, known String) returns bool
-	if known == "" or r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or ast.isBitPattern(ms.types, reads: p.types, t: ty) 'unknown'
+function refusesKnownValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, ty ast.TypeID, consumes known Option with KnownOperation) returns bool
+	if not known.isSome() or r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or ast.isBitPattern(ms.types, reads: p.types, t: ty) 'unknown'
 		return false
 	end 'unknown'
-	if typeSpan(ms.types, reads: p.types, t: ty).has(v.lo) then return false
-	let low = ast.typeEntry(ms.types, reads: p.types, t: ty).minVal.toString()
-	let high = ast.typeEntry(ms.types, reads: p.types, t: ty).maxVal.toString()
-	rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: diag.resultOutOfRange(known, alias: nameOfType(p, ms: ms, t: ty), low: low, high: high))
+	if fitSpan(ms.types, reads: p.types, t: ty).has(v.lo) then return false
+	let operation = known.unwrap()
+	let fit = fitSpan(ms.types, reads: p.types, t: operation.alias)
+	rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: diag.resultOutOfRange(operation.text, alias: nameOfType(p, ms: ms, t: operation.alias), low: fit.lo.toString(), high: fit.hi.toString()))
 	return true
 end 'refusesKnownValue'
 
@@ -1413,7 +1429,7 @@ function checkedAtOperation(p ast.Project, ms ast.ModuleState, op String, operan
 	if not (op == "+" or op == "-" or op == "*") or not typeIsNamedInt(ms.types, reads: p.types, t: operand) or ast.isBitPattern(ms.types, reads: p.types, t: operand) 'other'
 		return false
 	end 'other'
-	let t = typeSpan(ms.types, reads: p.types, t: operand)
+	let t = fitSpan(ms.types, reads: p.types, t: operand)
 	return t.same(signedWord()) or t.same(unsignedWord())
 end 'checkedAtOperation'
 
@@ -1425,7 +1441,7 @@ end 'isOneValue'
 // failureText says how an operation can fail, for the error that it is not caught.
 function failureText(p ast.Project, ms ast.ModuleState, op String, fails Byte, ty ast.TypeID) returns String
 	if (fails and ast.failDivZero) != 0 then return "the divisor of '{op}' may be 0"
-	let t = typeSpan(ms.types, reads: p.types, t: ty)
+	let t = fitSpan(ms.types, reads: p.types, t: ty)
 	let name = nameOfType(p, ms: ms, t: ty)
 	if (fails and ast.failShift) != 0 then return "the count of '{op}' may be negative"
 	if (fails and (ast.failOverflow or ast.failAbove)) != 0 and (fails and ast.failBelow) != 0 'both'
@@ -1465,7 +1481,7 @@ function castText(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns Stri
 	if ast.isTupleType(ms.types, reads: p.types, t: ty) 'tuple'
 		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}: an element may lie outside the range of its element there{operandFix(Option.none)}"
 	end 'tuple'
-	return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({typeSpan(ms.types, reads: p.types, t: ty).lo.toString()} to {typeSpan(ms.types, reads: p.types, t: ty).hi.toString()}){operandFix(Option.none)}"
+	return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({fitSpan(ms.types, reads: p.types, t: ty).lo.toString()} to {fitSpan(ms.types, reads: p.types, t: ty).hi.toString()}){operandFix(Option.none)}"
 end 'castText'
 
 // uncheckedStart is where the error for why is reported: a call at the name it calls, as maxon places it, or at the start of
@@ -1676,11 +1692,14 @@ function provenText(t ast.Tree, access ast.NodeID) returns String
 	return "its index is proven inside the collection"
 end 'provenText'
 
-// rangeFail records how the operation e can fail, if it can, and that the innermost try covers it. The probe of a loop
-// records nothing, as the real walk of the loop will.
-function rangeFail(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, fails Byte, why Unchecked)
-	if fails == ast.failNone or isDead(r, s: r.st) then return
-	if not r.probing then setFails(r, e: e, fails: fails)
+// rangeFail records how the operation e can fail, if it can, and that the innermost try covers it. One that can fail only
+// on another target records no check, since it cannot fail here, and is no error where no try covers it, since that
+// target refuses it; a try that covers it handles a failure, so that whether the try is needless is judged alike on every
+// target. The probe of a loop records nothing, as the real walk of the loop will.
+function rangeFail(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, fails ConversionFails, why Unchecked)
+	if fails.anywhere == ast.failNone or isDead(r, s: r.st) then return
+	if fails.here == ast.failNone and r.handlers.count() == 0 then return
+	if not r.probing and fails.here != ast.failNone then setFails(r, e: e, fails: fails.here)
 	rangeFallible(r, p: p, ms: ms, site: e, err: p.builtins.arithmeticErrorTy, why: why)
 end 'rangeFail'
 
@@ -1785,13 +1804,13 @@ function rangeUnaryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	if op == "-" and ast.isBitPattern(ms.types, reads: p.types, t: operandTy) 'wrappingNegation'
 		// The negation of a bit pattern wraps modulo 2^n, so it is a pattern too.
 		word = unsignedWord()
-		exact = typeSpan(ms.types, reads: p.types, t: operandTy)
+		exact = heldSpan(ms.types, reads: p.types, t: operandTy)
 	end 'wrappingNegation'
 	if op == "not" 'not'
 		// The bits of a value flipped: -v - 1 in a signed word, u64.max - v in an unsigned one, and the pattern's own highest
 		// value less v in a bit pattern, which flips only the bits of its width.
 		if ast.isBitPattern(ms.types, reads: p.types, t: operandTy) 'pattern'
-			let top = ast.typeEntry(ms.types, reads: p.types, t: operandTy).maxVal.clone()
+			let top = heldHi(ms.types, reads: p.types, t: operandTy)
 			word = unsignedWord()
 			exact = Span.make(top.sub(v.hi), hi: top.sub(v.lo))
 		end 'pattern' else if unsigned 'unsignedNot'
@@ -1800,9 +1819,10 @@ function rangeUnaryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 			exact = Span.make(v.hi.neg().sub(ast.I128.one()), hi: v.lo.neg().sub(ast.I128.one()))
 		end 'signedNot'
 	end 'not'
-	var known = ""
+	var known as Option with KnownOperation
+	known = Option.none
 	if op == "-" and checkedAtOperation(p, ms: ms, op: op, operand: typeOf(r, e: operand)) and isOneValue(v) 'known'
-		known = "-{v.lo.toString()}"
+		known = Option.some(KnownOperation.make("-{v.lo.toString()}", alias: typeOf(r, e: operand)))
 	end 'known'
 	return rangeResult(r, p: p, ms: ms, e: e, op: op, exact: exact, fails: ast.failNone, word: word, known: known)
 end 'rangeUnaryExpr'
@@ -1819,7 +1839,7 @@ function rangeCastExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		rebrand gives v.clone() if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) else noSpan()
 		interfaceBox or
 		handleWidening gives noSpan()
-		recovery gives typeSpan(ms.types, reads: p.types, t: ty) if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) else noSpan()
+		recovery gives heldSpan(ms.types, reads: p.types, t: ty) if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) else noSpan()
 		family gives rangeElementsFail(r, p: p, ms: ms, e: e, src: src, ty: ty, form: form)
 		tuple(_) gives rangeElementsFail(r, p: p, ms: ms, e: e, src: src, ty: ty, form: form)
 		integerFit or
@@ -1837,7 +1857,7 @@ end 'rangeElementsFail'
 
 function rangeNumberCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, operand ast.NodeID, v Span, src ast.TypeID, ty ast.TypeID) returns Span
 	if refusesKnownCast(r, p: p, ms: ms, e: e, v: v, src: src, ty: ty) or refusesCounterCast(r, p: p, ms: ms, operand: operand, v: v, ty: ty) 'refused'
-		return typeSpan(ms.types, reads: p.types, t: ty)
+		return heldSpan(ms.types, reads: p.types, t: ty)
 	end 'refused'
 	return rangeConverted(r, p: p, ms: ms, e: e, v: v, src: src, ty: ty, why: Unchecked.cast(ty))
 end 'rangeNumberCast'
@@ -1850,7 +1870,7 @@ function refusesKnownCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, e
 	if not foldsFromConstants(r, tree: ms.tree(), e: ast.castExprE(ms.tree(), id: e)) or r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or not typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) or ast.isWordPattern(ms.types, reads: p.types, t: ty) or ast.isWordPattern(ms.types, reads: p.types, t: src) 'unknown'
 		return false
 	end 'unknown'
-	if typeSpan(ms.types, reads: p.types, t: ty).has(v.lo) then return false
+	if fitSpan(ms.types, reads: p.types, t: ty).has(v.lo) then return false
 	rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: valueOutOfRange(p, ms: ms, value: v.lo.toString(), target: ty))
 	return true
 end 'refusesKnownCast'
@@ -1878,7 +1898,7 @@ function refusesCounterCast(mutates r Ranges, p ast.Project, ms ast.ModuleState,
 	if r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or v.isEmpty() or not typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) or not followsCounter(r, p: p, ms: ms, e: operand) 'notACounter'
 		return false
 	end 'notACounter'
-	let t = typeSpan(ms.types, reads: p.types, t: ty)
+	let t = fitSpan(ms.types, reads: p.types, t: ty)
 	if v.within(t) then return false
 	let outside = v.lo.clone() if not t.has(v.lo) else v.hi.clone()
 	rangeRaise(r, p: p, ms: ms, node: operand, code: diag.errTypeMismatch, msg: valueOutOfRange(p, ms: ms, value: outside.toString(), target: ty))
@@ -1918,8 +1938,8 @@ function countsByConstants(r Ranges, p ast.Project, ms ast.ModuleState, e ast.No
 	let lowTy = typeOf(r, e: ast.forStmtFrom(ms.tree(), id: loop))
 	let highTy = typeOf(r, e: ast.forStmtTo(ms.tree(), id: loop))
 	if not isConstInt(p, ms: ms, t: lowTy) or not isConstInt(p, ms: ms, t: highTy) then return false
-	let low = ast.typeEntry(ms.types, reads: p.types, t: lowTy).minVal.clone()
-	var top = ast.typeEntry(ms.types, reads: p.types, t: highTy).minVal.clone()
+	let low = heldLo(ms.types, reads: p.types, t: lowTy)
+	var top = heldLo(ms.types, reads: p.types, t: highTy)
 	if not ast.forStmtInclusive(ms.tree(), id: loop) then top = top.sub(ast.I128.one())
 	return not low.gt(top) and not top.eq(ast.I128.i64Max())
 end 'countsByConstants'
@@ -1930,7 +1950,7 @@ end 'countsByConstants'
 function reinterpreted(p ast.Project, ms ast.ModuleState, v Span, src ast.TypeID, ty ast.TypeID) returns Span
 	let word = unsignedWord()
 	if ast.isWordPattern(ms.types, reads: p.types, t: ty) and v.lo.isNeg() then return word
-	let target = typeSpan(ms.types, reads: p.types, t: ty)
+	let target = fitSpan(ms.types, reads: p.types, t: ty)
 	if ast.isWordPattern(ms.types, reads: p.types, t: src) and signedWord().within(target) and v.hi.gt(ast.I128.i64Max()) 'toSigned'
 		if v.lo.gt(ast.I128.i64Max()) 'wholly'
 			let wrap = ast.I128.u64Max().add(ast.I128.one())
@@ -1944,43 +1964,71 @@ end 'reinterpreted'
 // rangeConverted is the conversion of the value of the span v to ty, at the node e that records how it can fail.
 function rangeConverted(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, src ast.TypeID, ty ast.TypeID, why Unchecked) returns Span
 	if ast.isFloatType(ms.types, reads: p.types, t: ty) 'float'
-		rangeFail(r, p: p, ms: ms, e: e, fails: floatConversionFails(p, ms: ms, src: src, dst: ty), why: why)
+		rangeFail(r, p: p, ms: ms, e: e, fails: ConversionFails.same(floatConversionFails(p, ms: ms, src: src, dst: ty)), why: why)
 		return noSpan()
 	end 'float'
 	rangeFail(r, p: p, ms: ms, e: e, fails: conversionFails(p, ms: ms, v: v, src: src, ty: ty), why: why)
-	return reinterpreted(p, ms: ms, v: v, src: src, ty: ty).clamp(typeSpan(ms.types, reads: p.types, t: ty))
+	return reinterpreted(p, ms: ms, v: v, src: src, ty: ty).clamp(heldSpan(ms.types, reads: p.types, t: ty))
 end 'rangeConverted'
 
 // castConversionFails is how the conversion of every value of src by a cast of the form to ty can fail. A family's Self has
 // each instance's own range, so a value may lie outside it on either side.
-function castConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, ty ast.TypeID, form ast.CastForm) returns Byte
+function castConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, ty ast.TypeID, form ast.CastForm) returns ConversionFails
 	return match form 'form'
 		rebrand or
 		interfaceBox or
 		handleWidening or
-		recovery gives ast.failNone
-		family gives ast.failBelow or ast.failAbove
+		recovery gives ConversionFails.same(ast.failNone)
+		family gives ConversionFails.same(ast.failBelow or ast.failAbove)
 		integerToFloat or
-		floatFit gives floatConversionFails(p, ms: ms, src: src, dst: ty)
-		integerFit gives conversionFails(p, ms: ms, v: typeSpan(ms.types, reads: p.types, t: src), src: src, ty: ty)
+		floatFit gives ConversionFails.same(floatConversionFails(p, ms: ms, src: src, dst: ty))
+		integerFit gives conversionFails(p, ms: ms, v: heldSpan(ms.types, reads: p.types, t: src), src: src, ty: ty)
 		tuple(forms) gives elementConversionFails(p, ms: ms, src: src, ty: ty, forms: forms)
 	end 'form'
 end 'castConversionFails'
 
-function elementConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, ty ast.TypeID, forms ast.CastForms) returns Byte
-	var fails = ast.failNone
+function elementConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, ty ast.TypeID, forms ast.CastForms) returns ConversionFails
+	var fails = ConversionFails.same(ast.failNone)
 	for i in 0 upto forms.count() 'each'
-		fails = fails or castConversionFails(p, ms: ms, src: ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i), ty: ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(i), form: forms.get(i))
+		fails = fails.with(castConversionFails(p, ms: ms, src: ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i), ty: ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(i), form: forms.get(i)))
 	end 'each'
 	return fails
 end 'elementConversionFails'
 
 // conversionFails is how the conversion of the values v of the integer type src to the integer type ty can fail.
-function conversionFails(p ast.Project, ms ast.ModuleState, v Span, src ast.TypeID, ty ast.TypeID) returns Byte
-	let t = typeSpan(ms.types, reads: p.types, t: ty)
-	let seen = reinterpreted(p, ms: ms, v: v, src: src, ty: ty)
-	var fails = ast.failNone
-	if seen.lo.lt(t.lo) and not ast.isWordPattern(ms.types, reads: p.types, t: ty) then fails = fails or ast.failBelow
-	if seen.hi.gt(t.hi) and not ast.isWordPattern(ms.types, reads: p.types, t: ty) then fails = fails or ast.failAbove
-	return fails
+function conversionFails(p ast.Project, ms ast.ModuleState, v Span, src ast.TypeID, ty ast.TypeID) returns ConversionFails
+	if ast.isWordPattern(ms.types, reads: p.types, t: ty) then return ConversionFails.same(ast.failNone)
+	return spanFails(p, ms: ms, seen: reinterpreted(p, ms: ms, v: v, src: src, ty: ty), ty: ty)
 end 'conversionFails'
+
+// spanFails is how a value of the span seen fails to go into the integer type ty: below or above its fitSpan, and its
+// everyTargetFitSpan.
+function spanFails(p ast.Project, ms ast.ModuleState, seen Span, ty ast.TypeID) returns ConversionFails
+	return ConversionFails.make(outsideOf(seen, t: fitSpan(ms.types, reads: p.types, t: ty)), anywhere: outsideOf(seen, t: everyTargetFitSpan(ms.types, reads: p.types, t: ty)))
+end 'spanFails'
+
+function outsideOf(seen Span, t Span) returns Byte
+	var fails = ast.failNone
+	if seen.lo.lt(t.lo) then fails = fails or ast.failBelow
+	if seen.hi.gt(t.hi) then fails = fails or ast.failAbove
+	return fails
+end 'outsideOf'
+
+// ConversionFails is how a conversion into an integer type can fail: here, on the target compiled for, and anywhere, on
+// some target. They differ only for a type whose range is a fact of the target (ExitCode), and here is part of anywhere.
+type ConversionFails
+	var here as Byte
+	var anywhere as Byte
+
+	static function make(here Byte, anywhere Byte) returns ConversionFails
+		return ConversionFails{here: here, anywhere: anywhere}
+	end 'make'
+
+	static function same(fails Byte) returns ConversionFails
+		return ConversionFails{here: fails, anywhere: fails}
+	end 'same'
+
+	function with(other ConversionFails) returns ConversionFails
+		return ConversionFails{here: here or other.here, anywhere: anywhere or other.anywhere}
+	end 'with'
+end 'ConversionFails'

@@ -1,14 +1,14 @@
 // sizedBounds are the ranges a bound can name as, for example i64.min: the sized integer's lowest and highest value.
-function sizedBounds(name String) returns Option with I128Pair
+function sizedBounds(name String) returns Option with IntBounds
 	return match name 'sized'
-		"u8" gives Option.some(I128Pair.make(I128.zero(), hi: I128.fromCount(255 as Count)))
-		"u16" gives Option.some(I128Pair.make(I128.zero(), hi: I128.fromCount(65535 as Count)))
-		"u32" gives Option.some(I128Pair.make(I128.zero(), hi: I128.fromCount(4294967295 as Count)))
-		"u64" gives Option.some(I128Pair.make(I128.zero(), hi: I128.u64Max()))
-		"i8" gives Option.some(I128Pair.make(I128.fromInt(-128 as FullRangeInt), hi: I128.fromInt(127 as FullRangeInt)))
-		"i16" gives Option.some(I128Pair.make(I128.fromInt(-32768 as FullRangeInt), hi: I128.fromInt(32767 as FullRangeInt)))
-		"i32" gives Option.some(I128Pair.make(I128.fromInt(-2147483648 as FullRangeInt), hi: I128.fromInt(2147483647 as FullRangeInt)))
-		"i64" gives Option.some(I128Pair.make(I128.i64Min(), hi: I128.i64Max()))
+		"u8" gives Option.some(IntBounds.make(I128.zero(), hi: I128.fromCount(255 as Count)))
+		"u16" gives Option.some(IntBounds.make(I128.zero(), hi: I128.fromCount(65535 as Count)))
+		"u32" gives Option.some(IntBounds.make(I128.zero(), hi: I128.fromCount(4294967295 as Count)))
+		"u64" gives Option.some(IntBounds.make(I128.zero(), hi: I128.u64Max()))
+		"i8" gives Option.some(IntBounds.make(I128.fromInt(-128 as FullRangeInt), hi: I128.fromInt(127 as FullRangeInt)))
+		"i16" gives Option.some(IntBounds.make(I128.fromInt(-32768 as FullRangeInt), hi: I128.fromInt(32767 as FullRangeInt)))
+		"i32" gives Option.some(IntBounds.make(I128.fromInt(-2147483648 as FullRangeInt), hi: I128.fromInt(2147483647 as FullRangeInt)))
+		"i64" gives Option.some(IntBounds.make(I128.i64Min(), hi: I128.i64Max()))
 		default gives Option.none
 	end 'sized'
 end 'sizedBounds'
@@ -18,15 +18,6 @@ end 'sizedBounds'
 export function isSizedTypeName(name String) returns bool
 	return sizedBounds(name).isSome() or name == "f32" or name == "f64"
 end 'isSizedTypeName'
-
-type I128Pair
-	export var lo as I128
-	export var hi as I128
-
-	static function make(consumes lo I128, consumes hi I128) returns I128Pair
-		return I128Pair{lo: lo, hi: hi}
-	end 'make'
-end 'I128Pair'
 
 // sizedLimit is the value that a bound written as a sized integer's limit names, or none after it reported why it names
 // none.
@@ -40,7 +31,7 @@ function sizedLimit(modID diag.ModuleID, off diag.U32, b Bound, mutates errs dia
 	return Option.none
 end 'sizedLimit'
 
-function sizedLimitOf(modID diag.ModuleID, off diag.U32, b Bound, r I128Pair, mutates errs diag.ErrorList) returns Option with I128
+function sizedLimitOf(modID diag.ModuleID, off diag.U32, b Bound, r IntBounds, mutates errs diag.ErrorList) returns Option with I128
 	match consumes limitOf(r, member: b.limit) 'limit'
 		some(v) then return Option.some(v)
 		none then break
@@ -156,8 +147,7 @@ export function declareRangeAlias(mutates ms ModuleState, p Project, ref DeclRef
 		return
 	end 'unrepresentable'
 	var e = TypeEntry.make(TypeKind.intRange, name: ad.name.clone())
-	e.minVal = lo
-	e.maxVal = hi
+	e.setRange(TargetRange.single(lo, hi: hi))
 	declareAliasEntry(ms, ref: ref, e: e)
 end 'declareRangeAlias'
 
@@ -207,7 +197,7 @@ function declareBitsAlias(mutates ms ModuleState, p Project, ref DeclRef, ad Ali
 	end 'illegal'
 	let width = ad.low.value.lo
 	var e = TypeEntry.make(TypeKind.intRange, name: ad.name.clone())
-	e.maxVal = I128.fromCount(u64MaxCount shr (try 64 - width otherwise 0 as Count))
+	e.setRange(TargetRange.single(I128.zero(), hi: I128.fromCount(u64MaxCount shr (try 64 - width otherwise 0 as Count))))
 	e.bitsWidth = width
 	declareAliasEntry(ms, ref: ref, e: e)
 end 'declareBitsAlias'
@@ -236,8 +226,7 @@ function declareFloatAlias(mutates ms ModuleState, p Project, ref DeclRef, ad Al
 		return
 	end 'empty'
 	var e = TypeEntry.make(TypeKind.floatRange, name: ad.name.clone())
-	e.minVal = I128.fromCount(lo)
-	e.maxVal = I128.fromCount(hi)
+	e.setRange(TargetRange.ofBits(lo, hi: hi))
 	declareAliasEntry(ms, ref: ref, e: e)
 end 'declareFloatAlias'
 
@@ -502,7 +491,7 @@ export function sizedLimitValue(name String, member String) returns Option with 
 	return Option.none
 end 'sizedLimitValue'
 
-function limitOf(r I128Pair, member String) returns Option with I128
+function limitOf(r IntBounds, member String) returns Option with I128
 	if member == "min" then return Option.some(r.lo.clone())
 	if member == "max" then return Option.some(r.hi.clone())
 	return Option.none

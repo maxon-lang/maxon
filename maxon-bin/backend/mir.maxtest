@@ -360,10 +360,15 @@ function runAllocated(mutates p ast.Project, consumes fns MirFunctionList, entry
 	linkAndRun(p, fns: all, entry: entry, name: name, expectedCode: expectedCode)
 end 'runAllocated'
 
-// linkAndRun encodes allocated functions into one unit, links it with the entry stub and the test runtime, and runs
-// the executable. The functions are x64's code, which only an x64 host runs: on another host they are linked into an
-// executable of x64 Linux, which holds them to the link, and not run.
-function linkAndRun(mutates p ast.Project, fns MirFunctionList, entry ast.FuncID, name String, expectedCode ExitCode)
+// x64TestTarget is the target of the x64 code that these tests run: the host's on an x64 host, else x64 Linux.
+function x64TestTarget() returns ast.Target
+	let host = ast.Target.host()
+	if host.arch == ast.TargetArch.x64 then return host
+	return ast.Target.linuxX64()
+end 'x64TestTarget'
+
+// linkX64Functions encodes allocated functions into one unit and links it with the entry stub and the test runtime.
+function linkX64Functions(mutates p ast.Project, fns MirFunctionList, entry ast.FuncID) returns Linked
 	var u = CodeUnit.new()
 	var lay = BlockLayout.new()
 	for i in 0 upto fns.count() 'each'
@@ -372,12 +377,14 @@ function linkAndRun(mutates p ast.Project, fns MirFunctionList, entry ast.FuncID
 	u.asm.endLabels()
 	var units = UnitList.create(0)
 	units.push(u)
-	let host = p.target.clone()
-	let runs = host.arch == ast.TargetArch.x64
-	if not runs then p.target = ast.Target.linuxX64()
-	let linked = linkProgram(p, modules: units, ready: testReady(p.target, count: false), entry: entry, options: RuntimeOptions.make(false), mapsSymbols: false)
-	p.target = host
-	if runs then runImage(linked.image, name: name, expectedCode: expectedCode, expectedOutput: "")
+	return linkProgram(p, modules: units, ready: testReady(p.target, count: false), entry: entry, options: RuntimeOptions.make(false), mapsSymbols: false)
+end 'linkX64Functions'
+
+// linkAndRun links allocated functions (linkX64Functions) and runs the executable. The functions are x64's code, which only an
+// x64 host runs: on another host they are linked into an executable of x64 Linux, which holds them to the link, and not run.
+function linkAndRun(mutates p ast.Project, fns MirFunctionList, entry ast.FuncID, name String, expectedCode ExitCode)
+	let linked = linkX64Functions(p, fns: fns, entry: entry)
+	if ast.Target.host().arch == ast.TargetArch.x64 then runImage(linked.image, name: name, expectedCode: expectedCode, expectedOutput: "")
 end 'linkAndRun'
 
 // testMachineForms checks the allocation columns of every form: a reuse names a use, and every fixed register is an
@@ -412,7 +419,7 @@ end 'testMachineForms'
 
 test 'machine ir'
 	testMachineForms()
-	var p = ir.irProject()
+	var p = ir.irProject(target: x64TestTarget())
 	let arithmetic = addFunction(p, name: "main", errTy: ast.noType)
 	runMir(p, fns: [mirArithmetic(ast.funcLinkName(p, fid: arithmetic))], entry: arithmetic, name: "minimaxon_mir_arithmetic.exe", expectedCode: 42)
 	let loop = addFunction(p, name: "main", errTy: ast.noType)

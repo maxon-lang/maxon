@@ -690,7 +690,6 @@ dropped=true
 ```
 
 <!-- test: netpoll-socket.a-socket-lent-to-a-parked-reader-cannot-be-closed-under-it -->
-<!-- positions: moved -->
 <!-- procs: 1 -->
 **A SOCKET HAS ONE OWNER AT A TIME, SO NO ONE CAN CLOSE IT UNDER A PARKED READER.** `async readUntilClosed(client)`
 lends the socket to the coroutine that reads it until the promise is awaited or cancelled, so `readOver` closing it
@@ -721,7 +720,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:2: use of moved value 'client': it is lent to the coroutine of the `async` call at 9:21 until that promise is awaited or cancelled
+error E3102: specs/netpoll-socket/netpoll-socket.a-socket-lent-to-a-parked-reader-cannot-be-closed-under-it.maxon:11:6: use of moved value 'client': it is lent to the coroutine of the `async` call at 9:15 until that promise is awaited or cancelled
 ```
 
 <!-- test: netpoll-socket.a-cancelled-reader-leaves-its-descriptor-clean-for-the-next-socket -->
@@ -862,7 +861,6 @@ echoed=true
 ```
 
 <!-- test: netpoll-socket.a-second-reader-cannot-be-started-on-a-socket-lent-to-the-first -->
-<!-- positions: moved -->
 <!-- procs: 1 -->
 **A SOCKET HAS ONE READER AT A TIME, BECAUSE IT HAS ONE OWNER AT A TIME.** `async readNothing(client)` lends the
 socket to the coroutine that reads it until the promise is awaited or cancelled, so `readOver` reading it again in
@@ -896,7 +894,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:10: use of moved value 'client': it is lent to the coroutine of the `async` call at 9:20 until that promise is awaited or cancelled
+error E3102: specs/netpoll-socket/netpoll-socket.a-second-reader-cannot-be-started-on-a-socket-lent-to-the-first.maxon:10:10: use of moved value 'client': it is lent to the coroutine of the `async` call at 8:14 until that promise is awaited or cancelled
 ```
 
 <!-- test: netpoll-socket.a-socket-is-read-again-once-its-parked-reader-is-cancelled -->
@@ -1249,7 +1247,6 @@ dropped=true bound=true
 ```
 
 <!-- test: netpoll-socket.a-listener-lent-to-a-parked-accept-cannot-be-closed-under-it -->
-<!-- positions: moved -->
 <!-- procs: 1 -->
 **A LISTENER HAS ONE OWNER AT A TIME, SO NO ONE CAN CLOSE IT UNDER A PARKED ACCEPT.** `async acceptUntilClosed(listener)`
 lends the listener to the coroutine that accepts on it until the promise is awaited or cancelled, so `exchangeOver`
@@ -1276,7 +1273,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:2: use of moved value 'listener': it is lent to the coroutine of the `async` call at 9:23 until that promise is awaited or cancelled
+error E3102: specs/netpoll-socket/netpoll-socket.a-listener-lent-to-a-parked-accept-cannot-be-closed-under-it.maxon:12:6: use of moved value 'listener': it is lent to the coroutine of the `async` call at 10:17 until that promise is awaited or cancelled
 ```
 
 <!-- test: netpoll-socket.a-renounced-acceptor-does-not-start-an-accept-nothing-can-end -->
@@ -1339,7 +1336,6 @@ dropped=true bound=true
 ```
 
 <!-- test: netpoll-socket.a-second-accept-cannot-be-started-on-a-listener-lent-to-the-first -->
-<!-- positions: moved -->
 <!-- procs: 1 -->
 **A LISTENER HAS ONE ACCEPTOR AT A TIME, BECAUSE IT HAS ONE OWNER AT A TIME.** `async acceptOnce(listener)` lends the
 listener to the coroutine that accepts on it until the promise is awaited or cancelled, so `exchangeOver` accepting
@@ -1370,7 +1366,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:12:10: use of moved value 'listener': it is lent to the coroutine of the `async` call at 9:20 until that promise is awaited or cancelled
+error E3102: specs/netpoll-socket/netpoll-socket.a-second-accept-cannot-be-started-on-a-listener-lent-to-the-first.maxon:11:28: use of moved value 'listener': it is lent to the coroutine of the `async` call at 9:14 until that promise is awaited or cancelled
 ```
 
 <!-- test: netpoll-socket.a-second-bind-of-a-live-port-is-refused -->

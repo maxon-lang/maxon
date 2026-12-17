@@ -206,7 +206,6 @@ sentence is TRUE. The pairs are what distinguish *"the check is name-scoped"* fr
 gone"*.
 
 <!-- test: error.unknown-array-method-in-value-position -->
-<!-- positions: moved -->
 An unknown `Array` method in value position is the roster refusal, not a claim that it exists.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -221,11 +220,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:14: Unsupported: `Array` member 'frobnicate' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/void-call-result/error.unknown-array-method-in-value-position.maxon:9:14: Unsupported: `Array` member 'frobnicate' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.unknown-set-method-in-value-position -->
-<!-- positions: moved -->
 The same for a `Set`.
 
 ⭐ **`Set` IS NOT SYNTHESIZED, SO THE SENTENCE IS THE ORDINARY ONE.** With `stdlib/Set.maxon` listed there
@@ -246,7 +244,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:8:12: Type 'Set' has no method named 'frobnicate'
+error E4006: specs/void-call-result/error.unknown-set-method-in-value-position.maxon:9:12: Type 'Set' has no method named 'frobnicate'
 ```
 
 <!-- test: error.unknown-buffer-member-in-value-position -->
@@ -266,7 +264,6 @@ error E2015: <fragment>:4:13: Unsupported: `__ManagedMemory` member 'frobnicate'
 ```
 
 <!-- test: error.buffer-only-method-on-an-array-in-value-position -->
-<!-- positions: moved -->
 ⭐ The sharpest spelling of the false claim: `grow` IS a name this dispatcher knows, but only on the
 BUFFER surface — so on a plain `Array` it is as absent as `frobnicate`, and it was reported as an
 existing void method of it.
@@ -283,11 +280,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:14: Unsupported: `Array` member 'grow' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/void-call-result/error.buffer-only-method-on-an-array-in-value-position.maxon:9:14: Unsupported: `Array` member 'grow' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.array-void-mutator-in-value-position -->
-<!-- positions: moved -->
 ⚠ THE CONTROL. `push` really is a void `Array` mutator, so here the sentence is TRUE and E2004 is the
 right answer. `specs/stdlib-array.md`'s `push-self-assignment` documents this exact program as
 the mutators-hand-the-receiver-back behaviour it is waiting on; this pins what the compiler says
@@ -304,11 +300,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:7:12: Function 'push' does not return a value
+error E2004: specs/void-call-result/error.array-void-mutator-in-value-position.maxon:8:12: Function 'arr.push' does not return a value
 ```
 
 <!-- test: error.set-void-mutator-in-value-position -->
-<!-- positions: moved -->
 ⚠ THE CONTROL for `Set` — `insert` is its one void mutator.
 
 ⭐ **IT NAMES `Set.insert` RATHER THAN A BARE `insert`, FOR THE REASON ITS `String` NEIGHBOUR TWO CASES
@@ -326,7 +321,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:7:12: Function 'Set.insert' does not return a value
+error E2004: specs/void-call-result/error.set-void-mutator-in-value-position.maxon:8:12: Function 's.insert' does not return a value
 ```
 
 <!-- test: error.string-void-mutator-in-value-position -->
@@ -367,7 +362,6 @@ answer. The three cases above cover `push`, `Set.insert` and `String.append`; th
 nine.
 
 <!-- test: error.array-reserve-in-value-position -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -381,11 +375,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:14: Function 'Array.reserve' does not return a value
+error E2004: specs/void-call-result/error.array-reserve-in-value-position.maxon:9:14: Function 'arr.reserve' does not return a value
 ```
 
 <!-- test: error.array-resize-in-value-position -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -399,11 +392,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:14: Function 'resize' does not return a value
+error E2004: specs/void-call-result/error.array-resize-in-value-position.maxon:9:14: Function 'arr.resize' does not return a value
 ```
 
 <!-- test: error.array-clear-in-value-position -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -417,11 +409,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:14: Function 'Array.clear' does not return a value
+error E2004: specs/void-call-result/error.array-clear-in-value-position.maxon:9:14: Function 'arr.clear' does not return a value
 ```
 
 <!-- test: error.array-insert-in-value-position -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -435,11 +426,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:14: Function 'Array.insert' does not return a value
+error E2004: specs/void-call-result/error.array-insert-in-value-position.maxon:9:14: Function 'arr.insert' does not return a value
 ```
 
 <!-- test: error.array-append-in-value-position -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -453,7 +443,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:14: Function 'append' does not return a value
+error E2004: specs/void-call-result/error.array-append-in-value-position.maxon:9:14: Function 'arr.append' does not return a value
 ```
 
 <!-- test: error.buffer-setlength-in-value-position -->
@@ -547,7 +537,6 @@ guards prevent. Both spellings are pinned below.
 `try …set(…) otherwise …` and assert the value it stored, on both surfaces.
 
 <!-- test: error.array-set-in-value-position -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -561,7 +550,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:8:10: type mismatch: ''set' does not return a value'
+error E3059: specs/void-call-result/error.array-set-in-value-position.maxon:9:10: type mismatch: ''set' does not return a value'
 ```
 
 <!-- test: error.buffer-set-in-value-position -->
@@ -587,7 +576,6 @@ error E3059: <fragment>:4:10: type mismatch: ''set' does not return a value'
 ```
 
 <!-- test: error.bare-array-set-in-value-position -->
-<!-- positions: moved -->
 ⚠ THE OTHER HALF — the same call WITHOUT the `try`, which is the arm's guard's case and not the tag's. One
 case covers both surfaces here, because one guard in one arm does (the surface only picks the callee), and
 what it pins is that the parser refuses this itself rather than handing a `void` to a binding.
@@ -604,7 +592,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:14: Function 'set' does not return a value
+error E2004: specs/void-call-result/error.bare-array-set-in-value-position.maxon:9:14: Function 'arr.set' does not return a value
 ```
 
 ### THE NOUN A VALUELESS `try` QUOTES IS THE AUTHOR'S METHOD, NOT THE EMITTED SYMBOL

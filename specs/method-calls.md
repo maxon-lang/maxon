@@ -312,7 +312,6 @@ end 'main'
 ```
 
 <!-- test: error-method-unnamed-args -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -390,7 +389,6 @@ end 'main'
 ```
 
 <!-- test: error-static-method-unnamed-args -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -410,7 +408,6 @@ error E2053: specs/method-calls/error-static-method-unnamed-args.maxon:12:27: th
 ```
 
 <!-- test: error-instance-method-too-many-args -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -469,7 +466,6 @@ error E4006: <fragment>:15:4: Type 'Counter' has no method named 'incrementt'
 ```
 
 <!-- test: error-no-such-method-on-stdlib-generic -->
-<!-- positions: moved -->
 ⚠ **THE ANCHOR IS THE MEMBER, NOT THE RECEIVER.** The member is the token the
 author has to change, and it is the one a method-miss diagnostic in this compiler always points at.
 ```maxon
@@ -487,11 +483,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:9:4: Type 'Map' has no method named 'set'
+error E4006: specs/method-calls/error-no-such-method-on-stdlib-generic.maxon:11:4: Type 'Map' has no method named 'set'
 ```
 
 <!-- test: error.an-unknown-method-assigned-in-one-arm-of-a-join-reports-only-the-unknown-method -->
-<!-- positions: moved -->
 An unknown method whose result is assigned to a managed record local in one arm of an `if`, with the other arm assigning a real value, then read after the join. Only the method miss is reported; the merged binding is not examined.
 ```maxon
 type Box
@@ -518,5 +513,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:14:9: Type 'Box' has no method named 'nosuchMethod'
+error E4006: specs/method-calls/error.an-unknown-method-assigned-in-one-arm-of-a-join-reports-only-the-unknown-method.maxon:13:9: Type 'Box' has no method named 'nosuchMethod'
 ```

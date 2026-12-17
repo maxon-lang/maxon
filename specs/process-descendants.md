@@ -106,7 +106,7 @@ function runShell(script String, exePath FilePath) returns ExitCode
 	argv.push(script.clone())
 	argv.push("{exePath.path}")
 	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
-	return result.status.code() as ExitCode
+	return try result.status.code() as ExitCode otherwise panic("result.status.code() is not an exit code")
 end 'runShell'
 
 function endsWithin(handle ProcessHandle) returns bool
@@ -342,13 +342,17 @@ function endsWithin(identity ProcessIdentity) returns bool
 end 'endsWithin'
 
 // endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, so that nothing
-// outlives the case.
+// outlives the case. A sleeper that another end has ended or is ending (the end of an attached run's tree reaches a member's detach
+// on Windows and Linux) still opens while any process holds a handle of it, a scanner's or another program's, and its kill then
+// finds it gone.
 function endLeft(identity ProcessIdentity)
 	let handle = try identity.open() otherwise (e) 'unopened'
 		if e == ProcessError.notFound then return
 		panic("the sleeper that was left could not be opened: {e}")
 	end 'unopened'
-	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	try handle.kill() otherwise (e) 'unkilled'
+		if e != ProcessError.notFound then panic("the sleeper that was left refused its kill: {e}")
+	end 'unkilled'
 	handle.close()
 end 'endLeft'
 ```
@@ -445,13 +449,17 @@ function waitEnded(found ProcessWait) returns bool
 end 'waitEnded'
 
 // endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, so that nothing
-// outlives the case.
+// outlives the case. A sleeper that another end has ended or is ending (the end of an attached run's tree reaches a member's detach
+// on Windows and Linux) still opens while any process holds a handle of it, a scanner's or another program's, and its kill then
+// finds it gone.
 function endLeft(identity ProcessIdentity)
 	let handle = try identity.open() otherwise (e) 'unopened'
 		if e == ProcessError.notFound then return
 		panic("the sleeper that was left could not be opened: {e}")
 	end 'unopened'
-	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	try handle.kill() otherwise (e) 'unkilled'
+		if e != ProcessError.notFound then panic("the sleeper that was left refused its kill: {e}")
+	end 'unkilled'
 	handle.close()
 end 'endLeft'
 
@@ -886,13 +894,17 @@ function endedWithin(identity ProcessIdentity) returns bool
 end 'endedWithin'
 
 // endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, so that nothing
-// outlives the case.
+// outlives the case. A sleeper that another end has ended or is ending (the end of an attached run's tree reaches a member's detach
+// on Windows and Linux) still opens while any process holds a handle of it, a scanner's or another program's, and its kill then
+// finds it gone.
 function endLeft(identity ProcessIdentity)
 	let handle = try identity.open() otherwise (e) 'unopened'
 		if e == ProcessError.notFound then return
 		panic("the sleeper that was left could not be opened: {e}")
 	end 'unopened'
-	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	try handle.kill() otherwise (e) 'unkilled'
+		if e != ProcessError.notFound then panic("the sleeper that was left refused its kill: {e}")
+	end 'unkilled'
 	handle.close()
 end 'endLeft'
 ```
@@ -939,7 +951,6 @@ armed=0 laps=100 foundEveryShell=true missed=0
 ```
 
 <!-- test: process-descendants.rejected-on-wasm -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ```maxon
 function main() returns ExitCode

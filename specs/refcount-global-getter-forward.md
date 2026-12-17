@@ -70,7 +70,7 @@ function augment(wantMerged bool) returns Count
 end 'augment'
 
 function main() returns ExitCode
-	return augment(false)
+	return try augment(false) as ExitCode otherwise panic("augment(false) is not an exit code")
 end 'main'
 ```
 ```exitcode

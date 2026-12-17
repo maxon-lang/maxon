@@ -524,7 +524,6 @@ end 'main'
 ```
 
 <!-- test: async-await.error.non-promise -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let x = 42
@@ -533,12 +532,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/async-await/async-await.error.non-promise.maxon:4:16: 'await' requires a promise value from 'async', got integer
+error E3005: <fragment>:4:15: 'await' requires a promise value from 'async', got int
 ```
 
 <!-- test: async-await.error.no-yield -->
 <!-- skip: language difference: an async call may start a function that never waits, where maxon refuses it (docs/DIFFERENCES.md: `async` may start a function that never waits) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -644,7 +642,6 @@ caught: negative input
 ```
 
 <!-- test: async-await.error.storage-erases-error-type -->
-<!-- positions: moved -->
 Storing a THROWING promise in a `Promise with T` is refused: that type names the result and
 nothing else, so boxing into it would erase the thunk's error type — which is what made the `(e)`
 binding untypeable, the payload unreleasable, and the propagation check uncheckable. The
@@ -672,11 +669,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: specs/async-await/async-await.error.storage-erases-error-type.maxon:17:7: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'BadPromise', which holds 'Integer'
+error E3098: specs/async-await/async-await.error.storage-erases-error-type.maxon:19:6: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'BadPromise', which holds 'Integer'
 ```
 
 <!-- test: async-await.error.storage-names-wrong-error-type -->
-<!-- positions: moved -->
 The storage type must name the error the thunk ACTUALLY throws. A `Promise with (T, E)` whose E
 disagrees with the callee's `throws` would hand the await site one enum's ordinals under another
 enum's name — the same reinterpretation the erased form allowed, just spelled out loud.
@@ -707,7 +703,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: specs/async-await/async-await.error.storage-names-wrong-error-type.maxon:21:7: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'WrongPromise', which holds 'Integer' throwing 'OtherError'
+error E3098: specs/async-await/async-await.error.storage-names-wrong-error-type.maxon:23:6: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'WrongPromise', which holds 'Integer' throwing 'OtherError'
 ```
 
 <!-- test: async-await.a-promise-parameter-can-be-stored-in-an-array -->
@@ -795,7 +791,6 @@ end 'main'
 ```
 
 <!-- test: async-await.error.a-promise-parameter-is-stored-only-under-a-type-that-agrees-with-its-own -->
-<!-- positions: moved -->
 A promise parameter is checked against its DECLARED type, the same two comparisons a spawn is checked
 against its callee: the result type, then the error type. A `Promise with String` parameter stored in an
 array of `Promise with Integer` would hand `await` a string under an integer's name.
@@ -819,11 +814,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: specs/async-await/async-await.error.a-promise-parameter-is-stored-only-under-a-type-that-agrees-with-its-own.maxon:9:10: a promise of 'String' cannot be stored in 'IntPromise', which holds 'Integer'
+error E3098: specs/async-await/async-await.error.a-promise-parameter-is-stored-only-under-a-type-that-agrees-with-its-own.maxon:12:10: a promise of 'String' cannot be stored in 'IntPromise', which holds 'Integer'
 ```
 
 <!-- test: async-await.error.a-throwing-promise-parameter-cannot-be-stored-under-a-type-that-omits-its-error -->
-<!-- positions: moved -->
 A parameter typed `Promise with (T, E)` throws `E`, so storing it in a `Promise with T` would erase the
 error type exactly as storing a throwing spawn does.
 ```maxon
@@ -850,7 +844,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: specs/async-await/async-await.error.a-throwing-promise-parameter-cannot-be-stored-under-a-type-that-omits-its-error.maxon:13:10: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'IntPromise', which holds 'Integer'
+error E3098: specs/async-await/async-await.error.a-throwing-promise-parameter-cannot-be-stored-under-a-type-that-omits-its-error.maxon:16:10: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'IntPromise', which holds 'Integer'
 ```
 
 <!-- test: async-await.a-promise-a-helper-returned-can-be-stored-in-an-array -->
@@ -1007,7 +1001,6 @@ end 'main'
 ```
 
 <!-- test: async-await.error.a-promise-stored-in-a-map-cannot-be-read-back-out -->
-<!-- positions: moved -->
 A map has no slot a read could name, so reading a promise value out of it would leave two owners and is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1030,11 +1023,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:14:16: a promise cannot be borrowed through 'get': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. Read it through a door that names its slot (`get(i)`, `first()`, `for … in`, or an array's cursor), or move it out with `pop`/`remove`
+error E3141: specs/async-await/async-await.error.a-promise-stored-in-a-map-cannot-be-read-back-out.maxon:17:16: 'p' is or holds a promise this function only borrows, so it cannot be moved into an 'await': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-await.error.a-stored-parameter-awaited-afterwards-is-use-after-move -->
-<!-- positions: moved -->
 Storing a parameter moves it into the container, so the function's own name for it is spent.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1060,11 +1052,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:15: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/async-await/async-await.error.a-stored-parameter-awaited-afterwards-is-use-after-move.maxon:16:15: use of moved value 'p': its ownership moved to parameter 'value'
 ```
 
 <!-- test: async-await.error.a-parameter-stored-twice-is-use-after-move -->
-<!-- positions: moved -->
 One thread has one owner, so the second store of the same parameter is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1091,7 +1082,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:15: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/async-await/async-await.error.a-parameter-stored-twice-is-use-after-move.maxon:16:15: use of moved value 'p': its ownership moved to parameter 'value'
 ```
 
 <!-- test: async-await.a-parameter-stored-on-one-branch-only-runs-clean -->
@@ -1131,7 +1122,6 @@ end 'main'
 ```
 
 <!-- test: async-await.error.a-promise-used-after-it-was-pushed-by-a-callee-is-use-after-move -->
-<!-- positions: moved -->
 The caller handed the promise to a function that stores it, so the caller's name for it is spent.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1158,11 +1148,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:19:16: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/async-await/async-await.error.a-promise-used-after-it-was-pushed-by-a-callee-is-use-after-move.maxon:21:16: use of moved value 'p': its ownership moved to parameter 'p'
 ```
 
 <!-- test: async-await.error.a-promise-used-after-it-was-stored-in-a-field-by-a-callee-is-use-after-move -->
-<!-- positions: moved -->
 The same holds for a callee that stores the promise in a field.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1190,7 +1179,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:16: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/async-await/async-await.error.a-promise-used-after-it-was-stored-in-a-field-by-a-callee-is-use-after-move.maxon:22:16: use of moved value 'p': its ownership moved to parameter 'p'
 ```
 
 <!-- test: async-await.a-popped-promise-can-be-stored-in-a-field -->
@@ -1759,7 +1748,6 @@ end 'main'
 ```
 
 <!-- test: async-await.error.an-array-literal-of-promises-must-match-the-array-type -->
-<!-- positions: moved -->
 A promise in a literal is checked against the array's element type like a promise pushed into it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1784,11 +1772,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: <fragment>:16:38: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'IntPromise', which holds 'Integer'
+error E3098: specs/async-await/async-await.error.an-array-literal-of-promises-must-match-the-array-type.maxon:18:38: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'IntPromise', which holds 'Integer'
 ```
 
 <!-- test: async-await.error.a-throwing-promise-given-to-a-map-of-plain-promises-is-refused -->
-<!-- positions: moved -->
 A map's `upsert` is an ordinary call, so the value's promise type is compared with the map's by the call's argument check, and a disagreement is the same E3098 a store reports: two promise types are one type only when their result and error are the same.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1813,11 +1800,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: <fragment>:17:4: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'IntPromise', which holds 'Integer'
+error E3098: specs/async-await/async-await.error.a-throwing-promise-given-to-a-map-of-plain-promises-is-refused.maxon:19:4: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'Promise with Integer', which holds 'Integer'
 ```
 
 <!-- test: async-await.error.a-throwing-promise-given-to-a-parameter-that-omits-its-error-is-refused -->
-<!-- positions: moved -->
 A call's argument is compared with the parameter's promise type by the same rule a store applies, so a promise that throws is not accepted by a parameter that names no error, and the refusal says what the argument is and what the parameter holds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1844,12 +1830,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3098: <fragment>:20:6: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'IntPromise', which holds 'Integer'
+error E3098: specs/async-await/async-await.error.a-throwing-promise-given-to-a-parameter-that-omits-its-error-is-refused.maxon:21:6: a promise of 'Integer' throwing 'TaskError' cannot be stored in 'IntPromise', which holds 'Integer'
 ```
 
 <!-- test: async-await.error.a-promise-named-twice-in-a-call-through-a-function-type-is-refused -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- positions: moved -->
 A promise has one owner, so a call through a function type may not name it at two positions when one of them hands it over.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1887,7 +1872,6 @@ error E3102: <fragment>:20:19: use of moved value 'p': it is passed at two argum
 
 <!-- test: async-await.error.a-function-that-awaits-its-promise-does-not-convert-to-an-unqualified-type -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- positions: moved -->
 A function that awaits its promise is judged against the shape it converts to even when a second file of the directory declares an unmarked function of its own, so the conversion door reads `take`'s own declaration.
 ```maxon
 // --- file: awaiting.maxon
@@ -2202,7 +2186,6 @@ end 'main'
 
 <!-- test: async-await.error.a-promise-stored-through-a-conditional-expression-is-refused -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- positions: moved -->
 A conditional expression joins two promise values with no single slot to empty, so storing its result is refused rather than leaving one branch unaccounted for.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2289,7 +2272,6 @@ end 'main'
 
 <!-- test: async-await.error.propagate-type-mismatch -->
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- positions: moved -->
 Bare `try await p` re-throws the awaited thunk's error through the enclosing
 function's error-return ABI. If the two error types differ, the caller decodes
 one enum's ordinals as another's tags — a silent miscompile. The `try` CALL
@@ -2328,7 +2310,6 @@ error E3059: specs/async-await/async-await.error.propagate-type-mismatch.maxon:2
 ```
 
 <!-- test: async-await.error.propagate-type-mismatch-through-storage -->
-<!-- positions: moved -->
 The propagation type check needs an error type to check, and it has one even when the promise
 came out of storage. Unchecked, this program is a SILENT MISCOMPILE: `mayFail` throws `TaskError`,
 `viaStorage` throws `WrapError`, and re-throwing one through the other's error-return ABI makes the
@@ -2370,11 +2351,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3059: specs/async-await/async-await.error.propagate-type-mismatch-through-storage.maxon:24:11: try propagates 'TaskError' but enclosing function throws 'WrapError' — add 'otherwise' to convert
+error E3059: specs/async-await/async-await.error.propagate-type-mismatch-through-storage.maxon:26:10: type mismatch: 'try propagates 'TaskError' but enclosing function throws 'WrapError' — add 'otherwise' to convert'
 ```
 
 <!-- test: async-await.error.double-await -->
-<!-- positions: moved -->
 `await` is LINEAR: a promise is awaited exactly once. The thunk owns its result and hands it over
 at the await, so a second await takes a second reference to a payload the thunk only owned once —
 the two releases underflow the refcount and free it twice ("mm_decref: refcount underflow").
@@ -2398,11 +2378,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3142: specs/async-await/async-await.error.double-await.maxon:10:17: this promise was already consumed by an earlier 'await': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
+error E3142: specs/async-await/async-await.error.double-await.maxon:10:16: this promise was already consumed by an earlier 'await': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
 ```
 
 <!-- test: async-await.error.double-await-in-loop -->
-<!-- positions: moved -->
 The linear-await check is FLOW-SENSITIVE, and this is why it has to be. There is exactly ONE
 `await` here lexically, so a "have I seen this promise awaited before?" check finds nothing — but
 it sits in a loop over a promise spawned OUTSIDE the loop, so it awaits the same green thread on
@@ -2424,7 +2403,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3100: specs/async-await/async-await.error.double-await-in-loop.maxon:10:13: this promise has already been awaited: 'await' is linear — a promise is awaited exactly once, because the awaited thunk hands its result over and a second await would release it twice
+error E3100: specs/async-await/async-await.error.double-await-in-loop.maxon:10:17: this promise has already been awaited: 'await' is linear — a promise is awaited exactly once, because the awaited thunk hands its result over and a second await would release it twice
 ```
 
 <!-- test: async-await.linear.await-in-exclusive-branches -->
@@ -2456,7 +2435,6 @@ end 'main'
 
 <!-- test: async-await.error.double-await-through-alias -->
 <!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 Linearity is a property of the GREEN THREAD, not of the identifier text. `let q = p` gives one
 green thread a second name; awaiting through both names awaits it twice, and the payload the
 thunk handed over once is released twice ("mm_decref: refcount underflow"). A check keyed on the
@@ -2483,7 +2461,6 @@ error E3142: specs/async-await/async-await.error.double-await-through-alias.maxo
 
 <!-- test: async-await.error.double-await-through-alias-in-branch -->
 <!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The same alias, made in a DIFFERENT BLOCK from the `async` that spawned the thread. This is why
 the key cannot be the promise value's SSA id either: a cross-block read of a promise variable
 re-tags a fresh value around the same green thread, so `p` and `q` here hold two different SSA
@@ -2514,7 +2491,6 @@ error E3142: specs/async-await/async-await.error.double-await-through-alias-in-b
 
 <!-- test: async-await.error.double-await-alias-outlives-rebind -->
 <!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 Re-arming `p` does NOT end the first thread's life while `q` still names it. The walk that proves
 linearity therefore cannot stop at "the binding I started from was reassigned" — it stops only
 when EVERY binding that awaits the thread has been reassigned. Here `q` still names the first
@@ -2661,7 +2637,6 @@ end 'main'
 ```
 
 <!-- test: async-await.error.double-await-after-ternary-arm -->
-<!-- positions: moved -->
 The other side of the ternary boundary. An `await` in one arm does NOT make the promise spent on
 the path where that arm was not taken — but the await AFTER the ternary is reachable from the arm
 that was, so on that path the thread is awaited twice. Exclusivity buys the two arms nothing here:
@@ -2683,11 +2658,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3142: specs/async-await/async-await.error.double-await-after-ternary-arm.maxon:13:17: this promise was already consumed by an earlier 'await': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
+error E3142: specs/async-await/async-await.error.double-await-after-ternary-arm.maxon:13:16: this promise was already consumed by an earlier 'await': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
 ```
 
 <!-- test: async-await.error.await-without-try -->
-<!-- positions: moved -->
 A throwing thunk hands the awaiting frame an OWNED error on its error path. A
 plain `await` has nowhere to put it: the value it yields is the undefined success
 slot, and an associated-value payload is released by nobody — the run below ends
@@ -2712,7 +2686,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/async-await/async-await.error.await-without-try.maxon:15:11: throwing function requires try: 'await' on a promise from a function that throws 'TaskError' drops the error and leaks its payload — use 'try await'
+error E3057: specs/async-await/async-await.error.await-without-try.maxon:15:10: throwing function requires try: 'await' on a promise from a function that throws 'TaskError' drops the error and leaks its payload — use 'try await'
 ```
 
 <!-- test: async-await.cancel -->
@@ -3395,7 +3369,6 @@ error E2073: <fragment>:3:30: `__ManagedFile` static 'readAll' — the type has 
 ```
 
 <!-- test: async-await.error.qualified-spawn-container-alias-static -->
-<!-- positions: moved -->
 A container alias reaches the same refusal through the same roster: `TallyArray.create(0)` lowers to an
 `Array` create op, not to a call to a function the program declares.
 ```maxon
@@ -3409,7 +3382,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/async-await/async-await.error.qualified-spawn-container-alias-static.maxon:6:16: Unsupported: `async TallyArray.…` — a static on this type is served by a runtime entry the compiler emits rather than by a function the program declares, and a spawn hands the scheduler the ADDRESS of a linked function. Call it directly, or spawn a function of your own that wraps it
+error E2015: specs/async-await/async-await.error.qualified-spawn-container-alias-static.maxon:7:27: `async TallyArray.create(…)` — `TallyArray.create` is a runtime intrinsic the compiler lowers in place, so it names no function a green thread could start at; call it directly, or spawn a function that calls it
 ```
 
 <!-- test: async-await.qualified-spawn-primitive-static -->
@@ -3443,7 +3416,6 @@ end 'main'
 ```
 
 <!-- test: async-await.error.qualified-spawn-instance-receiver -->
-<!-- positions: moved -->
 A base bound to a VALUE claims the whole expression before any type reading, and an instance spawn has
 nowhere to put the receiver: a spawn starts a linked function by address on the argument words it is
 handed, and nothing carries a receiver or its ownership across the green-thread boundary.
@@ -3470,7 +3442,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/async-await/async-await.error.qualified-spawn-instance-receiver.maxon:19:16: Unsupported: `async c.…` spawns a method on a VALUE, and a spawn has no receiver: it starts a linked function by address on the argument words it is handed, and nothing carries a receiver or its ownership across the green-thread boundary. Spawn a free function or a `Type.staticMethod(…)` that takes the value as an argument
+error E2015: specs/async-await/async-await.error.qualified-spawn-instance-receiver.maxon:19:16: `async c.…` spawns a method on a VALUE, and a spawn has no receiver: it starts a linked function by address on the argument words it is handed, and nothing carries a receiver or its ownership across the green-thread boundary. Spawn a free function or a `Type.staticMethod(…)` that takes the value as an argument
 ```
 
 <!-- test: async-await.error.qualified-spawn-union-case -->
@@ -3491,7 +3463,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/async-await/async-await.error.qualified-spawn-union-case.maxon:10:16: Unsupported: `async Move.…` — `Move` is an enum or union, so `Move.<case>(…)` builds a case rather than calling a function. There is nothing there for a green thread to run
+error E2015: specs/async-await/async-await.error.qualified-spawn-union-case.maxon:10:16: `async` must be applied to a call — `async f(…)` or `async Type.staticMethod(…)` (got 'Move.walk')
 ```
 
 <!-- test: async-await.error.qualified-spawn-generic-instance-constructor -->
@@ -3593,7 +3565,6 @@ error E3004: <fragment>:3:10: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-await.error.a-spawn-of-nothing-stored-in-a-promise-array-is-undefined -->
-<!-- positions: moved -->
 A spawn nothing declares, stored in a promise array and awaited from it, reports the call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3612,7 +3583,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:8:22: call to undefined function 'nosuch'
+error E3004: specs/async-await/async-await.error.a-spawn-of-nothing-stored-in-a-promise-array-is-undefined.maxon:10:22: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-await.error.a-promise-var-rearmed-with-a-spawn-of-nothing-is-undefined -->
@@ -3640,7 +3611,6 @@ error E3004: <fragment>:12:12: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-await.error.a-promise-var-rearmed-on-one-branch-with-a-spawn-of-nothing-is-undefined -->
-<!-- positions: moved -->
 The same re-arm on one arm of a branch reports the call, and nothing at the assignment or the merge.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3666,7 +3636,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:15:13: call to undefined function 'nosuch'
+error E3004: specs/async-await/async-await.error.a-promise-var-rearmed-on-one-branch-with-a-spawn-of-nothing-is-undefined.maxon:14:13: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-await.error.a-moved-string-var-assigned-a-call-nothing-declares-is-undefined -->
@@ -3728,7 +3698,6 @@ error E3004: <fragment>:8:11: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-await.error.a-captured-var-assigned-a-call-nothing-declares-is-undefined -->
-<!-- positions: moved -->
 A cell-resident `var` assigned a call nothing declares reports the call and nothing at the closure's read.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3779,7 +3748,6 @@ error E3004: <fragment>:16:13: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-await.error.a-call-nothing-declares-stored-in-a-promise-array-is-undefined -->
-<!-- positions: moved -->
 A call nothing declares, stored in a promise array without `async`, reports the call and nothing about
 what the array may hold.
 ```maxon
@@ -3796,7 +3764,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:8:10: call to undefined function 'nosuch'
+error E3004: specs/async-await/async-await.error.a-call-nothing-declares-stored-in-a-promise-array-is-undefined.maxon:10:10: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-await.qualified-spawn-of-a-directory-types-static -->
@@ -4289,7 +4257,6 @@ second padded out long enough to heap allocate 1!
 ```
 
 <!-- test: async-await.error.a-cell-resident-var-a-closure-only-reads-cannot-be-handed-to-async -->
-<!-- positions: moved -->
 A closure that only READS a cell-resident `var` takes the cell's occupant, so handing the `var` to the
 coroutine afterwards is a use after move.
 ```maxon
@@ -4323,7 +4290,6 @@ error E3102: <fragment>:22:22: use of moved value 'word': its ownership moved to
 ```
 
 <!-- test: async-await.error.a-cell-resident-var-read-after-a-nested-closure-cannot-be-handed-to-async -->
-<!-- positions: moved -->
 The outer closure reads `word` after a nested closure has ended, so it still captures `word`, and handing the
 `var` to the coroutine afterwards is a use after move.
 ```maxon
@@ -4359,11 +4325,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:22: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/async-await/async-await.error.a-cell-resident-var-read-after-a-nested-closure-cannot-be-handed-to-async.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it
 ```
 
 <!-- test: async-await.error.a-cell-resident-var-read-after-a-nested-closure-across-lines-cannot-be-handed-to-async -->
-<!-- positions: moved -->
 The nested closure's body ends at its own line break, and the outer closure's body goes on past it to read
 `word`.
 ```maxon
@@ -4399,7 +4364,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:22: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/async-await/async-await.error.a-cell-resident-var-read-after-a-nested-closure-across-lines-cannot-be-handed-to-async.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it
 ```
 
 <!-- test: async-await.a-let-whose-clone-a-closure-captured-is-handed-to-async -->
@@ -4737,7 +4702,6 @@ end 'main'
 
 <!-- test: async-await.error.a-frozen-record-cannot-be-written-by-a-coroutine -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `b` names a frozen record, so a coroutine that writes its parameter may not be handed it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4768,7 +4732,6 @@ error E3207: <fragment>:20:27: 'poke' writes 'p' (line 14: `p.n = 99`); 'b' is i
 ```
 
 <!-- test: async-await.error.a-closure-body-spanning-lines-takes-a-cell-resident-string -->
-<!-- positions: moved -->
 The closure's body continues onto a second line inside an array literal, and still captures `word`, so handing
 `word` to the coroutine afterwards is a use after move.
 ```maxon
@@ -4804,7 +4767,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:22: use of moved value 'word': its ownership moved to the closure that captures it
+error E3102: specs/async-await/async-await.error.a-closure-body-spanning-lines-takes-a-cell-resident-string.maxon:28:22: use of moved value 'word': its ownership moved to the closure that captures it
 ```
 
 <!-- test: async-await.a-var-the-loop-iterates-is-shared-with-async-inside-the-loop -->
@@ -5018,7 +4981,6 @@ end 'main'
 ```
 
 <!-- test: async-await.error.a-cell-handed-by-reference-in-one-spawn-overlaps-the-argument-read-from-it -->
-<!-- positions: moved -->
 `word` is the first argument and is also handed by reference to `fill`, which reassigns it, inside the second:
 one call may not hand a function storage it reassigns together with another view of that storage.
 ```maxon
@@ -5043,7 +5005,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:17:36: argument 'word' is read by another operand of this statement and passed by reference to 'fill' (parameter 'dest') — a hold cannot protect a value its by-reference cell overwrites. Copy 'word' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: specs/async-await/async-await.error.a-cell-handed-by-reference-in-one-spawn-overlaps-the-argument-read-from-it.maxon:17:36: 'word' is borrowed by the argument 'word', which the enclosing call holds while this runs; pass a copy: 'word.clone()', or compute this first into a variable
 ```
 
 <!-- test: async-await.storage.a-record-result-with-a-thrown-error-releases-both -->

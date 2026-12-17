@@ -482,7 +482,6 @@ end 'main'
 ### An extension NO type implements leaks nothing into file scope
 
 <!-- test: error.an-unconformed-extension-does-not-leak-its-associated-type-names -->
-<!-- positions: moved -->
 ⛔⛔ **AN `extension <Interface>` WHOSE INTERFACE NO TYPE IMPLEMENTS MUST NOT MAKE THAT INTERFACE'S
 ASSOCIATED-TYPE NAMES SPELLABLE AT FILE SCOPE.** `Parser.readExtensionHeader` installs the
 extended declaration's parameter names in `enclosingTypeParams` so `readWhereClause` can resolve a
@@ -530,7 +529,6 @@ error E3011: <fragment>:14:14: Unknown type 'Element'
 
 <!-- test: error.an-unconformed-extension-leak-is-not-a-compiler-panic -->
 <!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
-<!-- positions: moved -->
 The deeper half of the case above: `f` returns a GENERIC INSTANCE, which is what routes its call through
 `SemanticCheck.checkTypeParameterArgs` — the pass that asks `opaqueTypeParamPosition` for an opaque
 formal's position in the declaring type's `uses` list, and a leaked name would PANIC the compiler there.
@@ -955,7 +953,6 @@ end 'main'
 ```
 
 <!-- test: error.another-file-naming-a-file-private-cursor-is-still-refused -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -1011,7 +1008,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:53:10: type 'BagIter' is not exported
+error E3008: specs/interface-extensions/error.another-file-naming-a-file-private-cursor-is-still-refused.maxon:51:10: 'BagIter' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: interface-extensions.a-conformers-own-declaration-still-shadows-an-extensions -->
@@ -1452,7 +1449,7 @@ function main() returns ExitCode
 	all.push(5)
 	if all.count() != 2 then return 1
 	let first = all.get(0)
-	return first as ExitCode
+	return try first as ExitCode otherwise panic("first is not an exit code")
 end 'main'
 ```
 ```exitcode

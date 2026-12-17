@@ -157,7 +157,6 @@ end 'main'
 
 <!-- test: builtins-parallel-boundary.error.value-position-rejected -->
 <!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 It returns nothing, so reading its result is reading a value that is not there — the same rejection
 `__Builtins.sleep`'s result gets, quoting the QUALIFIED name the user wrote.
@@ -174,7 +173,6 @@ error E2004: <fragment>:3:27: Function '__Builtins.parallelBoundary' does not re
 
 <!-- test: builtins-parallel-boundary.error.arity-rejected -->
 <!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 An intrinsic has no signature registry entry for the ordinary arity check to consult, so the arity is
 enforced at the emit — and the diagnostic quotes what the user wrote, not the bare spelling. It takes

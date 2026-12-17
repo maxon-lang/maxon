@@ -49,7 +49,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:2: Unsupported: a destructuring `for` pattern of a 'int' element (only a TUPLE can be destructured — `for (k, v) in …` needs a source whose element is a tuple)
+error E2015: specs/for-destructuring-pattern/non-tuple-element.maxon:4:2: Unsupported: a destructuring binding of a 'int(1 to 3)' initializer (only a TUPLE can be destructured — `let (x, y) = …` needs a right-hand side that is a tuple)
 ```
 
 <!-- test: arity-mismatch -->
@@ -65,7 +65,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:2: Unsupported: a destructuring `for` pattern of 3 names against a tuple of 2 elements (every element must be named)
+error E2015: specs/for-destructuring-pattern/arity-mismatch.maxon:4:2: Unsupported: a destructuring binding of 3 names against a tuple of 2 elements (every element must be named)
 ```
 
 <!-- test: one-name-in-parens -->

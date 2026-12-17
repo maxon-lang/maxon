@@ -53,6 +53,8 @@ Dividing by zero is not undefined behaviour and does not crash: `/` and `mod` wh
   or a value whose known range excludes 0: the counter of a counted `for` loop between compile-time bounds
   (`i` in `for i in 1 upto 10`), or a sum, difference or product of values with known ranges (constants,
   ranged types, such counters) — and the divide compiles as-is, with no check. A `try` on it is **E3944**.
+  (A conversion to a type whose range depends on the target, `ExitCode`, counts as able to fail when it can on
+  any target.)
 - **The divisor might be zero** — the divide throws, and must be written `try (a / b) otherwise …` (or
   propagated from a function that `throws`), unless a [`try` block](/docs/language/error-handling/#try-blocks) or a
   [`test` body](/docs/language/testing/#uncaught-errors-in-tests) handles it. A bare divide anywhere else is **E3057**

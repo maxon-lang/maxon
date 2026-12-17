@@ -192,7 +192,6 @@ HELLOWORLDLONGENOUGHTAIL HELLOWORLDLONGENOUGH
 ```
 
 <!-- test: error.from-rejects-a-non-byte-array -->
-<!-- positions: moved -->
 ### `String.from`'s argument must be an `Array with Byte`
 An `Array with integer` strides EIGHT bytes per element, so reading it as bytes would hand back every
 eighth byte of a slot's worth of padding — a silent wrong answer, refused at the argument instead.
@@ -221,7 +220,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:17: argument type mismatch for 'bytes': expected 'ByteArray', got 'IntArray'
+error E3005: specs/string-views/error.from-rejects-a-non-byte-array.maxon:9:17: argument type mismatch for 'bytes': expected 'ByteArray', got 'IntArray'
 ```
 
 <!-- test: from-takes-a-bare-literal -->
@@ -284,7 +283,6 @@ error E2073: <fragment>:3:17: 'String' has no static method named 'create' — t
 
 <!-- test: error.codepoint-is-a-compiler-owned-type-name -->
 <!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ### A declaration may not bind `Codepoint` to a nominal identity
 `Codepoint` is the stdlib's ranged alias (`stdlib/Character.maxon`), and the compiler retypes integerized
 character literals as it, so a user `type Codepoint` would capture the stdlib's own `Codepoint` parameters:
@@ -611,7 +609,6 @@ end 'main'
 ```
 
 <!-- test: error.from-refuses-a-user-ranged-byte-alias -->
-<!-- positions: moved -->
 ### `String.from` takes a `ByteArray`, and a user's own byte alias is not one
 `Octet` is declared over `Byte`'s exact range and still names a different type, so `Array with Octet` is a
 different instance from `Array with Byte` and neither a pushed `OctetArray` nor a literal of its elements
@@ -639,8 +636,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:22: argument type mismatch for 'bytes': expected 'ByteArray', got 'OctetArray'
-error E3005: <fragment>:12:23: argument type mismatch for 'bytes': expected 'ByteArray', got 'OctetArray'
+error E3005: specs/string-views/error.from-refuses-a-user-ranged-byte-alias.maxon:12:22: argument type mismatch for 'bytes': expected 'ByteArray', got 'OctetArray'
+error E3005: specs/string-views/error.from-refuses-a-user-ranged-byte-alias.maxon:13:29: argument type mismatch for 'value': expected 'Byte', got 'Octet' — cast the argument with 'as Byte'
 ```
 
 <!-- test: from-admits-a-byte-array-by-both-routes -->

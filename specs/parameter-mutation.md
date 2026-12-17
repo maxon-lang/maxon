@@ -415,7 +415,6 @@ end 'main'
 ```
 
 <!-- test: let-string-to-appending-param-error -->
-<!-- positions: moved -->
 A `let` cannot be passed to a `mutable` parameter, which would write the caller's binding; bind the value to
 a `var`.
 
@@ -433,7 +432,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/parameter-mutation/let-string-to-appending-param-error.maxon:11:9: 't' is a let and cannot be passed to the `mutable` parameter 's'; bind it to a `var`
+error E2013: specs/parameter-mutation/let-string-to-appending-param-error.maxon:11:18: 't' cannot be changed because 't' is a let; declare it with 'var'
 ```
 
 <!-- test: var-string-to-appending-param-ok -->
@@ -528,7 +527,7 @@ function main() returns ExitCode
 	var c = Counter.create()
 	tick(c)
 	tick(c)
-	return c.n as ExitCode
+	return try c.n as ExitCode otherwise panic("c.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -561,7 +560,7 @@ function main() returns ExitCode
 	var c = Counter.create()
 	tick(c)
 	tick(c)
-	return c.n as ExitCode
+	return try c.n as ExitCode otherwise panic("c.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -598,7 +597,7 @@ end 'Holder'
 function main() returns ExitCode
 	var h = Holder.create()
 	h.inner.bump()
-	return h.inner.n as ExitCode
+	return try h.inner.n as ExitCode otherwise panic("h.inner.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -634,7 +633,7 @@ end 'Holder'
 function main() returns ExitCode
 	var h = Holder.create()
 	h.inner.bump()
-	return h.inner.n as ExitCode
+	return try h.inner.n as ExitCode otherwise panic("h.inner.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -676,7 +675,7 @@ function main() returns ExitCode
 	var h = Holder.create()
 	nudge(h)
 	nudge(h)
-	return h.inner.n as ExitCode
+	return try h.inner.n as ExitCode otherwise panic("h.inner.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -717,7 +716,7 @@ function main() returns ExitCode
 	var h = Holder.create()
 	nudge(h)
 	nudge(h)
-	return h.inner.n as ExitCode
+	return try h.inner.n as ExitCode otherwise panic("h.inner.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -725,7 +724,6 @@ end 'main'
 ```
 
 <!-- test: let-global-string-to-appending-param-error -->
-<!-- positions: moved -->
 A top-level `let` is immutable wherever it is read, and its String is the same immortal record a local
 `let`'s is.
 
@@ -744,7 +742,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:12:9: 'GREETING' is a let and cannot be passed to the `mutable` parameter 's'; bind it to a `var`
+error E2013: specs/parameter-mutation/let-global-string-to-appending-param-error.maxon:12:18: the 'mutates' parameter 's' changes its argument, so pass a variable, or a field or an element of one
 ```
 
 <!-- test: let-global-array-to-reading-param-ok -->
@@ -1256,7 +1254,6 @@ end 'main'
 
 <!-- test: error.function-value-call-with-a-literal-container-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A call through a function VALUE may still not carry a LITERAL container: `a` is a `let` array literal, a
 constant the compiler read its range columns from, and the call may write it.
 
@@ -1922,7 +1919,6 @@ abXY
 
 <!-- test: constant-let-array-to-mutating-param-error -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `let` bound to an array literal is immutable image data, so a callee that pushes onto its parameter is refused.
 
 ```maxon

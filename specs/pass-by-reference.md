@@ -379,7 +379,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.let-to-mutating-param-error -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -395,11 +394,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/pass-by-reference/pass-by-reference.let-to-mutating-param-error.maxon:11:2: 'n' is a let and cannot be passed to the `mutable` parameter 'x'; bind it to a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.let-to-mutating-param-error.maxon:11:2: 'n' is a let and cannot be passed to the `mutates` parameter 'x'; bind it to a `var`
 ```
 
 <!-- test: pass-by-reference.captured-let-to-mutating-param-error -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -417,12 +415,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/pass-by-reference/pass-by-reference.captured-let-to-mutating-param-error.maxon:12:27: cannot pass 'x' to a function that writes parameter 'dest' (in the closure at specs/pass-by-reference/pass-by-reference.captured-let-to-mutating-param-error.maxon:12:10): the closure holds its own copy of 'x', so a write through 'dest' cannot reach the original; pass a clone()
+error E2013: specs/pass-by-reference/pass-by-reference.captured-let-to-mutating-param-error.maxon:12:27: cannot pass 'x' to a function that writes parameter 'dest' in a closure: the closure holds its own copy of 'x', so a write through 'dest' cannot reach the original; pass a clone()
 ```
 
 <!-- test: pass-by-reference.captured-var-to-mutating-param-error -->
 <!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (docs/DIFFERENCES.md: Function values) -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -446,7 +443,6 @@ error E2013: <fragment>:13:27: cannot pass 'x' to a function that writes paramet
 
 <!-- test: pass-by-reference.captured-parameter-to-mutating-param-error -->
 <!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (docs/DIFFERENCES.md: Function values) -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -688,7 +684,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.an-async-call-whose-promise-outlives-the-frame-of-a-by-reference-argument-is-refused -->
-<!-- positions: moved -->
 The coroutine holds the caller's `s` by reference, so its promise is tied to the frame: it is awaited or cancelled there and cannot be stored for a later await.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -720,7 +715,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:15:11: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/pass-by-reference/pass-by-reference.an-async-call-whose-promise-outlives-the-frame-of-a-by-reference-argument-is-refused.maxon:17:16: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 
@@ -941,7 +936,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.error.an-unmarked-parameter-handed-to-a-by-reference-function-value-is-refused -->
-<!-- positions: moved -->
 An unmarked parameter is a `let`, so handing it to a position the function value writes is refused as it is at a direct call.
 ```maxon
 typealias Small = int(1 to 100)
@@ -963,11 +957,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:10:3: cannot pass 'n', which is read-only (a parameter), to a function that writes argument 1 (in apply); pass a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.an-unmarked-parameter-handed-to-a-by-reference-function-value-is-refused.maxon:11:4: 'n' cannot be changed because 'n' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: pass-by-reference.error.a-function-value-names-no-parameter-so-the-refusal-counts-the-argument -->
-<!-- positions: moved -->
 A function type declares no parameter names, so the refusal for an unmarked parameter handed to a by-reference function value names the argument's position, not a parameter spelled like the caller's variable or like the function the value happens to be.
 ```maxon
 typealias Small = int(1 to 100)
@@ -989,11 +982,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:10:3: cannot pass 'x', which is read-only (a parameter), to a function that writes argument 2 (in apply); pass a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.a-function-value-names-no-parameter-so-the-refusal-counts-the-argument.maxon:11:7: 'x' cannot be changed because 'x' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: pass-by-reference.error.a-let-handed-to-a-by-reference-function-value-is-refused -->
-<!-- positions: moved -->
 A `let` handed to a position the function value writes is refused as it is at a direct call.
 ```maxon
 typealias Small = int(1 to 100)
@@ -1010,11 +1002,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:11:3: 'v' is a let and cannot be passed to a `mutable` parameter; bind it to a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.a-let-handed-to-a-by-reference-function-value-is-refused.maxon:11:4: 'v' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
 <!-- test: pass-by-reference.error.a-literal-handed-to-a-by-reference-function-value-is-refused -->
-<!-- positions: moved -->
 A literal is not storage, so a call through a function value has no variable for the write to reach, exactly as at a direct call.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1030,11 +1021,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:10:3: cannot pass a literal to a function that writes argument 1 (in main); pass a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.a-literal-handed-to-a-by-reference-function-value-is-refused.maxon:10:2: cannot pass a literal to a function that writes parameter '1'; pass a `var`
 ```
 
 <!-- test: pass-by-reference.error.an-expression-handed-to-a-by-reference-function-value-is-refused -->
-<!-- positions: moved -->
 An expression is not storage either, so the write through a function value would land in a scratch cell and be lost.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1051,11 +1041,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:11:3: cannot pass an expression to a function that writes argument 1 (in main); pass a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.an-expression-handed-to-a-by-reference-function-value-is-refused.maxon:11:2: cannot pass an expression to a function that writes parameter '1'; pass a `var`
 ```
 
 <!-- test: pass-by-reference.error.a-literal-handed-to-a-by-reference-parameter-of-a-function-type-is-refused -->
-<!-- positions: moved -->
 A function-type alias that marks a position `mutable` fixes the convention at every call through a value of that type, whichever function the value holds.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1076,11 +1065,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:10:6: cannot pass a literal to a function that writes argument 1 (in run); pass a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.a-literal-handed-to-a-by-reference-parameter-of-a-function-type-is-refused.maxon:11:2: cannot pass a literal to a function that writes parameter '1'; pass a `var`
 ```
 
 <!-- test: pass-by-reference.error.a-literal-handed-to-a-by-reference-interface-requirement-is-refused -->
-<!-- positions: moved -->
 A requirement that marks a parameter `mutable` is called by reference through the interface too.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1109,11 +1097,11 @@ end 'drive'
 function main() returns ExitCode
 	var t = Tally.create()
 	drive(t)
-	return t.total as ExitCode
+	return try t.total as ExitCode otherwise panic("t.total is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:22:4: cannot pass a literal to a function that writes argument 1 (in drive); pass a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.a-literal-handed-to-a-by-reference-interface-requirement-is-refused.maxon:22:4: cannot pass a literal to a function that writes parameter 'n'; pass a `var`
 ```
 
 
@@ -1176,7 +1164,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.error.a-let-handed-through-a-callback-parameter-is-refused -->
-<!-- positions: moved -->
 A `let` handed through a function-typed parameter to a position the function it may hold writes is refused, as at a direct call.
 ```maxon
 typealias Small = int(1 to 100)
@@ -1198,7 +1185,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:11:3: 'v' is a let and cannot be passed to a `mutable` parameter; bind it to a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.a-let-handed-through-a-callback-parameter-is-refused.maxon:12:4: 'v' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
 <!-- test: pass-by-reference.a-ranged-var-handed-to-a-function-value-keeps-its-range-guard -->
@@ -1243,7 +1230,6 @@ Stack trace:
 ```
 
 <!-- test: pass-by-reference.error.a-let-handed-to-a-callback-is-refused-when-a-body-of-its-shape-writes-it -->
-<!-- positions: moved -->
 A `let` handed through a callback is refused when any body of the callback's shape writes the parameter, although other bodies of that shape only read it.
 ```maxon
 typealias Wide = int(1 to 100)
@@ -1270,11 +1256,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:15:3: 'v' is a let and cannot be passed to a `mutable` parameter; bind it to a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.a-let-handed-to-a-callback-is-refused-when-a-body-of-its-shape-writes-it.maxon:16:4: 'v' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
 <!-- test: pass-by-reference.error.a-loop-variable-handed-to-a-parameter-that-reassigns-it-is-refused -->
-<!-- positions: moved -->
 A `for` loop variable cannot be reassigned, so handing it to a parameter its callee reassigns is refused, as `filter` handing its element to such a callback is.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1301,7 +1286,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:17:6: 'item' is a let and cannot be passed to the `mutable` parameter 'n'; bind it to a `var`
+error E2013: specs/pass-by-reference/pass-by-reference.error.a-loop-variable-handed-to-a-parameter-that-reassigns-it-is-refused.maxon:17:12: 'item' is the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements
 ```
 
 <!-- test: pass-by-reference.a-field-typed-with-a-directory-qualified-function-alias-passes-by-reference -->
@@ -1341,7 +1326,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-is-refused-at-the-call -->
-<!-- positions: moved -->
 A callee that takes the position at a wider alias may write any wider value through the cell, which the variable naming the narrower alias cannot hold, so the call is refused.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1360,11 +1344,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:11: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-is-refused-at-the-call.maxon:12:2: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-of-a-function-value-is-refused-at-the-call -->
-<!-- positions: moved -->
 The same through a function value of the callee's own type: the position is the function type's, and a function value may write any value of it.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1384,7 +1367,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:4: argument type mismatch for 1: expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: <fragment>:13:2: argument type mismatch for 1: expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.a-var-of-the-position-alias-is-written-through-a-function-value -->
@@ -1412,7 +1395,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-position-of-a-function-typed-parameter-is-refused -->
-<!-- positions: moved -->
 A function-typed parameter declares the position it is called through, so a narrow variable handed to its wider `mutable` position is refused in the function that calls it.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1437,7 +1419,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:7: argument type mismatch for 1: expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: <fragment>:14:2: argument type mismatch for 1: expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.a-var-of-the-position-alias-is-written-through-a-function-typed-parameter -->
@@ -1470,7 +1452,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-of-a-generic-function-is-refused -->
-<!-- positions: moved -->
 A generic function's `mutable` parameter that names an alias is the alias whatever the type argument is, so a narrow variable handed to it is refused at the call.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1490,7 +1471,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:21: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-of-a-generic-function-is-refused.maxon:13:12: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.a-var-of-the-parameter-alias-is-written-through-a-generic-function -->
@@ -1518,7 +1499,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-parameter-relayed-to-a-wider-callee-is-refused -->
-<!-- positions: moved -->
 A by-reference parameter of a narrow alias handed on to a callee that takes the wider alias is refused in the frame that hands it on.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1541,11 +1521,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:11: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-parameter-relayed-to-a-wider-callee-is-refused.maxon:11:2: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-parameter-of-a-throwing-callee-is-refused -->
-<!-- positions: moved -->
 The refusal follows a call routed through `try` exactly as it follows a plain one.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1571,7 +1550,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:19:15: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-var-at-a-wider-parameter-of-a-throwing-callee-is-refused.maxon:19:6: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.a-callee-taking-the-vars-own-alias-needs-no-copy-back-check -->
@@ -1600,7 +1579,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-field-at-a-wider-mutable-parameter-is-refused -->
-<!-- positions: moved -->
 A field handed by reference to a callee that takes the wider alias is refused: the field cell has the field's declared type.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1627,11 +1605,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:19:11: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-field-at-a-wider-mutable-parameter-is-refused.maxon:20:2: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.a-narrow-local-var-at-a-wider-mutable-parameter-is-refused -->
-<!-- positions: moved -->
 A local `var` handed by reference to a callee that takes the wider alias is refused.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1650,11 +1627,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:11: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-local-var-at-a-wider-mutable-parameter-is-refused.maxon:12:2: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.an-async-call-refuses-a-narrow-var-the-coroutine-could-widen -->
-<!-- positions: moved -->
 The coroutine writes the variable itself, so a wider parameter than the variable's own type is refused.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1676,7 +1652,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:13:25: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/pass-by-reference/pass-by-reference.an-async-call-refuses-a-narrow-var-the-coroutine-could-widen.maxon:14:16: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 
@@ -1724,7 +1700,6 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.error.a-callback-typed-at-a-narrower-alias-refuses-a-body-taking-a-wider-one -->
-<!-- positions: moved -->
 A function type over the narrower alias does not admit a body that takes the wider alias, so the wider body can never be reached through it.
 ```maxon
 typealias Wide = int(0 to 100)
@@ -1749,11 +1724,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:2: argument type mismatch for 'f': expected 'fn(mutable Narrow)', got 'fn(mutable Wide)'
+error E3005: specs/pass-by-reference/pass-by-reference.error.a-callback-typed-at-a-narrower-alias-refuses-a-body-taking-a-wider-one.maxon:19:2: argument type mismatch for 'f': expected 'fn(mutates Narrow)', got 'fn(mutates Wide)'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-parameter-of-a-callee-that-then-throws-is-refused -->
-<!-- positions: moved -->
 The refusal is at the call, so no handler is ever reached with a widened variable.
 ```maxon
 typealias Wide = int(0 to 10000)
@@ -1778,11 +1752,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:15: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-var-at-a-wider-parameter-of-a-callee-that-then-throws-is-refused.maxon:17:6: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: pass-by-reference.error.a-float-var-handed-to-an-integer-parameter-is-refused-before-any-cell-is-shared -->
-<!-- positions: moved -->
 A variable and a parameter of different register classes never share a cell: the argument is refused where it is written.
 ```maxon
 typealias Count = int(0 to 100)
@@ -1801,11 +1774,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: argument type mismatch for 'k': expected 'Count', got 'Real'
+error E3005: specs/pass-by-reference/pass-by-reference.error.a-float-var-handed-to-an-integer-parameter-is-refused-before-any-cell-is-shared.maxon:12:2: argument type mismatch for 'k': expected 'Count', got 'Real'
 ```
 
 <!-- test: pass-by-reference.error.an-integer-var-handed-to-a-float-parameter-is-refused-before-any-cell-is-shared -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -1823,7 +1795,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: argument type mismatch for 'k': expected 'Real', got 'Count'
+error E3005: specs/pass-by-reference/pass-by-reference.error.an-integer-var-handed-to-a-float-parameter-is-refused-before-any-cell-is-shared.maxon:12:2: argument type mismatch for 'k': expected 'Real', got 'Count'
 ```
 
 <!-- test: pass-by-reference.an-expression-handed-to-a-mutable-record-parameter-reaches-the-shared-record -->
@@ -1972,7 +1944,7 @@ end 'apply'
 function main() returns ExitCode
 	var row = Row.create(1)
 	apply(raise, row: row)
-	return row.n as ExitCode
+	return try row.n as ExitCode otherwise panic("row.n is not an exit code")
 end 'main'
 ```
 ```exitcode

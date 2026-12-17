@@ -28,7 +28,6 @@ reassigned either, marked or not: the function returns the new value.
 ## Tests
 
 <!-- test: error.reassigning-a-parameter-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -42,7 +41,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:5:2: 'n' is a parameter and cannot be reassigned; mark it mutable or copy it into a local var
+error E2013: specs/parameter-reassignment/error.reassigning-a-parameter-is-refused.maxon:5:2: 'n' cannot be changed because 'n' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: error.reassigning-a-record-parameter-is-refused -->
@@ -63,11 +62,11 @@ function swap(r Row) returns Count
 end 'swap'
 
 function main() returns ExitCode
-	return swap(Row.create(1)) as ExitCode
+	return try swap(Row.create(1)) as ExitCode otherwise panic("swap(Row.create(1)) is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:13:2: 'r' is a record parameter and cannot be reassigned; copy it into a local var
+error E2013: specs/parameter-reassignment/error.reassigning-a-record-parameter-is-refused.maxon:13:2: 'r' cannot be changed because 'r' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: error.reassigning-a-string-parameter-is-refused -->
@@ -83,11 +82,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:3:2: 's' is a parameter and cannot be reassigned; mark it mutable or copy it into a local var
+error E2013: specs/parameter-reassignment/error.reassigning-a-string-parameter-is-refused.maxon:3:2: 's' cannot be changed because 's' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: error.appending-to-a-string-parameter-is-refused -->
-<!-- positions: moved -->
 A mutating method on a `String` parameter replaces the value the parameter holds, so it is a reassignment.
 ```maxon
 function shout(s String)
@@ -101,11 +99,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:3:2: 's' is a parameter and cannot be reassigned; mark it mutable or copy it into a local var
+error E2013: specs/parameter-reassignment/error.appending-to-a-string-parameter-is-refused.maxon:3:2: 's' cannot be changed because 's' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: error.a-method-reassigning-its-parameter-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -124,15 +121,14 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create()
-	return c.add(4) as ExitCode
+	return try c.add(4) as ExitCode otherwise panic("c.add(4) is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:12:3: 'amount' is a parameter and cannot be reassigned; mark it mutable or copy it into a local var
+error E2013: specs/parameter-reassignment/error.a-method-reassigning-its-parameter-is-refused.maxon:12:3: 'amount' cannot be changed because 'amount' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: error.a-parameter-reassigned-on-one-branch-is-refused -->
-<!-- positions: moved -->
 Reassigning on one path is a reassignment: the parameter is a `let` on every path.
 ```maxon
 typealias Count = int(0 to 100)
@@ -149,12 +145,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:6:3: 'n' is a parameter and cannot be reassigned; mark it mutable or copy it into a local var
+error E2013: specs/parameter-reassignment/error.a-parameter-reassigned-on-one-branch-is-refused.maxon:6:3: 'n' cannot be changed because 'n' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: error.mutable-on-a-record-parameter-does-not-allow-reassigning-it -->
 <!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 A record is never rebound through a parameter, so the marker does not lift the refusal.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -285,7 +280,6 @@ end 'main'
 ```
 
 <!-- test: error.a-let-handed-to-a-mutable-parameter-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -300,11 +294,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:10:2: 'n' is a let and cannot be passed to the `mutable` parameter 'n'; bind it to a `var`
+error E2013: specs/parameter-reassignment/error.a-let-handed-to-a-mutable-parameter-is-refused.maxon:10:2: 'n' is a let and cannot be passed to the `mutates` parameter 'n'; bind it to a `var`
 ```
 
 <!-- test: error.a-literal-handed-to-a-mutable-parameter-is-refused -->
-<!-- positions: moved -->
 A literal is not storage, so there is no variable for the write to reach.
 ```maxon
 typealias Count = int(0 to 100)
@@ -319,11 +312,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:9:2: cannot pass a literal to a function that writes parameter 'n' (in main); pass a `var`
+error E2013: specs/parameter-reassignment/error.a-literal-handed-to-a-mutable-parameter-is-refused.maxon:9:2: cannot pass a literal to a function that writes parameter 'n'; pass a `var`
 ```
 
 <!-- test: error.an-expression-handed-to-a-mutable-parameter-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -338,11 +330,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:10:2: cannot pass an expression to a function that writes parameter 'n' (in main); pass a `var`
+error E2013: specs/parameter-reassignment/error.an-expression-handed-to-a-mutable-parameter-is-refused.maxon:10:9: the 'mutates' parameter 'n' changes its argument, so pass a variable, or a field or an element of one
 ```
 
 <!-- test: error.a-function-with-a-mutable-parameter-does-not-fit-an-unmarked-function-type -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -362,11 +353,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:2: argument type mismatch for 'f': expected 'fn(Count)', got 'fn(mutable Count)'
+error E3005: specs/parameter-reassignment/error.a-function-with-a-mutable-parameter-does-not-fit-an-unmarked-function-type.maxon:15:2: argument type mismatch for 'f': expected 'fn(Count)', got 'fn(mutates Count)'
 ```
 
 <!-- test: error.a-closure-with-a-mutable-parameter-does-not-fit-an-unmarked-function-type -->
-<!-- positions: moved -->
 The marker must match exactly in both directions, so a closure that declares `mutable` and only reads does not fit
 `function(Count)` either.
 ```maxon
@@ -384,12 +374,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:10: argument type mismatch for 'f': expected 'fn(Count) returns Count', got 'fn(mutable Count) returns Count'
+error E3005: specs/parameter-reassignment/error.a-closure-with-a-mutable-parameter-does-not-fit-an-unmarked-function-type.maxon:11:10: argument type mismatch for 'f': expected 'fn(Count) returns Count', got 'fn(mutates Count) returns Count'
 ```
 
 <!-- test: error.a-generic-body-may-not-reassign-a-mutable-parameter-of-its-type-parameter -->
 <!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 A generic body is checked against the bound of `T` only, and an unbounded `T` may be a record, which is never replaced through a parameter, so the marker does not lift the refusal inside a generic function. The generic function returns the new value instead.
 ```maxon
 function reset(mutates item T, fresh T) uses T
@@ -408,7 +397,6 @@ error E2013: <fragment>:3:2: 'item' is a generic parameter and cannot be reassig
 ```
 
 <!-- test: error.a-message-parameter-may-not-be-marked-mutable -->
-<!-- positions: moved -->
 A message hands its arguments to another green thread, which owns them and writes nothing back, so no message parameter is by reference.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -433,11 +421,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:11:29: Expected 'a type' but got 'mutable'
+error E2010: specs/parameter-reassignment/error.a-message-parameter-may-not-be-marked-mutable.maxon:11:29: Expected 'Self', 'export', 'int', '(' or a name but got 'mutable'
 ```
 
 <!-- test: error.a-factory-parameter-may-not-be-marked-mutable -->
-<!-- positions: moved -->
 A `spawn` hands the factory's arguments to the service, which owns them and writes nothing back, so no factory parameter is by reference.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -462,5 +449,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:7:31: Expected 'a type' but got 'mutable'
+error E2010: specs/parameter-reassignment/error.a-factory-parameter-may-not-be-marked-mutable.maxon:7:31: Expected 'Self', 'export', 'int', '(' or a name but got 'mutable'
 ```

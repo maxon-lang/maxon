@@ -6,8 +6,8 @@ export typealias FuncIDMap = table.StringMap with FuncID
 
 export typealias TypeIDMap = table.StringMap with TypeID
 
-function registerStdAlias(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, consumes lo I128, consumes hi I128) returns TypeID
-	let tid = internIntRange(tt, reads: reads, aliasName: name.clone(), minVal: lo.clone(), maxVal: hi.clone(), inferred: false)
+function registerStdAlias(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, consumes range TargetRange) returns TypeID
+	let tid = internIntRange(tt, reads: reads, aliasName: name.clone(), range: range, inferred: false)
 	declareStdAlias(tt, std: std, typeMap: typeMap, name: name, t: tid, number: "")
 	return tid
 end 'registerStdAlias'
@@ -63,7 +63,7 @@ end 'setStdAliasParent'
 // registerStdBitsAlias is a built-in alias of a bit pattern of a width, the unsigned range of the width with a pattern's
 // rules, as declareBitsAlias gives a program's.
 function registerStdBitsAlias(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, width Count) returns TypeID
-	let tid = registerStdAlias(tt, reads: reads, std: std, typeMap: typeMap, name: name, lo: I128.zero(), hi: I128.fromCount(u64MaxCount shr (try 64 - width otherwise panic("a bit pattern wider than a word"))))
+	let tid = registerStdAlias(tt, reads: reads, std: std, typeMap: typeMap, name: name, range: TargetRange.single(I128.zero(), hi: I128.fromCount(u64MaxCount shr (try 64 - width otherwise panic("a bit pattern wider than a word")))))
 	tt.openEntry(tid).bitsWidth = width
 	return tid
 end 'registerStdBitsAlias'
@@ -201,7 +201,7 @@ function registerInterfaceType(mutates tt TypeSlot, reads TypeTable, mutates std
 	return registerStdType(tt, std: std, typeMap: typeMap, e: TypeEntry.make(TypeKind.interfaceTy, name: name), decl: Decl.interfaceDecl(ifd))
 end 'registerInterfaceType'
 
-export function initBuiltins(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule) returns Builtins
+export function initBuiltins(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, target Target) returns Builtins
 	var b = Builtins.empty()
 	var typeMap = TypeIDMap.new()
 	var funcMap = FuncIDMap.new()
@@ -215,10 +215,10 @@ export function initBuiltins(mutates tt TypeSlot, reads TypeTable, mutates ft Fu
 	// where the static's signature and body never read it (docs/SUBSET.md, "Generics"): the one instance is made with it, and it has
 	// no size, so a layout asked of it is a broken invariant.
 	b.erasedTy = allocType(tt, module: diag.stdlibID, e: TypeEntry.make(TypeKind.primVoid, name: "erased"))
-	b.anon64Ty = internIntRange(tt, reads: reads, aliasName: "", minVal: I128.i64Min(), maxVal: I128.i64Max(), inferred: false)
-	b.anonU64Ty = internIntRange(tt, reads: reads, aliasName: "", minVal: I128.zero(), maxVal: I128.u64Max(), inferred: false)
-	b.machineWordTy = internIntRange(tt, reads: reads, aliasName: "", minVal: I128.i64Min(), maxVal: I128.u64Max(), inferred: false)
-	declareStdAliases(tt, reads: reads, std: std, b: b, typeMap: typeMap)
+	b.anon64Ty = internIntRange(tt, reads: reads, aliasName: "", range: TargetRange.single(I128.i64Min(), hi: I128.i64Max()), inferred: false)
+	b.anonU64Ty = internIntRange(tt, reads: reads, aliasName: "", range: TargetRange.single(I128.zero(), hi: I128.u64Max()), inferred: false)
+	b.machineWordTy = internIntRange(tt, reads: reads, aliasName: "", range: TargetRange.single(I128.i64Min(), hi: I128.u64Max()), inferred: false)
+	declareStdAliases(tt, reads: reads, std: std, b: b, typeMap: typeMap, target: target)
 	b.anonFloatTy = internFloatRange(tt, reads: reads, aliasName: "", lo: floatNegate(floatMaxBits), hi: floatMaxBits)
 	let countTy = b.countTy
 	tt.openEntry(countTy).supertype = b.elementIndexTy

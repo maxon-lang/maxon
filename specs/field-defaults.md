@@ -289,7 +289,7 @@ end 'Ledger'
 
 function main() returns ExitCode
 	let l = Ledger.create()
-	return l.total.n
+	return try l.total.n as ExitCode otherwise panic("l.total.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -398,7 +398,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/field-defaults/field-defaults.error.annotation-with-default.maxon:5:28: Expected newline but got '='
+error E2010: specs/field-defaults/field-defaults.error.annotation-with-default.maxon:5:28: Expected the end of the line but got '='
 ```
 
 <!-- test: field-defaults.error.uncast-number-default -->
@@ -549,7 +549,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/field-defaults/field-defaults.error.trailing-tokens.maxon:5:23: Expected 'end of default value' but got 'zzz'
+error E2010: specs/field-defaults/field-defaults.error.trailing-tokens.maxon:5:23: Expected the end of the line but got 'zzz'
 ```
 
 ### A field default in a GENERIC type reads the layout descriptor

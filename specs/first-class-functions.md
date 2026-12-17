@@ -1425,7 +1425,6 @@ end 'main'
 ```
 
 <!-- test: first-class-function.field-read-statement-still-errors -->
-<!-- positions: moved -->
 The over-acceptance guard for a postfix callee: ONLY a postfix FOLLOWED BY `(` becomes a call statement. A
 bare function-typed field READ (`h.op` with no `(`) is not a call and not a statement, so it is an
 unsupported-statement error.
@@ -1453,7 +1452,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:19:2: Unsupported: identifier statement
+error E2015: specs/first-class-functions/first-class-function.field-read-statement-still-errors.maxon:20:2: Unsupported: identifier statement: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='
 ```
 
 <!-- test: first-class-function.method-call-statement-still-direct -->
@@ -2334,7 +2333,6 @@ else. This is a TYPE rule: it fires for a plain top-level function that captures
 would fire just the same if closures did not exist.
 
 <!-- test: first-class-function.function-value-into-int-local-errors -->
-<!-- positions: moved -->
 The same rule for a LOCAL. The value is never read, so nothing downstream would report the mismatch:
 without this rule the whole program would compile CLEAN.
 ```maxon
@@ -2373,7 +2371,6 @@ error E3005: specs/first-class-functions/first-class-function.capturing-closure-
 ```
 
 <!-- test: first-class-function.function-value-returned-as-int-errors -->
-<!-- positions: moved -->
 The RETURN position reaches the same mismatch by a different road: the numeric widening table
 answers only for numeric kinds, so the return check asks the type rule first, and a function kind
 gets the worded type error rather than falling off the table as an E9001 "Unhandled cast
@@ -2399,7 +2396,6 @@ error E3005: specs/first-class-functions/first-class-function.function-value-ret
 ```
 
 <!-- test: first-class-function.function-value-as-arg-errors -->
-<!-- positions: moved -->
 The CALL-ARGUMENT position reaches the same type rule through `SemanticCheck.checkArgTypes`. Without a
 test here a sabotage of the `functionIntoNonFunction` routing at that site stays green — the condition
 is single-homed (`checkDeclaredType`), and this case is what pins the ROUTE.
@@ -2424,7 +2420,6 @@ error E3005: specs/first-class-functions/first-class-function.function-value-as-
 ```
 
 <!-- test: first-class-function.function-value-into-field-errors -->
-<!-- positions: moved -->
 The FIELD-STORE position (`b.slot = dbl`, a struct field holding a non-function). This case is what pins
 the field-store `functionIntoNonFunction` arm; nothing else in the suite reaches it.
 ```maxon
@@ -2521,7 +2516,6 @@ closure that calls it. A base that declares no such method is refused for what i
 `.min` and `.max`, and any other base is told it has no such member.
 
 <!-- test: error.static-method-of-a-plain-type-is-not-a-function-value -->
-<!-- positions: moved -->
 A static method of a plain type passed where a function is wanted.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2543,11 +2537,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2078: specs/first-class-functions/error.static-method-of-a-plain-type-is-not-a-function-value.maxon:16:19: 'Ops.twice' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Ops.twice(...)'
+error E2078: specs/first-class-functions/error.static-method-of-a-plain-type-is-not-a-function-value.maxon:17:19: 'Ops.twice' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Ops.twice(...)'
 ```
 
 <!-- test: error.static-method-of-a-generic-instance-alias-is-not-a-function-value -->
-<!-- positions: moved -->
 The base is a `typealias` of a generic instance, so the declaration lives on the generic type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2639,7 +2632,6 @@ error E2078: specs/first-class-functions/error.static-method-named-like-a-bound-
 ```
 
 <!-- test: error.static-method-through-self-is-not-a-function-value -->
-<!-- positions: moved -->
 `Self` denotes the enclosing type, so the sentence names it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2662,11 +2654,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2078: specs/first-class-functions/error.static-method-through-self-is-not-a-function-value.maxon:11:15: 'Self.twice' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Self.twice(...)'
+error E2078: specs/first-class-functions/error.static-method-through-self-is-not-a-function-value.maxon:12:15: 'Self.twice' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Self.twice(...)'
 ```
 
 <!-- test: error.static-method-through-self-in-a-generic-body-is-not-a-function-value -->
-<!-- positions: moved -->
 Inside the body of a generic type, `Self` names the generic base itself.
 ```maxon
 type Box uses T
@@ -2701,7 +2692,6 @@ error E2078: <fragment>:14:16: 'Self.width' is a method, and a method is not a f
 ```
 
 <!-- test: error.static-method-through-a-directory-is-not-a-function-value -->
-<!-- positions: moved -->
 The type is named through the directory that declares it.
 ```maxon
 // --- file: lib/ops.maxon
@@ -2774,7 +2764,6 @@ error E2073: app/<fragment>:7:18: 'Console' is a ranged alias and has no member 
 ```
 
 <!-- test: error.an-instance-method-read-through-its-type-is-not-a-function-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2796,7 +2785,6 @@ error E2078: <fragment>:13:16: 'Adder.bump' is an instance method, and a method 
 ```
 
 <!-- test: error.assigning-to-a-method-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2873,7 +2861,6 @@ error E2078: <fragment>:11:14: 'int.make' is a method, and a method is not a fun
 ```
 
 <!-- test: error.a-requirement-through-a-type-parameter-is-not-a-function-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2913,7 +2900,6 @@ error E2078: <fragment>:26:12: 'T.make' is a requirement of 'Maker', and a requi
 ```
 
 <!-- test: error.an-unknown-member-of-a-type-parameter-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2944,7 +2930,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:21:12: 'T' is a type parameter, so 'T.nope' names no value: a static member is read through a concrete type
+error E2073: specs/first-class-functions/error.an-unknown-member-of-a-type-parameter-is-refused.maxon:21:12: 'T' is a type parameter, which has no member 'nope': a type parameter has only the methods of its bounds, called on a value
 ```
 
 <!-- test: error.a-static-requirement-through-its-interface-is-not-a-function-value -->
@@ -2978,7 +2964,6 @@ error E2078: <fragment>:11:13: 'u8.parse' is a method, and a method is not a fun
 ```
 
 <!-- test: error.a-static-of-a-directory-qualified-generic-alias-is-not-a-function-value -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/holder.maxon
 export type Holder uses T
@@ -3002,7 +2987,6 @@ error E2078: <fragment>:15:25: 'lib.FlagHolder.pick' is a method, and a method i
 ```
 
 <!-- test: error.a-static-read-at-module-scope-is-not-a-function-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3038,11 +3022,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:11:18: function 'lib.Ops.twice' is not exported
+error E3008: specs/first-class-functions/error.a-hidden-static-read-as-a-value-is-refused-for-its-visibility.maxon:11:18: 'Ops.twice' is not exported from module lib: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.a-container-alias-create-is-not-a-function-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3054,7 +3037,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2078: <fragment>:6:18: 'Numbers.create' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Numbers.create(...)'
+error E2078: specs/first-class-functions/error.a-container-alias-create-is-not-a-function-value.maxon:7:18: 'Numbers.create' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Numbers.create(...)'
 ```
 
 <!-- test: error.a-compiler-owned-surface-static-is-not-a-function-value -->
@@ -3066,7 +3049,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2078: <fragment>:3:24: '__ManagedFile.openRead' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives __ManagedFile.openRead(...)'
+error E2078: specs/first-class-functions/error.a-compiler-owned-surface-static-is-not-a-function-value.maxon:3:24: 'stdlib.system.file.__ManagedFile.openRead' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives stdlib.system.file.__ManagedFile.openRead(...)'
 ```
 
 <!-- test: error.an-unknown-static-of-int-is-refused-for-what-it-lacks -->
@@ -3117,12 +3100,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:9:14: 'lib' is a directory and has no member 'nope'
+error E2073: specs/first-class-functions/error.a-member-of-a-directory-it-does-not-declare-is-refused.maxon:9:14: module lib declares no 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-value -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
@@ -3138,7 +3120,6 @@ error E2073: <fragment>:5:15: type 'Flag' has no static member named 'nope'
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-call -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
@@ -3154,7 +3135,6 @@ error E2073: <fragment>:5:15: type 'Flag' has no static member named 'nope'
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-store -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
@@ -3170,7 +3150,6 @@ error E2073: <fragment>:5:7: type 'Flag' has no static member named 'nope'
 
 <!-- test: error.a-shared-value-alias-static-is-not-a-function-value -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
@@ -3186,7 +3165,6 @@ error E2078: <fragment>:5:15: 'Flag.create' is a method, and a method is not a f
 
 <!-- test: error.a-shared-value-alias-instance-method-is-not-a-function-value -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 typealias Flag = SharedValue with bool
@@ -3202,7 +3180,6 @@ error E2078: <fragment>:5:15: 'Flag.current' is an instance method, and a method
 
 <!-- test: error.a-directory-qualified-shared-value-alias-static-it-lacks-is-refused -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/flag.maxon
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
@@ -3219,7 +3196,6 @@ error E2073: <fragment>:7:19: type 'lib.Flag' has no static member named 'nope'
 ```
 
 <!-- test: error.an-interface-instance-alias-static-names-no-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3231,7 +3207,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:6:18: 'IntIter' is an interface instance, so 'IntIter.next' names no value: a static member is read through a concrete type
+error E2073: specs/first-class-functions/error.an-interface-instance-alias-static-names-no-value.maxon:7:18: 'IntIter' is an interface instance, so 'IntIter.next' names no value: a static member is read through a concrete type
 ```
 
 <!-- test: error.a-static-of-a-generic-type-read-through-its-alias-names-the-type -->
@@ -3271,7 +3247,6 @@ end 'main'
 
 <!-- test: error.a-directory-qualified-shared-value-alias-static-it-lacks-is-refused-as-a-call -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/flag.maxon
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
@@ -3313,7 +3288,6 @@ error E2073: <fragment>:2:14: 'byte' has no static method named 'nope' — a pri
 ```
 
 <!-- test: error.a-requirement-through-a-type-parameter-outranks-a-top-level-type-of-that-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3358,7 +3332,6 @@ error E2078: <fragment>:32:12: 'T.make' is a requirement of 'Maker', and a requi
 ```
 
 <!-- test: error.a-call-through-a-type-parameter-outranks-a-top-level-type-of-that-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3402,7 +3375,6 @@ error E3116: <fragment>:32:11: 'T.make' is a `static` requirement, and a `static
 ```
 
 <!-- test: error.an-instance-requirement-called-through-a-type-parameter-is-not-called-static -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3435,7 +3407,6 @@ error E2073: <fragment>:21:11: 'T' is a type parameter and 'id' is an instance r
 ```
 
 <!-- test: error.an-instance-requirement-read-through-a-type-parameter-is-not-a-static-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3465,11 +3436,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2078: <fragment>:21:12: 'T.id' is an instance method, and a method is not a function value: call it on a value, or wrap that call in a closure, such as 'function(value) gives value.id(...)'
+error E2078: specs/first-class-functions/error.an-instance-requirement-read-through-a-type-parameter-is-not-a-static-value.maxon:21:12: 'T.id' is a requirement of 'Maker', and a requirement is not a function value: it is reached on a concrete type that implements 'Maker'
 ```
 
 <!-- test: error.a-static-requirement-called-as-a-statement-through-a-type-parameter -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3503,7 +3473,6 @@ error E3116: <fragment>:21:4: 'T.ping' is a `static` requirement, and a `static`
 ```
 
 <!-- test: error.a-static-requirement-called-as-a-statement-through-a-type-parameter-beside-a-top-level-type-of-that-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3589,7 +3558,6 @@ end 'main'
 ```
 
 <!-- test: error.a-type-call-through-a-type-parameter-reaches-the-static-requirement -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3653,7 +3621,6 @@ error E2073: <fragment>:2:16: 'String' has no static method named 'nope' — the
 ```
 
 <!-- test: error.an-unknown-static-of-a-builtin-container-at-module-scope-is-refused-as-a-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3666,7 +3633,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:5:18: `Array` static method 'nope' — the compiler provides two: `create()` and `init(managed)`
+error E2073: specs/first-class-functions/error.an-unknown-static-of-a-builtin-container-at-module-scope-is-refused-as-a-value.maxon:6:18: `Array` static method 'nope' — the compiler provides two: `create()` and `init(managed)`
 ```
 
 <!-- test: a-call-through-a-directory-named-like-a-primitive-reaches-the-directory -->
@@ -3910,7 +3877,6 @@ end 'main'
 
 
 <!-- test: error.a-store-to-a-directory-let-through-a-directory-named-like-a-primitive-names-nothing -->
-<!-- positions: moved -->
 ```maxon
 // --- file: byte/m.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -4059,7 +4025,6 @@ end 'main'
 
 
 <!-- test: error.a-store-to-a-directory-let-through-an-ordinary-directory-names-nothing -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/m.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -4146,7 +4111,6 @@ helped
 
 
 <!-- test: error.a-type-parameter-outranks-a-container-alias-of-its-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4177,13 +4141,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3116: <fragment>:22:11: 'T.create' is a `static` requirement, and a `static` member has no receiver to dispatch on — so the type parameter 'T' cannot reach it. Call a `static` member on a concrete type
+error E3116: specs/first-class-functions/error.a-type-parameter-outranks-a-container-alias-of-its-name.maxon:23:11: 'T.create' is a `static` requirement, and a `static` member has no receiver to dispatch on — so the type parameter 'T' cannot reach it. Call a `static` member on a concrete type
 ```
 
 
 <!-- test: error.a-type-parameter-outranks-a-shared-value-alias-of-its-name -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4227,7 +4190,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:10: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use a 'for' loop over the 'Array'
+error E3185: specs/first-class-functions/error.the-raw-cursor-type-named-as-a-static-base-is-not-reachable.maxon:3:10: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — walk an 'Array' with 'for'
 ```
 
 
@@ -4239,12 +4202,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:16: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use a 'for' loop over the 'Array'
+error E3185: specs/first-class-functions/error.the-raw-cursor-type-named-as-a-spawn-base-is-not-reachable.maxon:3:16: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — walk an 'Array' with 'for'
 ```
 
 
 <!-- test: error.a-static-of-a-directory-type-read-as-a-value-at-module-scope-is-named-by-its-whole-chain -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib/ops.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -4320,7 +4282,6 @@ error E2078: <fragment>:17:14: 'Box.wrap' is a method, and a method is not a fun
 
 
 <!-- test: error.a-call-through-a-type-parameter-names-a-static-requirement-in-a-generic-type-body -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4364,7 +4325,6 @@ error E3116: <fragment>:28:12: 'T.make' is a `static` requirement, and a `static
 ```
 
 <!-- test: error.a-requirement-through-a-type-parameter-of-a-generic-type-is-not-a-function-value -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4409,7 +4369,6 @@ error E2078: <fragment>:28:13: 'T.make' is a requirement of 'Maker', and a requi
 ```
 
 <!-- test: error.a-call-through-a-type-parameter-names-a-static-requirement-in-a-generic-function -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4447,7 +4406,6 @@ error E3116: <fragment>:26:11: 'T.make' is a `static` requirement, and a `static
 ```
 
 <!-- test: error.an-async-spawn-of-a-static-a-container-alias-lacks-is-refused-for-what-it-lacks -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4459,7 +4417,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:6:24: `Array` static method 'nope' — the compiler provides two: `create()` and `init(managed)`
+error E2073: specs/first-class-functions/error.an-async-spawn-of-a-static-a-container-alias-lacks-is-refused-for-what-it-lacks.maxon:7:24: `Array` static method 'nope' — the compiler provides two: `create()` and `init(managed)`
 ```
 
 <!-- test: error.an-undeclared-base-is-an-undefined-variable -->
@@ -4946,7 +4904,6 @@ end 'main'
 ```
 
 <!-- test: first-class-function.error.cast-return-type-mismatch -->
-<!-- positions: moved -->
 A cast whose target function type returns something else. Accepted, the integer the function really
 returns would be read back out of the float return register.
 ```maxon
@@ -4967,11 +4924,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:12:17: function type mismatch in cast: expected 'fn(Real) returns Real', got 'fn(Real) returns Integer'
+error E3009: specs/first-class-functions/first-class-function.error.cast-return-type-mismatch.maxon:14:17: function type mismatch in cast: expected 'FloatFn', got 'fn(Real) returns Integer'
 ```
 
 <!-- test: first-class-function.error.cast-param-type-mismatch -->
-<!-- positions: moved -->
 The parameter half of the same rule: the target function type declares a `float` parameter the
 function itself declares as an int, so every call through the cast value would write the argument to
 the wrong register file.
@@ -4993,11 +4949,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:12:19: function type mismatch in cast: expected 'fn(Real) returns Real', got 'fn(Integer) returns Real'
+error E3009: specs/first-class-functions/first-class-function.error.cast-param-type-mismatch.maxon:14:19: function type mismatch in cast: expected 'FloatFn', got 'fn(Integer) returns Real'
 ```
 
 <!-- test: first-class-function.error.cast-arity-mismatch -->
-<!-- positions: moved -->
 The arity half: a one-parameter function cast to a two-parameter function type. Every call through it
 supplies an argument the callee never reads and reads a parameter the caller never wrote.
 ```maxon
@@ -5016,12 +4971,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:11:14: function type mismatch in cast: expected 'fn(Integer, Integer) returns Integer', got 'fn(Integer) returns Integer'
-error E3036: <fragment>:12:10: 'Bin' expects 2 argument(s) but 1 were provided
+error E3009: specs/first-class-functions/first-class-function.error.cast-arity-mismatch.maxon:12:14: function type mismatch in cast: expected 'Bin', got 'fn(Integer) returns Integer'
+error E3036: specs/first-class-functions/first-class-function.error.cast-arity-mismatch.maxon:13:9: 'Bin' expects 2 argument(s) but 1 were provided
 ```
 
 <!-- test: first-class-function.error.wrong-signature-into-function-param -->
-<!-- positions: moved -->
 The rule is NOT cast-only. The same disagreement reached through a function-typed PARAMETER — no cast
 anywhere — is refused the same way; an argument check that compared only the `function` TAG would accept it.
 ```maxon
@@ -5046,11 +5000,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:10: argument type mismatch for 'f': expected 'fn(Real) returns Real', got 'fn(Real) returns Integer'
+error E3005: specs/first-class-functions/first-class-function.error.wrong-signature-into-function-param.maxon:18:10: argument type mismatch for 'f': expected 'fn(Real) returns Real', got 'fn(Real) returns Integer'
 ```
 
 <!-- test: first-class-function.error.wrong-signature-returned -->
-<!-- positions: moved -->
 And through a `return`, the third door — a two-parameter function handed back where a one-parameter
 function type is declared.
 ```maxon
@@ -5073,11 +5026,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: function type mismatch in return: expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
+error E3005: specs/first-class-functions/first-class-function.error.wrong-signature-returned.maxon:12:2: function type mismatch in return: expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
 ```
 
 <!-- test: first-class-function.error.wrong-signature-into-union-payload -->
-<!-- positions: moved -->
 And through a union PAYLOAD, the fourth door — the one position a declared function type reaches that no
 `PendingFunctionTypeDoor` covered. `requireScalarPayloadArg` gated on `checkDeclaredType` alone, which
 answers `ok` for function-into-function on the TAG, so a two-parameter function stored in a one-parameter
@@ -5112,7 +5064,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:19: function type mismatch storing into union payload 'f': expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
+error E3005: specs/first-class-functions/first-class-function.error.wrong-signature-into-union-payload.maxon:24:19: argument type mismatch for 'f': expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
 ```
 
 <!-- test: first-class-function.error.different-enum-param-into-function-param -->
@@ -5212,11 +5164,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:36:22: function type mismatch storing into union payload 'f': expected 'fn(Color) returns Color', got 'fn(Shade) returns Color'
+error E3005: specs/first-class-functions/first-class-function.error.different-enum-param-into-union-payload.maxon:36:22: argument type mismatch for 'f': expected 'fn(Color) returns Color', got 'fn(Shade) returns Color'
 ```
 
 <!-- test: first-class-function.error.different-enum-return-into-function-param -->
-<!-- positions: moved -->
 The RETURN slot has the identical erasure and needs the identical carrier: a `function() returns Color`
 arriving where `function() returns Shade` is declared would hand back a three-case ordinal to a two-arm
 `match` — a clean compile that dies `STATUS_STACK_OVERFLOW` falling off the end of it.
@@ -5257,11 +5208,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:30:10: argument type mismatch for 'f': expected 'fn() returns Shade', got 'fn() returns Color'
+error E3005: specs/first-class-functions/first-class-function.error.different-enum-return-into-function-param.maxon:31:10: argument type mismatch for 'f': expected 'fn() returns Shade', got 'fn() returns Color'
 ```
 
 <!-- test: first-class-function.error.int-function-into-enum-function-type -->
-<!-- positions: moved -->
 And the other half of the erasure — a function over a plain ranged INT reaching an enum-typed function
 place. It is the same wrong answer with the identity missing on one side rather than differing on both:
 the callee would read an ordinal as a number, or a number as an ordinal. Refused at the CAST door, so
@@ -5288,7 +5238,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:17:15: function type mismatch in cast: expected 'fn(Color) returns Color', got 'fn(Integer) returns Integer'
+error E3009: specs/first-class-functions/first-class-function.error.int-function-into-enum-function-type.maxon:18:15: function type mismatch in cast: expected 'ColorFn', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: first-class-function.matching-enum-shape-agrees-across-doors -->
@@ -5513,7 +5463,6 @@ end 'main'
 ```
 
 <!-- test: first-class-function.error.nested-function-type-mismatch -->
-<!-- positions: moved -->
 The other half of the same descent: when the nested function types genuinely DISAGREE the door must
 refuse, because `runner`'s own body calls its parameter through `InnerB`'s signature while the caller
 supplied an `InnerA` — the wrong answer lands one level in, where nothing else looks. The diagnostic
@@ -5543,11 +5492,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:18:9: argument type mismatch for '_': expected 'fn(InnerA) returns Integer', got 'fn(InnerB) returns Integer'
+error E3005: specs/first-class-functions/first-class-function.error.nested-function-type-mismatch.maxon:22:9: argument type mismatch for '_': expected 'fn(InnerA) returns Integer', got 'fn(InnerB) returns Integer'
 ```
 
 <!-- test: first-class-function.error.indirect-call-too-few-args -->
-<!-- positions: moved -->
 An indirect call that supplies fewer arguments than the function type declares. The missing argument
 would be read out of whatever the register held — `f(3)` against `a + b` would return 3 — and the arity
 a function value promises is exactly the fact the declared type carries.
@@ -5570,11 +5518,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:11:10: 'Bin' expects 2 argument(s) but 1 were provided
+error E3036: specs/first-class-functions/first-class-function.error.indirect-call-too-few-args.maxon:12:9: 'Bin' expects 2 argument(s) but 1 were provided
 ```
 
 <!-- test: first-class-function.error.indirect-call-arg-type-mismatch -->
-<!-- positions: moved -->
 And an indirect call whose argument is the wrong KIND. Unchecked, a `String` at an int parameter would
 reach the backend untouched and the callee would do integer arithmetic on a heap pointer.
 ```maxon
@@ -5596,7 +5543,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 1: expected 'Integer', got 'String'
+error E3005: specs/first-class-functions/first-class-function.error.indirect-call-arg-type-mismatch.maxon:12:10: argument type mismatch for 1: expected 'Integer', got 'String'
 ```
 
 <!-- test: first-class-function.indirect-call-arity-13 -->
@@ -5789,7 +5736,7 @@ function callThunk(t CodeThunk) returns Code
 end 'callThunk'
 
 function main() returns ExitCode
-	return callThunk(nine)
+	return try callThunk(nine) as ExitCode otherwise panic("callThunk(nine) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -5839,7 +5786,10 @@ typealias Outcome = int(0 to u32.max)
 typealias Bump = function(ExitCode) returns Outcome
 
 function bump(c ExitCode) returns Outcome
-	return try c + 1 otherwise panic("out of range")
+	if c > 1000 'wide'
+		panic("out of range")
+	end 'wide'
+	return c + 1
 end 'bump'
 
 function applyIt(f Bump, c ExitCode) returns Outcome
@@ -5847,7 +5797,7 @@ function applyIt(f Bump, c ExitCode) returns Outcome
 end 'applyIt'
 
 function main() returns ExitCode
-	return applyIt(bump, c: 8)
+	return try applyIt(bump, c: 8) as ExitCode otherwise panic("applyIt(bump, c: 8) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -6276,7 +6226,6 @@ end 'main'
 ```
 
 <!-- test: first-class-function.error.generic-instance-returned-through-alias-refuses-a-different-instance -->
-<!-- positions: moved -->
 ⛔⛔ **THE WRONG ANSWER, AND IT IS A SEGFAULT.** The two cases above are false REFUSALS — a legal program
 turned away. This is the other polarity, and it is what makes the lost identity a memory-safety defect
 rather than an inconvenience: `buildSmalls` returns `Array with Small`, a **ranged-integer** array, where
@@ -6325,11 +6274,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:31:9: argument type mismatch for 'f': expected 'fn(Integer) returns FieldArray', got 'fn(Integer) returns SmallArray'
+error E3005: specs/first-class-functions/first-class-function.error.generic-instance-returned-through-alias-refuses-a-different-instance.maxon:34:9: argument type mismatch for 'f': expected 'fn(Integer) returns Array with Field', got 'fn(Integer) returns Array with Small'
 ```
 
 <!-- test: first-class-function.error.generic-instance-returned-through-alias-refuses-a-different-instance-either-order -->
-<!-- positions: moved -->
 ⭐ **THE ORDER TWIN, AND IT IS THE ONE THAT ISOLATES THE RENDERER.** The identical program with the two
 generic aliases declared the other way round, so `Array with Field` is instance 0 and the decayed
 declared side coincides with the truth. An ordinal reading would therefore reach the **right verdict here**
@@ -6377,7 +6325,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:31:9: argument type mismatch for 'f': expected 'fn(Integer) returns FieldArray', got 'fn(Integer) returns SmallArray'
+error E3005: specs/first-class-functions/first-class-function.error.generic-instance-returned-through-alias-refuses-a-different-instance-either-order.maxon:34:9: argument type mismatch for 'f': expected 'fn(Integer) returns Array with Field', got 'fn(Integer) returns Array with Small'
 ```
 
 <!-- test: first-class-function.generic-instance-returned-through-an-extension-body-alias-is-identified-by-type-not-by-intern-order -->
@@ -6450,7 +6398,6 @@ end 'main'
 ```
 
 <!-- test: first-class-function.error.generic-instance-through-an-extension-body-alias-refuses-a-different-instance -->
-<!-- positions: moved -->
 ⛔ **THE NEGATIVE TWIN OF THE CASE ABOVE, so the extension-body population is pinned in BOTH polarities
 exactly as the file-scope one is.** `buildSmalls` returns `Array with Small` where `Builder` promises
 `Array with Field`; the identity carried in `FunctionAliasParam.identity` is what makes that a
@@ -6496,7 +6443,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:35:11: argument type mismatch for 'f': expected 'fn(Integer) returns FieldArray', got 'fn(Integer) returns SmallArray'
+error E3005: specs/first-class-functions/first-class-function.error.generic-instance-through-an-extension-body-alias-refuses-a-different-instance.maxon:37:11: argument type mismatch for 'f': expected 'fn(Integer) returns Array with Field', got 'fn(Integer) returns Array with Small'
 ```
 
 <!-- test: first-class-function.an-inner-function-alias-naming-self-offers-the-instance-to-an-untyped-closure -->
@@ -6709,7 +6656,6 @@ passed!
 
 
 <!-- test: error.first-class-function.a-function-field-read-through-an-instance-refuses-a-wrong-argument -->
-<!-- positions: moved -->
 ```maxon
 type Cell uses T
 	export var v as T
@@ -6735,7 +6681,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:22:7: argument type mismatch for 1: expected 'String', got 'int'
+error E3005: specs/first-class-functions/error.first-class-function.a-function-field-read-through-an-instance-refuses-a-wrong-argument.maxon:21:7: argument type mismatch for 1: expected 'String', got 'int'
 ```
 
 <!-- test: first-class-function.capturing-closure-passed-to-a-function-value -->
@@ -6952,7 +6898,6 @@ Stack trace:
 ```
 
 <!-- test: error.a-closure-literal-result-outside-its-function-types-ranged-return-is-refused -->
-<!-- positions: moved -->
 A literal is proved against the declared return type where it is written, as `return 50` from a function
 declared `returns Small` is.
 ```maxon
@@ -6969,11 +6914,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:27: Value 50 is outside the range of 'Small' (int(0 to 9))
+error E3005: specs/first-class-functions/error.a-closure-literal-result-outside-its-function-types-ranged-return-is-refused.maxon:11:33: Value 50 is outside the range of 'Small' (int(0 to 9))
 ```
 
 <!-- test: error.a-function-value-called-with-three-hundred-arguments-is-an-arity-error -->
-<!-- positions: moved -->
 A call through a function-typed parameter that writes three hundred arguments is refused as an arity mismatch, the same as one that writes two, rather than overflowing the table that tracks which argument position forwards to which parameter.
 
 ```maxon
@@ -6995,11 +6939,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:6:10: 'Op' expects 1 argument(s) but 300 were provided
+error E3036: specs/first-class-functions/error.a-function-value-called-with-three-hundred-arguments-is-an-arity-error.maxon:7:9: 'Op' expects 1 argument(s) but 300 were provided
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-written-into-a-function-typed-field-is-refused -->
-<!-- positions: moved -->
 A function-typed field is a slot with a declared shape, and a write into it is judged against that shape as a call through the field will rely on it: a one-parameter function stored in a field that declares none is refused, rather than called later with an argument nobody passed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7029,11 +6972,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:4: function type mismatch assigning to field 'op': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-written-into-a-function-typed-field-is-refused.maxon:24:4: function type mismatch assigning to field 'op': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-written-into-a-function-typed-field-through-self-is-refused -->
-<!-- positions: moved -->
 The write through `self` inside a method is the same door as the write through a variable.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7067,11 +7009,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:8: function type mismatch assigning to field 'op': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-written-into-a-function-typed-field-through-self-is-refused.maxon:22:8: function type mismatch assigning to field 'op': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-in-a-struct-literal-field-is-refused -->
-<!-- positions: moved -->
 The struct literal is the third door into the same slot.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7098,11 +7039,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:17: function type mismatch assigning to field 'op': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-in-a-struct-literal-field-is-refused.maxon:15:17: function type mismatch assigning to field 'op': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-written-into-a-tuple-element-is-refused -->
-<!-- positions: moved -->
 A tuple element declared with a function type judges a later write to it the way the tuple literal judges its initial value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7124,11 +7064,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:8: function type mismatch in a tuple element: expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-written-into-a-tuple-element-is-refused.maxon:16:4: function type mismatch assigning to field '0': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-reassigned-to-a-variable-is-refused -->
-<!-- positions: moved -->
 The variable door, which already judged the shape, stays refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7150,11 +7089,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:2: function type mismatch assigning to variable 'f': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-reassigned-to-a-variable-is-refused.maxon:16:2: function type mismatch assigning to variable 'f': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-pushed-onto-an-array-of-functions-is-refused -->
-<!-- positions: moved -->
 An array element is a slot of the container's declared element type, so `push` judges the shape.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7179,11 +7117,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:5: function type mismatch in a container element: expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-pushed-onto-an-array-of-functions-is-refused.maxon:19:5: argument type mismatch for 'value': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-set-into-an-array-of-functions-is-refused -->
-<!-- positions: moved -->
 `set` is the second mutator that writes an element of an array in place.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7208,11 +7145,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:9: function type mismatch in a container element: expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-set-into-an-array-of-functions-is-refused.maxon:19:9: argument type mismatch for 'value': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-in-an-array-literal-of-functions-is-refused -->
-<!-- positions: moved -->
 An array literal naming its element type judges every element against it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7235,11 +7171,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:35: function type mismatch in a container element: expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-in-an-array-literal-of-functions-is-refused.maxon:17:35: argument type mismatch for 'value': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-inserted-into-an-array-of-functions-is-refused -->
-<!-- positions: moved -->
 `insert` is a signatured call, so its argument is judged as any call argument is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7264,11 +7199,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:5: argument type mismatch for 'value': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-inserted-into-an-array-of-functions-is-refused.maxon:19:5: argument type mismatch for 'value': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-upserted-into-a-map-of-functions-is-refused -->
-<!-- positions: moved -->
 `upsert` is a signatured call, so its argument is judged as any call argument is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7288,7 +7222,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:4: argument type mismatch for 'value': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-upserted-into-a-map-of-functions-is-refused.maxon:14:4: argument type mismatch for 'value': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: a-function-of-the-declared-shape-is-accepted-by-every-store-into-a-function-typed-slot -->
@@ -7339,7 +7273,6 @@ end 'main'
 ```
 
 <!-- test: error.a-call-through-a-reassigned-function-typed-variable-reports-only-the-refused-assignment -->
-<!-- positions: moved -->
 A call through a function-typed variable is typed by the variable's declared function type, not by the function last assigned to it, so a refused assignment is the only diagnostic: the call is not also judged against the refused function's parameters.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7361,7 +7294,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:2: function type mismatch assigning to variable 'f': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-call-through-a-reassigned-function-typed-variable-reports-only-the-refused-assignment.maxon:16:2: function type mismatch assigning to variable 'f': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: a-call-through-a-function-typed-variable-assigned-on-one-branch-calls-the-function-it-holds -->
@@ -7400,7 +7333,6 @@ end 'main'
 ```
 
 <!-- test: error.a-call-through-a-cast-result-is-checked-against-the-cast-type -->
-<!-- positions: moved -->
 A variable bound to a refused cast is declared at the cast's function type, so a call that matches that type adds no diagnostic of its own and the cast is the only refusal.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7417,11 +7349,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:10:14: function type mismatch in cast: expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3009: specs/first-class-functions/error.a-call-through-a-cast-result-is-checked-against-the-cast-type.maxon:11:14: function type mismatch in cast: expected 'Thunk', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-over-a-narrower-parameter-is-refused-at-a-wider-function-type -->
-<!-- positions: moved -->
 Agreement is variance-aware. A function type's parameter is a place the caller writes into, so the declared parameter must fit inside the range the function itself accepts: `takesByte` accepts `0 to 255`, so it is refused as a function over an unranged `int`, whose caller may pass `1000`.
 ```maxon
 typealias Byte = int(0 to 255)
@@ -7439,11 +7370,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:10:20: function type mismatch in cast: expected 'fn(int)', got 'fn(Byte)'
+error E3009: specs/first-class-functions/error.a-function-over-a-narrower-parameter-is-refused-at-a-wider-function-type.maxon:11:20: function type mismatch in cast: expected 'Thunk', got 'fn(Byte)'
 ```
 
 <!-- test: error.a-function-over-a-wider-return-is-refused-at-a-narrower-function-type -->
-<!-- positions: moved -->
 The return slot runs the other way: the declared return must contain every value the function can return, so a function whose result is an unranged `int` is refused where a `Byte` result is declared.
 ```maxon
 typealias Byte = int(0 to 255)
@@ -7466,7 +7396,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:7:12: function type mismatch in cast: expected 'fn() returns Byte', got 'fn() returns int'
+error E3009: specs/first-class-functions/error.a-function-over-a-wider-return-is-refused-at-a-narrower-function-type.maxon:9:12: function type mismatch in cast: expected 'Narrow', got 'Wide'
 ```
 
 <!-- test: a-function-over-a-wider-parameter-and-a-narrower-return-is-accepted -->
@@ -7509,7 +7439,6 @@ end 'main'
 ```
 
 <!-- test: error.a-function-over-a-narrower-parameter-is-refused-at-a-function-typed-argument -->
-<!-- positions: moved -->
 The same variance holds at an argument door: a function over a `Byte` parameter is refused where a function over an unranged parameter is declared.
 ```maxon
 typealias Byte = int(0 to 255)
@@ -7530,11 +7459,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:2: argument type mismatch for 'g': expected 'fn(int)', got 'fn(Byte)'
+error E3005: specs/first-class-functions/error.a-function-over-a-narrower-parameter-is-refused-at-a-function-typed-argument.maxon:15:2: argument type mismatch for 'g': expected 'fn(FullRangeInt)', got 'fn(Byte)'
 ```
 
 <!-- test: error.a-function-held-at-a-function-type-is-judged-at-that-type-by-every-door -->
-<!-- positions: moved -->
 A function value held at a function type is judged at that type, not at the function behind it: `f` is held at `Thunk`, so `apply` declaring a distinct brand `Callback` of the same shape refuses it after a reassignment too, exactly as it refuses any value of type `Thunk`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7566,11 +7494,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:9: argument type mismatch for 'c': expected 'Callback', got 'Thunk'
+error E3005: specs/first-class-functions/error.a-function-held-at-a-function-type-is-judged-at-that-type-by-every-door.maxon:23:9: argument type mismatch for 'c': expected 'Callback', got 'Thunk'
 ```
 
 <!-- test: error.a-function-typed-parameter-is-judged-at-its-declared-type-at-an-argument-door -->
-<!-- positions: moved -->
 The control for the case above: a value that IS a `Thunk` is refused by `apply` the same way, with the same sentence.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7596,11 +7523,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:9: argument type mismatch for 'c': expected 'Callback', got 'Thunk'
+error E3005: specs/first-class-functions/error.a-function-typed-parameter-is-judged-at-its-declared-type-at-an-argument-door.maxon:17:9: argument type mismatch for 'c': expected 'Callback', got 'Thunk'
 ```
 
 <!-- test: error.a-closure-without-an-offered-result-does-not-fit-a-narrower-declared-result -->
-<!-- positions: moved -->
 A closure literal bound by `let` is parsed without the function type it will meet, so its result is the unranged `int` its body computes and nothing range-checks it. It therefore does not fit a function type declaring a `Byte` result, however it is passed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -7620,7 +7546,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:10: argument type mismatch for 'm': expected 'fn(Integer) returns Byte', got 'fn(Integer) returns int'
+error E3005: specs/first-class-functions/error.a-closure-without-an-offered-result-does-not-fit-a-narrower-declared-result.maxon:14:10: argument type mismatch for 'm': expected 'fn(Integer) returns Byte', got 'fn(Integer) returns int(-9223372036854775808 to 9223372036854775807)'
 ```
 
 <!-- test: a-closure-written-at-a-function-typed-field-takes-the-fields-result -->
@@ -7686,7 +7612,6 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-returned-from-a-function-declared-to-return-a-function-type-is-range-checked -->
-<!-- positions: moved -->
 The offer is what checks the returned closure: a body outside the declared `Count` range is refused at the closure.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -7704,7 +7629,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:20: Value 5000 is outside the range of 'Count' (int(0 to 1000))
+error E3005: specs/first-class-functions/error.a-closure-returned-from-a-function-declared-to-return-a-function-type-is-range-checked.maxon:7:26: Value 5000 is outside the range of 'Count' (int(0 to 1000))
 ```
 
 

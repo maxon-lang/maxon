@@ -134,7 +134,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.cpuHasAes' takes exactly 0 arguments, but 1 was given
+error E3036: specs/builtins-cpu-features/builtins-cpu-features.error.arity-checked.maxon:3:20: '__Builtins.cpuHasAes' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: builtins-cpu-features.error.refused-outside-the-library-tiers -->
@@ -147,7 +147,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:26: call to '__Builtins.cpuHasAes' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — it has no public replacement
+error E3185: specs/builtins-cpu-features/builtins-cpu-features.error.refused-outside-the-library-tiers.maxon:3:26: call to '__Builtins.cpuHasAes' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Aes.create(key)'
 ```
 
 <!-- test: builtins-cpu-features.error.rejected-on-wasm -->
@@ -218,7 +218,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.cpuHasSha' takes exactly 0 arguments, but 1 was given
+error E3036: specs/builtins-cpu-features/builtins-cpu-features.error.sha-arity-checked.maxon:3:20: '__Builtins.cpuHasSha' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: builtins-cpu-features.error.sha-rejected-on-wasm -->

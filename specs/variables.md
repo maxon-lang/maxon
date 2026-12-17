@@ -152,7 +152,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:3:11: A var cannot start from a bare number: write 'var name = expr as Type'.
+error E2004: specs/variables/error.a-local-var-bound-to-an-unheaded-array-literal.maxon:3:11: A var cannot start from 'Array with int(1 to 2)', whose numbers are of a range that no alias names: write 'var name = expr as Type'.
 ```
 
 <!-- test: error.a-let-constant-outside-a-slots-range -->
@@ -249,7 +249,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:3:10: A var cannot start from a bare number: write 'var name = expr as Type'.
+error E2004: specs/variables/error.a-local-var-bound-to-a-map-literal-of-bare-numbers.maxon:3:10: A var cannot start from 'Map with (int(1 to 2), int(10 to 20))', whose numbers are of a range that no alias names: write 'var name = expr as Type'.
 ```
 
 <!-- test: error.a-local-var-bound-to-a-map-literal-with-a-bare-key -->
@@ -262,7 +262,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:3:10: A var cannot start from a bare number: write 'var name = expr as Type'.
+error E2004: specs/variables/error.a-local-var-bound-to-a-map-literal-with-a-bare-key.maxon:3:10: A var cannot start from 'Map with (int(1 to 1), Count)', whose numbers are of a range that no alias names: write 'var name = expr as Type'.
 ```
 
 <!-- test: error.a-local-var-bound-to-a-tuple-of-bare-numbers -->
@@ -275,7 +275,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:3:10: A var cannot start from a bare number: write 'var name = expr as Type'.
+error E2004: specs/variables/error.a-local-var-bound-to-a-tuple-of-bare-numbers.maxon:3:10: A var cannot start from '(int(3 to 3), int(4 to 4))', whose numbers are of a range that no alias names: write 'var name = expr as Type'.
 ```
 
 <!-- test: a-local-var-map-of-typed-numbers-is-accepted -->

@@ -319,7 +319,6 @@ end 'main'
 
 <!-- test: error.a-frozen-argument-is-refused-where-the-parameter-is-written-through-a-let-alias -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The write through the alias counts as a write of `p`, so a frozen record cannot be passed.
 
 ```maxon
@@ -482,7 +481,6 @@ error E2013: <fragment>:14:2: 'report' is a let and cannot be reassigned
 ```
 
 <!-- test: error.reassigning-a-for-variable -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let arr = [10, 20, 30]
@@ -493,7 +491,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:6:3: 'item' is a let and cannot be reassigned
+error E2013: specs/let-reassignment-only/error.reassigning-a-for-variable.maxon:5:3: 'item' is a let and cannot be reassigned
 ```
 
 <!-- test: error.reassigning-a-tuple-element-of-a-let -->
@@ -565,7 +563,6 @@ error E2013: <fragment>:15:2: 'version' is a let field and cannot be reassigned
 ```
 
 <!-- test: error.a-let-is-passed-to-a-mutable-parameter -->
-<!-- positions: moved -->
 `setTo99` reassigns the caller's variable, and a `let` has none to give.
 
 ```maxon
@@ -582,7 +579,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:10:2: 'n' is a let and cannot be passed to the `mutable` parameter 'x'; bind it to a `var`
+error E2013: specs/let-reassignment-only/error.a-let-is-passed-to-a-mutable-parameter.maxon:10:10: 'n' cannot be changed because 'n' is a let; declare it with 'var'
 ```
 
 <!-- test: error.a-module-let-array-is-still-read-only -->
@@ -601,7 +598,6 @@ error E3207: <fragment>:5:8: 'push' needs a writable receiver; 'fixed' is immuta
 
 <!-- test: error.a-stored-map-key-is-still-read-only -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -761,7 +757,6 @@ end 'main'
 
 <!-- test: error.an-all-let-record-holding-an-array-is-not-immutable -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Every field of `Bag` is a `let`, but `items` is an array: the record is not frozen data, so it is not sent as `immutable` without `freeze`.
 
 ```maxon
@@ -898,5 +893,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:10: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/let-reassignment-only/error.a-var-bound-from-a-let-moves-it.maxon:16:10: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

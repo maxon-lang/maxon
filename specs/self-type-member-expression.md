@@ -82,7 +82,7 @@ end 'Gate'
 
 function main() returns ExitCode
 	let g = Gate.make(21)
-	return g.twin().n + 21
+	return try (g.twin().n + 21) as ExitCode otherwise panic("g.twin().n + 21 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -109,7 +109,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.two(40, b: 1).twin()
+	return try Gate.two(40, b: 1).twin() as ExitCode otherwise panic("Gate.two(40, b: 1).twin() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -136,7 +136,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.twice(21).n
+	return try Gate.twice(21).n as ExitCode otherwise panic("Gate.twice(21).n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -210,7 +210,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(42).twin()
+	return try Gate.make(42).twin() as ExitCode otherwise panic("Gate.make(42).twin() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -242,7 +242,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(1).viaClosure()
+	return try Gate.make(1).viaClosure() as ExitCode otherwise panic("Gate.make(1).viaClosure() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -271,7 +271,7 @@ end 'Box'
 typealias IntBox = Box with Num
 
 function main() returns ExitCode
-	return IntBox.twice(42).v
+	return try IntBox.twice(42).v as ExitCode otherwise panic("IntBox.twice(42).v is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -386,7 +386,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).n
+	return try Gate.make(0).n as ExitCode otherwise panic("Gate.make(0).n is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -415,7 +415,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).n
+	return try Gate.make(0).n as ExitCode otherwise panic("Gate.make(0).n is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -489,7 +489,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).n
+	return try Gate.make(0).n as ExitCode otherwise panic("Gate.make(0).n is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -614,7 +614,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).arg()
+	return try Gate.make(0).arg() as ExitCode otherwise panic("Gate.make(0).arg() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -643,7 +643,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).twin()
+	return try Gate.make(0).twin() as ExitCode otherwise panic("Gate.make(0).twin() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -672,7 +672,7 @@ end 'Holder'
 typealias NumHolder = Holder with Num
 
 function main() returns ExitCode
-	return NumHolder.make(42).twin()
+	return try NumHolder.make(42).twin() as ExitCode otherwise panic("NumHolder.make(42).twin() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -701,7 +701,7 @@ end 'Gate'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return Gate.twice(21).n
+	return try Gate.twice(21).n as ExitCode otherwise panic("Gate.twice(21).n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -778,12 +778,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:8:14: Expected '{' but got 'newline'
+error E2010: specs/self-type-member-expression/error.bare-Self-in-an-expression.maxon:8:14: Expected '{' but got '\n'
 ```
 
 <!-- test: error.Self-as-a-binding-name -->
 <!-- skip: 'Self' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- positions: moved -->
 ### `Self` cannot be bound by a `let`
 A `let`/`var`, a `for … in` variable, a struct FIELD and a top-level binding each read their name with
 the strict identifier reader, so none of them can be spelled `Self`.
@@ -1005,7 +1004,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:8:14: Expected '{' but got 'newline'
+error E2010: specs/self-type-member-expression/error.bare-Self-read-under-a-Self-named-parameter.maxon:8:14: Expected '{' but got '\n'
 ```
 
 <!-- test: enum-case-named-Self-through-Self -->
@@ -1060,7 +1059,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).twin()
+	return try Gate.make(0).twin() as ExitCode otherwise panic("Gate.make(0).twin() is not an exit code")
 end 'main'
 ```
 ```exitcode

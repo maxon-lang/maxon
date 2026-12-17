@@ -1,0 +1,94 @@
+// A kill of a process whose exit is under way, which Windows has begun to tear down and whose handle is not yet signalled, is
+// `notFound`, as one of a process that has ended is: Windows refuses TerminateProcess to such a process with ACCESS_DENIED, which
+// is no refusal of the user. A job's end, or another process's kill, leaves a process in that state for as long as its threads take
+// to leave, which a loaded machine stretches and no test can time. The program holds its
+// child there: it starts the child as its debuggee, and the system ends no debuggee until its debugger continues the debuggee's
+// exit. The child is held at its exit once after a first kill and once after it returned on its own, and each time the kill is
+// `notFound` while the process has not ended; once let go, it has ended.
+// native-only
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> killed, held at its exit: has not ended, the kill is notFound
+//> killed, let go: ended
+//> returned, held at its exit: has not ended, the kill is notFound
+//> returned, let go: ended
+
+let sleeperMode = "sleeper"
+
+let returnsMode = "returns"
+
+let sleeperMs = 60000
+
+let debugEventWaitMs = 10000 as DebuggeeWaitMs
+
+let breakpointFault = 0x80000003 as DebuggeeFaultCode
+
+function killOutcome(handle ProcessHandle) returns String
+	try handle.kill() otherwise (e) 'refused'
+		return "{e}"
+	end 'refused'
+	return "delivered"
+end 'killOutcome'
+
+function killFirst(handle ProcessHandle, killed bool)
+	if killed then try handle.kill() otherwise panic("the first kill of the debuggee was refused")
+end 'killFirst'
+
+function heldAtExit(handle ProcessHandle, label String) returns bool
+	let ended = try handle.hasEnded() otherwise panic("the debuggee cannot be read")
+	let endedText = "has ended" if ended else "has not ended"
+	print("{label}, held at its exit: {endedText}, the kill is {killOutcome(handle)}\n")
+	return true
+end 'heldAtExit'
+
+function dispositionOf(code DebuggeeFaultCode) returns DebugDisposition
+	if code == breakpointFault then return DebugDisposition.handled
+	return DebugDisposition.unhandled
+end 'dispositionOf'
+
+// trial starts this program in a mode as its debuggee and drives it to its exit, killing it first at its creation where killed is
+// true, and says what a kill of it answers while it is held there.
+function trial(mode String, killed bool, label String)
+	let me = try Process.executablePath() otherwise panic("no path of the program")
+	var arguments = StringArray.create(0)
+	arguments.push(mode.clone())
+	let pid = try Debuggee.launch(Executable.path(me), arguments: arguments, outputToError: true) otherwise panic("the debuggee does not start")
+	let handle = try Process.open(pid as Pid) otherwise panic("the debuggee {pid} cannot be opened")
+	var port = DebugPort.create()
+	var exited = false
+	while not exited 'events'
+		var disposition = DebugDisposition.handled
+		match port.waitEvent(debugEventWaitMs) 'event'
+			timedOut then panic("no debug event came from the debuggee {pid}")
+			processCreated then killFirst(handle, killed: killed)
+			processExited then exited = heldAtExit(handle, label: label)
+			exception(_, code, _) then disposition = dispositionOf(code)
+			threadCreated or
+			threadExited or
+			libraryLoaded or
+			other then break
+		end 'event'
+		if not port.continueEvent(disposition) then panic("an event of the debuggee {pid} cannot be continued")
+	end 'events'
+	port.close()
+	let found = try handle.waitExit() otherwise panic("the wait for the debuggee failed")
+	let ended = match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+	let endedText = "ended" if ended else "runs on"
+	print("{label}, let go: {endedText}\n")
+	handle.close()
+end 'trial'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'asTheChild'
+		if args.get(1) == sleeperMode then sleep(sleeperMs)
+		return 0
+	end 'asTheChild'
+	if not Scheduler.pinToMachine() then panic("no machine to pin to")
+	trial(sleeperMode, killed: true, label: "killed")
+	trial(returnsMode, killed: false, label: "returned")
+	Scheduler.unpinFromMachine()
+	return 0
+end 'main'

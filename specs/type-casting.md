@@ -438,7 +438,6 @@ error E3010: specs/type-casting/error.unneeded.same-type-byte.maxon:7:12: unneed
 
 <!-- test: error.unneeded.literal-named-argument -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 A literal cast to the type its parameter already declares converts nothing: the argument is range-checked against that type anyway.
 ```maxon
 typealias ByteCount = int(1 to 8)
@@ -462,7 +461,6 @@ error E3010: <fragment>:13:32: unneeded cast: the literal 1 already fits in 'Byt
 
 <!-- test: error.unneeded.literal-argument-through-interface -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 The same argument reached through an interface-typed receiver: the interface's declared parameter is the destination.
 ```maxon
 typealias ByteCount = int(1 to 8)
@@ -647,7 +645,6 @@ error E3010: <fragment>:9:12: unneeded cast: the literal 5 already fits in 'Real
 
 <!-- test: error.unneeded.literal-cast-to-nested-alias -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 The destination's type may be an alias declared inside an extension body.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -932,7 +929,6 @@ end 'main'
 
 <!-- test: error.unneeded.same-alias-name-with-a-contested-range -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 Two files declaring one alias name with different ranges still leave each file's alias its own, so a cast to it repeats it.
 ```maxon
 // --- file: a.maxon
@@ -1117,7 +1113,6 @@ VOCABULARY and not of one E-code. E3010 prints both sides of the cast through it
 
 <!-- test: error.unneeded.contested-alias-quoted-as-source-spells-it -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Byte = int(0 to 200)
@@ -1155,7 +1150,7 @@ end 'takes'
 function main() returns ExitCode
 	var a = Bytes.create(0)
 	a.push(7)
-	return takes(a)
+	return try takes(a) as ExitCode otherwise panic("takes(a) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1413,7 +1408,7 @@ end 'Segment'
 function main() returns ExitCode
 	let seg = Segment.create(7)
 	let w = seg.base as Wide
-	return w as ExitCode
+	return try w as ExitCode otherwise panic("w is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1453,7 +1448,6 @@ end 'main'
 ### An int alias and a float alias are two types, and the promotion does not cross them
 
 <!-- test: error.an-int-alias-does-not-reach-a-float-alias-parameter -->
-<!-- positions: moved -->
 An `Integer` is not a `Ratio`. The int→float promotion is a conversion of the VALUE; it does not change
 which type the argument carries, so the argument door refuses it as it refuses any other alias mismatch.
 ```maxon
@@ -1475,7 +1469,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:2: argument type mismatch for 'r': expected 'Ratio', got 'Integer' — 'Ratio' does not hold every value of 'Integer': cast it with 'as Ratio', which fails or converts a value outside 'Ratio', or give it a type that 'Ratio' holds
+error E3005: specs/type-casting/error.an-int-alias-does-not-reach-a-float-alias-parameter.maxon:15:2: argument type mismatch for 'r': expected 'Ratio', got 'Integer' — 'Ratio' does not hold every value of 'Integer': cast it with 'as Ratio', which fails or converts a value outside 'Ratio', or give it a type that 'Ratio' holds
 ```
 
 <!-- test: an-int-alias-reaches-a-float-alias-parameter-through-as -->
@@ -1530,7 +1524,6 @@ silence.
 
 
 <!-- test: error.a-generic-instance-is-not-a-cast-target -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1552,7 +1545,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3131: specs/type-casting/error.a-generic-instance-is-not-a-cast-target.maxon:14:12: Cannot cast to 'NarrowCol': a container's elements have a storage layout of their own, so 'WideCol' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+error E3131: specs/type-casting/error.a-generic-instance-is-not-a-cast-target.maxon:17:12: Cannot cast to 'Array with Narrow': a container's elements have a storage layout of their own, so 'Array with Wide' cannot be retagged as one — build the container with the element type you need, or convert it element by element
 ```
 
 <!-- test: a-scalar-alias-is-still-a-cast-target -->
@@ -1623,7 +1616,6 @@ end 'main'
 ```
 
 <!-- test: error.a-full-range-cast-names-its-value -->
-<!-- positions: moved -->
 A cast gives its value the alias even when the alias spans the full range.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1641,7 +1633,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/type-casting/error.a-full-range-cast-names-its-value.maxon:11:2: argument type mismatch for 'o': expected 'Other', got 'Integer' — cast the argument with 'as Other'
+error E3005: specs/type-casting/error.a-full-range-cast-names-its-value.maxon:12:2: argument type mismatch for 'o': expected 'Other', got 'Integer' — cast the argument with 'as Other'
 ```
 
 <!-- test: error.a-struct-cast-to-its-own-type-is-unneeded -->
@@ -1728,7 +1720,6 @@ error E3010: specs/type-casting/error.a-union-cast-to-its-own-type-is-unneeded.m
 
 <!-- test: error.a-top-level-cast-to-the-type-a-global-already-has-is-unneeded -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1746,7 +1737,6 @@ error E3010: specs/type-casting/error.a-top-level-cast-to-the-type-a-global-alre
 ```
 
 <!-- test: error.a-cast-of-a-cast-is-refused -->
-<!-- positions: moved -->
 A cast takes a value, never the result of another cast: cast directly to the type you want.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1764,11 +1754,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2079: <fragment>:7:20: a cast cannot take another cast as its operand — cast directly to 'Tiny'
+error E2079: specs/type-casting/error.a-cast-of-a-cast-is-refused.maxon:9:20: a cast cannot take another cast as its operand — cast directly to 'Tiny'
 ```
 
 <!-- test: error.a-parenthesized-cast-of-a-cast-is-refused -->
-<!-- positions: moved -->
 Parentheses do not change it: the operand is still a cast.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1786,11 +1775,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2079: <fragment>:7:22: a cast cannot take another cast as its operand — cast directly to 'Tiny'
+error E2079: specs/type-casting/error.a-parenthesized-cast-of-a-cast-is-refused.maxon:9:22: a cast cannot take another cast as its operand — cast directly to 'Tiny'
 ```
 
 <!-- test: error.a-top-level-cast-of-a-cast-is-refused -->
-<!-- positions: moved -->
 A file-scope initialiser is held to the same rule.
 ```maxon
 typealias Small = int(0 to 100)
@@ -1804,11 +1792,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2079: <fragment>:5:24: a cast cannot take another cast as its operand — cast directly to 'Tiny'
+error E2079: specs/type-casting/error.a-top-level-cast-of-a-cast-is-refused.maxon:6:24: a cast cannot take another cast as its operand — cast directly to 'Tiny'
 ```
 
 <!-- test: error.a-top-level-parenthesized-cast-of-a-cast-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -1821,7 +1808,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2079: <fragment>:5:26: a cast cannot take another cast as its operand — cast directly to 'Tiny'
+error E2079: specs/type-casting/error.a-top-level-parenthesized-cast-of-a-cast-is-refused.maxon:6:26: a cast cannot take another cast as its operand — cast directly to 'Tiny'
 ```
 
 <!-- test: a-top-level-cast-of-a-negated-cast-is-allowed -->
@@ -1842,7 +1829,6 @@ end 'main'
 ```
 
 <!-- test: error.a-top-level-negated-constant-is-range-checked-after-the-negation -->
-<!-- positions: moved -->
 A cast applies to the whole negation, so `-K as Small` checks `-5`, at file scope as in a body.
 ```maxon
 typealias Small = int(0 to 100)
@@ -1856,12 +1842,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:5:12: Value -5 is outside the range of 'Small' (int(0 to 100))
+error E3005: specs/type-casting/error.a-top-level-negated-constant-is-range-checked-after-the-negation.maxon:6:12: Value -5 is outside the range of 'Small' (int(0 to 100))
 ```
 
 <!-- test: error.unneeded.let-cast-argument-of-a-method -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 A method call's arguments are matched against the method's own parameters, receiver aside: each `let` cast names the alias of the parameter it is passed to, so both casts are unneeded.
 ```maxon
 typealias Small = int(0 to 100)

@@ -380,7 +380,7 @@ end 'choose'
 
 function main() returns ExitCode
 	let base = "twelve chars"
-	return (choose(base, ok: false) + choose(base, ok: true)) as ExitCode
+	return try (choose(base, ok: false) + choose(base, ok: true)) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -410,7 +410,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3900: <fragment>:12:33: 'base' is borrowed, not owned, so it cannot be moved into the result of a 'try'
+error E3900: specs/try-otherwise-value-flow/a-borrowed-fallback-cannot-be-moved-into-the-result-of-a-try.maxon:12:33: 'base' is borrowed, not owned, so it cannot be moved into the result of a 'try'; use 'base.clone()' to give it its own copy
 ```
 
 <!-- test: a-range-checked-division-under-a-try-keeps-its-otherwise -->

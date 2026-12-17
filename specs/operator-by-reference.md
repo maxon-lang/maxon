@@ -21,7 +21,6 @@ reference (`witness-by-reference.md`).
 ## Tests
 
 <!-- test: operator-by-reference.error.a-write-through-a-helper-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(i64.min to i64.max)
 
@@ -75,11 +74,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:8:3: 'other' is a parameter and cannot be reassigned; mark it mutable or copy it into a local var
+error E2013: specs/operator-by-reference/operator-by-reference.error.an-enum-conformer-may-not-reassign-its-operand.maxon:8:3: 'other' cannot be changed because 'other' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: operator-by-reference.error.an-enum-conformer-marking-its-operand-mutable-does-not-conform -->
-<!-- positions: moved -->
 A `mutable` marker is part of the requirement's signature, and `equals(other Self)` is unmarked, so a conformer that marks its operand does not implement it.
 ```maxon
 enum Shade implements Equatable
@@ -99,8 +97,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:2:6: Partial interface implementation: type 'Shade' has 1 method(s) with wrong signature:
-  - equals(other mutable Shade) returns bool (expected equals(other Self) returns bool)
+error E3016: specs/operator-by-reference/operator-by-reference.error.an-enum-conformer-marking-its-operand-mutable-does-not-conform.maxon:2:6: Partial interface implementation: type 'Shade' has 1 method(s) with wrong signature:
+  - equals(other mutable Shade) returns bool (expected equals(other Shade) returns bool)
 ```
 
 <!-- test: operator-by-reference.error.a-conformer-through-an-extending-interface-may-not-write-its-operand -->
@@ -397,7 +395,6 @@ error E3187: <fragment>:11:11: 'Tagged.equals' writes its parameter 'other', but
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-grow-a-container-its-operand-holds -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -423,11 +420,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3187: <fragment>:12:11: 'Bag.equals' writes its parameter 'other', but a method behind the comparison operators may not modify its operand — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
+error E3187: specs/operator-by-reference/operator-by-reference.error.a-comparison-method-may-not-grow-a-container-its-operand-holds.maxon:13:11: 'Bag.equals' writes its parameter 'other', but a method behind the comparison operators may not modify its operand — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-hand-its-operand-to-a-writer -->
-<!-- positions: moved -->
 The write is found through the call graph: `equals` hands its operand to a method that writes a field of it.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -487,7 +483,6 @@ error E3187: <fragment>:11:11: 'Tagged.equals' writes its receiver, but a method
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-grow-a-container-its-receiver-holds -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -513,11 +508,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3187: <fragment>:12:11: 'Bag.equals' writes its receiver, but a method behind the comparison operators may not modify its receiver — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
+error E3187: specs/operator-by-reference/operator-by-reference.error.a-comparison-method-may-not-grow-a-container-its-receiver-holds.maxon:13:11: 'Bag.equals' writes its receiver, but a method behind the comparison operators may not modify its receiver — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-call-a-helper-that-writes-its-receiver -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -550,7 +544,6 @@ error E3187: <fragment>:15:11: 'Tagged.equals' writes its receiver, but a method
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-reach-a-writing-requirement-through-its-receiver -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so a write that only an instance reaches is not seen in the body and the method is no write by reference (E3187), where maxon follows the conformer's own write in each instance (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 `self.item.reset()` is a witness call whose conformer writes its own receiver, and that receiver lies within `self`.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -599,7 +592,6 @@ error E3187: <fragment>:27:11: 'Holder.equals' writes its receiver, but a method
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-reach-a-writing-requirement-through-its-operand -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so a write that only an instance reaches is not seen in the body and the method is no write by reference (E3187), where maxon follows the conformer's own write in each instance (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 `other.item.reset()` is a witness call whose conformer writes its own receiver, and that receiver lies within `other`.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -647,7 +639,6 @@ error E3187: <fragment>:27:11: 'Holder.equals' writes its parameter 'other', but
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-write-its-operand-through-a-closure -->
-<!-- positions: moved -->
 The closure captures `other` and the call inside it writes `other`'s record.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -682,7 +673,6 @@ error E3187: <fragment>:16:11: 'Tagged.equals' writes its parameter 'other', but
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-write-its-receiver-through-a-closure -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 

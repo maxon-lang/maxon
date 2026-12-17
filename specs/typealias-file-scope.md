@@ -173,7 +173,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: a/<fragment>:6:14: Value 600 is outside the range of 'a.Limit' (int(0 to 200))
+error E3005: a/specs/typealias-file-scope/narrow-file-cast-still-rejected.maxon:6:14: Value 600 is outside the range of 'Limit' (int(0 to 200))
 ```
 
 
@@ -368,7 +368,6 @@ end 'main'
 
 
 <!-- test: error.file-private-alias-still-binds-in-its-own-file -->
-<!-- positions: moved -->
 The direction the rule must not overreach into: an author declaration beats the library's. `main.maxon`
 declares `Codepoint` unmarked and sees no other author `Codepoint`, so `narrow`'s parameter means
 `int(0 to 100)` **in `main.maxon`** — the library's declaration does not widen it. Only a file that sees
@@ -392,7 +391,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:16:25: Value 150 is outside the range of 'app.Codepoint' (int(0 to 100))
+error E3005: app/specs/typealias-file-scope/error.file-private-alias-still-binds-in-its-own-file.maxon:16:29: Value 150 is outside the range of 'Codepoint' (int(0 to 100))
 ```
 
 ### ⛔⛔ AN ARM-SERVED DOOR RESOLVES ITS ALIAS IN THE *CALLEE'S* FILE, AND THE ANSWER HAS TO TRAVEL
@@ -449,7 +448,6 @@ end 'main'
 ```
 
 <!-- test: error.a-contested-element-index-still-governs-its-own-file -->
-<!-- positions: moved -->
 The direction the rule must not overreach into — `error.unmarked-alias-still-binds-in-its-own-file`
 one door over. `main.maxon`'s `ElementIndex` means `int(0 to 3)` for `main.maxon`'s OWN cast, even though the
 same name does not reach `Array.get`. If this case stops being an error, resolution has stopped being by
@@ -471,7 +469,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:15: Value 9 is outside the range of 'ElementIndex' (int(0 to 3))
+error E3005: specs/typealias-file-scope/error.a-contested-element-index-still-governs-its-own-file.maxon:12:15: Value 9 is outside the range of 'ElementIndex' (int(0 to 3))
 ```
 
 
@@ -626,7 +624,7 @@ typealias Counts = Array with a.Tally
 function main() returns ExitCode
 	var c = Counts.create(0)
 	c.push(2)
-	return a.fromA() + (c.get(0))
+	return try (a.fromA() + (c.get(0))) as ExitCode otherwise panic("a.fromA() + (c.get(0)) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -679,7 +677,6 @@ end 'main'
 
 
 <!-- test: error.a-contested-alias-is-quoted-as-source-spells-it -->
-<!-- positions: moved -->
 A diagnostic names a declaration back at the author, and the compiler's contest mint (`Byte$300_1000`)
 is a name NO SOURCE LINE HOLDS. The narrowing E3005 and the `otherwise` E3005 are worded in one place
 and share the strip, so one alias prints one way whichever of the two an out-of-range value meets. Both
@@ -707,7 +704,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:18:11: otherwise value 0 is outside the range of 'Byte' (int(300 to 1000))
+error E3005: specs/typealias-file-scope/error.a-contested-alias-is-quoted-as-source-spells-it.maxon:19:11: otherwise value 0 is outside the range of 'Byte' (int(300 to 1000))
 ```
 
 
@@ -807,7 +804,6 @@ end 'main'
 
 <!-- test: error.cross-file-generic-alias-cycle-is-a-type-cycle -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project, and a typealias is its module's, where maxon's E3091 for a cycle through type arguments rests on two files of a directory declaring its names (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 ⛔ **A CYCLE THROUGH A CONTESTED ARGUMENT IS A TYPE CYCLE.** The mint a contested argument gets is derived
 from that argument's instance, so each pass of the contest adds one nesting level — bounded on an acyclic
 declaration graph by its depth, and unbounded on a cyclic one. `a.maxon` closes a cycle between its own
@@ -844,7 +840,6 @@ error E3091: a/<fragment>:3:11: typealias 'P' forms a type cycle: its type argum
 ```
 
 <!-- test: error.cross-file-generic-alias-cycle-through-one-contested-name -->
-<!-- positions: moved -->
 A cycle through exactly one contested name. `a.maxon` closes `A` and `B` over each other and `main.maxon` declares
 its own `B`, so `B` is the only contested name in the loop. The cycle is reported against the declaration in
 `a.maxon`, whichever order the files and declarations are read in.
@@ -869,7 +864,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2012: a/<fragment>:4:11: Circular typealias dependency: B
+error E2012: a/specs/typealias-file-scope/error.cross-file-generic-alias-cycle-through-one-contested-name.maxon:5:26: Circular typealias dependency: A -> B -> A
 ```
 
 
@@ -984,7 +979,6 @@ end 'main'
 
 <!-- test: error.contested-generic-alias-at-the-opaque-copy-gate -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The twin of the case above at the OTHER reader-free classifier: `typeSupportsDeepClone` carries the identical
 `isGenericAlias → genericAliasInstance` arm, and `requireOpaqueArrayCopyable` drives it over the same
@@ -2437,7 +2431,6 @@ end 'main'
 
 <!-- test: error.an-exported-interface-instance-over-a-file-private-argument-is-refused -->
 <!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-<!-- positions: moved -->
 `lib/b.maxon` and `app/main.maxon` each declare an unmarked `Measure` and `Items`, and `ItemsSource` is `Source with Items` of `lib/b.maxon`'s. An exported alias and an exported function cannot name an unmarked alias, so both are refused and no dispatch through `ItemsSource` reaches `app/main.maxon`'s own `Items`.
 ```maxon
 // --- file: lib/b.maxon
@@ -2489,7 +2482,6 @@ error E3167: lib/<fragment>:24:17: exported function 'lib.makeSource' names unex
 ```
 
 <!-- test: error.an-array-literal-stored-into-another-files-field-is-refused-at-the-field -->
-<!-- positions: moved -->
 `lib/bag.maxon` and `app/main.maxon` each declare an unmarked `Measure` and `Items`. `Bag.items` is typed by `lib/bag.maxon`'s `Items`, and an exported field cannot be typed by an unmarked alias, so no array literal can be stored into it from another file.
 ```maxon
 // --- file: lib/bag.maxon
@@ -2525,7 +2517,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: lib/<fragment>:7:22: exported field 'lib.Bag.items' names unexported typealias 'Items' in its type
+error E3167: lib/specs/typealias-file-scope/error.an-array-literal-stored-into-another-files-field-is-refused-at-the-field.maxon:8:22: exported field 'lib.Bag.items' names unexported typealias 'Items' in its type
 ```
 
 <!-- test: two-readers-in-two-directories-each-instantiate-their-own-directorys-alias -->
@@ -2574,7 +2566,6 @@ end 'main'
 
 <!-- test: error.a-hidden-alias-named-before-a-same-named-member-is-refused -->
 <!-- skip: language difference: modules are Go's and another module's names are always qualified, so a bare name never reaches another module, and a type's nested declaration is in scope through its whole body, where maxon walks a body in order and reaches the hidden file-scope name (docs/DIFFERENCES.md: modules are Go's) -->
-<!-- positions: moved -->
 A field written before its type's own nested `Idx` does not name that member — the body walk has not reached
 it — so it names the file-scope `Idx`, which another directory keeps unexported.
 ```maxon
@@ -2652,7 +2643,6 @@ two types: they meet only through a cast. Each declaring file sees the other dir
 names the other through its directory (`beta.Integer`); its bare `Integer` is its own.
 
 <!-- test: error.two-same-range-declarations-are-two-types-at-an-operator -->
-<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2676,11 +2666,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:18:20: operator '+' requires both operands to be the same type: 'alpha.Integer' and 'beta.Integer' are different typealiases — cast one side with 'as'
+error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-an-operator.maxon:18:26: operator '+' requires both operands to be the same type: 'Integer (declared in the module alpha)' and 'Integer (declared in the module beta)' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: error.two-same-range-declarations-are-two-types-at-an-argument -->
-<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2704,7 +2693,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:19:10: argument type mismatch for 'v': expected 'beta.Integer', got 'alpha.Integer' — cast the argument with 'as beta.Integer'
+error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-an-argument.maxon:19:15: argument type mismatch for 'v': expected 'Integer (declared in the module beta)', got 'Integer (declared in the module alpha)'
 ```
 
 <!-- test: a-return-converts-between-two-same-range-declarations -->
@@ -2744,7 +2733,6 @@ end 'main'
 ```
 
 <!-- test: error.two-same-range-declarations-do-not-join -->
-<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2768,11 +2756,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: <fragment>:18:18: ternary expression type mismatch: true branch is 'alpha.Integer' but false branch is 'beta.Integer'
+error E2028: specs/typealias-file-scope/error.two-same-range-declarations-do-not-join.maxon:18:24: ternary expression type mismatch: true branch is 'Integer (declared in the module alpha)' but false branch is 'Integer (declared in the module beta)'
 ```
 
 <!-- test: error.two-same-range-declarations-do-not-join-in-a-match -->
-<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2808,11 +2795,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:23:10: match arms give incompatible types: 'beta.Integer' vs 'alpha.Integer'
+error E3005: specs/typealias-file-scope/error.two-same-range-declarations-do-not-join-in-a-match.maxon:23:10: match arms give incompatible types: 'Integer (declared in the module beta)' vs 'Integer (declared in the module alpha)'
 ```
 
 <!-- test: error.two-same-range-declarations-are-two-types-at-a-field-store -->
-<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2848,7 +2834,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:8: cannot assign a value of type 'alpha.Integer' to field 'v' of 'Holder', which holds 'beta.Integer' — cast the value with 'as beta.Integer'
+error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-a-field-store.maxon:25:8: cannot assign a value of type 'Integer (declared in the module alpha)' to field 'v' of 'Holder', which holds 'Integer (declared in the module beta)'
 ```
 
 <!-- test: a-cast-between-two-same-range-declarations-converts -->
@@ -2883,7 +2869,6 @@ end 'main'
 ```
 
 <!-- test: error.a-files-own-declaration-is-another-type-than-the-visible-one -->
-<!-- positions: moved -->
 `main.maxon` declares its own `Integer` and sees `alpha`'s exported one. Its own wins the bare name, so
 `2 as Integer` is `main.maxon`'s, a type of its own that `alpha`'s `pickA` result does not meet at `+`.
 ```maxon
@@ -2904,7 +2889,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:13:18: operator '+' requires both operands to be the same type: 'alpha.Integer' and 'Integer' are different typealiases — cast one side with 'as'
+error E3005: specs/typealias-file-scope/error.a-files-own-declaration-is-another-type-than-the-visible-one.maxon:13:24: operator '+' requires both operands to be the same type: 'Integer (declared in the module alpha)' and 'Integer (declared in main.maxon)' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: a-library-alias-never-makes-an-authors-name-ambiguous -->
@@ -2992,7 +2977,7 @@ end 'Holder'
 
 export function cellValue() returns ExitCode
 	let cell = Holder.create(2 as Small)
-	return cell.n as ExitCode
+	return try cell.n as ExitCode otherwise panic("cell.n is not an exit code")
 end 'cellValue'
 
 // --- file: nnominal/n-nominal.maxon
@@ -3038,7 +3023,7 @@ end 'Holder'
 
 export function cellValue() returns ExitCode
 	let cell = Holder.create(2 as Small)
-	return cell.n as ExitCode
+	return try cell.n as ExitCode otherwise panic("cell.n is not an exit code")
 end 'cellValue'
 
 // --- file: nnominal/n-nominal.maxon

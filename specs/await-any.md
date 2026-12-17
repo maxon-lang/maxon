@@ -930,11 +930,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:25: '__Builtins.awaitAny' takes exactly 1 argument, but 0 were given
+error E3036: specs/await-any/await-any.arity-checked.maxon:3:25: '__Builtins.awaitAny' expects 1 argument(s) but 0 were provided
 ```
 
 <!-- test: await-any.error.operand-type -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The argument must be an array whose element type is a `Promise with …`. An `Array with Integer` carries
 plain numbers, and reading one as a green-thread handle would dereference an integer — so it is refused at
@@ -952,12 +951,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:25: '__Builtins.awaitAny' requires a promise array — an `Array` whose element type is a `Promise with …`, but its argument is IntArray
+error E3005: specs/await-any/await-any.error.operand-type.maxon:9:25: '__Builtins.awaitAny' requires a promise array — an `Array` whose element type is a `Promise with …`, but its argument is Array with Integer
 ```
 
 <!-- test: await-any.error.rejected-on-wasm -->
 <!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A WASI component has no addressable call stack for a context switch to move, so it has no green-thread
 scheduler and a program that selects over promises is refused at its own source span with `E3104` naming

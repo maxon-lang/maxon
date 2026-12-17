@@ -693,7 +693,6 @@ witness=4000000000
 ```
 
 <!-- test: where-clauses.error.instantiate-nonconforming -->
-<!-- positions: moved -->
 A concrete argument that does not implement the constrained interface is rejected at the instantiation (E3017).
 ```maxon
 typealias Code = int(0 to u32.max)
@@ -725,11 +724,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:22:11: Type 'Plain' does not satisfy constraint 'Digest' required by type parameter 'T' of 'Box'
+error E3017: specs/where-clauses/where-clauses.error.instantiate-nonconforming.maxon:24:11: 'Plain' must be Digest for 'T': declare 'type Plain implements Digest' and add the method(s) digest
 ```
 
 <!-- test: error.a-where-constraint-is-checked-at-an-INFERRED-instantiation -->
-<!-- positions: moved -->
 ⭐⭐ **AN INSTANTIATION NEED NOT BE SPELLED, AND THE ONE THAT IS NOT IS CHECKED TOO.**
 `checkWhereConstraints` walks the instantiation SITES a program records, and a `typealias` is only one of
 the provenances that mints one — a bare generic factory binding `T` from its own argument mints another.
@@ -763,11 +761,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:21:14: Type 'Whole' does not satisfy constraint 'Sized' required by type parameter 'T' of 'Box'
+error E3017: specs/where-clauses/error.a-where-constraint-is-checked-at-an-INFERRED-instantiation.maxon:21:14: 'Whole' is built in and implements no interface, so it cannot be Sized for 'T'; declare 'extension int implements Sized', or wrap it in a type of your own that declares 'implements Sized'
 ```
 
 <!-- test: where-clauses.error.witness-arg-missing-label -->
-<!-- positions: moved -->
 The label grammar is the SAME rule at a witness dispatch as anywhere else: arguments 2 and later must carry
 a `name:` label. `parseWitnessMethodOnValue` parses its arguments through the label rule rather than a bare
 comma loop that would silently accept this call. E2053 is raised by `consumeArgLabel` — the one copy
@@ -814,11 +811,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2053: <fragment>:24:27: the second and later arguments must be named ('name: value')
+error E2053: specs/where-clauses/where-clauses.error.witness-arg-missing-label.maxon:28:27: the second and later arguments must be named ('name: value')
 ```
 
 <!-- test: where-clauses.error.witness-too-few-args -->
-<!-- positions: moved -->
 An UNDER-SUPPLIED witness dispatch is E3036, from the same `slotCallArgs` a direct call is checked by.
 Without an arity check the missing actual would leave an uninitialised register in the argument slot and
 the call would return it, so the program would compile clean and exit on garbage.
@@ -865,11 +861,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:24:20: 'Adder.add' expects 2 argument(s) but 1 were provided
+error E3036: specs/where-clauses/where-clauses.error.witness-too-few-args.maxon:28:20: 'T.add' expects 2 argument(s) but 1 were provided
 ```
 
 <!-- test: where-clauses.error.witness-too-many-args -->
-<!-- positions: moved -->
 The other direction of the same check: one declared formal, two actuals. Arity is tested BEFORE any label is
 resolved (`slotCallArgs`'s first act), so the surplus argument is reported as an arity error and not as an
 unknown label — the same order a direct call is checked in.
@@ -915,11 +910,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:24:20: 'Adder.add' expects 1 argument(s) but 2 were provided
+error E3036: specs/where-clauses/where-clauses.error.witness-too-many-args.maxon:28:20: 'T.add' expects 1 argument(s) but 2 were provided
 ```
 
 <!-- test: where-clauses.error.witness-unknown-label -->
-<!-- positions: moved -->
 A label naming no parameter of the INTERFACE method is E3037. The vocabulary is the interface's, not the
 conformer's — under dictionary-passing the shared body has no concrete callee to ask, and conformance
 compares arity and types only, so several conformers may spell their parameters differently.
@@ -965,11 +959,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3037: <fragment>:24:27: 'Adder.add' has no parameter named 'zzz'
+error E3037: specs/where-clauses/where-clauses.error.witness-unknown-label.maxon:28:27: 'T.add' has no parameter named 'zzz'
 ```
 
 <!-- test: where-clauses.error.witness-duplicate-label -->
-<!-- positions: moved -->
 Two actuals targeting ONE formal is E3038: the positional first argument fills parameter `a`, and the label
 `a:` names the position it already holds. Arity matches, so only the slotting can see it.
 ```maxon
@@ -1014,11 +1007,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3038: <fragment>:24:27: duplicate argument for parameter 'a' of 'Adder.add'
+error E3038: specs/where-clauses/where-clauses.error.witness-duplicate-label.maxon:28:27: duplicate argument for parameter 'a' of 'T.add'
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-arity -->
-<!-- positions: moved -->
 A constraint whose method has the protocol's NAME and the protocol's RESULT but the wrong ARITY is not the
 protocol, and `==` may not dispatch it. An operator has exactly one operand to give, so the formal count is
 as much a part of "is this `Equatable`?" as the result type and the (absent) `throws` clause are —
@@ -1067,11 +1059,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:17: Operator '==' requires type parameter 'T' to be constrained with 'where T is Equatable'
+error E3005: specs/where-clauses/where-clauses.error.operator-witness-wrong-arity.maxon:29:17: Operator '==' requires type parameter 'T' to be constrained with 'where T is Equatable'
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-formal-type -->
-<!-- positions: moved -->
 A constraint whose method has the protocol's NAME, the protocol's RESULT and the protocol's ARITY but
 declares its formal as something other than `Self` is not the protocol either — the FOURTH hole in the same
 wall, and the twin of `operator-witness-wrong-arity` above. An operator's one operand is a value of `T`, so
@@ -1122,11 +1113,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:17: Operator '==' requires type parameter 'T' to be constrained with 'where T is Equatable'
+error E3005: specs/where-clauses/where-clauses.error.operator-witness-wrong-formal-type.maxon:29:17: argument type mismatch for 'other': expected 'Integer', got 'type parameter': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-formal-type-comparable -->
-<!-- positions: moved -->
 The `Comparable` half of `operator-witness-wrong-formal-type`, so the check is pinned for BOTH protocols
 rather than only one — `<`/`>`/`<=`/`>=` read the same formals off the same
 synthesized interface, and a `compare` taking anything but `Self` is no more `Comparable` than a
@@ -1170,7 +1160,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:17: Operator '<' requires type parameter 'T' to be constrained with 'where T is Comparable'
+error E3005: specs/where-clauses/where-clauses.error.operator-witness-wrong-formal-type-comparable.maxon:29:17: argument type mismatch for 'other': expected 'Integer', got 'type parameter': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: witness-mutation-of-let-argument-is-written -->
@@ -1492,7 +1482,6 @@ end 'main'
 ```
 
 <!-- test: where-clauses.error.witness-return-keeps-the-requirements-alias -->
-<!-- positions: moved -->
 A requirement's declared return alias is the type of the call's result, through a `where T is Maker`
 type parameter exactly as through a direct call: `Other` is a second alias of the same instance, so the
 result of `self.item.make()` does not fit an `Other` parameter.
@@ -1544,7 +1533,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/where-clauses/where-clauses.error.witness-return-keeps-the-requirements-alias.maxon:36:10: argument type mismatch for 'xs': expected 'Other', got 'IntArray'
+error E3005: specs/where-clauses/where-clauses.error.witness-return-keeps-the-requirements-alias.maxon:38:10: argument type mismatch for 'xs': expected 'Other', got 'IntArray'
 ```
 
 <!-- test: where-clauses.witness-requirement-returning-byte-array-throws-through-two-conformers -->
@@ -1710,7 +1699,6 @@ shape with the broken `interface` in a LATER FILE reports the same two.
 
 <!-- test: where-clauses.error.constraint-interface-unreadable -->
 <!-- skip: language difference: the use of an interface that a syntax error abandoned is a consequence of that error, which is not reported again, where maxon adds an E2015 at the use (docs/DIFFERENCES.md: The use of an interface that a syntax error abandoned is a consequence of that error) -->
-<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1963,7 +1951,7 @@ typealias WidgetBox = Box with Widget
 
 function main() returns ExitCode
 	let b = WidgetBox.create(Widget.create(0))
-	return b.digits()
+	return try b.digits() as ExitCode otherwise panic("b.digits() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2039,7 +2027,7 @@ end 'Box'
 typealias WidgetBox = Box with Widget
 
 function main() returns ExitCode
-	return WidgetBox.create(Widget.create(0)).go()
+	return try WidgetBox.create(Widget.create(0)).go() as ExitCode otherwise panic("WidgetBox.create(Widget.create(0)).go() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2103,7 +2091,7 @@ end 'Pair'
 typealias WidgetPair = Pair with Widget
 
 function main() returns ExitCode
-	return WidgetPair.create(Widget.create(3), b: Widget.create(3)).go()
+	return try WidgetPair.create(Widget.create(3), b: Widget.create(3)).go() as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2118,7 +2106,6 @@ and the sentence is TRUE of every interface in the chain. Without this the two c
 satisfied by a resolver that had simply stopped refusing anything. Target-independent.
 
 <!-- test: where-clauses.error.no-constraint-declares-method -->
-<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2161,7 +2148,7 @@ end 'Box'
 typealias WidgetBox = Box with Widget
 
 function main() returns ExitCode
-	return WidgetBox.create(Widget.create(7)).go() as ExitCode
+	return try WidgetBox.create(Widget.create(7)).go() as ExitCode otherwise panic("WidgetBox.create(Widget.create(7)).go() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -2178,7 +2165,6 @@ which is the interface the author has to edit, and spells each through `assemble
 `name(p t) returns r` the conformance diagnostics already print a requirement with. Target-independent.
 
 <!-- test: where-clauses.error.ambiguous-inherited-requirement -->
-<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2217,7 +2203,7 @@ end 'Box'
 typealias WidgetBox = Box with Widget
 
 function main() returns ExitCode
-	return WidgetBox.create(Widget.create(7)).go() as ExitCode
+	return try WidgetBox.create(Widget.create(7)).go() as ExitCode otherwise panic("WidgetBox.create(Widget.create(7)).go() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -2242,7 +2228,6 @@ distinct conformers' impls, so "both are `Equatable`" does not make them interch
 would silently take whichever was written first. Same E3114 as the `.method()` form. Target-independent.
 
 <!-- test: where-clauses.error.ambiguous-operator-witness -->
-<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2282,7 +2267,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3114: <fragment>:29:17: 'equals' taking 1 argument(s) is provided by both Equatable.equals(other Self) returns bool and AlsoEquatable.equals(other Self) returns bool through the constraints on type parameter 'T' — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints
+error E3114: specs/where-clauses/where-clauses.error.ambiguous-operator-witness.maxon:29:17: the bounds 'Equatable' and 'AlsoEquatable' of 'T' both declare 'equals'; keep only one bound that declares it
 ```
 
 ### A `static` requirement is NOT reachable through a type parameter
@@ -2301,7 +2286,6 @@ receiver as an argument), and E2015's `no `where` constraint … declares a meth
 the constraint declares it, as a static. Target-independent.
 
 <!-- test: where-clauses.error.static-requirement-through-type-param -->
-<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2341,7 +2325,7 @@ end 'Box'
 typealias WidgetBox = Box with Widget
 
 function main() returns ExitCode
-	return WidgetBox.create(Widget.create(7)).go() as ExitCode
+	return try WidgetBox.create(Widget.create(7)).go() as ExitCode otherwise panic("WidgetBox.create(Widget.create(7)).go() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -2395,7 +2379,7 @@ end 'Box'
 typealias WidgetBox = Box with Widget
 
 function main() returns ExitCode
-	return WidgetBox.create(Widget.create(2)).go()
+	return try WidgetBox.create(Widget.create(2)).go() as ExitCode otherwise panic("WidgetBox.create(Widget.create(2)).go() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2414,7 +2398,6 @@ wrong-arity one, so it takes the same E3005 those take: the author's cure is the
 same sentence. Target-independent.
 
 <!-- test: where-clauses.error.static-operator-witness -->
-<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2472,7 +2455,6 @@ The count is what tells the two apart from a real arity error: the requirement i
 call supplies, so the receiver kind is reported and the argument count never comes up. Target-independent.
 
 <!-- test: where-clauses.error.static-requirement-wrong-arity-at-call -->
-<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2502,7 +2484,6 @@ Two constraints supplying one `static` name are not an AMBIGUITY — there is no
 because neither of them was ever reachable. Naming the first is the whole answer. Target-independent.
 
 <!-- test: where-clauses.error.two-static-requirements-through-type-param -->
-<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2626,7 +2607,6 @@ end 'main'
 Using a type that doesn't implement Hashable as a Map key should produce a compile error:
 
 <!-- test: where-clauses.constraint-violation -->
-<!-- positions: moved -->
 ⚠ **TWO LINES, BECAUSE `Map` DECLARES TWO CONSTRAINTS.** `stdlib/Map.maxon:21` spells
 `where Key is Hashable and Equatable`, and `NotHashable` meets neither — so the compiler reports both.
 Every unmet constraint is a separate thing the author has to supply.
@@ -2646,8 +2626,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:9:11: Type 'NotHashable' does not satisfy constraint 'Hashable' required by type parameter 'Key' of 'Map'
-error E3017: <fragment>:9:11: Type 'NotHashable' does not satisfy constraint 'Equatable' required by type parameter 'Key' of 'Map'
+error E3017: specs/where-clauses/where-clauses.constraint-violation.maxon:9:11: 'NotHashable' must be Equatable for 'Key': declare 'type NotHashable implements stdlib.core.Equatable' and add the method(s) equals
+error E3017: specs/where-clauses/where-clauses.constraint-violation.maxon:9:11: 'NotHashable' must be Hashable for 'Key': declare 'type NotHashable implements stdlib.core.Hashable' and add the method(s) hash
 ```
 
 ### Where clause constraint violation in an instance written inline
@@ -2673,8 +2653,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:8:33: Type 'Unhashable' does not satisfy constraint 'Hashable' required by type parameter 'Key' of 'Map'
-error E3017: <fragment>:8:33: Type 'Unhashable' does not satisfy constraint 'Equatable' required by type parameter 'Key' of 'Map'
+error E3017: specs/where-clauses/where-clauses.constraint-violation-in-an-inline-instance.maxon:8:33: 'Unhashable' must be Equatable for 'Key': declare 'type Unhashable implements stdlib.core.Equatable' and add the method(s) equals
+error E3017: specs/where-clauses/where-clauses.constraint-violation-in-an-inline-instance.maxon:8:33: 'Unhashable' must be Hashable for 'Key': declare 'type Unhashable implements stdlib.core.Hashable' and add the method(s) hash
 ```
 
 ### User-defined type with where clause
@@ -2780,7 +2760,6 @@ end 'main'
 ### Where clause violation with and - missing one interface
 
 <!-- test: where-clauses.and-violation -->
-<!-- positions: moved -->
 
 ```maxon
 
@@ -2811,7 +2790,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: specs/where-clauses/where-clauses.and-violation.maxon:23:11: Type 'OnlyFoo' does not satisfy constraint 'Bar' required by type parameter 'T' of 'NeedsBoth'
+error E3017: specs/where-clauses/where-clauses.and-violation.maxon:23:11: 'OnlyFoo' must be Bar for 'T': declare 'type OnlyFoo implements Bar' and add the method(s) bar
 ```
 
 ### Equality on unconstrained type parameter requires Equatable
@@ -2819,7 +2798,6 @@ error E3017: specs/where-clauses/where-clauses.and-violation.maxon:23:11: Type '
 Using `==` or `!=` on a type parameter that isn't constrained with `where T is Equatable` should produce a compile error:
 
 <!-- test: where-clauses.eq-requires-equatable -->
-<!-- positions: moved -->
 ```maxon
 type Box uses T
 	var item as T
@@ -2834,7 +2812,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/where-clauses/where-clauses.eq-requires-equatable.maxon:6:17: Operator '==' requires type parameter 'T' to be constrained with 'where T is Equatable'
+error E3005: specs/where-clauses/where-clauses.eq-requires-equatable.maxon:6:15: Operator '==' requires type parameter 'T' to be constrained with 'where T is Equatable'
 ```
 
 ### Equality on Equatable-constrained type parameter compiles
@@ -2906,7 +2884,7 @@ typealias H = Holder with Integer
 
 function main() returns ExitCode
 	let h = H.of(41)
-	return h.digest()
+	return try h.digest() as ExitCode otherwise panic("h.digest() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -3016,7 +2994,6 @@ true
 
 <!-- test: where-clauses.error.a-closure-calling-a-witness-only-static-is-refused -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 `hashOf` dispatches through `Holder`'s constraints and so takes the tables from its call site. A closure inherits a witness table only for a direct dispatch, so it has none to hand `Self.hashOf`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3054,7 +3031,6 @@ error E2015: <fragment>:12:36: Unsupported: a closure that calls 'hashOf' (which
 ### Error: an array of an unconstrained type parameter is not `Hashable`
 
 <!-- test: where-clauses.error.an-unconstrained-type-parameter-array-is-not-hashable -->
-<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -3080,14 +3056,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: specs/where-clauses/where-clauses.error.an-unconstrained-type-parameter-array-is-not-hashable.maxon:14:16: Type 'Array' has no field named 'hash' ('hash' is available as a conditional extension where Element is Hashable and Equatable, but 'T' does not implement 'Hashable')
+error E4006: specs/where-clauses/where-clauses.error.an-unconstrained-type-parameter-array-is-not-hashable.maxon:13:16: Type 'Array' has no field named 'hash' ('hash' is available as a conditional extension where Element implements Hashable and Equatable, but 'T' does not implement 'Hashable')
 ```
 
 ### Error: a closure in an instance method hashing a type-parameter array
 
 <!-- test: where-clauses.error.a-closure-in-an-instance-method-hashing-a-type-parameter-array -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -3430,7 +3405,6 @@ true true
 
 <!-- test: where-clauses.error.a-closure-calling-a-witness-carrying-static-is-refused -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 `run` reaches a method that dispatches through `Outer`'s constraints, so it takes `Runner`'s witness tables from its call site. A closure inherits a witness table only for a direct dispatch, so it has none to hand `Self.run`.
 ```maxon
 type Outer uses E where E implements Hashable and Equatable
@@ -3622,7 +3596,6 @@ false true
 
 <!-- test: where-clauses.error.a-closure-calling-a-comparing-static-is-refused -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 `same` compares `T` values and so takes its tables from its call site. The closure inherits a table only for a direct dispatch, so it has none to hand `Self.same`.
 ```maxon
 type Holder uses T where T implements Equatable
@@ -4216,7 +4189,6 @@ end 'main'
 
 <!-- test: where-clauses.error.a-static-reading-its-types-parameter-is-not-spawned -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ```maxon
 type Holder uses T where T implements Hashable and Equatable
 	var v as T
@@ -4293,7 +4265,6 @@ end 'main'
 
 <!-- test: where-clauses.error.a-spawned-method-reading-an-opaque-arrays-elements-has-no-receiver -->
 <!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
-<!-- positions: moved -->
 A method of a generic type that reads an element of an `Array with T` takes the instance as its receiver, and a spawn
 carries no receiver: the refusal is the one every method spawn gets, and reading an opaque element makes no method
 spawnable that was not.
@@ -4469,7 +4440,6 @@ true
 ```
 
 <!-- test: where-clauses.a-call-missing-its-descriptor-and-its-tables-is-refused-once -->
-<!-- positions: moved -->
 `main` names the bare `Holder`, so the call has no instance to take the layout descriptor from or the `where` tables from. It is one refusal, at the call.
 ```maxon
 type Holder uses T where T implements Hashable and Equatable
@@ -4495,7 +4465,6 @@ error E3162: <fragment>:15:17: 'Holder' is named without type arguments and noth
 
 <!-- test: where-clauses.a-static-at-the-argument-ceiling-that-reads-its-types-parameter-is-refused -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 The same sixty-two parameters, but the static reads `sizeof(T)`, so it is a carrier and its layout slot makes the sixty-fifth. The refusal is at the declaration.
 ```maxon
 type Holder uses T where T implements Hashable and Equatable

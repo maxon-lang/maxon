@@ -771,7 +771,6 @@ end 'main'
 
 <!-- test: error.a-body-that-asks-to-be-spliced-where-it-may-not-be-is-refused -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 ⛔⛔ **THE ROW OVERRIDES WHAT INLINING IS WORTH AND NEVER WHAT IT WOULD BREAK, AND THIS IS THE CASE THAT
 HOLDS THE SECOND HALF.** `__probe_unowned` is compiler-owned scaffolding and `probeUnowned` is not, so
 `InlineLeaves.splicingWouldWidenTheSafePoint` refuses the splice: `__symtable` carries ONE safe-point flag
@@ -815,7 +814,6 @@ error E3158: <fragment>:3:10: '__probe_unowned' declares '__Raw.splicedAtEverySi
 
 <!-- test: error.a-cycle-of-bodies-that-ask-to-be-spliced-is-refused -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 ⛔⛔ **THE ROW BUYS ONE CASCADE — A BODY DECLARING IT MAY CALL ANOTHER — AND A CYCLE IS WHERE THAT
 CASCADE HAS NO END.** Splicing any member of one would nest a body inside itself, so no member can be
 spliced away and every one of them keeps a call its author was promised would not exist.
@@ -857,7 +855,6 @@ error E3158: <fragment>:9:10: '__probe_cycle_b' declares '__Raw.splicedAtEverySi
 
 <!-- test: error.a-body-holding-an-op-the-splice-cannot-copy-is-refused -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 ⛔ **THE THIRD CORRECTNESS RULE THE ROW DOES NOT LIFT: the dialect's own `isUnsupportedInInlineBody`.**
 `__Raw.scratch` lowers to a `stackRecordAddr`, which names a slot of the function that OWNS it — copied
 into a caller it would address the caller's frame instead. That is a wrong answer rather than a cost, so

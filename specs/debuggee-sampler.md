@@ -1974,7 +1974,6 @@ dropped false
 
 <!-- test: error.a-debug-port-cannot-be-a-registry-value -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A `DebugPort` owns an OS reservation that exactly one holder releases, so the share walk refuses it: every thread
 would read a registry value at once, and a close on one would unmap the pages under another.
 
@@ -1993,7 +1992,6 @@ error E3171: <fragment>:2:9: `DebugPort` cannot be a registry value or a `Shared
 
 <!-- test: error.a-process-trace-cannot-be-shared-between-threads -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 A `ProcessTrace` is refused as a `SharedValue` payload for the same reason.
 
 ```maxon

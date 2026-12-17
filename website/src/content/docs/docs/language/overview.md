@@ -23,9 +23,12 @@ end 'main'
 ```
 
 The value `main` returns is the process exit code. `ExitCode`'s range depends on the target: `0` to
-`u32.max` on Windows, `0` to `255` on Linux, macOS and WASI. A literal outside that range is a compile error,
-and a computed one panics at the `return`. A project run with [`maxon test`](/docs/language/testing/)
-needs no `main`; a program compiled with `maxon build` or `maxon execute` without one is **E3001**.
+`u32.max` on Windows, `0` to `255` on Linux, macOS and WASI. Each target checks a value going into it against its own range: a literal outside it is a compile error,
+and a computed value not proven inside it is **E3057** until it is converted with
+`try code as ExitCode otherwise panic("…")`. That `try` is not **E3944** on a target where the conversion
+cannot fail, as long as it can fail on another, so one program builds for every target, and a value of
+`ExitCode` is taken to lie anywhere in `0` to `u32.max` on every target. A project run with
+[`maxon test`](/docs/language/testing/) needs no `main`; a program compiled with `maxon build` or `maxon execute` without one is **E3001**.
 `main` takes no parameters, since it is called with no arguments: `function main(code ExitCode = 0)` is
 **E3225**, a parameter with a default value included. A program reads its command-line arguments with
 [`CommandLine.args()`](/docs/stdlib/io/#commandline).

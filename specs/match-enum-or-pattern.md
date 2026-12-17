@@ -293,7 +293,6 @@ d=1
 ```
 
 <!-- test: error.nonfirst-alternative-payload-binding -->
-<!-- positions: moved -->
 A payload binding declared by a non-first alternative (`stay or walk(dir)`) binds nothing on the
 payload-less alternative's path, so the arm body cannot read it: E3129.
 ```maxon
@@ -317,12 +316,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3129: <fragment>:12:9: the payload binding 'dir' cannot be honoured: case 'stay' of `union M` binds nothing at payload slot 0, so on that case's path the arm body would read a value no pattern bound. Give 'stay' an arm of its own
+error E3129: specs/match-enum-or-pattern/error.nonfirst-alternative-payload-binding.maxon:12:3: an arm that binds a payload covers exactly one case, since on another case's path it would read a value no pattern bound; give each case an arm of its own
 ```
 
 <!-- test: error.nonfirst-alternative-overlap -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 A non-first alternative (`b or c or d`) still participates in overlap detection:
 a later arm re-covering `c` is E2027, reported at the offending arm.
 ```maxon
@@ -352,7 +350,6 @@ error E2027: specs/match-enum-or-pattern/error.nonfirst-alternative-overlap.maxo
 ```
 
 <!-- test: error.a-payload-less-alternative-cannot-read-a-bound-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Amount = int(i64.min to i64.max)
 
@@ -374,11 +371,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3129: <fragment>:11:8: the payload binding 'first' cannot be honoured: case 'narrow' of `union Shape` binds nothing at payload slot 0, so on that case's path the arm body would read a value no pattern bound. Give 'narrow' an arm of its own
+error E3129: specs/match-enum-or-pattern/error.a-payload-less-alternative-cannot-read-a-bound-name.maxon:11:3: an arm that binds a payload covers exactly one case, since on another case's path it would read a value no pattern bound; give each case an arm of its own
 ```
 
 <!-- test: error.a-bare-payload-carrying-alternative-cannot-read-a-bound-name -->
-<!-- positions: moved -->
 ```maxon
 typealias Amount = int(i64.min to i64.max)
 
@@ -400,5 +396,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3129: <fragment>:11:8: the payload binding 'first' cannot be honoured: case 'twin' of `union Shape` binds nothing at payload slot 0, so on that case's path the arm body would read a value no pattern bound. Give 'twin' an arm of its own
+error E3129: specs/match-enum-or-pattern/error.a-bare-payload-carrying-alternative-cannot-read-a-bound-name.maxon:11:3: an arm that binds a payload covers exactly one case, since on another case's path it would read a value no pattern bound; give each case an arm of its own
 ```

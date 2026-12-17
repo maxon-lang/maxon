@@ -18,7 +18,6 @@ it writes, keeps or returns is marked, and a function type never waits or yields
 
 <!-- test: a-function-value-keeping-its-parameter-in-a-container-does-not-convert-to-a-plain-function-type -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `stash` pushes `thing` into the shelf it was handed, so it keeps `thing`. `Stasher` declares nothing about its
 second parameter, so a caller holding that argument read-only would have it written through.
 
@@ -118,7 +117,6 @@ end 'main'
 
 <!-- test: a-result-through-an-interface-over-frozen-data-cannot-be-written -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Bag.open` returns a `Cursor` that holds the bag's `items`, and `first` answers through the `Cursors` interface, so its
 result is never fresh: it takes the capability of the interface value it was reached through. A bag frozen before it
 reaches `first` hands back a read-only cursor, and `grow` would write the frozen bag's items.
@@ -226,7 +224,6 @@ end 'main'
 
 <!-- test: a-result-through-an-interface-written-in-its-function-pins-the-interface-parameter -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `poke` writes the cursor `source.open()` handed back, so `source` is mutable-only and the frozen bag cannot be passed.
 
 ```maxon
@@ -279,7 +276,6 @@ error E3207: <fragment>:40:7: 'poke' writes 'source' (it calls 'grow', which wri
 
 <!-- test: a-result-through-an-interface-passed-to-a-writing-function-pins-the-interface-parameter -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `grower` writes the cursor it is handed, so `poke` passing it `source.open()` makes `source` mutable-only.
 
 ```maxon
@@ -391,7 +387,6 @@ end 'main'
 
 <!-- test: a-conformer-returning-its-receiver-field-hands-back-read-only-data-through-an-interface -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Shelf.part` returns a bare field of its receiver. `through` answers through the `Parts` interface, so the part a frozen
 shelf hands back is read-only and `bump` would write the frozen shelf's field.
 
@@ -750,7 +745,6 @@ end 'main'
 
 <!-- test: a-function-value-that-awaits-a-service-does-not-convert-to-a-plain-function-type -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `viaService` calls `ask`, which awaits a reply, so it may wait; a function type never waits or yields.
 
 ```maxon
@@ -793,7 +787,6 @@ error E3210: <fragment>:33:15: function value for 'Step' may wait (it calls 'ask
 ```
 
 <!-- test: error.self-referential-tuple-alias-in-a-file-that-spells-async -->
-<!-- positions: moved -->
 The termination case for a tuple alias that names itself, in a file the region checker has always tracked: the
 walk over the alias's items ends and the program is refused with the same sentence as without `async`.
 
@@ -822,7 +815,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:2: Cannot return '((int, Int), Int)' from function declared to return 'P'
+error E3005: specs/regions-everywhere/error.self-referential-tuple-alias-in-a-file-that-spells-async.maxon:4:16: the tuple typealias 'P' holds itself (P), so no tuple is of its type
 ```
 
 <!-- test: function-value-call-keeps-its-argument-in-a-let-field-through-a-mutable-parameter -->

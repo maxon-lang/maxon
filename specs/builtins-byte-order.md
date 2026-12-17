@@ -592,7 +592,6 @@ error E3005: <fragment>:4:13: '__Builtins.appendBigEndian' requires a constant w
 ```
 
 <!-- test: builtins-byte-order.source-must-be-a-byte-array -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 An array of any other element is refused: the access is over bytes.
 ```maxon
@@ -609,7 +608,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:28: '__Builtins.readLittleEndian' requires an argument of type ByteArray, but its argument is IntegerArray
+error E3005: specs/builtins-byte-order/builtins-byte-order.source-must-be-a-byte-array.maxon:9:28: '__Builtins.readLittleEndian' requires an argument of type ByteArray, but its argument is IntegerArray
 ```
 
 <!-- test: builtins-byte-order.arity-is-checked -->
@@ -623,7 +622,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:4:13: '__Builtins.appendLittleEndian' takes exactly 3 arguments, but 2 were given
+error E3036: specs/builtins-byte-order/builtins-byte-order.arity-is-checked.maxon:4:13: '__Builtins.appendLittleEndian' expects 3 argument(s) but 2 were provided
 ```
 
 <!-- test: builtins-byte-order.library-tier-only -->
@@ -639,5 +638,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:6:28: call to '__Builtins.readLittleEndian' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — it has no public replacement
+error E3185: specs/builtins-byte-order/builtins-byte-order.library-tier-only.maxon:6:28: call to '__Builtins.readLittleEndian' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'readOrderedWord'
 ```

@@ -62,7 +62,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:17:12: Type 'Array' has no field named 'hash' ('hash' is available as a conditional extension where Element is Hashable and Equatable, but 'Opaque' does not implement 'Hashable')
+error E4006: specs/array-conditional-conformance-withheld/error.hash-is-withheld-for-a-non-conforming-element.maxon:17:12: Type 'Array' has no field named 'hash' ('hash' is available as a conditional extension where Element implements Hashable and Equatable, but 'Opaque' does not implement 'Hashable')
 ```
 
 <!-- test: error.equality-operator-is-withheld-for-a-non-conforming-element -->
@@ -92,7 +92,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:19:7: Type 'Array' has no field named 'equals' ('equals' is available as a conditional extension where Element is Hashable and Equatable, but 'Opaque' does not implement 'Hashable')
+error E4006: specs/array-conditional-conformance-withheld/error.equality-operator-is-withheld-for-a-non-conforming-element.maxon:19:7: Type 'Array' has no field named 'equals' ('equals' is available as a conditional extension where Element implements Hashable and Equatable, but 'Opaque' does not implement 'Hashable')
 ```
 
 <!-- test: the-cloneable-witness-route-is-opened-by-the-instance-dictionary -->
@@ -170,7 +170,6 @@ cloned
 
 <!-- test: error.the-suppression-may-not-read-a-weaker-index-than-the-report -->
 <!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### A `where` clause satisfied by an EXTENSION still refuses the copy gate
 
@@ -265,7 +264,6 @@ note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the cons
 ```
 
 <!-- test: error.a-map-key-array-is-refused-for-its-element -->
-<!-- positions: moved -->
 ### A `Map` key array is refused for its ELEMENT, not as an unserved key type
 
 ⭐⭐ **WHAT DECIDES THIS CASE IS *WHICH REGISTRY ROWS A REFUSAL MAY READ* — NOT THE COPY GATE'S
@@ -316,8 +314,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:13:11: Type 'OpaqueArr' does not satisfy constraint 'Hashable' required by type parameter 'Key' of 'Map'
-error E3017: <fragment>:13:11: Type 'OpaqueArr' does not satisfy constraint 'Equatable' required by type parameter 'Key' of 'Map'
+error E3017: specs/array-conditional-conformance-withheld/error.a-map-key-array-is-refused-for-its-element.maxon:14:11: 'Array with Opaque' must be Equatable for 'Key', but the extension that says 'Array' implements stdlib.core.Equatable says it only where its type arguments meet its 'where', and those of 'Array with Opaque' do not: give it type arguments that do, or wrap it in a type of your own that implements stdlib.core.Equatable
+error E3017: specs/array-conditional-conformance-withheld/error.a-map-key-array-is-refused-for-its-element.maxon:14:11: 'Array with Opaque' must be Hashable for 'Key', but the extension that says 'Array' implements stdlib.core.Hashable says it only where its type arguments meet its 'where', and those of 'Array with Opaque' do not: give it type arguments that do, or wrap it in a type of your own that implements stdlib.core.Hashable
 ```
 
 <!-- test: error.a-set-key-array-spelled-inline-is-refused-the-same-way -->
@@ -358,8 +356,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:12:11: Type 'Array with Opaque' does not satisfy constraint 'Hashable' required by type parameter 'Element' of 'Set'
-error E3017: <fragment>:12:11: Type 'Array with Opaque' does not satisfy constraint 'Equatable' required by type parameter 'Element' of 'Set'
+error E3017: specs/array-conditional-conformance-withheld/error.a-set-key-array-spelled-inline-is-refused-the-same-way.maxon:12:11: 'Array with Opaque' must be Equatable for 'Element', but the extension that says 'Array' implements stdlib.core.Equatable says it only where its type arguments meet its 'where', and those of 'Array with Opaque' do not: give it type arguments that do, or wrap it in a type of your own that implements stdlib.core.Equatable
+error E3017: specs/array-conditional-conformance-withheld/error.a-set-key-array-spelled-inline-is-refused-the-same-way.maxon:12:11: 'Array with Opaque' must be Hashable for 'Element', but the extension that says 'Array' implements stdlib.core.Hashable says it only where its type arguments meet its 'where', and those of 'Array with Opaque' do not: give it type arguments that do, or wrap it in a type of your own that implements stdlib.core.Hashable
 ```
 
 <!-- test: error.a-key-type-nothing-conforms-for-still-reads-as-a-later-slice -->
@@ -391,12 +389,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:12:11: Type 'Opaque' does not satisfy constraint 'Hashable' required by type parameter 'Key' of 'Map'
-error E3017: <fragment>:12:11: Type 'Opaque' does not satisfy constraint 'Equatable' required by type parameter 'Key' of 'Map'
+error E3017: specs/array-conditional-conformance-withheld/error.a-key-type-nothing-conforms-for-still-reads-as-a-later-slice.maxon:12:11: 'Opaque' must be Equatable for 'Key': declare 'type Opaque implements stdlib.core.Equatable' and add the method(s) equals
+error E3017: specs/array-conditional-conformance-withheld/error.a-key-type-nothing-conforms-for-still-reads-as-a-later-slice.maxon:12:11: 'Opaque' must be Hashable for 'Key': declare 'type Opaque implements stdlib.core.Hashable' and add the method(s) hash
 ```
 
 <!-- test: error.an-array-of-non-conforming-arrays-names-the-inner-array -->
-<!-- positions: moved -->
 ### A nested array whose INNER array is withheld reports the inner spelling
 ```maxon
 typealias Val = int(i64.min to i64.max)
@@ -420,7 +417,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:17:16: Type 'Array' has no field named 'hash' ('hash' is available as a conditional extension where Element is Hashable and Equatable, but 'OpaqueArr' does not implement 'Hashable')
+error E4006: specs/array-conditional-conformance-withheld/error.an-array-of-non-conforming-arrays-names-the-inner-array.maxon:18:16: Type 'Array' has no field named 'hash' ('hash' is available as a conditional extension where Element implements Hashable and Equatable, but 'Array with Opaque' does not implement 'Hashable')
 ```
 
 <!-- test: an-array-of-arrays-decides-the-inner-conformance-first -->

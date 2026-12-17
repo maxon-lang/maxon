@@ -369,7 +369,6 @@ end 'main'
 ```
 
 <!-- test: error.held-position-reaches-a-parameter -->
-<!-- positions: moved -->
 ⛔ **A HELD ASSOCIATED TYPE IN AN ARGUMENT POSITION IS REFUSED, AND THE RESULT POSITION IS NOT.** The witness
 the argument carries is the CALLER's, a different conformer at every call site, so no slot in the callee's
 table can be right about it — unlike a result, whose conformer is pinned by the impl that produces it.
@@ -425,11 +424,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:41:34: Unsupported: an interface instance's associated-type binding declared at the interface type 'Cursor' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a witness call carries one machine word per argument, so an argument's witness half is dropped — and unlike a result, whose conformer the impl that produces it pins statically, an argument's table is the CALLER's and differs per call site, so no slot of the callee's table can supply it. Hold the associated type at an interface only where every requirement that writes it RETURNS it, or bind it to a concrete conformer
+error E2015: specs/associated-type-held-at-an-interface/error.held-position-reaches-a-parameter.maxon:48:10: Unsupported: 'Adder' binds 'Sink's associated type 'Item' to 'OneCursor', and the 'Sink with Cursor' it is put in here holds 'Item' at the interface type 'Cursor', which the requirement 'take' names otherwise than as its whole result — a value of the interface passed in may hold any type that implements it, and a value inside another one or lent cannot be put in a box of its own where the table gives it. Hold 'Item' at an interface only where every requirement that names it returns it, or bind it to 'OneCursor'
 ```
 
 <!-- test: error.a-conformer-binds-something-that-does-not-conform -->
-<!-- positions: moved -->
 ⭐ **THE HOLDING IS A CLAIM ABOUT EVERY CONFORMER, AND ONE THAT DOES NOT CONFORM IS REFUSED.** Widening
 `OddBag`'s `Tally` into a `Cursor` existential would stamp a nested table for a conformance that does not
 exist, so the slot would name `__witness_Tally.Cursor` — a symbol nothing mints.
@@ -485,11 +483,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3126: <fragment>:25:6: 'OddBag' binds 'Bag's associated type 'Iter' to 'Tally', and this program holds 'Iter' at the interface type 'Cursor' — every value of a held associated type is widened into that existential, so every conformer's binding must conform to it, and 'Tally' does not implement 'Cursor'. Declare the conformance, or hold the associated type at an interface every conformer implements
+error E3126: specs/associated-type-held-at-an-interface/error.a-conformer-binds-something-that-does-not-conform.maxon:48:10: 'OddBag' binds 'Bag's associated type 'Iter' to 'Tally', and the 'Bag with Cursor' it is put in here holds 'Iter' at the interface type 'Cursor' — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and 'Tally' does not implement 'Cursor'. Declare the conformance, or hold 'Iter' at an interface that 'Tally' implements
 ```
 
 <!-- test: error.a-non-conforming-binding-that-is-never-dispatched -->
-<!-- positions: moved -->
 ⚠⚠ **THE HOLDING'S OBLIGATION IS TRIGGERED BY A WIDENING, NOT BY A DISPATCH, AND GETTING THAT WRONG IS A
 COMPILER PANIC.** E3119/E3120 are gated on the interface being DISPATCHED, because their subject is a shared
 BODY and only a dispatch compiles one. A holding's subject is the nested TABLE, and a table is minted the
@@ -542,7 +539,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3126: <fragment>:21:6: 'OddBag' binds 'Bag's associated type 'Iter' to 'Tally', and this program holds 'Iter' at the interface type 'Cursor' — every value of a held associated type is widened into that existential, so every conformer's binding must conform to it, and 'Tally' does not implement 'Cursor'. Declare the conformance, or hold the associated type at an interface every conformer implements
+error E3126: specs/associated-type-held-at-an-interface/error.a-non-conforming-binding-that-is-never-dispatched.maxon:41:10: 'OddBag' binds 'Bag's associated type 'Iter' to 'Tally', and the 'Bag with Cursor' it is put in here holds 'Iter' at the interface type 'Cursor' — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and 'Tally' does not implement 'Cursor'. Declare the conformance, or hold 'Iter' at an interface that 'Tally' implements
 ```
 
 <!-- test: error.a-conformer-binds-the-holding-interface-itself -->
@@ -998,7 +995,6 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-instance-whose-base-does-not-conform -->
-<!-- positions: moved -->
 ⭐ **THE OTHER DIRECTION OF THE SAME REDUCTION: A BASE THAT GENUINELY DOES NOT CONFORM IS STILL REFUSED, AND
 THE SENTENCE NAMES THE TYPE THE AUTHOR WROTE.** `Tally` declares no conformance at all, so no reduction can
 rescue `Tally with Integer` and the widening is refused exactly as the non-generic case is. What must NOT
@@ -1058,7 +1054,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3126: <fragment>:27:6: 'OddBag' binds 'Bag's associated type 'Iter' to 'IntTally', and this program holds 'Iter' at the interface type 'Cursor' — every value of a held associated type is widened into that existential, so every conformer's binding must conform to it, and 'IntTally' does not implement 'Cursor'. Declare the conformance, or hold the associated type at an interface every conformer implements
+error E3126: specs/associated-type-held-at-an-interface/error.a-generic-instance-whose-base-does-not-conform.maxon:50:10: 'OddBag' binds 'Bag's associated type 'Iter' to 'Tally with Integer', and the 'Bag with Cursor' it is put in here holds 'Iter' at the interface type 'Cursor' — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and 'Tally with Integer' does not implement 'Cursor'. Declare the conformance, or hold 'Iter' at an interface that 'Tally with Integer' implements
 ```
 
 <!-- test: held.a-generic-conformer-binding-an-instance-over-its-own-parameter-is-frozen -->
@@ -1147,7 +1143,6 @@ end 'main'
 
 <!-- test: error.held-binding-whose-conformer-holds-a-function-value-is-frozen -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), and this compiler lets such an interface value cross (D5), so the program compiles (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `StepBag` binds `Bag`'s associated type to `StepCursor`, so its `Bag` table carries `StepCursor` to `Cursor` without any widening in a body; a freeze of a value holding a `Cursor` is refused because no share walk can mark `StepCursor`'s function value.
@@ -1251,7 +1246,6 @@ note: <fragment>:47:34: `StepCursor` is converted to `Cursor` here
 
 <!-- test: error.held-bindings-naming-ever-deeper-instances-are-refused -->
 <!-- skip: language difference: no share walk over held conformers: a value put in an interface value is judged for crossing where it is boxed (docs/DIFFERENCES.md: Interface values), so maxon's refusal of a chain of ever-deeper conformers that its walk would have to judge is not raised, and the program compiles -->
-<!-- positions: moved -->
 `Nest` holds a value of its parameter and binds the associated type of `A` and of `B`, each held at the other, to an instance that nests `Nest`'s own parameter one level deeper, so the conformers a share walk must judge never end.
 
 ```maxon

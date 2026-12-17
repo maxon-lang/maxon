@@ -78,7 +78,6 @@ exactly one thing: the NAME.
 
 <!-- test: runtime-chunk-name -->
 <!-- skip: language difference: a declaration's link name starts with its module (docs/COMPILER.md, Link names), so no name a program declares is a symbol the compiler emits -->
-<!-- positions: moved -->
 wasm32-wasi lays no chunk under this name (its `run` entry has no name key and it has no hand-assembled chunks), so there is no collision to refuse and the program compiles.
 
 The silent miscompile: with the refusal removed from `recordChunkLabel`, this exact program returns
@@ -111,7 +110,6 @@ error E4015: <fragment>:5:10: declaration of 'mrt_runtime_init' collides with a 
 
 <!-- test: entry-stub-name -->
 <!-- skip: language difference: a declaration's link name starts with its module (docs/COMPILER.md, Link names), so no name a program declares is a symbol the compiler emits -->
-<!-- positions: moved -->
 wasm32-wasi lays no chunk under this name (its `run` entry has no name key and it has no hand-assembled chunks), so there is no collision to refuse and the program compiles.
 
 The ENTRY STUB's own name — **the case that spans all four native targets**, because every one of them
@@ -151,7 +149,6 @@ error E4015: <fragment>:5:10: declaration of 'mrt_start' collides with a symbol 
 
 <!-- test: a-service-program-refuses-the-entry-stub-name-taken-as-a-value -->
 <!-- skip: language difference: a declaration's link name starts with its module (docs/COMPILER.md, Link names), so no name a program declares is a symbol the compiler emits -->
-<!-- positions: moved -->
 wasm32-wasi lays no chunk under this name and answers E3104 for the `spawn` before any name is laid.
 
 ```maxon
@@ -196,7 +193,6 @@ error E4015: <fragment>:17:10: declaration of 'mrt_start' collides with a symbol
 
 <!-- test: a-service-program-refuses-the-entry-stub-name-called-directly -->
 <!-- skip: language difference: a declaration's link name starts with its module (docs/COMPILER.md, Link names), so no name a program declares is a symbol the compiler emits -->
-<!-- positions: moved -->
 wasm32-wasi lays no chunk under this name and answers E3104 for the `spawn` before any name is laid.
 
 ```maxon
@@ -234,7 +230,6 @@ error E4015: <fragment>:16:10: declaration of 'mrt_start' collides with a symbol
 
 <!-- test: a-service-program-refuses-the-preempt-handler-name-off-windows -->
 <!-- skip: language difference: a declaration's link name starts with its module (docs/COMPILER.md, Link names), so no name a program declares is a symbol the compiler emits -->
-<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows -->
 x64-windows lays no chunk of this name, and wasm32-wasi answers E3104 for the `spawn`.
 
@@ -327,7 +322,6 @@ end 'main'
 
 <!-- test: a-service-program-refuses-the-fault-handler-name-off-windows -->
 <!-- skip: language difference: a declaration's link name starts with its module (docs/COMPILER.md, Link names), so no name a program declares is a symbol the compiler emits -->
-<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows -->
 x64-windows lays no chunk of this name, and wasm32-wasi answers E3104 for the `spawn`.
 
@@ -420,7 +414,6 @@ end 'main'
 
 <!-- test: a-service-program-refuses-the-fault-thunk-name-on-windows -->
 <!-- skip: language difference: a declaration's link name starts with its module (docs/COMPILER.md, Link names), so no name a program declares is a symbol the compiler emits -->
-<!-- positions: moved -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 Only x64-windows lays a chunk named `mrt_fault_thunk`; wasm32-wasi answers E3104 for the `spawn`.
 
@@ -513,7 +506,6 @@ end 'main'
 
 <!-- test: a-service-program-refuses-the-sigreturn-name-on-x64-linux -->
 <!-- skip: language difference: a declaration's link name starts with its module (docs/COMPILER.md, Link names), so no name a program declares is a symbol the compiler emits -->
-<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, arm64-macos, arm64-linux -->
 Only x64-linux lays a chunk named `mrt_rt_sigreturn`; wasm32-wasi answers E3104 for the `spawn`.
 

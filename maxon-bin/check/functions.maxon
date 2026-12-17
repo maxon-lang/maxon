@@ -156,7 +156,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 		// The operators pass both sides by value, so the method they call only reads them: a convention that lets it change
 		// the receiver or the operand is refused, as maxon refuses a write of either. A method that a conformance requires
 		// is held to the requirement's signature there instead.
-		let method = "{ast.typeName(ms.types, reads: p.types, t: nt)}.{f.name}"
+		let method = "{nameOfType(p, ms: ms, t: nt)}.{f.name}"
 		if f.receiver != "" 'receiverWritten'
 			checkFail(c.modID, off: off, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesReceiver(method), errs: errs)
 			return
@@ -276,7 +276,7 @@ end 'conformanceRequires'
 // interfaces it implements.
 function requirementNamed(p ast.Project, ms ast.ModuleState, from diag.ModuleID, nt ast.TypeID, name String) returns Option with String
 	let req = try firstRequirement(p, ms: ms, ifaces: ast.seenInterfaces(p, ms: ms, from: from, t: nt), name: name) otherwise return Option.none
-	return Option.some("{ast.typeName(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: req.iface))}.{name}")
+	return Option.some("{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: req.iface))}.{name}")
 end 'requirementNamed'
 
 // firstRequirement is the first requirement of the name among those of the interfaces ifaces, and misses where none has one.
@@ -359,7 +359,7 @@ function isExitCodeAlias(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) ret
 	if not namesExitCode(ast.moduleDecl(p, ref: ref).clone()) then return false
 	let t = declaredTypeOrNone(p, ms: ms, ref: ref)
 	let builtin = p.builtins.exitCodeTy
-	return t == ast.noType or t == builtin or (ast.typeEntry(ms.types, reads: p.types, t: t).minVal.cmp(ast.typeEntry(ms.types, reads: p.types, t: builtin).minVal) >= 0 and ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.cmp(ast.typeEntry(ms.types, reads: p.types, t: builtin).maxVal) <= 0)
+	return t == ast.noType or t == builtin or intRangeCovers(ms.types, reads: p.types, dst: builtin, src: t)
 end 'isExitCodeAlias'
 
 function namesExitCode(consumes d ast.Decl) returns bool
@@ -481,7 +481,7 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var policy = ast.noType
 	var field = ast.noPolicyField
 	var at = off
-	let serviceName = ast.typeName(ms.types, reads: p.types, t: nt)
+	let serviceName = nameOfType(p, ms: ms, t: nt)
 	let messages = ast.messageUnionOf(p, ms: ms, nt: nt)
 	if messages == ast.noType or not ast.hasMessageCase(ms.types, reads: p.types, u: messages, kind: name) 'outsideBody'
 		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'@policy' names the policy of a message kind of '{serviceName}', a case of '{serviceName}.Message', which the body of '{serviceName}' declares: put '{name}' and its '@policy' in the body of '{serviceName}'", errs: errs)
@@ -490,7 +490,7 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if f.policyOfSelf 'field'
 		let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(f.policyField)
 		if not found.isSome() 'missing'
-			let typeName = ast.typeName(ms.types, reads: p.types, t: nt)
+			let typeName = nameOfType(p, ms: ms, t: nt)
 			checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "'{typeName}' has no field '{f.policyField}' to hold the policy of '{name}': declare one whose type implements 'OverloadPolicy', and set it in the factory", errs: errs)
 			return
 		end 'missing'
@@ -502,14 +502,14 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		policy = policyTypeOf(c, p: p, ms: ms, tr: f.policy, messages: messages, errs: errs)
 	end 'type'
 	if policy == ast.noType then return
-	let policyName = ast.typeName(ms.types, reads: p.types, t: policy)
+	let policyName = nameOfType(p, ms: ms, t: policy)
 	if not ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, name: ast.overloadPolicyName) 'notPolicy'
 		checkFail(c.modID, off: at, code: diag.errPolicyNotAPolicy, msg: "'{policyName}' is no overload policy: name one of Keep, Refuse, DropNewest, DropOldest, Latest and PerClientFair, or a type that implements 'OverloadPolicy with {serviceName}.Message'", errs: errs)
 		return
 	end 'notPolicy'
 	let read = ast.policyMessage(p, tt: ms.types, reads: p.types, t: policy)
 	if read != messages 'otherMessages'
-		let readName = ast.typeName(ms.types, reads: p.types, t: read)
+		let readName = nameOfType(p, ms: ms, t: read)
 		checkFail(c.modID, off: at, code: diag.errPolicyReadsOtherMessages, msg: "'{policyName}' reads the messages '{readName}', and '{name}' is a message of '{serviceName}', whose policy is lent its own: implement the policy 'with {serviceName}.Message', or name a library policy bare, as '@policy DropOldest', which reads the messages of the type that names it", errs: errs)
 		return
 	end 'otherMessages'
@@ -748,7 +748,7 @@ end 'madeSendError'
 // unknownSendError says why the message of the service nt has no error of its send to name: it is no message, or its kind takes
 // nothing that cannot be dropped, so its send fails with the built-in SendError.
 function unknownSendError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns String
-	let owner = ast.typeName(ms.types, reads: p.types, t: nt)
+	let owner = nameOfType(p, ms: ms, t: nt)
 	let named = "{owner}.{message}.{ast.sendErrorSuffix}"
 	let fid = methodNamed(p, ms: ms, t: nt, name: message)
 	if fid == ast.noFunc then return "Unknown type '{named}': '{owner}' declares no message '{message}'"

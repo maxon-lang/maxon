@@ -689,7 +689,7 @@ function main() returns ExitCode
 	arr.push(20)
 	arr.push(30)
 	try arr.managed.swap(0, j: 2) otherwise return 99
-	return (arr.get(0)) * 2 + (arr.get(2))
+	return try ((arr.get(0)) * 2 + (arr.get(2))) as ExitCode otherwise panic("(arr.get(0)) * 2 + (arr.get(2)) is not an exit code")
 end 'main'
 ```
 ```exitcode

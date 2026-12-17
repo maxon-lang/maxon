@@ -182,7 +182,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.fillRandom' takes exactly 1 argument, but 0 were given
+error E3036: specs/random/random.fill-random-arity-checked.maxon:3:20: '__Builtins.fillRandom' expects 1 argument(s) but 0 were provided
 ```
 
 <!-- test: random.a-let-receiver-whose-method-fills-its-own-field-is-written-as-for-a-push -->
@@ -287,7 +287,7 @@ end 'lengthFailures'
 
 function main() returns ExitCode
 	let failures = lengthFailures("random-bytes-001", count: 0, repeat: 10) + lengthFailures("random-bytes-002", count: 1, repeat: 100) + lengthFailures("random-bytes-003", count: 16, repeat: 100) + lengthFailures("random-bytes-004", count: 32, repeat: 100) + lengthFailures("random-bytes-005", count: 64, repeat: 100) + lengthFailures("random-bytes-006", count: 256, repeat: 10) + lengthFailures("random-bytes-007", count: 257, repeat: 10) + lengthFailures("random-bytes-008", count: 1000, repeat: 10) + lengthFailures("random-bytes-009", count: 65537, repeat: 3) + lengthFailures("random-bytes-010", count: 1048576, repeat: 1) + lengthFailures("random-bytes-011", count: 33554432, repeat: 1)
-	return failures as ExitCode
+	return try failures as ExitCode otherwise panic("failures is not an exit code")
 end 'main'
 ```
 ```exitcode

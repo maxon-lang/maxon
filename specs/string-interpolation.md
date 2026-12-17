@@ -2256,7 +2256,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:12: Expected 'interpolation end' but got 'zzz'
+error E2010: specs/string-interpolation/error.interp-trailing-tokens.maxon:3:12: Expected the end of the interpolation but got 'zzz'
 ```
 
 ### Error: An exponent without a decimal point is not a float literal
@@ -2274,7 +2274,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:11: Expected 'interpolation end' but got 'e100'
+error E2010: specs/string-interpolation/error.interp-exponent-without-point.maxon:3:11: Expected the end of the interpolation but got 'e100'
 ```
 
 ### The expression boundary is exact in both directions

@@ -334,7 +334,6 @@ error E3104: <fragment>:3:16: 'Clock.threadCpuTicks' lowers to the runtime entry
 ```
 
 <!-- test: stdlib-loading.target-refusal-blames-the-crossing-call-second-entry -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The attribution is a property of the CROSSING and not of one runtime entry: a second stdlib function
 reaching a second entry is refused at the same user span, naming what the author wrote and the entry that
@@ -457,7 +456,6 @@ error E3104: <fragment>:3:32: 'HttpClient.get' lowers to the runtime entry '__ms
 ```
 
 <!-- test: stdlib-loading.a-body-reaching-two-refused-entries-blames-the-first-call-in-its-source -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A library body whose two calls each reach an entry wasm32-wasi lacks is blamed for the entry its earlier call
@@ -493,7 +491,6 @@ error E3104: <fragment>:19:5: 'bothArePositive' lowers to the runtime entry '__t
 ```
 
 <!-- test: stdlib-loading.swapping-the-two-calls-swaps-the-blamed-entry -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The same body with its two call lines swapped: the entry the now-earlier call reaches is the one blamed.
@@ -526,7 +523,6 @@ error E3104: <fragment>:19:5: 'bothArePositive' lowers to the runtime entry '__p
 ```
 
 <!-- test: stdlib-loading.a-user-crossing-and-a-library-caller-of-one-credit-name-the-same-entry -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The witness credits of `Source` and `Kind` reach two implementations whose claims are equal and whose
@@ -589,7 +585,6 @@ error E3104: <fragment>:42:29: 'driveKind' lowers to the runtime entry '__thread
 ```
 
 <!-- test: stdlib-loading.a-shallow-witness-claim-outranks-a-deep-named-claim-of-equal-rank-at-a-witness-edge -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 `Kind.deepest` names a refused entry three calls down (`Process.id`), a NAMED claim. `Kind.shallowest`,
@@ -655,7 +650,6 @@ error E3104: <fragment>:45:29: 'driveKind' lowers to the runtime entry '__thread
 ```
 
 <!-- test: stdlib-loading.a-call-that-is-also-blamed-for-a-witness-credit-names-the-nearer-claim -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The call to `fetch` is refused through its callee and is also blamed for the witness credit of the `Dear`
@@ -738,7 +732,6 @@ error E3104: <fragment>:3:15: 'Clock.threadCpuTicks' lowers to the runtime entry
 ```
 
 <!-- test: stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The other half, in an ordinary program: `launcher` is never called, yet the `spawn` and the message send it
 writes lower straight to runtime entries wasm32-wasi does not have, and both are refused. The crossing gate

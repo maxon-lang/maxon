@@ -356,7 +356,6 @@ end 'main'
 ```
 
 <!-- test: error.a-factory-throwing-another-error-is-refused -->
-<!-- positions: moved -->
 The loop absorbs what the traversal protocol throws without binding it, so the error type is pinned to
 the payload-free `IterationError` — `advance()`'s rule, applied to the factory.
 ```maxon

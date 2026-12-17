@@ -377,5 +377,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:16: '__Builtins.processOpen' takes exactly 3 arguments, but 0 were given
+error E3036: specs/process-liveness/process-liveness.arity-checked.maxon:3:16: '__Builtins.processOpen' expects 3 argument(s) but 0 were provided
 ```

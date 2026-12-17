@@ -124,7 +124,7 @@ end 'Direction'
 function main() returns ExitCode
 	let d = Direction.south
 	let h = d.hash()
-	return h
+	return try h as ExitCode otherwise panic("h is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -174,8 +174,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: specs/enum-hashable/error.associated-value-enum-not-hashable.maxon:10:11: Type 'Container' does not satisfy constraint 'Hashable' required by type parameter 'Key' of 'Map'
-error E3017: specs/enum-hashable/error.associated-value-enum-not-hashable.maxon:10:11: Type 'Container' does not satisfy constraint 'Equatable' required by type parameter 'Key' of 'Map'
+error E3017: specs/enum-hashable/error.associated-value-enum-not-hashable.maxon:10:11: 'Container' must be Equatable for 'Key': declare 'union Container implements stdlib.core.Equatable' and add the method(s) equals
+error E3017: specs/enum-hashable/error.associated-value-enum-not-hashable.maxon:10:11: 'Container' must be Hashable for 'Key': declare 'union Container implements stdlib.core.Hashable' and add the method(s) hash
 ```
 
 <!-- test: char-backed-enum-as-map-key -->

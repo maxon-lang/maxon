@@ -51,5 +51,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:6:13: Unsupported: `Character` member 'isUpperCase' — the compiler provides bytes/byteLength/asciiValue; that list IS the surface, so nothing else is served here
+error E2015: specs/builtin-member-rosters/error.unknown-character-method-gets-the-roster.maxon:6:13: Unsupported: `String` member 'isUpperCase' — the compiler provides hash/equals/compare; that list IS the surface, so nothing else is served here
 ```

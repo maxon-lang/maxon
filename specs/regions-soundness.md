@@ -25,7 +25,6 @@ bound by a plain `let` is ordinary mutable data. These cases compile in the libr
 
 <!-- test: a-field-store-of-a-call-result-sourced-from-a-parameter-pins-the-parameter -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `pick` may hand back `p`, so storing its result into a mutable field makes `p` mutable only and the frozen argument is refused.
 
 ```maxon
@@ -73,7 +72,6 @@ error E3207: <fragment>:35:10: 'keep' writes 'p' (line 29: a result read from it
 
 <!-- test: a-returns-mutable-clause-refuses-a-call-result-sourced-from-a-parameter -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 `relay` declares a mutable result but returns what `pick` may hand back from its parameter, so the return is refused.
 
 ```maxon
@@ -117,7 +115,6 @@ error E3207: <fragment>:31:11: 'viaParam' writes 'q'; 'frozen' is immutable
 
 <!-- test: a-mixed-result-given-a-frozen-argument-is-not-immutable-for-an-immutable-field -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `choose` hands back `p` or a box it also pushed into `spare`, so given a frozen `p` its result is read-only, not immutable, and cannot enter an `immutable` field.
 
 ```maxon
@@ -176,7 +173,6 @@ error E3196: <fragment>:32:14: cannot store a mutable 'Box' into 'box', which ho
 
 <!-- test: a-mixed-join-stored-into-an-immutable-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A join of a parameter with fresh data is mutable data, so it cannot enter an `immutable` field, and the caller's mutable box stays unaliased by the field.
 
 ```maxon
@@ -222,7 +218,6 @@ error E3196: <fragment>:20:15: cannot store a mutable 'Box' into 'held', which h
 
 <!-- test: data-of-an-immutable-slot-returned-by-a-plain-result-stays-immutable -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `part` returns data of an `immutable` slot; the result stays immutable whatever the receiver, so writing through it is refused.
 
 ```maxon
@@ -262,7 +257,6 @@ error E3209: <fragment>:20:10: a return does not fit the declared result: 'self.
 ```
 
 <!-- test: an-async-over-an-expression-carrying-mutable-data-is-tied -->
-<!-- positions: moved -->
 `same(row)` is the caller's own record, so the promise is tied and cannot be returned.
 
 ```maxon
@@ -302,12 +296,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:24:2: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-soundness/an-async-over-an-expression-carrying-mutable-data-is-tied.maxon:26:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: a-nested-modify-over-another-field-demotes-the-enclosing-field-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Inside `'inner'` the enclosing `self.left` is read-only.
 
 ```maxon
@@ -353,7 +346,6 @@ error E3197: <fragment>:24:5: cannot write 'n' through 'self.left', which is rea
 
 <!-- test: a-unique-method-that-keeps-its-receiver-moves-the-receiver -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `stash` stores `self`, so the call moves `ticket` and the read after it is refused.
 
 ```maxon
@@ -387,7 +379,6 @@ error E3102: <fragment>:22:10: use of moved value 'ticket': its ownership moved 
 
 <!-- test: starting-an-async-call-inside-a-modify-window-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 An `async` start inside `'window'` is refused where it is written, whatever the callee does: a coroutine started there could run while `box` is open.
 
 ```maxon
@@ -473,7 +464,6 @@ end 'main'
 
 <!-- test: error.a-write-through-a-wrapper-built-over-a-call-result-of-a-frozen-argument-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The `Wrapper` holds what `pick` may hand back from the frozen `p`, so writing through it writes frozen data.
 
 ```maxon
@@ -520,7 +510,6 @@ error E3197: <fragment>:35:2: cannot write 'n' through 'wrapper.row', which is r
 
 <!-- test: an-immutable-parameter-fed-a-call-result-pins-the-parameter-it-may-hand-back -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `take` declares `immutable`, and `pick` may hand back `p`, a parameter `relay` has not decided is frozen, so the result is read-only and `take` refuses it.
 
 ```maxon
@@ -559,7 +548,6 @@ error E3207: <fragment>:26:16: 'relay' needs 'p' frozen (it calls 'take', which 
 
 <!-- test: an-immutable-parameter-fed-a-call-result-is-read-only-even-for-a-frozen-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `pick` may hand back `p`, which `relay` has not decided is frozen, so its result is read-only to `take`'s `immutable` parameter whatever `main` passes.
 
 ```maxon
@@ -597,7 +585,6 @@ error E3207: <fragment>:21:14: 'take' takes `immutable` 'item'; 'pick(p)' is rea
 
 <!-- test: a-closure-that-writes-a-captured-call-result-pins-the-parameter-it-may-hand-back -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `step` writes `r`, which `pick` may take from `p`, so `relay` needs `p` writable and the frozen argument is refused.
 
 ```maxon
@@ -641,7 +628,6 @@ error E3207: <fragment>:33:16: 'relay' writes 'p' (line 27: a result read from i
 
 <!-- test: a-mixed-join-pushed-into-an-array-of-immutable-elements-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `FrozenBoxes` holds `immutable Box`, and `p if flag else Box.create(1)` may be the caller's mutable `p`, so the push is refused.
 
 ```maxon
@@ -676,7 +662,6 @@ error E3196: <fragment>:14:15: cannot store a mutable 'Box' into 'an element of 
 
 <!-- test: a-function-value-result-stored-into-an-immutable-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `getPart()` may hand back a record a mutable closure holds, so it cannot enter `Pinned`'s `immutable` field, and the closure over mutable `held` is refused.
 
 ```maxon
@@ -800,7 +785,6 @@ true
 
 <!-- test: a-declared-clone-that-shares-data-is-not-a-fresh-copy -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Ledger.clone` is the author's own and hands back the same array, so its result is not a deep copy: freezing it would freeze data `live` still writes.
 
 ```maxon
@@ -834,7 +818,6 @@ error E3200: <fragment>:19:22: 'live.clone()' is used as mutable; freeze a copy:
 
 <!-- test: a-function-value-clone-of-a-capturing-closure-is-not-a-fresh-copy -->
 <!-- skip: language difference: a function value that borrows does not stand for a type parameter, so a clone of a closure that borrows what it captures, given to a coroutine, is refused for the borrow it holds before the promise it ties (docs/DIFFERENCES.md: A function value that borrows does not stand for a type parameter) -->
-<!-- positions: moved -->
 `measure.clone()` holds the same closure, which captured the caller's `counter`, so the coroutine started over it still holds the caller's data and its promise is tied.
 
 ```maxon
@@ -877,7 +860,6 @@ error E3212: <fragment>:23:2: the promise of this `async` call is tied to the mu
 
 <!-- test: a-closure-over-the-callers-data-handed-to-a-coroutine-ties-its-promise -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- positions: moved -->
 The closure reads the caller's `counter`, which is not a clean input, so the promise of the `async` call is tied and may not be returned.
 
 ```maxon
@@ -953,7 +935,6 @@ end 'main'
 
 <!-- test: an-isolated-sibling-of-an-open-field-window-is-read-only-inside-it -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `modify self.left` opens one isolated field; `self.right` is another region the window does not hold, so writing it inside the window is refused.
 
 ```maxon
@@ -995,7 +976,6 @@ error E3199: <fragment>:22:4: 'right' cannot be opened: the value that holds it 
 
 <!-- test: a-call-open-of-a-sibling-isolated-field-inside-a-window-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `modify self.left` opens one isolated field; calling a mutating method on `self.right` would open a second region the window does not hold, so it is refused.
 
 ```maxon
@@ -1093,7 +1073,6 @@ end 'main'
 
 <!-- test: a-call-result-of-an-undecided-source-pushed-into-a-plain-array-is-judged -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `same(box)` hands `box` back, and `items.push` stores it into an array whose elements are plain, so `keep` needs `box` mutable and the frozen argument is refused.
 
 ```maxon
@@ -1132,7 +1111,6 @@ error E3207: <fragment>:23:7: 'keep' writes 'box' (line 18: a result read from i
 
 <!-- test: an-immutable-only-parameter-as-the-sole-source-gives-a-read-only-result -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `same(p)` returns only `p`, and `relay` needs `p` frozen for `take`, but the result of a call is read-only while its source is the caller's own undecided parameter, so `take`'s `immutable` parameter refuses it inside `relay`.
 
 ```maxon
@@ -1170,7 +1148,6 @@ error E3207: <fragment>:21:14: 'take' takes `immutable` 'item'; 'same(p)' is rea
 
 <!-- test: a-fresh-argument-and-a-frozen-argument-mixed-in-a-return-are-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `pick` may hand back either argument, `Box.create(0)` is mutable data and `frozen` is not, so the two sources disagree.
 
 ```maxon
@@ -1201,7 +1178,6 @@ error E3208: <fragment>:18:15: 'pick' returns 'a' or 'b'; they must both be muta
 
 <!-- test: a-declared-clone-result-given-to-a-coroutine-ties-its-promise -->
 <!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
-<!-- positions: moved -->
 `Ledger.clone` is declared by the author and shares `items`, so a coroutine started over its result still holds the data `live` writes: the promise is tied and may not be stored.
 
 ```maxon
@@ -1246,7 +1222,6 @@ error E3212: <fragment>:28:11: the promise of this `async` call is tied to the m
 ```
 
 <!-- test: a-function-parameter-forwarded-to-a-coroutine-ties-its-promise -->
-<!-- positions: moved -->
 `start` cannot tell what `measure` captured, so a function value that is not a closure literal or a named function is not a clean input and the promise is tied.
 
 ```maxon
@@ -1282,7 +1257,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-soundness/a-function-parameter-forwarded-to-a-coroutine-ties-its-promise.maxon:22:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: a-named-function-handed-to-a-coroutine-stays-untied -->
@@ -1325,7 +1300,6 @@ end 'main'
 
 <!-- test: a-write-two-fields-deep-below-a-sibling-isolated-field-is-refused-inside-a-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `self.right.inner.n` reaches through the isolated `right`, which the window on `left` does not hold, so the write is refused although `inner` is a plain record.
 
 ```maxon
@@ -1379,7 +1353,6 @@ error E3199: <fragment>:34:4: 'right' cannot be opened: the value that holds it 
 
 <!-- test: a-call-two-fields-deep-below-a-sibling-isolated-field-is-refused-inside-a-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `self.right.inner.bump()` writes through the isolated `right`, which the window on `left` does not hold, so the call is refused.
 
 ```maxon
@@ -1433,7 +1406,6 @@ error E3207: <fragment>:34:20: 'bump' needs a writable receiver at line 12; the 
 
 <!-- test: the-clone-of-a-type-parameter-value-is-not-a-clean-input -->
 <!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
-<!-- positions: moved -->
 `relay` is checked once for every `T`, and what the `clone` of a `T` hands back is not known to be a copy, so the promise of the `async` call over it is tied.
 
 ```maxon
@@ -1520,7 +1492,6 @@ end 'main'
 
 <!-- test: a-swap-two-fields-deep-below-a-sibling-isolated-field-is-refused-inside-a-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `swap` takes `self.right.inner.slot` out of a record reached through the isolated `right`, which the window on `left` does not hold, so the swap is refused.
 
 ```maxon
@@ -1579,7 +1550,6 @@ error E3199: <fragment>:38:14: 'right' cannot be opened: the value that holds it
 
 <!-- test: a-modify-two-fields-deep-below-a-sibling-isolated-field-is-refused-inside-a-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `modify self.right.inner.slot` opens a region through the isolated `right`, which the window on `left` does not hold, so the inner window is refused.
 
 ```maxon
@@ -1786,7 +1756,6 @@ end 'main'
 
 <!-- test: a-result-joining-a-merged-isolated-parameter-with-a-frozen-one-refuses-a-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 The same result is not written through: the frozen `b` may be what came back.
 
 ```maxon
@@ -1820,7 +1789,6 @@ error E3197: <fragment>:20:2: cannot write 'n' through 'r', which is read-only
 
 <!-- test: error.a-refused-constructor-body-does-not-refuse-its-callers-writes -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The literal in `Tracer.create` stores a mutable `Cols` into an `immutable` slot, which refuses the body. `build` writes through the record it gets back; that write is judged against a body that never finished, so it is not refused as well. Only the store is reported.
 
 ```maxon
@@ -1951,7 +1919,6 @@ end 'main'
 
 <!-- test: error.a-managed-slice-is-not-fresh -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `slice` may view the buffer it is given rather than copy it, so an array over a slice is not a fresh region even when the sliced buffer is an `isolated` parameter, and it is refused as an `isolated` result.
 
@@ -1975,7 +1942,6 @@ error E3200: <fragment>:6:9: 'ByteArray.init(try raw.slice(0, n) otherwise panic
 
 <!-- test: error.a-named-mutable-runtime-buffer-is-not-isolated -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A fresh buffer bound by a plain `let` is ordinary mutable data of the function's region, so `ByteArray.init` over it is refused as an `isolated` result; binding it `as isolated __ManagedMemory` keeps it fresh.
 
@@ -2001,7 +1967,6 @@ error E3200: <fragment>:7:9: 'ByteArray.init(managed)' is not isolated: only a c
 
 <!-- test: error.array-init-over-an-isolated-local-moves-it -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `ByteArray.init(src)` builds the array over `src`'s storage, so `src` is moved into the clean call and the array it answers fills the `isolated` field. A later use of `src` is refused exactly as after `Shelf.holding(src)`: otherwise `src.push` would write into the shelf's isolated region from outside it.
 
 ```maxon
@@ -2106,7 +2071,6 @@ end 'main'
 
 <!-- test: error.array-init-over-an-isolated-parameter-moves-it -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A parameter declared `isolated` is moved by `ByteArray.init` exactly as an `isolated` local is, so the function's own later `push` through the parameter is refused: otherwise it would write into the shelf's region from outside it.
 
 ```maxon
@@ -2144,7 +2108,6 @@ error E3102: <fragment>:15:2: use of moved value 'src': its ownership moved to a
 
 <!-- test: error.array-init-over-an-isolated-local-sent-to-a-service-moves-it -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 The same array sent as an `isolated` message argument crosses to the service's thread, so `src` is moved by the send and a later push from the sender is refused rather than racing the handler.
 
 ```maxon
@@ -2181,7 +2144,6 @@ error E3102: <fragment>:23:2: use of moved value 'src': its ownership moved to a
 
 <!-- test: error.array-init-over-an-isolated-runtime-buffer-moves-it -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A fresh buffer bound `as isolated` is moved into `ByteArray.init`, so after the array fills the shelf's `isolated` field the buffer cannot be written again: `raw.setByte` would reach the shelf's region from outside it.
 
@@ -2219,7 +2181,6 @@ error E3102: <fragment>:18:6: use of moved value 'raw': its ownership moved to a
 
 <!-- test: error.array-init-cannot-read-an-isolated-field-outside-a-block -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An argument to `ByteArray.init` is a read like any other, so an `isolated` field handed to it outside a `modify` or `swap` is refused as the bare read `shelf.bytes` is, inside a method as well as from the field's owner.
 
 ```maxon
@@ -2254,7 +2215,6 @@ error E3198: <fragment>:19:31: 'shelf.bytes' is isolated and cannot be read outs
 
 <!-- test: error.array-init-over-a-string-view-is-not-fresh -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `addressableBytes` hands back the string's own buffer, not a copy, so an array over it is not a fresh region and is refused as an `isolated` argument: otherwise a write through `shelf.bytes` would change the immutable `text`.
 
@@ -2285,7 +2245,6 @@ error E3200: <fragment>:13:28: 'ByteArray.init(text.addressableBytes())' is not 
 
 <!-- test: error.a-string-view-is-not-fresh -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The buffer `addressableBytes` answers is the string's own, so it is not a clean call's fresh result even though its receiver is a value, and it is refused where an `isolated` value is wanted.
 
@@ -2308,7 +2267,6 @@ error E3200: <fragment>:9:22: 'text.addressableBytes()' is not isolated: only a 
 
 <!-- test: error.array-init-cannot-read-an-isolated-payload-through-a-field -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A match over `holder.slot` does not move the union out of the field, so its `bytes` binding is a read of the field's `isolated` payload and `ByteArray.init(bytes)` is refused as the bare read is: otherwise the shelf and the holder would own one region, and the push through the second match would grow the shelf's array.
 
 ```maxon
@@ -2363,7 +2321,6 @@ error E3198: <fragment>:31:57: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.an-isolated-payload-read-through-a-field-is-not-a-second-owner -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The same binding passed straight to an `isolated` parameter is the same read of the field's payload, and is refused for the same reason.
 
 ```maxon
@@ -2518,7 +2475,6 @@ end 'main'
 
 <!-- test: error.a-local-union-matched-twice-cannot-give-its-isolated-payload-two-owners -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Matching the isolated payload out of a local union moves the payload and partially moves the local, so a second `match` over the same local would bind a second owner of one payload and is refused.
 
 ```maxon
@@ -2571,7 +2527,6 @@ error E3102: <fragment>:35:8: use of moved value 'drained': its ownership moved 
 
 <!-- test: error.an-awaited-local-union-matched-twice-cannot-give-its-isolated-payload-two-owners -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The same union bound from an awaited service message is refused the same way: the second `match` over the local would give the payload a second owner.
 
 ```maxon
@@ -2640,7 +2595,6 @@ error E3102: <fragment>:45:8: use of moved value 'drained': its ownership moved 
 
 <!-- test: error.a-local-alias-of-a-field-union-cannot-give-its-isolated-payload-a-second-owner -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A `let` bound from `holder.slot` holds the same union the field does, so the payload its match binds is still a part of the holder's field and handing it to an `isolated` parameter is refused as the read through the field is: otherwise the shelf and the holder would own one region, and the push through the shelf would grow the array the holder still reaches.
 
 ```maxon
@@ -2696,7 +2650,6 @@ error E3198: <fragment>:32:42: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.a-parenthesized-field-union-cannot-give-its-isolated-payload-a-second-owner -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Parentheses around `holder.slot` read the same field, so the payload the match binds is the field's and is refused where an `isolated` value is wanted exactly as it is without them.
 
 ```maxon
@@ -2751,7 +2704,6 @@ error E3198: <fragment>:31:42: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.a-field-union-returned-by-a-helper-cannot-give-its-isolated-payload-a-second-owner -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A function that returns `holder.slot` hands back the union the field still holds, not a fresh one, so the payload a match over its result binds is the field's and is refused where an `isolated` value is wanted.
 
 ```maxon
@@ -2810,7 +2762,6 @@ error E3198: <fragment>:35:42: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.a-nested-field-union-bound-to-a-local-cannot-give-its-isolated-payload-a-second-owner -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A union bound out of a field's union payload is still part of that field, so a `let` holding it does not own the `isolated` payload its match binds, and handing that payload to an `isolated` parameter is refused: otherwise the shelf and the nest would own one region.
 
 ```maxon
@@ -2878,7 +2829,6 @@ error E3198: <fragment>:41:42: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.a-local-union-matched-in-a-loop-cannot-give-its-isolated-payload-two-owners -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A `match` over a local union inside a loop runs once per iteration, so the payload the first iteration moved out would be bound again by the second, and the second trip is refused as a second `match` after the first is.
 
 ```maxon
@@ -2929,7 +2879,6 @@ error E3102: <fragment>:28:9: use of moved value 'made': it was moved in an earl
 
 <!-- test: error.an-isolated-payload-given-out-of-a-match-over-a-field-is-not-a-second-owner -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A `gives` arm that hands back the payload a `match` over `holder.slot` binds yields the field's own region, so the value the match expression produces is a read of an isolated part the holder still reaches and is refused where an `isolated` value is wanted, as the payload is when passed directly: otherwise the shelf and the holder would own one region.
 
 ```maxon
@@ -2984,7 +2933,6 @@ error E3198: <fragment>:30:21: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.an-isolated-payload-given-out-of-a-match-over-a-parameter-field-is-not-returned-isolated -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A function that returns `isolated` the payload a `match` over its parameter's field gives does not hand back a fresh region: the caller's holder still reaches it, so the read is refused as it is outside a block.
 
 ```maxon
@@ -3036,7 +2984,6 @@ error E3198: <fragment>:28:21: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.array-init-over-a-named-buffer-leaves-no-live-alias -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `ByteArray.init(buf)` builds the array over `buf`'s storage, so a buffer bound by a plain `let` is still named after the array exists: two names reach one region. The array is therefore not fresh, and handing it to an `isolated` parameter is refused rather than letting the `setByte` through `buf` write into a region the callee owns.
 
@@ -3065,7 +3012,6 @@ error E3200: <fragment>:13:22: 'a' is not isolated: only a clean call, a `swap` 
 
 <!-- test: error.a-send-error-union-matched-twice-cannot-give-its-isolated-payload-two-owners -->
 <!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 A refused send hands its `isolated` argument back as the payload of the send error, and the first `match e` moves that payload into `adopt`. The union still names it, so a second `match e` that reads the payload would give one region two owners and is refused as a use of a moved value.
 
 ```maxon
@@ -3185,7 +3131,6 @@ kept 1
 
 <!-- test: error.a-local-alias-of-a-send-error-union-cannot-give-its-isolated-payload-a-second-owner -->
 <!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 A `let` bound from the send error `e` takes the union and the `isolated` payload it owns, as a `let` bound from any owned local union does. A later `match e` that moves the payload into `adopt` would leave `other` naming the same payload for a second `adopt`, so the read of `e` is refused as a use of a moved value.
 
 ```maxon
@@ -3241,7 +3186,6 @@ error E3102: <fragment>:41:9: use of moved value 'e': its ownership moved to ano
 
 <!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-a-constructor-field -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 An `isolated` part of a holder that a join hands to a field declared `isolated` is a read of a region the holder still reaches, however the read arrives: through a conditional expression, through a `match` expression's `gives` arms, as the payload bound directly, or as the holder's own `isolated` field. Each reaches the constructor as the bare read does, so each is refused: otherwise the new shelf and the holder would own one region.
 
 ```maxon
@@ -3395,7 +3339,6 @@ end 'main'
 
 <!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-an-isolated-field-store -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 A store into an `isolated` field takes an `isolated` value, so an `isolated` part of a holder that reaches it through a `match` expression's `gives` arms or the holder's own `isolated` field is refused as the bare read is, outside a `modify` block.
 
 ```maxon
@@ -3464,7 +3407,6 @@ error E3198: <fragment>:40:16: 'donor.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-an-isolated-field-store-inside-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Opening the destination with `modify` does not make the source a value: the `isolated` part the store reads still belongs to the holder, so the same five reads are refused where the destination is a field of a `modify` root.
 
 ```maxon
@@ -3626,7 +3568,6 @@ end 'main'
 
 <!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-an-isolated-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An argument to an `isolated` parameter moves its value into the callee, so an `isolated` part of a holder that a join hands to one is refused as the bare read is: otherwise the callee and the holder would own one region.
 
 ```maxon
@@ -3765,7 +3706,6 @@ end 'main'
 
 <!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-merge -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `merge` moves an `isolated` region into the current one, so an `isolated` part of a holder that a join hands to it is refused as the bare read is: otherwise the result and the holder would share one region as ordinary mutable data.
 
 ```maxon
@@ -3902,7 +3842,6 @@ end 'main'
 
 <!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-an-isolated-return -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A function that returns `isolated` hands its caller a region of its own, so an `isolated` part of a holder that a join returns is refused as the bare read is: otherwise the caller and the holder would own one region.
 
 ```maxon
@@ -4041,7 +3980,6 @@ end 'main'
 
 <!-- test: error.an-isolated-part-read-cannot-reach-an-async-isolated-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `async` call to an `isolated` parameter moves its argument into the coroutine as a plain call does, so an `isolated` part of a holder, bare or through a join, is refused there as it is at a plain call: otherwise the coroutine and the holder would own one region.
 
 ```maxon
@@ -4113,7 +4051,6 @@ error E3198: <fragment>:49:27: 'shelf.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-async-call-cannot-move-a-callers-mutable-data-into-an-isolated-parameter -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 An `isolated` parameter takes only a fresh region, and an `async` call is no exception: the caller's mutable data handed to one would be kept by the callee while the caller still reaches it, so it is refused as at a plain call.
 
 ```maxon
@@ -4158,7 +4095,6 @@ error E3200: <fragment>:24:27: 'p' is not isolated: only a clean call, a `swap` 
 
 <!-- test: error.an-isolated-part-read-captured-by-a-closure-is-not-a-clean-input -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A closure that captures an `isolated` part of a holder hands that region back from every call, so it is no clean input: the result of a call over it cannot go where an isolated value is wanted, bare or through a join.
 
 ```maxon
@@ -4216,7 +4152,6 @@ error E3198: <fragment>:37:56: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.an-isolated-part-read-through-a-join-with-a-parameter-arm-cannot-reach-an-isolated-field-store -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A join that has an `isolated` parameter as one arm, or a call result whose capability is settled by its arguments, is still a join: an `isolated` part of a holder on its other arm is refused at a store into an `isolated` field, whichever arm it is on.
 
 ```maxon
@@ -4346,7 +4281,6 @@ end 'main'
 
 <!-- test: error.an-isolated-part-read-cannot-reach-a-union-constructors-isolated-payload -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A union case whose payload is `isolated` takes an `isolated` value, so an `isolated` part of a holder handed to its constructor, bare, as a field or through a join, is refused as the bare read is: otherwise the new union and the holder would own one region.
 
 ```maxon
@@ -4409,7 +4343,6 @@ error E3198: <fragment>:38:19: 'shelf.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-through-an-otherwise-arm-cannot-reach-an-isolated-slot -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The fallback of `try … otherwise` is a second arm of the value, so an `isolated` part of a holder given as the fallback is refused at an `isolated` field store and an `isolated` parameter as the bare read is.
 
 ```maxon
@@ -4463,7 +4396,6 @@ error E3198: <fragment>:34:46: 'donor.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-in-the-middle-arm-of-a-match-expression-cannot-reach-an-isolated-slot -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `match` expression joins all its arms, so an `isolated` part of a holder on its middle arm alone, between two fresh arms, is refused at an `isolated` field store, an `isolated` parameter and an `isolated` return.
 
 ```maxon
@@ -4530,7 +4462,6 @@ error E3198: <fragment>:42:16: 'donor.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-captured-by-a-nested-closure-is-not-a-clean-input -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A closure that builds another closure over an `isolated` part of a holder captures that part too, so the result of a call over the outer closure is no clean input to an `isolated` parameter.
 
 ```maxon
@@ -4580,7 +4511,6 @@ error E3198: <fragment>:30:79: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.an-awaited-result-over-an-isolated-part-read-is-not-a-clean-input -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A coroutine is never given an `isolated` part of a holder through a plain parameter, directly or captured by a closure: the spawn is refused (E3207) before its awaited result could reach an `isolated` parameter.
 
 ```maxon
@@ -4641,7 +4571,6 @@ error E3207: <fragment>:41:50: 'echo' is spawned with `async`, and 'bytes' is is
 ```
 
 <!-- test: error.an-isolated-local-moved-by-an-async-call-in-a-loop-is-used-after-move -->
-<!-- positions: moved -->
 An `async` call moves its `isolated` argument into the coroutine, so the same `isolated` local handed to it again on a later lap, or read after the call, is a use of a moved value.
 
 ```maxon
@@ -4676,13 +4605,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:37: use of moved value 'mine': it was moved in an earlier iteration of this loop
-error E3102: <fragment>:25:17: use of moved value 'mine': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-soundness/error.an-isolated-local-moved-by-an-async-call-in-a-loop-is-used-after-move.maxon:15:41: use of moved value 'mine': it was moved in an earlier iteration of this loop; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: specs/regions-soundness/error.an-isolated-local-moved-by-an-async-call-in-a-loop-is-used-after-move.maxon:24:21: use of moved value 'mine': its ownership moved to parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.an-isolated-part-read-cannot-reach-a-service-message-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A service message's `isolated` argument crosses to the service's thread, so an `isolated` part of a holder sent as one, bare, parenthesized or through a join, is refused as the bare read is.
 
 ```maxon
@@ -4755,7 +4683,6 @@ error E3198: <fragment>:51:31: 'donor.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-cannot-replace-an-isolated-field-by-swap -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The replacement `swap` stores into an `isolated` field takes an `isolated` value, so an `isolated` part of a holder given as the replacement, bare, as a field or through a join, is refused as the bare read is.
 
 ```maxon
@@ -4797,7 +4724,6 @@ error E3198: <fragment>:22:38: 'donor.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-cannot-be-frozen -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `freeze` makes its operand's region immutable for good, so an `isolated` part of a holder, bare, as a field or through a join, cannot be frozen while the holder still writes it.
 
 ```maxon
@@ -4856,7 +4782,6 @@ error E3198: <fragment>:38:17: 'donor.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-cannot-enter-a-tuple -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A tuple element is a second path to what it holds, so an `isolated` part of a holder placed in a tuple literal, kept whole or destructured, does not become a clean input to an `isolated` parameter.
 
 ```maxon
@@ -4899,7 +4824,6 @@ error E3198: <fragment>:23:18: 'donor.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-cannot-be-cast-as-isolated -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `as isolated` claims a fresh region, so an `isolated` part of a holder, bare or through a join, cast to one is refused as the bare read is.
 
 ```maxon
@@ -4957,7 +4881,6 @@ error E3198: <fragment>:38:16: 'donor.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-assigned-to-an-isolated-var-in-a-loop-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `isolated` local reassigned on a loop's back edge carries every value assigned to it into the next lap, so an `isolated` part of a holder assigned to it, bare or through a join, is refused where it is assigned.
 
 ```maxon
@@ -5014,7 +4937,6 @@ error E3198: <fragment>:38:9: 'donor.bytes' is isolated and cannot be read outsi
 
 <!-- test: error.an-isolated-part-read-cannot-reach-a-plain-parameter-that-keeps-it -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A plain parameter whose callee keeps it in a record or hands it back gives the caller a writable path into the region the holder still owns, so an `isolated` part of a holder passed to one is refused as the bare read is.
 
 ```maxon
@@ -5088,7 +5010,6 @@ error E3201: <fragment>:50:9: 'echo' hands back mutable data of the isolated reg
 
 <!-- test: error.an-isolated-part-read-through-a-generic-identity-cannot-reach-an-isolated-slot -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A generic function that hands back its argument hands back the region it was given, so an `isolated` part of a holder passed through one is still that part: it is refused at an `isolated` parameter and at an `isolated` field store.
 
 ```maxon
@@ -5158,7 +5079,6 @@ error E3201: <fragment>:49:15: 'ident' hands back mutable data of the isolated r
 
 <!-- test: error.a-function-value-or-interface-result-is-not-a-clean-input -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A function value can hand back what it captured and a `mutable self` requirement can hand back its receiver's data, so a call through a function-typed parameter or an interface value is no clean call: its result is refused at an `isolated` field store.
 
 ```maxon
@@ -5223,7 +5143,6 @@ error E3200: <fragment>:43:15: 'source.make()' is not isolated: only a clean cal
 
 <!-- test: error.an-isolated-part-read-reaches-a-callee-declared-later-as-one-declared-earlier -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Whether a callee is declared before or after its caller does not change what its `isolated` parameter takes: an `isolated` part of a holder given to one declared later, by a plain or an `async` call, directly or through a helper that hands its argument back, is refused exactly as for one declared earlier.
 
 ```maxon
@@ -5323,7 +5242,6 @@ error E3201: <fragment>:65:49: 'echoLate' hands back mutable data of the isolate
 
 <!-- test: error.a-field-read-through-an-isolated-field-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A field of the record an `isolated` field holds lives in that field's region, so reading one through the holder outside a `modify` block, to bind it, store it in a plain field or return it, lets it outlive the statement that opens the part, and each is refused.
 
 ```maxon
@@ -5385,7 +5303,6 @@ error E3202: <fragment>:40:9: 'crate.blob.data' is mutable and cannot leave the 
 
 <!-- test: error.an-element-got-from-an-isolated-array-field-cannot-be-returned-as-plain-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An element of an array an `isolated` field holds lives in that field's region, so returning one that `get` read through the field outside a `modify` block as plain data is a read of the `isolated` part.
 
 ```maxon
@@ -5427,7 +5344,6 @@ error E3198: <fragment>:23:9: 'try bin.blobs.get(0) otherwise Blob.create()' is 
 
 <!-- test: error.an-isolated-part-read-handed-back-by-a-closure-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A closure that hands back an `isolated` field of a holder makes the part readable wherever the closure is called, so the closure's body reading the field outside a `modify` block is refused as a direct read is.
 
 ```maxon
@@ -5473,7 +5389,6 @@ error E3198: <fragment>:24:35: 'donor.bytes' is isolated and cannot be read outs
 <!-- test: error.a-nested-isolated-field-read-inside-an-outer-window-is-a-part-read -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Opening an `isolated` local with `modify` opens its own region, not the `isolated` regions its records hold: a nested `isolated` field read inside the window and handed to an `isolated` parameter, to `merge` or to a binding is still a part read.
 
 ```maxon
@@ -5546,7 +5461,6 @@ error E3198: <fragment>:52:13: 'rack.shelf.bytes' is isolated and cannot be read
 
 <!-- test: error.a-call-result-of-a-parameters-data-is-judged-alike-whichever-order-the-callee-is-declared -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A call result whose callee hands back its parameter's plain field is that parameter's data, so it is refused at an `isolated` field store, an `isolated` parameter and an `isolated` return, whether the callee is declared before its caller or after.
 
 ```maxon
@@ -5619,7 +5533,6 @@ error E3200: <fragment>:43:9: 'takeLate(src)' is not isolated: only a clean call
 
 <!-- test: error.an-element-of-an-isolated-array-field-cannot-leave-a-for-loop-into-outside-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `for` loop over an `isolated` array field outside a `modify` block reads the field's region, so an element it hands to data outside the region, a plain array or a parameter's plain field, is a second path into that region and is refused.
 
 ```maxon
@@ -5757,7 +5670,6 @@ end 'main'
 
 <!-- test: error.a-closure-over-an-isolated-payload-cannot-hand-it-out-as-plain-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A closure that captures an `isolated` payload of a holder's union hands that region back from every call, so returning the call's result as plain data or returning the closure itself gives a second path into the region the holder still owns, and each is refused.
 
 ```maxon
@@ -5900,7 +5812,6 @@ end 'main'
 
 <!-- test: error.an-isolated-part-read-cannot-be-stored-into-a-plain-field-or-a-plain-variable -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A part of a holder read outside a `modify` block is a second path into the region the holder still owns, so storing it into a plain field or reassigning a plain variable with it is refused as a part read, as a store into an `isolated` slot is.
 
 ```maxon
@@ -6047,7 +5958,6 @@ end 'main'
 
 <!-- test: error.an-element-reached-by-an-iterator-over-an-isolated-array-field-cannot-leave-into-outside-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An iterator made over an `isolated` array field outside a `modify` block reads the field's region, so an element it hands out, by `current` or by a `withIterator` loop, pushed into an array outside the region is a second path into it.
 
 ```maxon
@@ -6102,7 +6012,6 @@ error E3201: <fragment>:28:29: 'withIterator' hands back mutable data of the iso
 
 <!-- test: error.an-element-of-an-isolated-list-or-map-field-cannot-leave-into-outside-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `for` loop over an `isolated` `List` or `Map` field, and a `get` from the map, read the field's region outside a `modify` block, so an element pushed into an outside array or returned as plain data is refused.
 
 ```maxon
@@ -6158,7 +6067,6 @@ error E3201: <fragment>:32:23: 'get' hands back mutable data of the isolated reg
 
 <!-- test: error.a-value-of-an-isolated-map-field-cannot-leave-a-for-loop-into-outside-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `for` loop over an `isolated` `Map` field outside a `modify` block reads the field's region as a loop over an `isolated` array or `List` field does, so a value it hands out pushed into an outside array, stored into a plain field or returned from inside the loop is a second path into that region and is refused.
 
 ```maxon
@@ -6291,7 +6199,6 @@ end 'main'
 
 <!-- test: error.a-method-of-an-isolated-part-that-hands-back-its-own-data-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A method that hands back data of its receiver, called on an `isolated` field or payload of a holder outside a `modify` block, hands back that part's region, so returning its result as plain data or storing it into a plain field is refused.
 
 ```maxon
@@ -6501,7 +6408,6 @@ end 'main'
 
 <!-- test: error.an-isolated-payload-read-through-two-nested-helpers-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A helper that may hand back its argument hands back the part it was given however many times it is applied, so an `isolated` payload passed through two nested ones is refused at a plain return and an `isolated` parameter.
 
 ```maxon
@@ -6703,7 +6609,6 @@ end 'main'
 
 <!-- test: error.a-closure-over-an-isolated-payload-given-by-a-match-expression-cannot-be-bound -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A closure that a `match` expression's arm builds over an `isolated` payload of a holder is that payload at every exit, so binding it to a local, for another closure to capture and a call to hand on, is refused at the payload's read.
 
 ```maxon
@@ -6824,7 +6729,6 @@ end 'main'
 
 <!-- test: error.an-isolated-payload-given-by-a-match-expression-in-a-loop-cannot-reach-a-plain-variable -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `match` expression whose arm gives an `isolated` payload of a holder, assigned to a plain variable on each lap of a loop and returned after it, hands the part out as plain data.
 
 ```maxon
@@ -6868,7 +6772,6 @@ error E3198: <fragment>:23:22: 'bytes' is isolated and cannot be read outside a 
 
 <!-- test: error.an-unclean-argument-is-quoted-whole-across-nested-parens-strings-and-named-arguments -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A refused argument is quoted from its first token to the comma or parenthesis that ends it at its own depth, so nested calls, string literals holding commas and parentheses, a closure with two parameters and named arguments neither cut it short nor run it on.
 
 ```maxon
@@ -6925,7 +6828,6 @@ error E3198: <fragment>:40:33: 'shelf.bytes' is isolated and cannot be read outs
 
 <!-- test: error.an-isolated-part-read-through-a-generic-helpers-second-parameter-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A generic helper that may hand back either argument hands back the part given at its second parameter, so an `isolated` payload or field given there is refused at an `isolated` parameter and an `isolated` field store.
 
 ```maxon
@@ -6995,7 +6897,6 @@ error E3201: <fragment>:49:15: 'either' hands back mutable data of the isolated 
 
 <!-- test: error.an-isolated-payload-read-through-a-try-otherwise-call-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A throwing helper that may hand back its argument, called under `try … otherwise` with an `isolated` payload of a holder, hands back the part, so returning the result as plain data is refused.
 
 ```maxon
@@ -7047,7 +6948,6 @@ error E3201: <fragment>:32:31: 'echoOrFail' hands back mutable data of the isola
 
 <!-- test: error.a-field-of-an-element-a-for-loop-hands-out-over-an-isolated-array-field-cannot-leave -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An element a `for` loop hands out over an `isolated` array field outside a `modify` block is in the field's region, and so is a field of that element, so pushing the field into an outside array, storing it into a plain field or returning it from inside the loop is a second path into the region and is refused, as the element itself is.
 
 ```maxon
@@ -7196,7 +7096,6 @@ end 'main'
 
 <!-- test: error.an-element-returned-from-inside-a-for-loop-over-an-isolated-array-field-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Returning an element from inside a `for` loop over an `isolated` array field outside a `modify` block hands the field's region out as plain data.
 
 ```maxon
@@ -7243,7 +7142,6 @@ error E3198: <fragment>:23:14: 'bin.blobs' is isolated and cannot be read outsid
 
 <!-- test: error.an-isolated-field-read-in-parentheses-cannot-be-iterated-into-outside-data -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `for` loop over an `isolated` array field written in parentheses reads the field as the bare spelling does, so an element it pushes into an outside array is refused.
 
 ```maxon
@@ -7291,7 +7189,6 @@ error E3198: <fragment>:23:14: '(bin.blobs)' is isolated and cannot be read outs
 
 <!-- test: error.an-element-of-an-isolated-array-field-captured-by-a-closure-in-a-for-loop-cannot-leave -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A closure built inside a `for` loop over an `isolated` array field captures the element the loop hands out, so the closure stored into a plain field, or what a call over it hands back pushed into an outside array, is a second path into the region.
 
 ```maxon
@@ -7362,7 +7259,6 @@ error E3198: <fragment>:44:34: 'blob' is isolated and cannot be read outside a b
 
 <!-- test: error.an-isolated-payload-read-through-a-helper-cannot-enter-a-tuple-or-a-union -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A helper that may hand back its argument hands back an `isolated` payload it is given, so its result placed in a tuple bound to a local or in a plain union payload returned is a read of the part.
 
 ```maxon
@@ -7424,7 +7320,6 @@ error E3201: <fragment>:36:28: 'echo' hands back mutable data of the isolated re
 
 <!-- test: error.a-closure-over-an-isolated-payload-given-to-an-async-call-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `async` call is no door out of the part rule: a closure over an `isolated` payload of a holder, the payload itself and an `isolated` field are each refused at the spawn (E3207) when they reach a plain parameter, because an `async` call takes an isolated value only in an `isolated` parameter, which moves it.
 
 ```maxon
@@ -7532,7 +7427,6 @@ end 'main'
 
 <!-- test: error.a-mutable-receiver-beside-an-isolated-payload-argument-is-named-whole-when-chained -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A method call given an `isolated` payload of a holder opens that payload, so a mutable outside record as its receiver is refused beside it, and the refusal names the receiver as written, a chained call included.
 
 ```maxon
@@ -7598,7 +7492,6 @@ error E3201: <fragment>:43:33: 'relay' is mutable outside 'bytes'; a call into a
 
 <!-- test: error.an-isolated-part-read-through-a-join-of-two-helper-calls-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A conditional whose arms are two helpers that may hand back their arguments, one given an `isolated` payload and one given fresh data, is a read of the part at a plain return.
 
 ```maxon
@@ -7642,7 +7535,6 @@ error E3201: <fragment>:24:66: 'echo' hands back mutable data of the isolated re
 
 <!-- test: error.an-element-a-for-loop-hands-out-over-an-isolated-array-field-cannot-be-kept-by-a-call -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An element a `for` loop hands out over an `isolated` array field outside a `modify` block is data of the field's region, so it is no more an ordinary argument than the field itself: given to a parameter that keeps it, to a constructor that stores it in the record it builds, or to an `async` call, it is refused.
 
 ```maxon
@@ -7800,7 +7692,6 @@ end 'main'
 
 <!-- test: error.a-call-given-two-handed-back-results-cannot-store-one-region-into-the-other -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A call whose result is a clean count, given what methods of two `isolated` fields hand back so that it may store the first field's data into the second field's region, reaches through two isolated values in one statement and is refused.
 
 ```maxon
@@ -7861,7 +7752,6 @@ error E3201: <fragment>:46:42: one statement reaches through two isolated values
 
 <!-- test: error.a-handed-back-result-given-to-an-async-call-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `async` call whose argument is what a method of an `isolated` field hands back would run beside the caller with the field's data, so it is refused although its promise answers a count.
 
 ```maxon
@@ -7906,7 +7796,6 @@ error E3207: <fragment>:31:30: 'countOf' is spawned with `async`, and 'holder' i
 
 <!-- test: error.a-handed-back-result-joined-with-fresh-data-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A conditional whose one arm is what a method of an `isolated` field hands back and whose other arm is fresh data is the field's data in the arm that hands it back, so binding the join is refused.
 
 ```maxon
@@ -7951,7 +7840,6 @@ error E3201: <fragment>:26:57: 'inner' hands back mutable data of the isolated r
 
 <!-- test: error.a-handed-back-result-given-by-a-closure-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A closure that gives what a method of an `isolated` field hands back carries the field's data out of the statement it is read in, so its body is refused.
 
 ```maxon
@@ -8099,7 +7987,6 @@ true false
 
 <!-- test: error.a-slice-of-a-handed-back-result-bound-by-try-otherwise-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A slice of what a method of an `isolated` field hands back may view the field's data, so binding it through `try … otherwise` is refused.
 
 ```maxon
@@ -8144,7 +8031,6 @@ error E3201: <fragment>:26:28: 'inner' hands back mutable data of the isolated r
 
 <!-- test: error.a-handed-back-result-through-three-nested-helpers-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 What a method of an `isolated` field hands back, passed through three helpers that may each hand back their argument, is still the field's data at a plain return.
 
 ```maxon
@@ -8249,7 +8135,6 @@ end 'main'
 
 <!-- test: error.an-element-of-an-elements-own-array-field-cannot-leave-a-nested-for-loop -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A nested `for` loop over the array field of an element an outer loop hands out over an `isolated` array field iterates data of that field's region, so its element returned as plain data is refused.
 
 ```maxon
@@ -8398,7 +8283,6 @@ end 'main'
 
 <!-- test: error.a-method-of-an-isolated-part-reached-by-an-index-or-parentheses-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A method that hands back its receiver's data, called on an `isolated` field of a holder reached by an index into an array of holders or by a parenthesised holder, hands back the part's data, so returning it as plain data is refused.
 
 ```maxon
@@ -8500,7 +8384,6 @@ end 'main'
 
 <!-- test: error.an-element-a-user-defined-cursor-hands-out-over-an-isolated-field-cannot-leave-a-for-loop -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An element a `for` loop hands out through a user-defined `Iterable` held by an `isolated` field outside a `modify` block is data of the field's region, so returning it as plain data is refused.
 
 ```maxon
@@ -8579,7 +8462,6 @@ error E3198: <fragment>:58:14: 'holder.rack' is isolated and cannot be read outs
 
 <!-- test: error.an-element-of-an-isolated-fixed-array-field-cannot-leave-a-for-loop -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An element a `for` loop hands out over an `isolated` `FixedArray` field outside a `modify` block is data of the field's region, so returning it as plain data is refused.
 
 ```maxon
@@ -8624,7 +8506,6 @@ error E3198: <fragment>:23:14: 'holder.trio' is isolated and cannot be read outs
 
 <!-- test: error.a-handed-back-result-kept-by-a-fresh-local-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A method of a fresh local that keeps its argument and answers a count, given what a method of an `isolated` field hands back, would leave the local holding the field's data: the local is mutable data outside the region the call opens, so the call is refused.
 
 ```maxon
@@ -8683,7 +8564,6 @@ error E3201: <fragment>:40:6: 'keeper' is mutable outside 'holder'; a call into 
 
 <!-- test: error.a-handed-back-result-kept-by-a-helper-into-a-fresh-local-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A helper that answers a count and stores what a method of an `isolated` field hands back into a fresh local it is also given would leave the local holding the field's data: the local is mutable data outside the region the call opens, so the call is refused.
 
 ```maxon
@@ -8742,7 +8622,6 @@ error E3201: <fragment>:40:15: 'keeper' is mutable outside 'holder'; a call into
 
 <!-- test: error.a-handed-back-result-given-by-a-match-expression-arm-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `match` expression whose arm gives what a method of an `isolated` field hands back is the field's data, so binding it is refused.
 
 ```maxon
@@ -8844,7 +8723,6 @@ end 'main'
 
 <!-- test: error.a-handed-back-result-in-a-tuple-or-a-union-a-helper-builds-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A helper that puts its argument into a tuple or a union payload hands back what a method of an `isolated` field hands back inside it, so binding either result is refused.
 
 ```maxon
@@ -8912,7 +8790,6 @@ error E3201: <fragment>:45:32: 'inner' hands back mutable data of the isolated r
 
 <!-- test: error.a-handed-back-result-is-refused-alike-when-its-types-are-declared-after-their-use -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The handed-back refusal does not depend on declaration order: with the holder, the part and its method declared after the functions that call it, a plain return and a binding of what the method hands back are refused at the same sites.
 
 ```maxon
@@ -9048,7 +8925,6 @@ end 'main'
 
 <!-- test: error.an-element-a-for-loop-hands-out-over-a-handed-back-result-cannot-leave -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `for` loop whose source is what a method of an `isolated` field hands back hands out elements of the field's data, so returning one as plain data is refused.
 
 ```maxon
@@ -9099,7 +8975,6 @@ error E3201: <fragment>:29:27: 'inner' hands back mutable data of the isolated r
 
 <!-- test: error.a-part-handed-back-through-a-chain-of-three-receiver-methods-is-a-read-of-the-part -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Three chained methods that each hand back their receiver, called on an `isolated` field, hand back the part itself, so returning the chain's result as plain data is refused while a count read through the same chain leaves as a value.
 
 ```maxon
@@ -9146,7 +9021,6 @@ error E3201: <fragment>:26:21: 'me' hands back mutable data of the isolated regi
 ```
 
 <!-- test: error.a-user-equals-reached-by-an-operator-cannot-keep-what-it-is-given -->
-<!-- positions: moved -->
 A `==` that dispatches a type's own `equals` hands it the handed-back result by value, and the only way the method could keep it is to write its receiver through a field, which the comparison-method rule refuses.
 
 ```maxon
@@ -9200,7 +9074,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3187: <fragment>:25:11: 'Blob.equals' writes its receiver, but a method behind the comparison operators may not modify its receiver — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
+error E3187: specs/regions-soundness/error.a-user-equals-reached-by-an-operator-cannot-keep-what-it-is-given.maxon:26:11: 'Blob.equals' writes its receiver, but a method behind the comparison operators may not modify its receiver — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
 ```
 
 <!-- test: a-user-equals-reached-by-an-operator-takes-a-handed-back-result-beside-clean-operands -->
@@ -9258,7 +9132,6 @@ true false
 
 <!-- test: error.a-match-over-a-union-parameter-with-an-isolated-payload-leaves-the-modify-root-read-only -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `u` is lent to the function, so the `match` over it opens the payload's region for the whole statement and the arm cannot write the root of the enclosing `modify bx`.
 ```maxon
 typealias Code = int(0 to 999)
@@ -9298,7 +9171,6 @@ error E3197: <fragment>:21:15: cannot write 'n' through 'bx', which is read-only
 
 <!-- test: error.a-match-over-a-field-with-an-isolated-payload-leaves-the-modify-root-read-only -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `h` is outer data inside `modify bx`, so `h.slot` is read-only there, and the `match` over it still opens the payload's region: the arm cannot write the root.
 ```maxon
 typealias Code = int(0 to 999)
@@ -9343,7 +9215,6 @@ error E3197: <fragment>:32:15: cannot write 'n' through 'bx', which is read-only
 
 <!-- test: error.a-match-arm-over-a-union-with-an-isolated-payload-cannot-wait-once-it-has-read-the-payload -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Reading `b.n` opens the payload's region for the statement, and `waits(s)` in the same statement may park the coroutine while it is open.
 ```maxon
 typealias Code = int(0 to 999)
@@ -9434,7 +9305,6 @@ end 'main'
 ```
 
 <!-- test: an-isolated-local-read-through-its-source-after-an-isolated-rebind-is-refused -->
-<!-- positions: moved -->
 The source of the rebind no longer holds the region.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9457,5 +9327,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:28: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-soundness/an-isolated-local-read-through-its-source-after-an-isolated-rebind-is-refused.maxon:17:28: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

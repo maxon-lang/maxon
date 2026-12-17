@@ -182,7 +182,6 @@ napped=true took=1 parked=true
 ```
 
 <!-- test: netpoll-idle.a-close-under-a-parked-accept-from-another-owner-is-refused -->
-<!-- positions: moved -->
 **A LISTENER HAS ONE OWNER, SO NO OTHER COROUTINE CAN CLOSE IT UNDER A PARKED ACCEPT.** `async stall(listener)`
 lends the listener to the coroutine that accepts until the promise is awaited or cancelled, so `main` closing it in
 between (which is what ended a parked accept from outside) is a use of a lent value (E3102). The accepting coroutine
@@ -207,6 +206,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:2: use of moved value 'listener': it is lent to the coroutine of the `async` call at 12:23 until that promise is awaited or cancelled
+error E3102: specs/netpoll-idle/netpoll-idle.a-close-under-a-parked-accept-from-another-owner-is-refused.maxon:14:6: use of moved value 'listener': it is lent to the coroutine of the `async` call at 12:17 until that promise is awaited or cancelled
 ```
 

@@ -117,7 +117,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:13: '__Builtins.sleep' takes exactly 1 argument, but 0 were given
+error E3036: specs/builtins-sleep/builtins-sleep.arity-rejected.maxon:3:13: '__Builtins.sleep' expects 1 argument(s) but 0 were provided
 ```
 
 <!-- test: builtins-sleep.float-arg-rejected -->

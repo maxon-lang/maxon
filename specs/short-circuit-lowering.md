@@ -194,7 +194,7 @@ function main() returns ExitCode
 	let a = consume(t() or f())
 	let b = consume(t() and f())
 	let c = consume(f() or t())
-	return a * 4 + b * 2 + c
+	return try (a * 4 + b * 2 + c) as ExitCode otherwise panic("a * 4 + b * 2 + c is not an exit code")
 end 'main'
 ```
 ```exitcode

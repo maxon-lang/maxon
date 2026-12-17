@@ -527,7 +527,6 @@ handshake-hash-gen-3 71c3c14e7d38c7c296e8528cd24ace39d9a8460c5e0c32d1fdf6434afe0
 ```
 
 <!-- test: tls12-prf.a-tls13-suite-is-refused -->
-<!-- positions: moved -->
 <!-- tier: stdlib/net/tls -->
 A TLS 1.3 suite is not a `Tls12CipherSuite`: the compiler refuses the call, so no call can name a suite the TLS 1.2 PRF does not define.
 ```maxon
@@ -540,5 +539,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:28: argument type mismatch for 'suite': expected 'Tls12CipherSuite', got 'Tls13CipherSuite'
+error E3005: specs/tls12-prf/tls12-prf.a-tls13-suite-is-refused.maxon:5:28: argument type mismatch for 'suite': expected 'Tls12CipherSuite', got 'Tls13CipherSuite'
 ```

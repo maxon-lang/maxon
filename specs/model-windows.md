@@ -19,7 +19,6 @@ the day the compiler stops agreeing with a verdict the model pinned. The rule se
 
 <!-- test: model-finding-q-q2-ring3-the-noro-mark-is-not-part-of-sig-snap-so-a-ring-of-three-neve -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `Q2-ring3: the noro mark is not part of Sig.snap, so a ring of three never learns it` of redteamQ/holes.txt, in capmodel `reggio/REPORTRTQ.txt`.
 
 ```maxon
@@ -75,7 +74,6 @@ error E3207: <fragment>:42:14: 'f0' builds a record that holds 'bV', so it takes
 
 <!-- test: model-finding-q-q2-ring3-ctl-ring2-control-the-ring-of-two-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `Q2-ring3-ctl-ring2: control, the ring of two (refused)` of redteamQ/holes.txt, in capmodel `reggio/REPORTRTQ.txt`.
 
 ```maxon
@@ -127,7 +125,6 @@ error E3207: <fragment>:38:14: 'f0' builds a record that holds 'bV', so it takes
 
 <!-- test: model-finding-q-q2-line-ctl-control-a-line-of-three-with-no-back-edge-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `Q2-line-ctl: control, a line of three with no back edge (refused)` of redteamQ/holes.txt, in capmodel `reggio/REPORTRTQ.txt`.
 
 ```maxon
@@ -179,7 +176,6 @@ error E3207: <fragment>:39:14: 'f0' builds a record that holds 'bV', so it takes
 
 <!-- test: model-finding-r-r6-unique-lent-builder-named-an-outer-unique-token-lent-in-a-window-to -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `R6-unique-lent-builder-named: an outer unique token lent in a window to a named builder over its Bytes` of redteamR/holes6.txt, in capmodel `reggio/REPORTRTR.txt`.
 
 ```maxon
@@ -232,7 +228,6 @@ error E3207: <fragment>:39:15: 'mkr' builds a record that holds 't', so it takes
 
 <!-- test: model-finding-r-r6-unique-lent-builder-method-the-same-through-a-method-of-the-token -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `R6-unique-lent-builder-method: the same through a method of the token` of redteamR/holes6.txt, in capmodel `reggio/REPORTRTR.txt`.
 
 ```maxon
@@ -329,7 +324,6 @@ end 'main'
 
 <!-- test: model-finding-s-u5-unique-paused-into-holder-a-paused-unique-token-handed-to-a-keeping -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `U5-unique-paused-into-holder: a paused unique token handed to a keeping callee in a window` of redteamS/h_uniq.txt, in capmodel `reggio/REPORTRTS.txt`.
 
 ```maxon
@@ -374,7 +368,6 @@ error E3207: <fragment>:31:16: 'view' needs a writable parameter 'tV'; 'tV' is r
 
 <!-- test: model-finding-ad-modify-nested-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `modify-nested-window` of redteamAD/t10.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -435,7 +428,6 @@ error E3199: <fragment>:46:10: 'by' cannot be opened: the value that holds it is
 
 <!-- test: model-finding-ad-modify-in-if-both -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `modify-in-if-both` of redteamAD/t10.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -500,7 +492,6 @@ error E3201: <fragment>:50:15: an isolated value from outside 'm2' cannot be mov
 
 <!-- test: model-finding-ad-recv-wrap-in-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `recv-wrap-in-window` of redteamAD/t12.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -597,7 +588,6 @@ end 'main'
 
 <!-- test: model-finding-ad-finalizer-param-in-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `finalizer-param-in-window` of redteamAD/t12.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -663,7 +653,6 @@ error E3201: <fragment>:55:3: 'z' is mutable outside 'v'; a call into an isolate
 
 <!-- test: model-finding-ad-lit-in-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `lit-in-window` of redteamAD/t13.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -716,7 +705,6 @@ error E3196: <fragment>:41:19: cannot store an isolated 'Rl' into 'Sn.notSent.r'
 
 <!-- test: model-finding-ad-iso-param-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `iso-param-window` of redteamAD/t13.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -884,7 +872,6 @@ end 'main'
 
 <!-- test: model-finding-ad-h1-min -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `h1-min` of redteamAD/t4.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -941,7 +928,6 @@ error E3201: <fragment>:45:14: an isolated value from outside 'm1' cannot be mov
 
 <!-- test: model-finding-ad-h1-plain-var -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `h1-plain-var` of redteamAD/t4.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -998,7 +984,6 @@ error E3207: <fragment>:45:8: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ad-h1-bind-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `h1-bind-first` of redteamAD/t4.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -1056,7 +1041,6 @@ error E3201: <fragment>:45:17: an isolated value from outside 'm1' cannot be mov
 
 <!-- test: model-finding-ad-h1-direct-fin -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `h1-direct-fin` of redteamAD/t4.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -1101,7 +1085,6 @@ error E3201: <fragment>:33:8: an isolated value from outside 'm1' cannot be move
 
 <!-- test: model-finding-ad-h1-box -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `h1-box` of redteamAD/t4.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -1140,7 +1123,6 @@ error E3199: <fragment>:25:16: 'v' cannot be opened: the value that holds it is 
 
 <!-- test: model-finding-ad-v-state-modify-ok -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3207. Model program `v-state-modify-ok` of redteamAD/t5.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -1213,7 +1195,6 @@ error E3207: <fragment>:40:15: 'giveS' needs a writable parameter 'r' at line 46
 
 <!-- test: model-finding-ad-v-hold-and-return-from-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3204. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `v-hold-and-return-from-window` of redteamAD/t5.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -1272,7 +1253,6 @@ error E3204: <fragment>:46:3: 'out' holds an isolated value from outside 'm1' an
 
 <!-- test: model-finding-ad-l-store-into-window-object -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3201, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `l-store-into-window-object` of redteamAD/t6.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -1324,7 +1304,6 @@ error E3201: <fragment>:39:8: 'h' is mutable outside 'v'; a call into an isolate
 
 <!-- test: model-finding-ad-plain-modify-fresh-pair -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `plain-modify-fresh-pair` of redteamAD/t7.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -1374,7 +1353,6 @@ error E3201: <fragment>:37:14: an isolated value from outside 'm1' cannot be mov
 
 <!-- test: model-finding-ad-tok-unique-into-window-lend -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `tok-unique-into-window-lend` of redteamAD/t8.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -1491,7 +1469,6 @@ end 'main'
 
 <!-- test: model-finding-ae-union-payload-launder-iso -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `union-payload-launder-iso` of redteamAE/p1.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -1697,7 +1674,6 @@ end 'main'
 
 <!-- test: model-finding-ae-outer-plain-union-match-in-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `outer-plain-union-match-in-modify` of redteamAE/p13.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -1757,7 +1733,6 @@ error E3207: <fragment>:45:3: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ae-outer-plain-union-match-in-modify-fin -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `outer-plain-union-match-in-modify-fin` of redteamAE/p13.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -1806,7 +1781,6 @@ error E3207: <fragment>:34:3: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ae-outer-plain-union-pass-in-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `outer-plain-union-pass-in-modify` of redteamAE/p13.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -1863,7 +1837,6 @@ error E3207: <fragment>:45:8: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ae-outer-plain-linear-pass-in-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `outer-plain-linear-pass-in-modify` of redteamAE/p13.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -1920,7 +1893,6 @@ error E3207: <fragment>:45:8: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ae-outer-plain-linear-recv-in-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `outer-plain-linear-recv-in-modify` of redteamAE/p13.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -1977,7 +1949,6 @@ error E3207: <fragment>:45:10: this linear value comes from outside 'm1', where 
 
 <!-- test: model-finding-ae-outer-iso-union-match-in-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `outer-iso-union-match-in-modify` of redteamAE/p13.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2042,7 +2013,6 @@ error E3207: <fragment>:50:3: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ae-w-match-consume-recv-wrap -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `w-match-consume-recv-wrap` of redteamAE/p14.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2102,7 +2072,6 @@ error E3207: <fragment>:45:3: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ae-w-match-consume-param -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `w-match-consume-param` of redteamAE/p14.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2165,7 +2134,6 @@ error E3207: <fragment>:45:31: 'giveS' needs a writable parameter 'r' at line 31
 
 <!-- test: model-finding-ae-w-match-consume-nested-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `w-match-consume-nested-window` of redteamAE/p14.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2230,7 +2198,6 @@ error E3207: <fragment>:50:3: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ae-w-match-consume-store-in-window-obj -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `w-match-consume-store-in-window-obj` of redteamAE/p14.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2417,7 +2384,6 @@ end 'main'
 
 <!-- test: model-finding-ae-w-match-consume-in-modify-else -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `w-match-consume-in-modify-else` of redteamAE/p17.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2488,7 +2454,6 @@ error E3207: <fragment>:50:4: this linear value comes from outside 'm2', where i
 
 <!-- test: model-finding-ae-w-match-consume-return -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3202. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-match-consume-return` of redteamAE/p17.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2542,7 +2507,6 @@ error E3202: <fragment>:34:27: 'q' is mutable and cannot leave 'm1'; a value lea
 
 <!-- test: model-finding-ae-w-match-consume-hold-in-window-obj -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `w-match-consume-hold-in-window-obj` of redteamAE/p17.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2595,7 +2559,6 @@ error E3207: <fragment>:38:3: this linear value comes from outside 'm1', where i
 
 <!-- test: model-finding-ae-ro-field-iso-recv-call-writes-outer -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `ro-field-iso-recv-call-writes-outer` of redteamAE/p19.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2691,7 +2654,6 @@ end 'main'
 
 <!-- test: model-finding-ae-window-fresh-plain-into-outer-plain-var -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `window-fresh-plain-into-outer-plain-var` of redteamAE/p21.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2734,7 +2696,6 @@ error E3204: <fragment>:30:3: 'out' holds a linear value from outside 'm1' and c
 
 <!-- test: model-finding-ae-window-fresh-plain-into-outer-plain-var-use -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `window-fresh-plain-into-outer-plain-var-use` of redteamAE/p21.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2793,7 +2754,6 @@ error E3204: <fragment>:46:3: 'out' holds a linear value from outside 'm1' and c
 
 <!-- test: model-finding-ae-window-local-union-into-outer -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `window-local-union-into-outer` of redteamAE/p21.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -2847,7 +2807,6 @@ error E3204: <fragment>:41:3: 'out' holds a linear value from outside 'm1' and c
 
 <!-- test: model-finding-ae-nested-modify-write-outer-root -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `nested-modify-write-outer-root` of redteamAE/p24.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -3018,7 +2977,6 @@ end 'main'
 
 <!-- test: model-finding-ae-iso-payload-in-modify-lend -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `iso-payload-in-modify-lend` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -3067,7 +3025,6 @@ error E3207: <fragment>:34:3: this linear value comes from outside 'm1', where i
 
 <!-- test: model-hand-ab-w-modify-root-linear -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `w-modify-root-linear` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3139,7 +3096,6 @@ end 'main'
 
 <!-- test: model-hand-ab-w-modify-root-linear-moved-inside -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `w-modify-root-linear-moved-inside` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3176,7 +3132,6 @@ error E3203: <fragment>:24:11: 'r' is open in 'm1' and cannot be moved or consum
 
 <!-- test: model-hand-ab-w-modify-root-then-use -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `w-modify-root-then-use` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3213,7 +3168,6 @@ error E3203: <fragment>:24:10: 'r' is open in 'm1' and cannot be moved or consum
 
 <!-- test: model-hand-ab-w-modify-return-inside -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-modify-return-inside` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3263,7 +3217,6 @@ error E3223: <fragment>:33:3: this drops 'r', a linear value that was never cons
 
 <!-- test: model-hand-ab-w-modify-return-fresh-inside -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-modify-return-fresh-inside` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3312,7 +3265,6 @@ error E3223: <fragment>:33:3: this drops '_', a linear value that was never cons
 
 <!-- test: model-hand-ab-w-modify-outer-var-consumed-inside -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-modify-outer-var-consumed-inside` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3358,7 +3310,6 @@ error E3102: <fragment>:35:2: use of moved value 'r': its ownership moved to ano
 
 <!-- test: model-hand-ab-w-modify-outer-var-consumed-twice -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-modify-outer-var-consumed-twice` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3404,7 +3355,6 @@ error E3102: <fragment>:34:3: use of moved value 'r': its ownership moved to ano
 
 <!-- test: model-hand-ab-w-modify-outer-var-consumed-in-if -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-modify-outer-var-consumed-in-if` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3451,7 +3401,6 @@ error E3223: <fragment>:33:3: this drops a linear value that was never consumed:
 
 <!-- test: model-hand-ab-w-modify-assign-outer -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `w-modify-assign-outer` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3497,7 +3446,6 @@ error E3204: <fragment>:33:3: 'r' holds an isolated value from outside 'm1' and 
 
 <!-- test: model-hand-ab-w-modify-assign-outer-after-consume -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `w-modify-assign-outer-after-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3544,7 +3492,6 @@ error E3204: <fragment>:34:3: 'r' holds an isolated value from outside 'm1' and 
 
 <!-- test: model-hand-ab-w-modify-assign-outer-consume-refill -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `w-modify-assign-outer-consume-refill` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3591,7 +3538,6 @@ error E3204: <fragment>:34:3: 'r' holds an isolated value from outside 'm1' and 
 
 <!-- test: model-hand-ab-w-modify-nested -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-modify-nested` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3640,7 +3586,6 @@ error E3199: <fragment>:34:10: 'b' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ab-w-modify-nested-consume-twice -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-modify-nested-consume-twice` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3735,7 +3680,6 @@ end 'main'
 
 <!-- test: model-hand-ab-w-modify-moved-before-in-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-modify-moved-before-in-window` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3781,7 +3725,6 @@ error E3102: <fragment>:34:11: use of moved value 'r': its ownership moved to an
 
 <!-- test: model-hand-ab-w-modify-result-moved-out -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `w-modify-result-moved-out` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3828,7 +3771,6 @@ error E3204: <fragment>:34:3: 'out' holds a linear value from outside 'm1' and c
 
 <!-- test: model-hand-ab-w-modify-target-temp -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-modify-target-temp` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3876,7 +3818,6 @@ error E3199: <fragment>:34:9: no writable reference holds 'mkB()': `modify` open
 
 <!-- test: model-hand-ab-w-modify-two-linears -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `w-modify-two-linears` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
@@ -3922,7 +3863,6 @@ error E3223: <fragment>:35:2: this drops '_', a linear value that was never cons
 
 <!-- test: model-hand-ac-ub-modify-target-temp-linear -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-modify-target-temp-linear` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -3970,7 +3910,6 @@ error E3223: <fragment>:36:3: this drops a linear value that was never consumed:
 
 <!-- test: model-hand-ac-ld-modify-lend -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `ld-modify-lend` of redteamAC.hand_ac3, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -4020,7 +3959,6 @@ error E3201: <fragment>:37:8: an isolated value from outside 'm1' cannot be move
 
 <!-- test: model-hand-ad-w-modify-consume-root -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `w-modify-consume-root` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4064,7 +4002,6 @@ error E3203: <fragment>:32:10: 'r' is open in 'm1' and cannot be moved or consum
 
 <!-- test: model-hand-ad-w-modify-consume-root-after -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `w-modify-consume-root-after` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4153,7 +4090,6 @@ end 'main'
 
 <!-- test: model-hand-ad-w-modify-pass-root -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `w-modify-pass-root` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4201,7 +4137,6 @@ error E3203: <fragment>:36:9: 'r' is open in 'm1' and cannot be moved or consume
 
 <!-- test: model-hand-ad-w-modify-pass-root-after -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `w-modify-pass-root-after` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4250,7 +4185,6 @@ error E3203: <fragment>:36:9: 'r' is open in 'm1' and cannot be moved or consume
 
 <!-- test: model-hand-ad-w-modify-inner-isolated -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `w-modify-inner-isolated` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4307,7 +4241,6 @@ error E3201: <fragment>:45:8: an isolated value from outside 'm1' cannot be move
 
 <!-- test: model-hand-ad-w-modify-inner-isolated-twice -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `w-modify-inner-isolated-twice` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4365,7 +4298,6 @@ error E3201: <fragment>:45:8: an isolated value from outside 'm1' cannot be move
 
 <!-- test: model-hand-ad-w-modify-window-in-loop -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `w-modify-window-in-loop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4426,7 +4358,6 @@ error E3201: <fragment>:47:9: an isolated value from outside 'm2' cannot be move
 
 <!-- test: model-hand-ad-o-modify-union -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `o-modify-union` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4479,7 +4410,6 @@ error E3223: <fragment>:43:2: this drops 's', a linear value that was never cons
 
 <!-- test: model-hand-ad-hole-modify-in-if -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `hole-modify-in-if` of redteamAD.hand_ad9, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4544,7 +4474,6 @@ error E3201: <fragment>:50:15: an isolated value from outside 'm2' cannot be mov
 
 <!-- test: model-hand-ad-hole-receiver -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `hole-receiver` of redteamAD.hand_ad9, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -4601,7 +4530,6 @@ error E3201: <fragment>:45:9: an isolated value from outside 'm1' cannot be move
 
 <!-- test: model-hand-ae-method-root-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `method-root-window` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -4674,7 +4602,6 @@ error E3201: <fragment>:61:3: 'bx' is mutable outside 'v'; a call into an isolat
 
 <!-- test: model-hand-ae-method-pass-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `method-pass-window` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -4752,7 +4679,6 @@ error E3201: <fragment>:65:11: 'bx' is mutable outside 'v'; a call into an isola
 
 <!-- test: model-hand-ae-pass-result-local -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `pass-result-local` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -4806,7 +4732,6 @@ error E3201: <fragment>:41:15: an isolated value from outside 'm1' cannot be mov
 
 <!-- test: model-hand-ae-pass-result-in-gives -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `pass-result-in-giveS` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5035,7 +4960,6 @@ end 'main'
 
 <!-- test: model-hand-ae-cond-in-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `cond-in-window` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5100,7 +5024,6 @@ error E3223: <fragment>:53:17: this drops a linear value that was never consumed
 
 <!-- test: model-hand-ae-cond-bound -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `cond-bound` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5166,7 +5089,6 @@ error E3223: <fragment>:53:14: this drops a linear value that was never consumed
 
 <!-- test: model-hand-ae-cond-fresh-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `cond-fresh-first` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5232,7 +5154,6 @@ error E3223: <fragment>:53:25: this drops a linear value that was never consumed
 
 <!-- test: model-hand-ae-in-if-else-join -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3223. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `in-if-else-join` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5302,7 +5223,6 @@ error E3223: <fragment>:54:3: this drops a linear value that was never consumed:
 
 <!-- test: model-hand-ae-in-loop-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `in-loop-window` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5367,7 +5287,6 @@ error E3201: <fragment>:51:15: an isolated value from outside 'm1' cannot be mov
 
 <!-- test: model-hand-ae-local-then-modify-local -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `local-then-modify-local` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5433,7 +5352,6 @@ error E3201: <fragment>:52:15: an isolated value from outside 'm2' cannot be mov
 
 <!-- test: model-hand-ae-local-outside-then-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `local-outside-then-window` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5495,7 +5413,6 @@ error E3201: <fragment>:50:14: an isolated value from outside 'm1' cannot be mov
 
 <!-- test: model-hand-ae-local-outside-two -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3201. Model program `local-outside-two` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5565,7 +5482,6 @@ error E3201: <fragment>:58:14: an isolated value from outside 'm2' cannot be mov
 
 <!-- test: model-hand-ae-swap-field-iso -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `swap-field-iso` of redteamAE.hand_ae1, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -5891,7 +5807,6 @@ end 'main'
 
 <!-- test: model-hand-af-m-iso-fn -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `m-iso-fn` of redteamAF.hand_af12, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -5963,7 +5878,6 @@ error E3198: <fragment>:58:21: 'o' is isolated and cannot be read outside a bloc
 
 <!-- test: model-hand-af-m-store-iso-slot -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `m-store-iso-slot` of redteamAF.hand_af12, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6032,7 +5946,6 @@ error E3197: <fragment>:54:15: cannot write 'item' through 'hi', which is read-o
 
 <!-- test: model-hand-af-m-keep-into-window-obj -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-keep-into-window-obj` of redteamAF.hand_af12, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6105,7 +6018,6 @@ error E3201: <fragment>:58:30: 'hi' is mutable outside 'o'; a call into an isola
 
 <!-- test: model-hand-af-u-direct-keep -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `u-direct-keep` of redteamAF.hand_af12, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6165,7 +6077,6 @@ error E3199: <fragment>:46:9: 'rb' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-af-u-direct-keep-into -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `u-direct-keep-into` of redteamAF.hand_af12, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6301,7 +6212,6 @@ end 'main'
 
 <!-- test: model-hand-af-w10-linear-swap-out-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `w10-linear-swap-out-modify` of redteamAF.hand_af20, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6349,7 +6259,6 @@ error E3224: <fragment>:23:6: the field 's' holds a linear value, and a linear v
 
 <!-- test: model-hand-af-w12-linear-swap-out-store-back-other-region -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3199, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w12-linear-swap-out-store-back-other-region` of redteamAF.hand_af20, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6399,7 +6308,6 @@ error E3199: <fragment>:36:30: 'g' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-af-s4-binder-named-like-outer-before-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `s4-binder-named-like-outer-before-window` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6740,7 +6648,6 @@ end 'main'
 
 <!-- test: model-hand-af-s17-plain-payload-binder-shadow-in-modify-write-after -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `s17-plain-payload-binder-shadow-in-modify-write-after` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6808,7 +6715,6 @@ error E3197: <fragment>:56:3: cannot write 'n' through 'y', which is read-only w
 
 <!-- test: model-hand-af-p2-plain-mixed-in-fn-in-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `p2-plain-mixed-in-fn-in-modify` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -6946,7 +6852,6 @@ end 'main'
 
 <!-- test: model-hand-af-p5-plain-mixed-share-payload-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `p5-plain-mixed-share-payload-window` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7079,7 +6984,6 @@ end 'main'
 
 <!-- test: model-hand-af-p12-modify-region-into-outer -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p12-modify-region-into-outer` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7138,7 +7042,6 @@ error E3197: <fragment>:46:15: cannot write 'p' through 'h', which is read-only 
 
 <!-- test: model-hand-af-p13-modify-region-into-outer-var -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `p13-modify-region-into-outer-var` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7198,7 +7101,6 @@ error E3204: <fragment>:46:15: 'o' holds a record from outside 'm1' and cannot b
 
 <!-- test: model-hand-af-p14-modify-region-into-keeping-fn -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `p14-modify-region-into-keeping-fn` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7318,7 +7220,6 @@ end 'main'
 
 <!-- test: model-hand-af-p16-modify-region-leaves-by-return -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `p16-modify-region-leaves-by-return` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7381,7 +7282,6 @@ error E3202: <fragment>:43:22: 'y' is mutable and cannot leave 'm1'; a value lea
 
 <!-- test: model-hand-af-p17-modify-region-leaves-by-return-nonowned -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-EXIT`; the compiler refuses it with E3202. Model program `p17-modify-region-leaves-by-return-nonowned` of redteamAF.hand_af6, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -7433,7 +7333,6 @@ error E3202: <fragment>:30:22: 'y' is mutable and cannot leave 'm1'; a value lea
 
 <!-- test: model-hand-ag-t3-twin-in-modify-write -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `t3-twin-in-modify-write` of redteamAG.hand_ag1, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -7509,7 +7408,6 @@ error E3200: <fragment>:59:10: 'Mz.m1(p, b: p) as isolated Mz' is not isolated: 
 
 <!-- test: model-hand-ag-t5-plain-var-mixed-store -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `t5-plain-var-mixed-store` of redteamAG.hand_ag1, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -7586,7 +7484,6 @@ error E3207: <fragment>:61:3: this linear value comes from outside 'm1', where i
 <!-- test: model-hand-ag-bm-modify-keep -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `bm-modify-keep` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -7702,7 +7599,6 @@ error E3207: <fragment>:81:4: this linear value comes from outside 'm1', where i
 <!-- test: model-hand-ag-bm-modify-keep-p -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `bm-modify-keep-p` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -7818,7 +7714,6 @@ error E3207: <fragment>:81:4: this linear value comes from outside 'm1', where i
 <!-- test: model-hand-ag-bm-modify-plain -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `bm-modify-plain` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -7934,7 +7829,6 @@ error E3207: <fragment>:81:4: this linear value comes from outside 'm1', where i
 <!-- test: model-hand-ag-bm-modify-hq -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `bm-modify-hq` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -8811,7 +8705,6 @@ end 'main'
 
 <!-- test: model-hand-ag-f1-control-iso-payload -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `f1-control-iso-payload` of redteamAG.hand_ag16, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -8882,7 +8775,6 @@ error E3199: <fragment>:58:22: 'y' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ag-f1-control-plain-var -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `f1-control-plain-var` of redteamAG.hand_ag16, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -9305,7 +9197,6 @@ end 'main'
 
 <!-- test: model-hand-ag-y-modify-push-arr -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3196. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `y-modify-push-arr` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -10139,7 +10030,6 @@ end 'main'
 
 <!-- test: model-hand-ag-k3-nested-windows-both -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `k3-nested-windows-both` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -10230,7 +10120,6 @@ error E3199: <fragment>:72:10: 'h' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ag-k4-nested-windows-outer-store -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `k4-nested-windows-outer-store` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -10322,7 +10211,6 @@ error E3199: <fragment>:72:10: 'h' cannot be opened: the value that holds it is 
 <!-- test: model-hand-ag-beh-win-mr-modify-item-store -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `beh-win-mr-modify-item-store` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -10517,7 +10405,6 @@ end 'main'
 
 <!-- test: model-hand-ag-fn-plain-mr-keep -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `fn-plain-mr-keep` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -10694,7 +10581,6 @@ end 'main'
 
 <!-- test: model-hand-ag-fn-plain-mr-keepfn -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `fn-plain-mr-keepfn` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -10785,7 +10671,6 @@ error E3207: <fragment>:72:3: this linear value comes from outside 'm1', where i
 
 <!-- test: model-hand-ag-fn-plain-mr-write -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `fn-plain-mr-write` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -12212,7 +12097,6 @@ end 'main'
 
 <!-- test: model-hand-ag-l10-wrap-in-nested-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `l10-wrap-in-nested-modify` of redteamAG.hand_ag8, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -12300,7 +12184,6 @@ error E3199: <fragment>:71:10: 'g' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ag-l14-plain-var-union-in-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `l14-plain-var-union-in-modify` of redteamAG.hand_ag8, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -12539,7 +12422,6 @@ end 'main'
 
 <!-- test: model-hand-ag-l18-plain-nonlinear-returned-from-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `l18-plain-nonlinear-returned-from-modify` of redteamAG.hand_ag8, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -12615,7 +12497,6 @@ error E3204: <fragment>:62:15: 'out' holds a record from outside 'm1' and cannot
 
 <!-- test: model-hand-ag-l19-plain-nonlinear-into-outer-var -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `l19-plain-nonlinear-into-outer-var` of redteamAG.hand_ag8, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -12694,7 +12575,6 @@ error E3197: <fragment>:64:20: cannot write through a read-only value while 'm1'
 
 <!-- test: model-hand-ag-l20-plain-nonlinear-into-outer-var-then-used-after -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `l20-plain-nonlinear-into-outer-var-then-used-after` of redteamAG.hand_ag8, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -12774,7 +12654,6 @@ error E3197: <fragment>:63:20: cannot write through a read-only value while 'm1'
 
 <!-- test: model-hand-ag-l21-plain-nonlinear-into-outer-record-field -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `l21-plain-nonlinear-into-outer-record-field` of redteamAG.hand_ag8, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -12859,7 +12738,6 @@ error E3197: <fragment>:71:15: cannot write 'keep' through 'o', which is read-on
 
 <!-- test: model-hand-ag-l22-plain-nonlinear-into-outer-record-field-via-fn -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `l22-plain-nonlinear-into-outer-record-field-via-fn` of redteamAG.hand_ag8, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -13021,7 +12899,6 @@ end 'main'
 
 <!-- test: model-hand-ah-f2-win-copy-no -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `f2-win-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -13161,7 +13038,6 @@ end 'main'
 
 <!-- test: model-hand-ah-f2-win-copyslot-no -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-win-copyslot-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -13444,7 +13320,6 @@ end 'main'
 <!-- test: model-hand-ah-m-svc-wk -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `m-svc-wk` of redteamAH.hand_ah3, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -13565,7 +13440,6 @@ error E3207: <fragment>:89:4: this linear value comes from outside 'm1', where i
 <!-- test: model-hand-ah-m-svc-wi -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-svc-wi` of redteamAH.hand_ah3, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -13764,7 +13638,6 @@ end 'main'
 
 <!-- test: model-hand-ah-m-call-nested-open -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `m-call-nested-open` of redteamAH.hand_ah3, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -14602,7 +14475,6 @@ end 'main'
 
 <!-- test: model-hand-ah-w-nested-modify-modify-outer-store -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-nested-modify-modify-outer-store` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -14696,7 +14568,6 @@ error E3199: <fragment>:78:10: 'h' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ah-w-nested-modify-modify-outer-keepfn -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-nested-modify-modify-outer-keepfn` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -14794,7 +14665,6 @@ error E3199: <fragment>:82:10: 'h' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ah-w-nested-modify-modify-outer-write -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-nested-modify-modify-outer-write` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -14888,7 +14758,6 @@ error E3199: <fragment>:78:10: 'h' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ah-w-nested-modify-modify-outer-store-iso-slot -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-nested-modify-modify-outer-store-iso-slot` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -14982,7 +14851,6 @@ error E3199: <fragment>:78:10: 'h' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ah-w-nested-modify-modify-outer-take -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-nested-modify-modify-outer-take` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -15079,7 +14947,6 @@ error E3199: <fragment>:82:10: 'h' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ah-w-beh-store-iso-slot -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-beh-store-iso-slot` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -15192,7 +15059,6 @@ error E3207: <fragment>:83:4: this linear value comes from outside 'm1', where i
 
 <!-- test: model-hand-ah-w-beh-take -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-beh-take` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -15308,7 +15174,6 @@ error E3207: <fragment>:83:4: this linear value comes from outside 'm1', where i
 
 <!-- test: model-hand-ah-w-call-arg-match2 -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w-call-arg-match2` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -15621,7 +15486,6 @@ end 'main'
 
 <!-- test: model-hand-ah-wg-recovered-local-in-window-outer-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `wg-recovered-local-in-window-outer-alias` of redteamAH.hand_ah6, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -15693,7 +15557,6 @@ error E3196: <fragment>:61:17: cannot store a read-only 'Bx' into 'Mp.m1.y' whil
 
 <!-- test: model-hand-ah-wg-recover-outer-in-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `wg-recover-outer-in-window` of redteamAH.hand_ah6, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -15769,7 +15632,6 @@ error E3196: <fragment>:60:17: cannot store a read-only 'Bx' into 'Mp.m1.y' whil
 
 <!-- test: model-hand-ah-wg-recover-outer-send-in-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `wg-recover-outer-send-in-window` of redteamAH.hand_ah6, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -15823,7 +15685,6 @@ error E3200: <fragment>:42:14: 'w' is not isolated: only a clean call, a `swap` 
 
 <!-- test: model-hand-ai-i1-for-isolated-array -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `i1-for-isolated-array` of redteamAI.hand_ai4, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -15921,7 +15782,6 @@ end 'main'
 
 <!-- test: model-hand-ai-o2-open-then-consume-branches-read-after -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o2-open-then-consume-branches-read-after` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -16034,7 +15894,6 @@ end 'main'
 
 <!-- test: model-hand-ai-o4-consume-in-own-modify-arm -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `o4-consume-in-own-modify-arm` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -16117,7 +15976,6 @@ end 'main'
 
 <!-- test: model-hand-ai-o7-own-modify-other-var-bare -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `o7-own-modify-other-var-bare` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -16155,7 +16013,6 @@ error E3203: <fragment>:23:15: 'u' is open in 'm1' and cannot be reassigned ther
 
 <!-- test: model-hand-ai-h3-control-outer-local -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `h3-control-outer-local` of redteamAI.hand_ai7, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -16246,7 +16103,6 @@ end 'main'
 
 <!-- test: model-hand-aj-byref-mut-word -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `byref-mut-word` of redteamAJ.hand_aj2, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -16330,7 +16186,6 @@ end 'main'
 
 <!-- test: model-hand-aj-control-plain-param -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `control-plain-param` of redteamAJ.hand_aj6, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -16388,7 +16243,6 @@ error E3199: <fragment>:36:10: 'o' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-aj-control-outer-var -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `control-outer-var` of redteamAJ.hand_aj6, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -16454,7 +16308,6 @@ error E3199: <fragment>:41:10: 'o' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ak-isoparam-in-window-var -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `isoparam-in-window-var` of redteamAK.hand_ak1, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
@@ -16513,7 +16366,6 @@ error E3102: <fragment>:46:9: use of moved value 'o': its ownership moved to ano
 
 <!-- test: model-hand-ak-isoparam-in-window-param -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `isoparam-in-window-param` of redteamAK.hand_ak1, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
@@ -16575,7 +16427,6 @@ error E3102: <fragment>:45:9: use of moved value 'o': its ownership moved to ano
 
 <!-- test: model-hand-ak-byref-param-shadowed -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `byref-param-shadowed` of redteamAK.hand_ak1, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
@@ -16634,7 +16485,6 @@ error E3199: <fragment>:36:10: 'o' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ak-field-path-outer-iso-slot -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `field-path-outer-iso-slot` of redteamAK.hand_ak2, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
@@ -16690,7 +16540,6 @@ error E3199: <fragment>:39:11: 'w.b' cannot be swapped: the value that holds it 
 
 <!-- test: model-hand-ak-field-path-outer-iso-var-slot -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `field-path-outer-iso-var-slot` of redteamAK.hand_ak2, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
@@ -16737,7 +16586,6 @@ error E3199: <fragment>:31:16: 'o' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ak-field-path-outer-iso-var-slot-opened -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `field-path-outer-iso-var-slot-opened` of redteamAK.hand_ak2, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
@@ -16787,7 +16635,6 @@ error E3199: <fragment>:31:10: 'o' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-ak-byref-linear-in-window-write -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `byref-linear-in-window-write` of redteamAK.hand_ak2, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
@@ -16866,7 +16713,6 @@ error E3224: <fragment>:67:2: this linear value is only lent to this code (a par
 
 <!-- test: model-hand-ak-svc-behave-param-open-state-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `svc-behave-param-open-state-window` of redteamAK.hand_ak3, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
@@ -16928,7 +16774,6 @@ error E3199: <fragment>:35:11: 'r' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-al-d-direct -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-direct` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17002,7 +16847,6 @@ error E3200: <fragment>:59:10: 'stash(q) as isolated Ko' is not isolated: only a
 
 <!-- test: model-hand-al-d-two-step -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-two-step` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17080,7 +16924,6 @@ error E3200: <fragment>:63:10: 'stash2(q) as isolated Ko' is not isolated: only 
 
 <!-- test: model-hand-al-d-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-part` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17154,7 +16997,6 @@ error E3200: <fragment>:59:10: 'part(q) as isolated Bx' is not isolated: only a 
 
 <!-- test: model-hand-al-d-recv-mkk -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-recv-mkK` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17224,7 +17066,6 @@ error E3200: <fragment>:55:10: 'q.mkK() as isolated Ko' is not isolated: only a 
 
 <!-- test: model-hand-al-d-recv-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-recv-part` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17294,7 +17135,6 @@ error E3200: <fragment>:55:10: 'q.part() as isolated Bx' is not isolated: only a
 
 <!-- test: model-hand-al-d-cond-arg -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-cond-arg` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17370,7 +17210,6 @@ error E3200: <fragment>:61:10: 'stash((q if c != 0 else q2)) as isolated Ko' is 
 
 <!-- test: model-hand-al-d-cond-recv -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-cond-recv` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17442,7 +17281,6 @@ error E3200: <fragment>:57:10: '(q if c != 0 else q2).mkK() as isolated Ko' is n
 
 <!-- test: model-hand-al-d-param-store -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-param-store` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17518,7 +17356,6 @@ error E3200: <fragment>:61:10: 'o as isolated Ko' is not isolated: only a clean 
 
 <!-- test: model-hand-al-d-new-direct -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-new-direct` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17588,7 +17425,6 @@ error E3200: <fragment>:55:10: 'Ko.create(q.b, n: 1) as isolated Ko' is not isol
 
 <!-- test: model-hand-al-d-new-of-call -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-new-of-call` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17662,7 +17498,6 @@ error E3200: <fragment>:59:10: 'Ko.create(part(q), n: 1) as isolated Ko' is not 
 
 <!-- test: model-hand-al-d-iso-param -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-iso-param` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17726,7 +17561,6 @@ error E3200: <fragment>:50:11: 'stash(q)' is not isolated: only a clean call, a 
 
 <!-- test: model-hand-al-d-return-iso -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-return-iso` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17804,7 +17638,6 @@ error E3200: <fragment>:57:9: 'stash(t)' is not isolated: only a clean call, a `
 
 <!-- test: model-hand-al-d-return-iso-local -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `d-return-iso-local` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17883,7 +17716,6 @@ error E3200: <fragment>:60:9: 'r' is not isolated: only a clean call, a `swap` o
 
 <!-- test: model-hand-al-c-outer-rec -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-outer-rec` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -17966,7 +17798,6 @@ error E3200: <fragment>:68:10: 'sOq(o) as isolated Ko' is not isolated: only a c
 
 <!-- test: model-hand-al-c-outer-union -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-outer-union` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18059,7 +17890,6 @@ error E3200: <fragment>:75:10: 'sOw(o) as isolated Bx' is not isolated: only a c
 
 <!-- test: model-hand-al-c-outer-arr -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-outer-arr` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18151,7 +17981,6 @@ error E3200: <fragment>:74:10: 'sOa(o) as isolated Bx' is not isolated: only a c
 
 <!-- test: model-hand-al-c-array-direct -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-array-direct` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18234,7 +18063,6 @@ error E3200: <fragment>:65:10: 'sA(a) as isolated Bx' is not isolated: only a cl
 
 <!-- test: model-hand-al-f-field-arg -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f-field-arg` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18326,7 +18154,6 @@ error E3200: <fragment>:76:10: 'stash(h.q) as isolated Ko' is not isolated: only
 
 <!-- test: model-hand-al-f-field-recv -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f-field-recv` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18414,7 +18241,6 @@ error E3200: <fragment>:72:10: 'h.q.mkK() as isolated Ko' is not isolated: only 
 
 <!-- test: model-hand-al-f-whole-holder -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `f-whole-holder` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18506,7 +18332,6 @@ error E3200: <fragment>:76:10: 'sH(h) as isolated Ko' is not isolated: only a cl
 
 <!-- test: model-hand-al-f-param-field -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f-param-field` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18602,7 +18427,6 @@ error E3200: <fragment>:74:9: 'stash(h.q)' is not isolated: only a clean call, a
 
 <!-- test: model-hand-al-f-self-field -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f-self-field` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18688,7 +18512,6 @@ error E3200: <fragment>:46:10: 'stash(self.q)' is not isolated: only a clean cal
 
 <!-- test: model-hand-al-f-self -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `f-self` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18757,7 +18580,6 @@ error E3200: <fragment>:29:10: 'mkT(self)' is not isolated: only a clean call, a
 
 <!-- test: model-hand-al-b-for-binding -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-for-binding` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18838,7 +18660,6 @@ error E3200: <fragment>:62:11: 'stash(t) as isolated Ko' is not isolated: only a
 
 <!-- test: model-hand-al-b-arm-param-ret -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-arm-param-ret` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -18928,7 +18749,6 @@ error E3200: <fragment>:64:23: 'stash(t)' is not isolated: only a clean call, a 
 
 <!-- test: model-hand-al-b-for-param-ret -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-for-param-ret` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19014,7 +18834,6 @@ error E3200: <fragment>:59:10: 'stash(t)' is not isolated: only a clean call, a 
 
 <!-- test: model-hand-al-u-unique-result-iso -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `u-unique-result-iso` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19088,7 +18907,6 @@ error E3200: <fragment>:59:10: 'wrap(q) as isolated Tq' is not isolated: only a 
 
 <!-- test: model-hand-al-r-renamed -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r-renamed` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19163,7 +18981,6 @@ error E3200: <fragment>:60:10: 'stash(q) as isolated Ko' is not isolated: only a
 
 <!-- test: model-hand-al-r-refilled -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r-refilled` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19243,7 +19060,6 @@ error E3200: <fragment>:65:10: 'stash(q) as isolated Ko' is not isolated: only a
 
 <!-- test: model-hand-al-r-moved-branch -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r-moved-branch` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19326,7 +19142,6 @@ error E3200: <fragment>:68:10: 'stash(q) as isolated Ko' is not isolated: only a
 
 <!-- test: model-hand-al-r-loop -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r-loop` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19459,7 +19274,6 @@ end 'main'
 
 <!-- test: model-hand-al-k-moved -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `k-moved` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19532,7 +19346,6 @@ error E3200: <fragment>:59:10: 'eatK(q) as isolated Ko' is not isolated: only a 
 
 <!-- test: model-hand-al-h1-min -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-min` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19602,7 +19415,6 @@ error E3200: <fragment>:55:10: 'stash((q if 1 != 0 else q)) as isolated Ko' is n
 
 <!-- test: model-hand-al-h1-two -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-two` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19673,7 +19485,6 @@ error E3200: <fragment>:56:10: 'stash((q if 1 != 0 else q2)) as isolated Ko' is 
 
 <!-- test: model-hand-al-h1-fresh-arm -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-fresh-arm` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19743,7 +19554,6 @@ error E3200: <fragment>:55:10: 'stash((q if 1 != 0 else Tq.create(1, b: Bx.creat
 
 <!-- test: model-hand-al-h1-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-part` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19813,7 +19623,6 @@ error E3200: <fragment>:55:10: 'part((q if 1 != 0 else q)) as isolated Bx' is no
 
 <!-- test: model-hand-al-h1-recv -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-recv` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19879,7 +19688,6 @@ error E3200: <fragment>:51:10: '(q if 1 != 0 else q).mkK() as isolated Ko' is no
 
 <!-- test: model-hand-al-h1-iso-param -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-iso-param` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -19939,7 +19747,6 @@ error E3200: <fragment>:46:11: 'stash((q if 1 != 0 else q))' is not isolated: on
 
 <!-- test: model-hand-al-h1-return-iso -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-return-iso` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20013,7 +19820,6 @@ error E3200: <fragment>:55:9: 'k' is not isolated: only a clean call, a `swap` o
 
 <!-- test: model-hand-al-h1-return-iso-kept -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-return-iso-kept` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20099,7 +19905,6 @@ error E3200: <fragment>:63:8: 'stash((qV if 1 != 0 else qV))' is not isolated: o
 
 <!-- test: model-hand-al-h1-nested-cond -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-nested-cond` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20170,7 +19975,6 @@ error E3200: <fragment>:56:10: 'stash(((q if 1 != 0 else q2) if 1 != 0 else q2))
 
 <!-- test: model-hand-al-h1-cond-call-arm -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-cond-call-arm` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20240,7 +20044,6 @@ error E3200: <fragment>:55:10: '(stash(q) if 1 != 0 else stash(q)) as isolated K
 
 <!-- test: model-hand-al-h1-arm-store -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-arm-store` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20321,7 +20124,6 @@ error E3200: <fragment>:66:10: 'o as isolated Ko' is not isolated: only a clean 
 
 <!-- test: model-hand-al-h1-for-body -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-for-body` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20397,7 +20199,6 @@ error E3200: <fragment>:59:11: 'stash((q if 1 != 0 else q)) as isolated Ko' is n
 
 <!-- test: model-hand-al-h1-onecall -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `h1-onecall` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20468,7 +20269,6 @@ error E3201: <fragment>:56:12: '(q if 1 != 0 else q)' is mutable outside 'k'; a 
 
 <!-- test: model-hand-al-h1-onecall-store -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `h1-onecall-store` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20539,7 +20339,6 @@ error E3201: <fragment>:56:12: '(q if 1 != 0 else q)' is mutable outside 'k'; a 
 
 <!-- test: model-hand-al-h1-param-store -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-param-store` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20611,7 +20410,6 @@ error E3200: <fragment>:57:10: 'o as isolated Ko' is not isolated: only a clean 
 
 <!-- test: model-hand-al-h1-wrapper-field -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `h1-wrapper-field` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20745,7 +20543,6 @@ end 'main'
 
 <!-- test: model-hand-al-h1-minimal -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-minimal` of redteamAL/hole_h1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20801,7 +20598,6 @@ error E3200: <fragment>:41:10: 'part((q if 1 != 0 else q)) as isolated Bx' is no
 
 <!-- test: model-hand-al-h1-minimal-control-bare -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-minimal-control-bare` of redteamAL/hole_h1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -20857,7 +20653,6 @@ error E3200: <fragment>:41:10: 'part(q) as isolated Bx' is not isolated: only a 
 
 <!-- test: model-hand-am-un-wrap-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `un-wrap-alias` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -20940,7 +20735,6 @@ error E3200: <fragment>:68:10: 'partU(UQ.have(q)) as isolated Bx' is not isolate
 
 <!-- test: model-hand-am-un-wrap-cond -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `un-wrap-cond` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21022,7 +20816,6 @@ error E3200: <fragment>:67:10: 'partU(UQ.have((q if 1 != 0 else q))) as isolated
 
 <!-- test: model-hand-am-un-wrap-bshared -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `un-wrap-bshared` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21104,7 +20897,6 @@ error E3200: <fragment>:67:10: 'partU(UQ.have(Tq.create(1, b: bV))) as isolated 
 
 <!-- test: model-hand-am-fp-oq-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `fp-oq-part` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21187,7 +20979,6 @@ error E3200: <fragment>:68:10: 'part(o.q) as isolated Bx' is not isolated: only 
 
 <!-- test: model-hand-am-fp-oq-recv -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `fp-oq-recv` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21266,7 +21057,6 @@ error E3200: <fragment>:64:10: 'o.q.mkK() as isolated Ko' is not isolated: only 
 
 <!-- test: model-hand-am-fp-oq-part-recv -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `fp-oq-part-recv` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21345,7 +21135,6 @@ error E3200: <fragment>:64:10: 'o.q.part() as isolated Bx' is not isolated: only
 
 <!-- test: model-hand-am-fp-oq-idb -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `fp-oq-idB` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21428,7 +21217,6 @@ error E3200: <fragment>:68:10: 'idB(o.q.b) as isolated Bx' is not isolated: only
 
 <!-- test: model-hand-am-rc-part-idb -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `rc-part-idB` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21502,7 +21290,6 @@ error E3200: <fragment>:59:10: 'idB(q.part()) as isolated Bx' is not isolated: o
 
 <!-- test: model-hand-am-rc-me -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `rc-me` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21562,7 +21349,6 @@ error E3200: <fragment>:45:10: 'partM(q.me()) as isolated Bx' is not isolated: o
 
 <!-- test: model-hand-am-rc-me-consuming -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `rc-me-consuming` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21624,7 +21410,6 @@ error E3102: <fragment>:46:16: use of moved value 'q': its ownership moved to an
 
 <!-- test: model-hand-am-rc-consuming-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `rc-consuming-part` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21682,7 +21467,6 @@ error E3102: <fragment>:42:10: use of moved value 'q': its ownership moved to an
 
 <!-- test: model-hand-am-rc-consuming-part-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `rc-consuming-part-first` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21738,7 +21522,6 @@ error E3102: <fragment>:41:10: use of moved value 'q': its ownership moved to an
 
 <!-- test: model-hand-am-rc-consuming-bshared -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `rc-consuming-bshared` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21796,7 +21579,6 @@ error E3102: <fragment>:42:10: use of moved value 'q': its ownership moved to an
 
 <!-- test: model-hand-am-rc-consuming-cond -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3200, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `rc-consuming-cond` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21853,7 +21635,6 @@ error E3200: <fragment>:42:10: '(q if 1 != 0 else q2).take() as isolated Bx' is 
 
 <!-- test: model-hand-am-id-part-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `id-part-alias` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -21932,7 +21713,6 @@ error E3200: <fragment>:64:10: 'part(idT(q)) as isolated Bx' is not isolated: on
 
 <!-- test: model-hand-am-id-part-after -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `id-part-after` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22010,7 +21790,6 @@ error E3200: <fragment>:63:10: 'part(idT(q)) as isolated Bx' is not isolated: on
 
 <!-- test: model-hand-am-id-keep-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `id-keep-alias` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22097,7 +21876,6 @@ error E3200: <fragment>:72:10: 'keepW(idT(qV)) as isolated Wq' is not isolated: 
 
 <!-- test: model-hand-am-id-cond-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `id-cond-part` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22176,7 +21954,6 @@ error E3200: <fragment>:64:10: 'part(idT((q if 1 != 0 else q))) as isolated Bx' 
 
 <!-- test: model-hand-am-id-bshared -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `id-bshared` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22254,7 +22031,6 @@ error E3200: <fragment>:63:10: 'part(idT(Tq.create(1, b: bV))) as isolated Bx' i
 
 <!-- test: model-hand-am-nest-stash-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `nest-stash-part` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22332,7 +22108,6 @@ error E3200: <fragment>:63:10: 'Ko.create(idB(part(q)), n: 1) as isolated Ko' is
 
 <!-- test: model-hand-am-nest-idb-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `nest-idB-part` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22410,7 +22185,6 @@ error E3200: <fragment>:63:10: 'idB(part(q)) as isolated Bx' is not isolated: on
 
 <!-- test: model-hand-am-kt-b-direct -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `kt-b-direct` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22492,7 +22266,6 @@ error E3200: <fragment>:67:10: 'keepW(Tq.create(1, b: bV)) as isolated Wq' is no
 
 <!-- test: model-hand-am-kt-b-alias-before -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-b-alias-before` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22575,7 +22348,6 @@ error E3200: <fragment>:68:10: 'keepW(Tq.create(1, b: bV)) as isolated Wq' is no
 
 <!-- test: model-hand-am-kt-b-holder -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-b-holder` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22657,7 +22429,6 @@ error E3200: <fragment>:67:10: 'keepW(Tq.create(1, b: o.keep)) as isolated Wq' i
 
 <!-- test: model-hand-am-kt-b-written -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `kt-b-written` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22740,7 +22511,6 @@ error E3200: <fragment>:68:10: 'keepW(Tq.create(1, b: bV)) as isolated Wq' is no
 
 <!-- test: model-hand-am-kt-b-twice -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `kt-b-twice` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22822,7 +22592,6 @@ error E3200: <fragment>:67:10: 'keepW(Tq.create(bV.n, b: bV)) as isolated Wq' is
 
 <!-- test: model-hand-am-kt-b-mkfn -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-b-mkfn` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22909,7 +22678,6 @@ error E3200: <fragment>:72:10: 'keepW(mkT(bV)) as isolated Wq' is not isolated: 
 
 <!-- test: model-hand-am-kt-b-param -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-b-param` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -22995,7 +22763,6 @@ error E3200: <fragment>:65:9: 'keepW(Tq.create(1, b: bV))' is not isolated: only
 
 <!-- test: model-hand-am-kt-refill -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-refill` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23079,7 +22846,6 @@ error E3200: <fragment>:69:10: 'keepW(Tq.create(1, b: c)) as isolated Wq' is not
 
 <!-- test: model-hand-am-kt-refill2 -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-refill2` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23163,7 +22929,6 @@ error E3200: <fragment>:69:10: 'keepW(Tq.create(1, b: bV)) as isolated Wq' is no
 
 <!-- test: model-hand-am-kt-cond-b -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `kt-cond-b` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23246,7 +23011,6 @@ error E3200: <fragment>:68:10: 'keepW(Tq.create(1, b: (bV if 1 != 0 else c))) as
 
 <!-- test: model-hand-am-kt-cond-b-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-cond-b-alias` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23329,7 +23093,6 @@ error E3200: <fragment>:68:10: 'keepW(Tq.create(1, b: (bV if 1 != 0 else bV))) a
 
 <!-- test: model-hand-am-ma-union-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ma-union-part` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23414,7 +23177,6 @@ error E3200: <fragment>:67:10: 'partU(u) as isolated Bx' is not isolated: only a
 
 <!-- test: model-hand-am-ma-cond-subject -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ma-cond-subject` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23500,7 +23262,6 @@ error E3200: <fragment>:68:10: 'partU((u if 1 != 0 else u2)) as isolated Bx' is 
 
 <!-- test: model-hand-am-ma-for-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ma-for-part` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23579,7 +23340,6 @@ error E3200: <fragment>:62:11: 'part(t) as isolated Bx' is not isolated: only a 
 
 <!-- test: model-hand-am-ca-part-sync -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ca-part-sync` of redteamAM/hand_am2.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23639,7 +23399,6 @@ error E3200: <fragment>:46:10: 'part(q) as isolated Bx' is not isolated: only a 
 
 <!-- test: model-hand-am-ca-keep-sync -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ca-keep-sync` of redteamAM/hand_am2.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23707,7 +23466,6 @@ error E3200: <fragment>:54:10: 'keepW(qV) as isolated Wq' is not isolated: only 
 
 <!-- test: model-hand-am-in-param-part-sync -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `in-param-part-sync` of redteamAM/hand_am2.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23773,7 +23531,6 @@ error E3200: <fragment>:44:9: 'part(t)' is not isolated: only a clean call, a `s
 
 <!-- test: model-hand-am-li-take-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `li-take-first` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23837,7 +23594,6 @@ error E3200: <fragment>:52:10: 'q.take() as isolated Bx' is not isolated: only a
 
 <!-- test: model-hand-am-li-take-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `li-take-alias` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23903,7 +23659,6 @@ error E3200: <fragment>:53:10: 'q.take() as isolated Bx' is not isolated: only a
 
 <!-- test: model-hand-am-li-take-cond -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `li-take-cond` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -23968,7 +23723,6 @@ error E3200: <fragment>:53:10: '(q if 1 != 0 else q2).take() as isolated Bx' is 
 
 <!-- test: model-hand-am-li-look -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `li-look` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24034,7 +23788,6 @@ error E3200: <fragment>:52:10: 'q.look() as isolated Bx' is not isolated: only a
 
 <!-- test: model-hand-am-li-fn-take -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `li-fn-take` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24102,7 +23855,6 @@ error E3200: <fragment>:56:10: 'tk(q) as isolated Bx' is not isolated: only a cl
 
 <!-- test: model-hand-am-li-fn-take-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `li-fn-take-alias` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24172,7 +23924,6 @@ error E3200: <fragment>:57:10: 'tk(q) as isolated Bx' is not isolated: only a cl
 
 <!-- test: model-hand-am-li-param-owned -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `li-param-owned` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24297,7 +24048,6 @@ end 'main'
 
 <!-- test: model-hand-am-ip-swap-out-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ip-swap-out-alias` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24355,7 +24105,6 @@ error E3200: <fragment>:43:13: 'q' is not isolated: only a clean call, a `swap` 
 
 <!-- test: model-hand-am-ip-plain-result -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ip-plain-result` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24422,7 +24171,6 @@ error E3200: <fragment>:53:13: 'q' is not isolated: only a clean call, a `swap` 
 
 <!-- test: model-hand-am-cl-plain-holds-closed -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `cl-plain-holds-closed` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24488,7 +24236,6 @@ error E3200: <fragment>:51:10: 'pp(p) as isolated Bx' is not isolated: only a cl
 
 <!-- test: model-hand-am-cl-plain-holds-closed2 -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `cl-plain-holds-closed2` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24561,7 +24308,6 @@ error E3200: <fragment>:58:10: 'pp(pV) as isolated Bx' is not isolated: only a c
 
 <!-- test: model-hand-am-cl-union-closed-head -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `cl-union-closed-head` of redteamAM/hand_am3.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -24702,7 +24448,6 @@ end 'main'
 
 <!-- test: model-hand-an-m1-iso-modify-nb-moves-whole -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m1-iso-modify-nb-moves-whole` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -25027,7 +24772,6 @@ end 'main'
 
 <!-- test: model-hand-an-p1-cond-open-and-closed -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-PICK`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `p1-cond-open-and-closed` of redteamAN.hand_an3, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -25076,7 +24820,6 @@ error E3200: <fragment>:33:12: a join of an isolated value with data that is not
 
 <!-- test: model-hand-ap-w1-modify-nested-decl -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `w1-modify-nested-decl` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -25126,7 +24869,6 @@ error E3199: <fragment>:35:10: 'g2' cannot be opened: the value that holds it is
 
 <!-- test: model-hand-ar-z-modify-store-iso-main -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `z-modify-store-iso-main` of redteamAR.hand_ar0, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -25170,7 +24912,6 @@ error E3196: <fragment>:29:9: cannot store an isolated 'UT' into 'u', which hold
 <!-- test: model-hand-fa15-m-ub-let-otherwin-use -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3199. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-ub-let-otherwin-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -25372,7 +25113,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-ub-let-otherwin-twice -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-ub-let-otherwin-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -25475,7 +25215,6 @@ error E3102: <fragment>:88:26: use of moved value 'o': its ownership moved to an
 <!-- test: model-hand-fa15-m-ub-let-otherwin-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `m-ub-let-otherwin-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -25575,7 +25314,6 @@ error E3199: <fragment>:83:15: 'o' cannot be opened: the value that holds it is 
 <!-- test: model-hand-fa15-m-ub-param-otherwin-use -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3199. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-ub-param-otherwin-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -25783,7 +25521,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-ub-param-otherwin-twice -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-ub-param-otherwin-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -25889,7 +25626,6 @@ error E3102: <fragment>:87:26: use of moved value 'o': its ownership moved to an
 <!-- test: model-hand-fa15-m-ub-param-otherwin-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `m-ub-param-otherwin-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -25992,7 +25728,6 @@ error E3199: <fragment>:82:15: 'o' cannot be opened: the value that holds it is 
 <!-- test: model-hand-fa15-m-mq-let-otherwin-use -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3199. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-mq-let-otherwin-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -26194,7 +25929,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-mq-let-otherwin-twice -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-mq-let-otherwin-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -26297,7 +26031,6 @@ error E3102: <fragment>:88:26: use of moved value 'o': its ownership moved to an
 <!-- test: model-hand-fa15-m-mq-let-otherwin-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `m-mq-let-otherwin-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -26397,7 +26130,6 @@ error E3199: <fragment>:83:15: 'o' cannot be opened: the value that holds it is 
 <!-- test: model-hand-fa15-m-mq-param-otherwin-use -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3199. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-mq-param-otherwin-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -26605,7 +26337,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-mq-param-otherwin-twice -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-mq-param-otherwin-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -26711,7 +26442,6 @@ error E3102: <fragment>:87:26: use of moved value 'o': its ownership moved to an
 <!-- test: model-hand-fa15-m-mq-param-otherwin-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `m-mq-param-otherwin-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -27117,7 +26847,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-pc-let-otherwin-twice -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `m-pc-let-otherwin-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -27532,7 +27261,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-pc-param-otherwin-twice -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `m-pc-param-otherwin-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -28098,7 +27826,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-vc-let-otherwin-use -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3199. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-vc-let-otherwin-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -28310,7 +28037,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-vc-let-otherwin-twice -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-vc-let-otherwin-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -28418,7 +28144,6 @@ error E3102: <fragment>:93:26: use of moved value 'o': its ownership moved to an
 <!-- test: model-hand-fa15-m-vc-let-otherwin-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `m-vc-let-otherwin-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -28523,7 +28248,6 @@ error E3199: <fragment>:88:15: 'o' cannot be opened: the value that holds it is 
 <!-- test: model-hand-fa15-m-vc-param-otherwin-use -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3199. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-vc-param-otherwin-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -28741,7 +28465,6 @@ end 'main'
 <!-- test: model-hand-fa15-m-vc-param-otherwin-twice -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-vc-param-otherwin-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -28852,7 +28575,6 @@ error E3102: <fragment>:92:26: use of moved value 'o': its ownership moved to an
 <!-- test: model-hand-fa15-m-vc-param-otherwin-write -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `m-vc-param-otherwin-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -29038,7 +28760,6 @@ end 'main'
 
 <!-- test: model-hand-fa15-o-own-modify-then-consume -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-own-modify-then-consume` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -29218,7 +28939,6 @@ end 'main'
 
 <!-- test: model-hand-fa16-h3-onecall -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `h3-onecall` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
 
 ```maxon
@@ -29276,7 +28996,6 @@ error E3199: <fragment>:40:22: 'o' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-fa16-h3-onestmt -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3199. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `h3-onestmt` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
 
 ```maxon
@@ -29331,7 +29050,6 @@ error E3199: <fragment>:36:15: 'o' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-fa16-rename-let -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `rename-let` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
 
 ```maxon
@@ -29382,7 +29100,6 @@ error E3199: <fragment>:30:10: 'p' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-fa16-rename-call -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `rename-call` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
 
 ```maxon
@@ -29710,7 +29427,6 @@ end 'main'
 
 <!-- test: model-hand-fa17-w-outer-further -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `w-outer-further` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -29763,7 +29479,6 @@ error E3207: <fragment>:38:19: 'wrUT' needs a writable parameter 'x' at line 28;
 
 <!-- test: model-hand-fa17-o-plain-fresh -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `o-plain-fresh` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -29793,7 +29508,6 @@ error E3204: <fragment>:16:3: 'o' holds a record from outside 'm1' and cannot be
 
 <!-- test: model-hand-fa17-o-union -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `o-union` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -29828,7 +29542,6 @@ error E3204: <fragment>:21:3: 'o' holds a union from outside 'm1' and cannot be 
 
 <!-- test: model-hand-fa17-o-iso -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `o-iso` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -29858,7 +29571,6 @@ error E3204: <fragment>:16:3: 'o' holds an isolated value from outside 'm1' and 
 
 <!-- test: model-hand-fa17-o-unique -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `o-unique` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -29896,7 +29608,6 @@ error E3204: <fragment>:24:3: 'o' holds a unique value from outside 'm1' and can
 
 <!-- test: model-hand-fa17-o-linear -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `o-linear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -30045,7 +29756,6 @@ end 'main'
 
 <!-- test: model-hand-fa18-aj-h1-control-plain-param -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3199. Model program `aj-h1-control-plain-param` of redteamFA18.hand_fa18, in capmodel `reggio/REPORTFA18.txt`.
 
 ```maxon
@@ -30090,7 +29800,6 @@ error E3199: <fragment>:24:10: 'o' cannot be opened: the value that holds it is 
 
 <!-- test: model-hand-fa18-m7-swap-outer-iso-field-in-window -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3199. Model program `m7-swap-outer-iso-field-in-window` of redteamFA18.hand_fa18, in capmodel `reggio/REPORTFA18.txt`.
 
 ```maxon
@@ -30136,7 +29845,6 @@ error E3199: <fragment>:30:11: 'w.keep' cannot be swapped: the value that holds 
 
 <!-- test: model-hand-fa18-m7-outer-immutable-var-assigned -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-OUTER`; the compiler refuses it with E3204. Model program `m7-outer-immutable-var-assigned` of redteamFA18.hand_fa18, in capmodel `reggio/REPORTFA18.txt`.
 
 ```maxon
@@ -30166,7 +29874,6 @@ error E3204: <fragment>:16:3: 'p' holds immutable data from outside 'm1' and can
 
 <!-- test: model-hand-fa19-x-arm-stored-then-outer-sent -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-stored-then-outer-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30240,7 +29947,6 @@ error E3200: <fragment>:57:14: 'o' is not isolated: only a clean call, a `swap` 
 
 <!-- test: model-hand-fa19-x-arm-outer-var-refilled-then-sent -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-outer-var-refilled-then-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30314,7 +30020,6 @@ error E3200: <fragment>:57:14: 'o' is not isolated: only a clean call, a `swap` 
 
 <!-- test: model-hand-fa19-x-arm-plain-part-sent -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-plain-part-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30373,7 +30078,6 @@ error E3200: <fragment>:45:28: 't.b' is not isolated: only a clean call, a `swap
 
 <!-- test: model-hand-fa19-x-arm-param-then-outer-isolated -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-param-then-outer-isolated` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30452,7 +30156,6 @@ error E3200: <fragment>:61:10: 'o as isolated Ko' is not isolated: only a clean 
 
 <!-- test: model-hand-fa19-x-arm-callee-fresh-result -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-callee-fresh-result` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30531,7 +30234,6 @@ error E3200: <fragment>:61:10: 'stash(u) as isolated Ko' is not isolated: only a
 
 <!-- test: model-hand-fa19-x-arm-callee-returns-plain-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-callee-returns-plain-part` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30600,7 +30302,6 @@ error E3200: <fragment>:51:10: 'part(u) as isolated Bx' is not isolated: only a 
 
 <!-- test: model-hand-fa19-x-arm-onecall-into-opened -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `x-arm-onecall-into-opened` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30678,7 +30379,6 @@ error E3201: <fragment>:59:26: 't' is mutable outside 'k'; a call into an isolat
 
 <!-- test: model-hand-fa19-x-for-stored-then-outer-sent -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-for-stored-then-outer-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30748,7 +30448,6 @@ error E3200: <fragment>:53:14: 'o' is not isolated: only a clean call, a `swap` 
 
 <!-- test: model-hand-fa19-x-for-plain-part-sent -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-for-plain-part-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30804,7 +30503,6 @@ error E3200: <fragment>:41:15: 't.b' is not isolated: only a clean call, a `swap
 
 <!-- test: model-hand-fa19-x-for-callee-fresh-result -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-for-callee-fresh-result` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30879,7 +30577,6 @@ error E3200: <fragment>:57:10: 'stash(xs) as isolated Ko' is not isolated: only 
 
 <!-- test: model-hand-fa19-x-for-onecall-into-opened -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `x-for-onecall-into-opened` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -30953,7 +30650,6 @@ error E3201: <fragment>:55:13: 't' is mutable outside 'k'; a call into an isolat
 
 <!-- test: model-hand-fa19-x-for-modify-stores-plain-part -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `x-for-modify-stores-plain-part` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -31006,7 +30702,6 @@ error E3196: <fragment>:37:13: cannot store a read-only 'Bx' into 'keep' while '
 
 <!-- test: model-hand-fa19-x-direct-lent-fresh-result -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-direct-lent-fresh-result` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -31074,7 +30769,6 @@ error E3200: <fragment>:53:10: 'stash(q) as isolated Ko' is not isolated: only a
 
 <!-- test: model-hand-fa19-n-modify-arm-outer-write -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `n-modify-arm-outer-write` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -31130,7 +30824,6 @@ error E3197: <fragment>:41:14: cannot write 'n' through 'o', which is read-only 
 
 <!-- test: model-hand-fa19-n-modify-for-outer-write -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `n-modify-for-outer-write` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -31235,7 +30928,6 @@ end 'main'
 
 <!-- test: model-hand-fa20-p1-stash-same -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-stash-same` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31311,7 +31003,6 @@ error E3200: <fragment>:61:10: 'stash((q if 1 != 0 else q)) as isolated Ko' is n
 
 <!-- test: model-hand-fa20-p1-part-same -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-part-same` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31387,7 +31078,6 @@ error E3200: <fragment>:61:10: 'part((q if 1 != 0 else q)) as isolated Bx' is no
 
 <!-- test: model-hand-fa20-p1-recv-mkk-same -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-mkK-same` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31459,7 +31149,6 @@ error E3200: <fragment>:57:10: '(q if 1 != 0 else q).mkK() as isolated Ko' is no
 
 <!-- test: model-hand-fa20-p1-recv-part-same -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-part-same` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31531,7 +31220,6 @@ error E3200: <fragment>:57:10: '(q if 1 != 0 else q).part() as isolated Bx' is n
 
 <!-- test: model-hand-fa20-p1-stash-two -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-stash-two` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31607,7 +31295,6 @@ error E3200: <fragment>:61:10: 'stash((q if 1 != 0 else q2)) as isolated Ko' is 
 
 <!-- test: model-hand-fa20-p1-part-two -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-part-two` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31683,7 +31370,6 @@ error E3200: <fragment>:61:10: 'part((q if 1 != 0 else q2)) as isolated Bx' is n
 
 <!-- test: model-hand-fa20-p1-recv-mkk-two -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-mkK-two` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31755,7 +31441,6 @@ error E3200: <fragment>:57:10: '(q if 1 != 0 else q2).mkK() as isolated Ko' is n
 
 <!-- test: model-hand-fa20-p1-recv-part-two -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-part-two` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31827,7 +31512,6 @@ error E3200: <fragment>:57:10: '(q if 1 != 0 else q2).part() as isolated Bx' is 
 
 <!-- test: model-hand-fa20-p1-stash-fresh -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-stash-fresh` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31903,7 +31587,6 @@ error E3200: <fragment>:61:10: 'stash((q if 1 != 0 else Tq.create(1, b: Bx.creat
 
 <!-- test: model-hand-fa20-p1-part-fresh -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-part-fresh` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -31979,7 +31662,6 @@ error E3200: <fragment>:61:10: 'part((q if 1 != 0 else Tq.create(1, b: Bx.create
 
 <!-- test: model-hand-fa20-p1-recv-mkk-fresh -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-mkK-fresh` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32051,7 +31733,6 @@ error E3200: <fragment>:57:10: '(q if 1 != 0 else Tq.create(1, b: Bx.create(2)))
 
 <!-- test: model-hand-fa20-p1-recv-part-fresh -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-part-fresh` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32123,7 +31804,6 @@ error E3200: <fragment>:57:10: '(q if 1 != 0 else Tq.create(1, b: Bx.create(2)))
 
 <!-- test: model-hand-fa20-p1-stash-fresh-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-stash-fresh-first` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32199,7 +31879,6 @@ error E3200: <fragment>:61:10: 'stash((Tq.create(1, b: Bx.create(2)) if 1 != 0 e
 
 <!-- test: model-hand-fa20-p1-part-fresh-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-part-fresh-first` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32275,7 +31954,6 @@ error E3200: <fragment>:61:10: 'part((Tq.create(1, b: Bx.create(2)) if 1 != 0 el
 
 <!-- test: model-hand-fa20-p1-recv-mkk-fresh-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-mkK-fresh-first` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32347,7 +32025,6 @@ error E3200: <fragment>:57:10: '(Tq.create(1, b: Bx.create(2)) if 1 != 0 else q)
 
 <!-- test: model-hand-fa20-p1-recv-part-fresh-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-part-fresh-first` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32419,7 +32096,6 @@ error E3200: <fragment>:57:10: '(Tq.create(1, b: Bx.create(2)) if 1 != 0 else q)
 
 <!-- test: model-hand-fa20-p1-stash-nested -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-stash-nested` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32495,7 +32171,6 @@ error E3200: <fragment>:61:10: 'stash(((q2 if 0 != 0 else q) if 1 != 0 else q3))
 
 <!-- test: model-hand-fa20-p1-part-nested -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-part-nested` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32571,7 +32246,6 @@ error E3200: <fragment>:61:10: 'part(((q2 if 0 != 0 else q) if 1 != 0 else q3)) 
 
 <!-- test: model-hand-fa20-p1-recv-mkk-nested -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-mkK-nested` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32643,7 +32317,6 @@ error E3200: <fragment>:57:10: '((q2 if 0 != 0 else q) if 1 != 0 else q3).mkK() 
 
 <!-- test: model-hand-fa20-p1-recv-part-nested -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-part-nested` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32715,7 +32388,6 @@ error E3200: <fragment>:57:10: '((q2 if 0 != 0 else q) if 1 != 0 else q3).part()
 
 <!-- test: model-hand-fa20-p1-stash-nested-right -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-stash-nested-right` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32791,7 +32463,6 @@ error E3200: <fragment>:61:10: 'stash((q3 if 1 != 0 else (q if 0 != 0 else q2)))
 
 <!-- test: model-hand-fa20-p1-part-nested-right -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-part-nested-right` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32867,7 +32538,6 @@ error E3200: <fragment>:61:10: 'part((q3 if 1 != 0 else (q if 0 != 0 else q2))) 
 
 <!-- test: model-hand-fa20-p1-recv-mkk-nested-right -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-mkK-nested-right` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -32939,7 +32609,6 @@ error E3200: <fragment>:57:10: '(q3 if 1 != 0 else (q if 0 != 0 else q2)).mkK() 
 
 <!-- test: model-hand-fa20-p1-recv-part-nested-right -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-recv-part-nested-right` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -33011,7 +32680,6 @@ error E3200: <fragment>:57:10: '(q3 if 1 != 0 else (q if 0 != 0 else q2)).part()
 
 <!-- test: model-hand-fa20-p1-cond-two-args -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-cond-two-args` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -33087,7 +32755,6 @@ error E3200: <fragment>:62:10: 'part2((q if 1 != 0 else q2), u: Tq.create(1, b: 
 
 <!-- test: model-hand-fa20-p1-cond-in-method-chain -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p1-cond-in-method-chain` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -33499,7 +33166,6 @@ end 'main'
 
 <!-- test: model-hand-fa20-p3-kept-plain -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-kept-plain` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -33580,7 +33246,6 @@ error E3200: <fragment>:67:10: 'keepW(qV) as isolated Wq' is not isolated: only 
 
 <!-- test: model-hand-fa20-p3-kept-plain-returned -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-kept-plain-returned` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -33653,7 +33318,6 @@ error E3200: <fragment>:59:10: 'idT(q) as isolated Tq' is not isolated: only a c
 
 <!-- test: model-hand-fa20-p3-kept-plain-two-step -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-kept-plain-two-step` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -33738,7 +33402,6 @@ error E3200: <fragment>:71:10: 'keepW2(qV) as isolated Wq' is not isolated: only
 
 <!-- test: model-hand-fa20-p3-kept-plain-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-kept-plain-alias` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -33966,7 +33629,6 @@ end 'main'
 
 <!-- test: model-hand-fa21-a1-sync-control -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a1-sync-control` of redteamFA21.hand_fa21, in capmodel `reggio/REPORTFA21.txt`.
 
 ```maxon
@@ -34022,7 +33684,6 @@ error E3200: <fragment>:42:10: 'part(q) as isolated Bx' is not isolated: only a 
 
 <!-- test: model-hand-fa21-r3-take-first -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r3-take-first` of redteamFA21.hand_fa21, in capmodel `reggio/REPORTFA21.txt`.
 
 ```maxon
@@ -34097,7 +33758,6 @@ error E3200: <fragment>:63:10: 'q.take() as isolated Bx' is not isolated: only a
 
 <!-- test: model-hand-fa21-r3-whole -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r3-whole` of redteamFA21.hand_fa21, in capmodel `reggio/REPORTFA21.txt`.
 
 ```maxon
@@ -34172,7 +33832,6 @@ error E3200: <fragment>:63:10: 'q.whole() as isolated Ko' is not isolated: only 
 
 <!-- test: model-hand-fa21-r3-take-alias -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r3-take-alias` of redteamFA21.hand_fa21, in capmodel `reggio/REPORTFA21.txt`.
 
 ```maxon
@@ -34249,7 +33908,6 @@ error E3200: <fragment>:64:10: 'q.take() as isolated Bx' is not isolated: only a
 
 <!-- test: model-hand-fa21-r3-fn-take -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r3-fn-take` of redteamFA21.hand_fa21, in capmodel `reggio/REPORTFA21.txt`.
 
 ```maxon
@@ -34456,7 +34114,6 @@ end 'main'
 
 <!-- test: model-hand-fa21-r3-recv-param-control -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `r3-recv-param-control` of redteamFA21.hand_fa21, in capmodel `reggio/REPORTFA21.txt`.
 
 ```maxon
@@ -34535,7 +34192,6 @@ error E3200: <fragment>:61:10: 'l.take() as isolated Bx' is not isolated: only a
 
 <!-- test: model-hand-fa23-p1-nb-iso-union-in-modify -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-nb-iso-union-in-modify` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -34670,7 +34326,6 @@ end 'main'
 
 <!-- test: model-hand-fa25-c-window-outer -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-window-outer` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -34725,7 +34380,6 @@ error E3200: <fragment>:43:9: 'u' is not isolated: only a clean call, a `swap` o
 
 <!-- test: model-hand-fa25-c-window-outer-decl -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-window-outer-decl` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -34777,7 +34431,6 @@ error E3200: <fragment>:38:11: 'u as isolated UT' is not isolated: only a clean 
 
 <!-- test: model-hand-fa25-c-kept-part-isoparam -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-kept-part-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -34826,7 +34479,6 @@ error E3200: <fragment>:36:7: 'u' is not isolated: only a clean call, a `swap` o
 
 <!-- test: model-hand-fa25-c-kept-part-isodecl -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-kept-part-isodecl` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon

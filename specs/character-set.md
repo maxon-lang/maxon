@@ -437,7 +437,6 @@ error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'CharS
 
 <!-- test: characterset-name-is-compiler-owned -->
 <!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 ### And so is one of `CharacterSet`, through the SAME derivation
 The two names are not two checks: both are rows of `isCompilerOwnedTypeName`, which
 `requireTypeNameNotCompilerOwned` asks at the four declaration forms that mint a nominal identity

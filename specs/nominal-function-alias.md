@@ -41,7 +41,6 @@ the captures the closure was made with.
 ## Tests
 
 <!-- test: error.handler-into-callback-parameter -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -69,7 +68,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:10: argument type mismatch for 'f': expected 'Callback', got 'Handler'
+error E3005: specs/nominal-function-alias/error.handler-into-callback-parameter.maxon:22:10: argument type mismatch for 'f': expected 'Callback', got 'Handler'
 ```
 
 <!-- test: a-branded-comparator-decays-into-the-per-instance-sort-alias -->
@@ -158,7 +157,6 @@ end 'main'
 ```
 
 <!-- test: error.a-different-shape-returned-is-still-refused -->
-<!-- positions: moved -->
 The line that does not move: the `return` converts a brand, never a shape. `Pair` takes two arguments and
 `Unary` one, so a `Pair` value returned where a `Unary` is declared is refused.
 ```maxon
@@ -188,11 +186,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:2: function type mismatch in return: expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
+error E3005: specs/nominal-function-alias/error.a-different-shape-returned-is-still-refused.maxon:18:2: function type mismatch in return: expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
 ```
 
 <!-- test: error.ternary-over-two-function-aliases -->
-<!-- positions: moved -->
 A conditional merges its arms through one slot, and that slot has one brand.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -227,7 +224,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: <fragment>:26:17: ternary expression type mismatch: true branch is 'Handler' but false branch is 'Callback'
+error E2028: specs/nominal-function-alias/error.ternary-over-two-function-aliases.maxon:28:17: ternary expression type mismatch: true branch is 'Handler' but false branch is 'Callback'
 ```
 
 <!-- test: a-declared-function-merges-with-an-alias-typed-parameter-in-a-ternary -->
@@ -264,7 +261,6 @@ end 'main'
 ```
 
 <!-- test: error.ternary-of-an-alias-typed-parameter-and-a-different-shape -->
-<!-- positions: moved -->
 The shapes are still compared when one arm carries no brand: a two-parameter function does not merge with
 a `UnaryOp` parameter.
 ```maxon
@@ -291,7 +287,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: <fragment>:14:12: ternary expression type mismatch: true branch is 'fn(Integer) returns Integer' but false branch is 'fn(Integer, Integer) returns Integer'
+error E2028: specs/nominal-function-alias/error.ternary-of-an-alias-typed-parameter-and-a-different-shape.maxon:15:12: ternary expression type mismatch: true branch is 'fn(Integer) returns Integer' but false branch is 'fn(Integer, Integer) returns Integer'
 ```
 
 <!-- test: an-alias-over-a-string-merges-with-a-declared-function -->
@@ -596,7 +592,7 @@ function main() returns ExitCode
 	let m = alpha.makeHandlers() as Mine
 	let h = try m.get(0) otherwise panic("makeHandlers pushed one handler")
 	print("{m.count()}")
-	return h(6) as ExitCode
+	return try h(6) as ExitCode otherwise panic("h(6) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -607,7 +603,6 @@ end 'main'
 ```
 
 <!-- test: error.nested-alias-position-is-nominal -->
-<!-- positions: moved -->
 `Outer` declares its parameter as a `Handler`; `runner` takes a `Callback`. Same shape one level down,
 different name — refused, and the diagnostic names the nested aliases.
 ```maxon
@@ -638,11 +633,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:10: argument type mismatch for 'o': expected 'fn(Handler) returns Integer', got 'fn(Callback) returns Integer'
+error E3005: specs/nominal-function-alias/error.nested-alias-position-is-nominal.maxon:23:10: argument type mismatch for 'o': expected 'fn(Handler) returns Integer', got 'fn(Callback) returns Integer'
 ```
 
 <!-- test: error.a-function-value-over-a-contested-shape-is-named-in-source-form -->
-<!-- positions: moved -->
 `pkg/lib.maxon` and `app/main.maxon` each declare an unmarked `Score` and an unmarked `Grader` over
 it, so the two `Grader`s are two types. A `lib` `Grader` could reach `main` only through an exported field, and the
 field is refused where it is declared, naming the alias as `lib` wrote it; the value read from it is refused
@@ -671,7 +665,7 @@ typealias Score = int(0 to 1000)
 typealias Grader = function(Score) returns Score
 
 function run(g Grader) returns ExitCode
-	return g(7) as ExitCode
+	return try g(7) as ExitCode otherwise panic("g(7) is not an exit code")
 end 'run'
 
 function main() returns ExitCode
@@ -679,8 +673,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:27:9: argument type mismatch for 'g': expected 'app.Grader', got 'pkg.Grader'
-error E3167: pkg/<fragment>:11:22: exported field 'pkg.Holder.grade' names unexported typealias 'Grader' in its type
+error E3005: app/specs/nominal-function-alias/error.a-function-value-over-a-contested-shape-is-named-in-source-form.maxon:29:9: argument type mismatch for 'g': expected 'fn(Score) returns Score (declared in main.maxon)', got 'fn(Score) returns Score (declared in the module pkg)'
+error E3167: pkg/specs/nominal-function-alias/error.a-function-value-over-a-contested-shape-is-named-in-source-form.maxon:12:22: exported field 'pkg.Holder.grade' names unexported typealias 'Grader' in its type
 ```
 
 <!-- test: a-closure-literal-decays-into-any-function-alias -->

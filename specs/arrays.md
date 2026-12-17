@@ -317,7 +317,7 @@ function main() returns ExitCode
 	let v0 = arr.get(0)
 	let v1 = arr.get(1)
 	let v2 = arr.get(2)
-	return v0 + v1 + v2
+	return try (v0 + v1 + v2) as ExitCode otherwise panic("v0 + v1 + v2 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -341,7 +341,7 @@ function main() returns ExitCode
 	let v0 = arr.get(0)
 	let v1 = arr.get(1)
 	let v2 = arr.get(2)
-	return v0 + v1 + v2
+	return try (v0 + v1 + v2) as ExitCode otherwise panic("v0 + v1 + v2 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -464,7 +464,6 @@ end 'main'
 
 <!-- test: error.unused-array-typealias -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 A `typealias X = Array with Y` declaration must be referenced **explicitly**
 by name (`X.create()`, `let v X = ...`, etc.) — being implicitly inferable
 from a bare `[...]` array literal does not count as a use. This avoids silent
@@ -832,8 +831,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:20: Value -2 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
-error E3005: <fragment>:4:20: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
+error E3005: specs/arrays/error.slice-negative-end-is-refused.maxon:4:20: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
+error E3005: specs/arrays/error.slice-negative-end-is-refused.maxon:4:20: Value -2 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
 ```
 
 <!-- test: error.insert-negative-index-is-refused -->
@@ -1081,7 +1080,6 @@ end 'main'
 ```
 
 <!-- test: error.appendMemory-names-its-own-parameter -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The argument rule is `append`'s, and the sentence names `source`
 One rule (`ProgramSignatures.arrayAppendArgAdmits`) — a `Small` cannot walk into a `Bytes` through
@@ -1105,7 +1103,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:4: argument type mismatch for 'source': expected 'Bytes', got '__ManagedMemory with Small'
+error E3005: specs/arrays/error.appendMemory-names-its-own-parameter.maxon:14:4: argument type mismatch for 'source': expected '__ManagedMemory with Byte', got '__ManagedMemory (the view of Smalls)'
 ```
 
 <!-- test: error.appendMemory-on-a-let-array -->
@@ -1327,7 +1325,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:5:12: Function 'appendMemory' does not return a value
+error E2004: specs/arrays/error.appendMemory-is-not-a-value.maxon:5:12: Function 'a.appendMemory' does not return a value
 ```
 
 <!-- test: error.insert-on-a-let-array -->
@@ -2207,7 +2205,6 @@ end 'main'
 ```
 
 <!-- test: multi-line-literal-empty-still-rejected -->
-<!-- positions: moved -->
 A `[` and `]` with only a newline between them is still the EMPTY literal, and still carries the empty
 literal's own advice — the newline skip must not turn it into "expected expression".
 ```maxon
@@ -2380,7 +2377,6 @@ error E3005: <fragment>:6:6: argument type mismatch for 'value': expected 'Strin
 ```
 
 <!-- test: error.push-string-into-int-array -->
-<!-- positions: moved -->
 ### A String pushed into an int-element array is refused
 Unchecked, the raw record pointer is stored and read back as an integer — a silent wrong answer.
 ```maxon
@@ -2395,11 +2391,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:6: argument type mismatch for 'value': expected 'Integer', got 'String'
+error E3005: specs/arrays/error.push-string-into-int-array.maxon:8:6: argument type mismatch for 'value': expected 'Integer', got 'String'
 ```
 
 <!-- test: error.push-float-into-int-array -->
-<!-- positions: moved -->
 ### A float pushed into an int-element array is the lossy-narrowing refusal
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2413,7 +2408,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:7:6: cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
+error E3009: specs/arrays/error.push-float-into-int-array.maxon:8:6: argument 'value': cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
 ```
 
 <!-- test: error.push-struct-into-string-array -->
@@ -2520,7 +2515,6 @@ error E3005: <fragment>:7:6: argument type mismatch for 'value': expected 'Strin
 ```
 
 <!-- test: error.insert-string-into-int-array -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2534,11 +2528,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:6: argument type mismatch for 'value': expected 'Integer', got 'String'
+error E3005: specs/arrays/error.insert-string-into-int-array.maxon:9:6: argument type mismatch for 'value': expected 'Integer', got 'String'
 ```
 
 <!-- test: error.insert-float-into-int-array -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2552,7 +2545,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:8:6: argument 'value': cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
+error E3009: specs/arrays/error.insert-float-into-int-array.maxon:9:6: argument 'value': cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
 ```
 
 <!-- test: error.set-int-into-string-array -->
@@ -2572,7 +2565,6 @@ error E3005: <fragment>:7:10: argument type mismatch for 'value': expected 'Stri
 ```
 
 <!-- test: error.set-string-into-int-array -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2586,11 +2578,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:10: argument type mismatch for 'value': expected 'Integer', got 'String'
+error E3005: specs/arrays/error.set-string-into-int-array.maxon:9:10: argument type mismatch for 'value': expected 'Integer', got 'String'
 ```
 
 <!-- test: error.set-float-into-int-array -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2604,7 +2595,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:8:10: cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
+error E3009: specs/arrays/error.set-float-into-int-array.maxon:9:10: argument 'value': cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
 ```
 
 ### `append` checks its ARGUMENT's element type too
@@ -2622,7 +2613,6 @@ first would let a `Small` into a `Bytes`; replacing it with instance identity wo
 `[1, 2, 3]` appended to an `Array with Integer`, which the four cases above require.
 
 <!-- test: error.append-narrower-element-array -->
-<!-- positions: moved -->
 ### An array of a WIDER element is refused where a narrower one is declared
 `Small` and `Byte` are both byte-packed, so the shape test alone admits this — and a `150`
 pushed as a `Small` then read back through an accessor typed `int(0 to 100)` would be a silent wrong
@@ -2653,11 +2643,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:4: argument type mismatch for 'other': expected 'Bytes', got 'Smalls'
+error E3005: specs/arrays/error.append-narrower-element-array.maxon:14:4: argument type mismatch for 'other': expected 'Bytes', got 'Smalls'
 ```
 
 <!-- test: error.append-narrower-element-array-through-the-buffer-surface -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The BUFFER surface's `append` is the same door and answers the same way
 One record, two surfaces: `b.managed.append(s)` reaches `__ManagedMemory`'s `append`, whose rule
@@ -2684,11 +2673,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:12: argument type mismatch for 'other': expected '__ManagedMemory', got 'Smalls'
+error E3005: specs/arrays/error.append-narrower-element-array-through-the-buffer-surface.maxon:14:12: argument type mismatch for 'other': expected '__ManagedMemory (the view of Bytes)', got 'Smalls'
 ```
 
 <!-- test: error.append-bool-array-into-a-byte-array -->
-<!-- positions: moved -->
 ### A `bool` element is one byte and is still not a `Byte`
 The shape test admits ANY one-byte trivial element, and a `bool` is one. It has no integer value
 range to compare, so only its own identity can admit it.
@@ -2708,11 +2696,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:4: argument type mismatch for 'other': expected 'Bytes', got 'Bools'
+error E3005: specs/arrays/error.append-bool-array-into-a-byte-array.maxon:12:4: argument type mismatch for 'other': expected 'Bytes', got 'Bools'
 ```
 
 <!-- test: error.append-enum-array-into-a-different-enum-array -->
-<!-- positions: moved -->
 ### Two enums are two machine-word elements and two types
 ```maxon
 enum Colour
@@ -2738,7 +2725,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:19:4: argument type mismatch for 'other': expected 'Colours', got 'Shapes'
+error E3005: specs/arrays/error.append-enum-array-into-a-different-enum-array.maxon:20:4: argument type mismatch for 'other': expected 'Colours', got 'Shapes'
 ```
 
 <!-- test: error.append-a-non-array -->
@@ -2755,7 +2742,6 @@ error E3005: <fragment>:4:4: argument type mismatch for 'other': expected 'FullR
 ```
 
 <!-- test: error.append-wider-element-array-refuses-a-narrower-one -->
-<!-- positions: moved -->
 ### The WIDENING direction is refused too: the element ALIASES differ
 Every `Byte` value would fit a `Small` slot, and that is not the question — `Byte` and `Small` are two
 types, so `Bytes` and `Smalls` are two instances and neither appends into the other
@@ -2782,11 +2768,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:4: argument type mismatch for 'other': expected 'Smalls', got 'Bytes'
+error E3005: specs/arrays/error.append-wider-element-array-refuses-a-narrower-one.maxon:15:4: argument type mismatch for 'other': expected 'Smalls', got 'Bytes'
 ```
 
 <!-- test: error.appendMemory-wider-element-array-refuses-a-narrower-one -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### … and the rule is the OPERATION's, so the `appendMemory` spelling refuses it identically
 `ProgramSignatures.arrayAppendArgAdmits` is ONE rule over ONE operation — `parseArrayAppend` serves
@@ -2814,7 +2799,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:4: argument type mismatch for 'source': expected 'Smalls', got '__ManagedMemory with Byte'
+error E3005: specs/arrays/error.appendMemory-wider-element-array-refuses-a-narrower-one.maxon:15:4: argument type mismatch for 'source': expected '__ManagedMemory with Small', got '__ManagedMemory (the view of Bytes)'
 ```
 
 <!-- test: append-same-alias-arrays -->
@@ -2840,7 +2825,6 @@ end 'main'
 ```
 
 <!-- test: error.append-across-two-element-widths -->
-<!-- positions: moved -->
 ### The REPRESENTATION half is live on its own
 Every `Byte` value is a `Wide` value, so the value-domain half says yes — and the two records stride
 1 and 4, so `__managed_append`'s byte copy would read the source at the wrong width. The two halves are
@@ -2865,11 +2849,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:4: argument type mismatch for 'other': expected 'Wides', got 'Bytes'
+error E3005: specs/arrays/error.append-across-two-element-widths.maxon:15:4: argument type mismatch for 'other': expected 'Wides', got 'Bytes'
 ```
 
 <!-- test: error.append-reads-the-element-alias-name-not-the-value-set -->
-<!-- positions: moved -->
 ### The rule reads the element's NAME, never the value set
 `A` and `B` spell one value set under two names, and the name is the type: `As` and `Bs` are two brands
 of one instance, and a `Bs` does not append into an `As` (`nominal-generic-alias.md`). What still walks
@@ -2894,7 +2877,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:4: argument type mismatch for 'other': expected 'As', got 'Bs'
+error E3005: specs/arrays/error.append-reads-the-element-alias-name-not-the-value-set.maxon:15:4: argument type mismatch for 'other': expected 'As', got 'Bs'
 ```
 
 <!-- test: append-across-two-brands-of-one-instance-through-as -->
@@ -3142,7 +3125,6 @@ error E3118: <fragment>:4:16: 'setByte' writes a RAW BYTE at a byte OFFSET, so w
 
 <!-- test: error.a-raw-byte-write-is-refused-on-a-declared-float-element -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The same refusal, off the element's DECLARED float alias
 The alias arm of the element's value set (`integerAliasValueRange`) answers *"not integer valued"*
@@ -3406,7 +3388,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:13:11: typealias 'Smalls' is not exported
+error E3008: specs/arrays/error.an-array-from-head-another-file-keeps-private-is-refused.maxon:13:11: 'Smalls' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
 <!-- test: a-consumed-promise-slot-read-by-a-for-reaches-the-consume-abort -->
@@ -3883,7 +3865,7 @@ function main() returns ExitCode
 	if bytes.count() != 5000 or words.count() != 5001 'counts'
 		wrong = wrong + 1
 	end 'counts'
-	return wrong as ExitCode
+	return try wrong as ExitCode otherwise panic("wrong is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -4093,7 +4075,6 @@ error E3005: <fragment>:12:10: Value -1 is outside the range of 'Small' (int(0 t
 ```
 
 <!-- test: error.resize-cannot-grow-an-array-whose-element-excludes-zero -->
-<!-- positions: moved -->
 Growing exposes zero-filled slots, and zero is an element only if the element type admits it: a `Percent` of `1 to 100` does not, so `resize` is refused as it is for a managed element, and `growFilled` supplies the value.
 ```maxon
 typealias Percent = int(1 to 100)
@@ -4107,7 +4088,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:7:5: 'resize' cannot grow an array of 'Percent': the grown slots are zero and zero is not a value of 'Percent'. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.resize-cannot-grow-an-array-whose-element-excludes-zero.maxon:8:5: 'resize' cannot grow an array of 'Percent': the grown slots are zero and zero is not a value of 'Percent'. Append with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: growfilled-supplies-the-element-an-excluding-alias-needs -->
@@ -4128,7 +4109,6 @@ end 'main'
 ```
 
 <!-- test: error.a-fixed-array-cannot-hold-an-alias-that-excludes-zero -->
-<!-- positions: moved -->
 A `FixedArray` publishes every slot as zero at `create()`, so an element alias that excludes zero is refused.
 ```maxon
 typealias Percent = int(1 to 100)
@@ -4141,7 +4121,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:6:10: 'FixedArray.create' cannot publish slots of 'Percent': every slot is zero and zero is not a value of 'Percent'
+error E3106: specs/arrays/error.a-fixed-array-cannot-hold-an-alias-that-excludes-zero.maxon:7:10: 'FixedArray.create' cannot publish slots of 'Percent': every slot is zero and zero is not a value of 'Percent'
 ```
 
 <!-- test: error.a-closure-handing-a-captured-let-array-to-a-function-value-is-refused -->
@@ -4444,7 +4424,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:4:10: A var cannot start from a bare number: write 'var name = expr as Type'.
+error E2004: specs/arrays/error.a-var-cannot-start-from-a-clone-of-a-literal-array.maxon:4:10: A var cannot start from 'Array with int(1 to 3)', whose numbers are of a range that no alias names: write 'var name = expr as Type'.
 ```
 
 <!-- test: create-with-capacity-publishes-that-many-zero-elements -->
@@ -4541,7 +4521,6 @@ end 'main'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-managed-element -->
-<!-- positions: moved -->
 A zeroed slot of a `String` would be a null pointer, so the default (zeroed) form is refused for it, naming the element and the spelling that works.
 ```maxon
 typealias Words = Array with String
@@ -4552,11 +4531,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:5:14: 'create(n)' cannot publish zeroed slots of 'String': zero is not a value of 'String'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-managed-element.maxon:5:27: 'create(n)' cannot publish zeroed slots of 'String': zero is not a value of 'String'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-explicitly-zeroed-cannot-hold-a-managed-element -->
-<!-- positions: moved -->
 ```maxon
 typealias Words = Array with String
 
@@ -4566,11 +4544,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:5:14: 'create(n)' cannot publish zeroed slots of 'String': zero is not a value of 'String'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-explicitly-zeroed-cannot-hold-a-managed-element.maxon:5:27: 'create(n)' cannot publish zeroed slots of 'String': zero is not a value of 'String'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-an-alias-that-excludes-zero -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(1 to 100)
 
@@ -4582,11 +4559,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:6:11: 'create(n)' cannot publish zeroed slots of 'Percent': zero is not a value of 'Percent'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-an-alias-that-excludes-zero.maxon:7:31: 'create(n)' cannot publish zeroed slots of 'Percent': zero is not a value of 'Percent'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-an-enum-whose-raw-values-exclude-zero -->
-<!-- positions: moved -->
 A payload-free enum is stored as its raw value, so a zeroed slot of an enum whose raw values exclude 0 holds a value that names no case, and `match` over it is not exhaustive. The default (zeroed) form is refused as it is for a ranged alias that excludes zero.
 ```maxon
 enum Level
@@ -4602,11 +4578,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:15: 'create(n)' cannot publish zeroed slots of 'Level': zero is not a value of 'Level'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-an-enum-whose-raw-values-exclude-zero.maxon:10:33: 'create(n)' cannot publish zeroed slots of 'Level': zero is not a value of 'Level'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-explicitly-zeroed-cannot-hold-an-enum-whose-raw-values-exclude-zero -->
-<!-- positions: moved -->
 ```maxon
 enum Level
 	low = 10
@@ -4621,11 +4596,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:15: 'create(n)' cannot publish zeroed slots of 'Level': zero is not a value of 'Level'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-explicitly-zeroed-cannot-hold-an-enum-whose-raw-values-exclude-zero.maxon:10:33: 'create(n)' cannot publish zeroed slots of 'Level': zero is not a value of 'Level'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.resize-cannot-grow-an-array-of-an-enum-whose-raw-values-exclude-zero -->
-<!-- positions: moved -->
 Growing exposes zero-filled slots, so `resize` is refused for an enum whose raw values exclude 0; `growFilled` supplies a case.
 ```maxon
 enum Level
@@ -4646,7 +4620,6 @@ error E3106: <fragment>:11:9: 'resize' cannot grow an array of 'Level': the grow
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-payload-free-union-whose-tags-exclude-zero -->
-<!-- positions: moved -->
 A payload-free union is stored as its tag exactly as an enum is, so an explicit tag set without 0 is refused the same way.
 ```maxon
 union Phase
@@ -4662,11 +4635,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:15: 'create(n)' cannot publish zeroed slots of 'Phase': zero is not a value of 'Phase'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-payload-free-union-whose-tags-exclude-zero.maxon:10:33: 'create(n)' cannot publish zeroed slots of 'Phase': zero is not a value of 'Phase'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-word-union -->
-<!-- positions: moved -->
 A union whose payload cases each carry one managed pointer is one word, and the zero word is the empty word that names no case, so it is refused as any managed element is.
 ```maxon
 union Held
@@ -4682,11 +4654,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:13: 'create(n)' cannot publish zeroed slots of 'Held': zero is not a value of 'Held'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-word-union.maxon:10:30: 'create(n)' cannot publish zeroed slots of 'Held': zero is not a value of 'Held'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-service-handle -->
-<!-- positions: moved -->
 A `<Service>.handle` is a pointer to a cown box, so a zeroed slot is a null handle that a send would dereference. The default (zeroed) form is refused for it exactly as it is for a record.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -4711,11 +4682,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:18:16: 'create(n)' cannot publish zeroed slots of 'Worker.handle': zero is not a value of 'Worker.handle'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-service-handle.maxon:18:31: 'create(n)' cannot publish zeroed slots of 'Worker.handle': zero is not a value of 'Worker.handle'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-explicitly-zeroed-cannot-hold-a-service-handle -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -4739,7 +4709,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:18:16: 'create(n)' cannot publish zeroed slots of 'Worker.handle': zero is not a value of 'Worker.handle'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-explicitly-zeroed-cannot-hold-a-service-handle.maxon:18:31: 'create(n)' cannot publish zeroed slots of 'Worker.handle': zero is not a value of 'Worker.handle'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: create-with-capacity-not-zeroed-holds-a-service-handle -->
@@ -4811,7 +4781,6 @@ error E3011: <fragment>:19:22: Unknown type 'Worker.handle'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-an-unknown-type -->
-<!-- positions: moved -->
 ```maxon
 typealias Nothings = Array with Nope
 
@@ -4825,7 +4794,6 @@ error E3011: <fragment>:2:33: Unknown type 'Nope'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-promise -->
-<!-- positions: moved -->
 A promise slot holds a pointer into the scheduler's own slab, so a zeroed slot is a null promise that `await` would dereference. The default (zeroed) form is refused as it is for any managed element.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -4840,11 +4808,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:7:17: 'create(n)' cannot publish zeroed slots of 'DigitPromise': zero is not a value of 'DigitPromise'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-promise.maxon:9:38: 'create(n)' cannot publish zeroed slots of 'Promise with Digit': zero is not a value of 'Promise with Digit'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-promise-spelled-inline -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -4856,11 +4823,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:6:17: 'create(n)' cannot publish zeroed slots of 'Promise with int(0 to 9)': zero is not a value of 'Promise with int(0 to 9)'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-promise-spelled-inline.maxon:7:38: 'create(n)' cannot publish zeroed slots of 'Promise with Digit': zero is not a value of 'Promise with Digit'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.resize-cannot-grow-an-array-of-promises -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -4875,7 +4841,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:8:11: 'resize' cannot grow an array of 'DigitPromise': a grown slot holds NO element — Maxon has no default constructor — so 'count()' would not agree with 'get()'. Append with 'push(value)'
+error E3106: specs/arrays/error.resize-cannot-grow-an-array-of-promises.maxon:10:11: 'resize' cannot grow an array of 'Promise with Digit': a grown slot holds NO element — Maxon has no default constructor — so 'count()' would not agree with 'get()'. Append with 'push(value)'
 ```
 
 <!-- test: create-with-capacity-not-zeroed-holds-a-promise -->
@@ -4906,7 +4872,6 @@ end 'main'
 ```
 
 <!-- test: error.create-with-capacity-in-a-generic-body-is-refused-for-a-promise-instantiation -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -4933,11 +4898,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:11:22: 'create(n)' cannot publish zeroed slots of a type parameter: 'PromisePool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0). Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-in-a-generic-body-is-refused-for-a-promise-instantiation.maxon:11:35: 'create(n)' cannot publish zeroed slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-function -->
-<!-- positions: moved -->
 A function value is a closure record, so a zeroed slot is a null closure.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -4952,11 +4916,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:7:14: 'create(n)' cannot publish zeroed slots of 'Step': zero is not a value of 'Step'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-function.maxon:9:27: 'create(n)' cannot publish zeroed slots of 'Step': zero is not a value of 'Step'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-tuple -->
-<!-- positions: moved -->
 A tuple is a record, so a zeroed slot is a null tuple.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -4971,7 +4934,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:7:14: 'create(n)' cannot publish zeroed slots of '(Digit, Digit)': zero is not a value of '(Digit, Digit)'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-tuple.maxon:9:27: 'create(n)' cannot publish zeroed slots of '(Digit, Digit)': zero is not a value of '(Digit, Digit)'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: create-with-capacity-zeroed-holds-an-enum-whose-first-case-is-zero -->
@@ -5047,7 +5010,6 @@ end 'main'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-tag-set-without-zero-at-any-backing -->
-<!-- positions: moved -->
 The slot is the tag, and the test is whether 0 is one of the declared tags. A tag set that straddles 0 without containing it, an all-negative one, a float backing without `0.0` and a character backing without `'\0'` each exclude it, and each function below is refused on its own.
 ```maxon
 enum Straddle
@@ -5103,10 +5065,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:28:11: 'create(n)' cannot publish zeroed slots of 'Straddle': zero is not a value of 'Straddle'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
-error E3106: <fragment>:34:11: 'create(n)' cannot publish zeroed slots of 'Negative': zero is not a value of 'Negative'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
-error E3106: <fragment>:40:11: 'create(n)' cannot publish zeroed slots of 'Ratio': zero is not a value of 'Ratio'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
-error E3106: <fragment>:46:11: 'create(n)' cannot publish zeroed slots of 'Mark': zero is not a value of 'Mark'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-tag-set-without-zero-at-any-backing.maxon:31:32: 'create(n)' cannot publish zeroed slots of 'Straddle': zero is not a value of 'Straddle'. Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-tag-set-without-zero-at-any-backing.maxon:36:32: 'create(n)' cannot publish zeroed slots of 'Negative': zero is not a value of 'Negative'. Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-tag-set-without-zero-at-any-backing.maxon:41:29: 'create(n)' cannot publish zeroed slots of 'Ratio': zero is not a value of 'Ratio'. Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-tag-set-without-zero-at-any-backing.maxon:46:28: 'create(n)' cannot publish zeroed slots of 'Mark': zero is not a value of 'Mark'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: create-with-capacity-zeroed-holds-an-enum-with-a-zero-tag-at-any-backing -->
@@ -5214,7 +5176,6 @@ end 'main'
 ```
 
 <!-- test: error.create-with-capacity-in-a-generic-body-is-refused-for-a-managed-instantiation -->
-<!-- positions: moved -->
 A generic body is compiled once for every instantiation, so `create(n)` over its type parameter publishes zeroed slots of whatever the instantiation is, and a `String` instantiation makes them null pointers.
 ```maxon
 type Pool uses Element
@@ -5238,11 +5199,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:8:22: 'create(n)' cannot publish zeroed slots of a type parameter: 'StringPool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0). Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-in-a-generic-body-is-refused-for-a-managed-instantiation.maxon:7:35: 'create(n)' cannot publish zeroed slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-in-a-generic-body-is-refused-for-an-enum-instantiation -->
-<!-- positions: moved -->
 ```maxon
 enum Level
 	low = 10
@@ -5270,11 +5230,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:13:22: 'create(n)' cannot publish zeroed slots of a type parameter: 'LevelPool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0). Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-in-a-generic-body-is-refused-for-an-enum-instantiation.maxon:12:35: 'create(n)' cannot publish zeroed slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-in-a-generic-body-is-refused-for-a-zero-excluding-alias-instantiation -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(1 to 100)
 
@@ -5299,11 +5258,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:22: 'create(n)' cannot publish zeroed slots of a type parameter: 'PercentPool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0). Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-in-a-generic-body-is-refused-for-a-zero-excluding-alias-instantiation.maxon:9:35: 'create(n)' cannot publish zeroed slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.resize-in-a-user-generic-body-is-refused-for-a-managed-instantiation -->
-<!-- positions: moved -->
 A library body may `resize` an opaque column it fills before reading, but a user-written generic body cannot promise that, so `resize` over its type parameter is refused when an instantiation has no zero value.
 ```maxon
 type Pool uses Element
@@ -5332,11 +5290,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:12:9: 'resize' cannot grow an array of a type parameter: 'StringPool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-a-managed-instantiation.maxon:11:9: 'resize' cannot grow an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: error.resize-in-a-user-generic-body-is-refused-for-an-enum-instantiation -->
-<!-- positions: moved -->
 ```maxon
 enum Level
 	low = 10
@@ -5369,11 +5326,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:17:9: 'resize' cannot grow an array of a type parameter: 'LevelPool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-an-enum-instantiation.maxon:16:9: 'resize' cannot grow an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: error.resize-in-a-user-generic-body-is-refused-for-a-zero-excluding-alias-instantiation -->
-<!-- positions: moved -->
 ```maxon
 typealias Percent = int(1 to 100)
 
@@ -5403,11 +5359,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:14:9: 'resize' cannot grow an array of a type parameter: 'PercentPool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-a-zero-excluding-alias-instantiation.maxon:13:9: 'resize' cannot grow an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: error.one-zero-excluding-instantiation-refuses-a-generic-body-that-resizes -->
-<!-- positions: moved -->
 The instantiations are judged together: one type that admits 0 beside one that does not still refuses the body.
 ```maxon
 enum Level
@@ -5445,7 +5400,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:17:9: 'resize' cannot grow an array of a type parameter: 'LevelPool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.one-zero-excluding-instantiation-refuses-a-generic-body-that-resizes.maxon:16:9: 'resize' cannot grow an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: a-generic-body-that-zero-fills-is-accepted-when-every-instantiation-admits-zero -->
@@ -5545,7 +5500,6 @@ end 'main'
 ```
 
 <!-- test: error.create-with-capacity-in-a-library-tier-generic-body-is-refused-for-an-enum-instantiation -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The refusal of `create(n)` over a type parameter holds in every tier: only a library body's `resize` is trusted.
 ```maxon
@@ -5575,11 +5529,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:13:22: 'create(n)' cannot publish zeroed slots of a type parameter: 'LevelPool' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0). Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-in-a-library-tier-generic-body-is-refused-for-an-enum-instantiation.maxon:12:35: 'create(n)' cannot publish zeroed slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-that-a-contested-alias-excludes-zero-is-refused -->
-<!-- positions: moved -->
 `Count` is the standard library's `int(0 to u64.max)`, which admits 0, and this program declares its own `Count` that does not. The concrete `create(n)` means the program's declaration, as the instantiation of a generic body does.
 ```maxon
 typealias Count = int(1 to 9)
@@ -5592,11 +5545,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:6:15: 'create(n)' cannot publish zeroed slots of 'Count': zero is not a value of 'Count'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-that-a-contested-alias-excludes-zero-is-refused.maxon:7:33: 'create(n)' cannot publish zeroed slots of 'Count': zero is not a value of 'Count'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: error.create-with-capacity-cannot-hold-a-record-with-a-zero-excluding-field -->
-<!-- positions: moved -->
 A record with a field whose range excludes 0 is not a packed word (only zero-based ranges pack), so it is a heap record and a zeroed slot of it is a null pointer.
 ```maxon
 typealias Rank = int(1 to 13)
@@ -5620,7 +5572,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:17:14: 'create(n)' cannot publish zeroed slots of 'Card': zero is not a value of 'Card'. Pass 'zeroed: false' to reserve capacity and append with 'push(value)'
+error E3106: specs/arrays/error.create-with-capacity-cannot-hold-a-record-with-a-zero-excluding-field.maxon:18:31: 'create(n)' cannot publish zeroed slots of 'Card': zero is not a value of 'Card'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: create-with-capacity-holds-a-packed-record-whose-fields-admit-zero -->
@@ -5657,7 +5609,6 @@ end 'main'
 ```
 
 <!-- test: error.create-zeroed-must-be-a-literal -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let flag = true
@@ -5762,7 +5713,6 @@ end 'main'
 ```
 
 <!-- test: error.create-negative-capacity-is-refused -->
-<!-- positions: moved -->
 `create(n)` takes an `ElementIndex` as `resize` does, so a literal negative is refused where it is written.
 ```maxon
 function main() returns ExitCode
@@ -5771,11 +5721,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:14: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
+error E3005: specs/arrays/error.create-negative-capacity-is-refused.maxon:3:24: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
 ```
 
 <!-- test: error.create-capacity-from-a-signed-domain-must-be-proven -->
-<!-- positions: moved -->
 A capacity that may be negative is not an `ElementIndex` until a cast proves it, exactly as for `resize`.
 ```maxon
 function main() returns ExitCode
@@ -5786,11 +5735,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:5:14: argument type mismatch for 'count': expected 'ElementIndex', got 'FullRangeInt' — 'ElementIndex' does not hold every value of 'FullRangeInt': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
+error E3005: specs/arrays/error.create-capacity-from-a-signed-domain-must-be-proven.maxon:5:24: argument type mismatch for 'count': expected 'ElementIndex', got 'FullRangeInt' — 'ElementIndex' does not hold every value of 'FullRangeInt': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
 ```
 
 <!-- test: error.resize-length-from-a-signed-domain-names-the-cast -->
-<!-- positions: moved -->
 A length that may be negative is refused with the cast that crosses it.
 ```maxon
 function main() returns ExitCode
@@ -5806,7 +5754,6 @@ error E3005: <fragment>:6:8: argument type mismatch for 'newLength': expected 'E
 ```
 
 <!-- test: error.reserve-capacity-from-a-signed-domain-names-the-cast -->
-<!-- positions: moved -->
 `reserve` shares `resize`'s refusal and its cast.
 ```maxon
 function main() returns ExitCode
@@ -5838,7 +5785,6 @@ end 'main'
 ```
 
 <!-- test: error.create-without-a-capacity-is-refused -->
-<!-- positions: moved -->
 ### An array created with no capacity is refused
 Every array states its capacity when it is built: `create(0)` for an empty one, `create(n)` for `n` zeros, `create(n, zeroed: false)` for room for `n`.
 ```maxon
@@ -5853,11 +5799,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3195: <fragment>:6:12: 'IntArray.create()' needs a capacity: write 'create(0)' for an empty array, 'create(n)' for n zero elements, or 'create(n, zeroed: false)' for an empty array with room for n
+error E3195: specs/arrays/error.create-without-a-capacity-is-refused.maxon:7:21: 'IntArray.create()' needs a capacity: write 'create(0)' for an empty array, 'create(n)' for n zero elements, or 'create(n, zeroed: false)' for an empty array with room for n
 ```
 
 <!-- test: error.byte-array-create-without-a-capacity-is-refused -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let bytes = ByteArray.create()
@@ -5865,7 +5810,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3195: <fragment>:3:14: 'ByteArray.create()' needs a capacity: write 'create(0)' for an empty array, 'create(n)' for n zero elements, or 'create(n, zeroed: false)' for an empty array with room for n
+error E3195: specs/arrays/error.byte-array-create-without-a-capacity-is-refused.maxon:3:24: 'ByteArray.create()' needs a capacity: write 'create(0)' for an empty array, 'create(n)' for n zero elements, or 'create(n, zeroed: false)' for an empty array with room for n
 ```
 
 <!-- test: an-array-cast-to-another-alias-outlives-its-var-being-reassigned -->

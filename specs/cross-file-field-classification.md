@@ -74,7 +74,7 @@ end 'Gate'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return Gate.twice(21).n
+	return try Gate.twice(21).n as ExitCode otherwise panic("Gate.twice(21).n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -100,7 +100,7 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.twice(21).n
+	return try Gate.twice(21).n as ExitCode otherwise panic("Gate.twice(21).n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -153,7 +153,7 @@ end 'Gate'
 // --- file: main.maxon
 function main() returns ExitCode
 	let g = Gate.twice(21)
-	return g.n
+	return try g.n as ExitCode otherwise panic("g.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -193,7 +193,7 @@ public function pad(a P1, _ P2, _ P3) returns P1
 end 'pad'
 
 function main() returns ExitCode
-	return Gate.twice(21).n
+	return try Gate.twice(21).n as ExitCode otherwise panic("Gate.twice(21).n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -282,7 +282,7 @@ end 'Gate'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return Gate.twice(21).n
+	return try Gate.twice(21).n as ExitCode otherwise panic("Gate.twice(21).n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -313,7 +313,7 @@ function half(v Num) returns Num
 end 'half'
 
 function main() returns ExitCode
-	return gate.Gate.twice(21).n
+	return try gate.Gate.twice(21).n as ExitCode otherwise panic("gate.Gate.twice(21).n is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
@@ -590,7 +590,7 @@ end 'Bag'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return Bag.make().n
+	return try Bag.make().n as ExitCode otherwise panic("Bag.make().n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -623,7 +623,7 @@ end 'Bag'
 // --- file: main.maxon
 function main() returns ExitCode
 	let b = Bag.make()
-	return b.n
+	return try b.n as ExitCode otherwise panic("b.n is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -684,7 +684,7 @@ typealias Integer = int(0 to u32.max)
 typealias IntHolder = Holder with Integer
 
 function main() returns ExitCode
-	return IntHolder.create(7).item
+	return try IntHolder.create(7).item as ExitCode otherwise panic("IntHolder.create(7).item is not an exit code")
 end 'main'
 ```
 ```exitcode

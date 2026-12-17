@@ -265,7 +265,6 @@ end 'main'
 
 <!-- test: error.closure-inside-a-handler-does-not-discharge-e3084 -->
 <!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
-<!-- positions: moved -->
 A CLOSURE DECLARED INSIDE A HANDLER is a different `IrFunction`, so neither the handler's error-union binding
 nor its E3084 obligation may be visible inside it — a `match e` there names the CLOSURE's own `e`, and a
 fused phi from the enclosing function would be a value that function does not have. The parser state

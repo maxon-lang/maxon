@@ -275,7 +275,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/character-ownership/print-takes-a-string-not-a-character.maxon:4:2: argument type mismatch for 'value': expected 'String', got 'Character'
+error E3005: specs/character-ownership/print-takes-a-string-not-a-character.maxon:4:2: argument type mismatch for 'text': expected 'String', got 'Character'
 ```
 
 <!-- test: character-parameter-and-equality -->

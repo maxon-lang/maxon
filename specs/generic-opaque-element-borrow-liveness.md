@@ -1185,7 +1185,6 @@ end 'main'
 ```
 
 <!-- test: error.a-static-building-an-opaque-array-called-through-a-bare-generic-base-is-refused -->
-<!-- positions: moved -->
 The same static reached through the bare `Box`: no argument fixes `T`, so the call names no instance to read a descriptor from and is refused at the call.
 ```maxon
 type Box uses T
@@ -1213,7 +1212,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:21:14: 'Box' is named without type arguments and nothing binds its parameter 'T', so 'Box.emptyCount' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
+error E3162: specs/generic-opaque-element-borrow-liveness/error.a-static-building-an-opaque-array-called-through-a-bare-generic-base-is-refused.maxon:22:14: 'Box' is named without type arguments and nothing binds its parameter 'T', so 'Box.emptyCount' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
 ```
 
 <!-- test: a-field-read-binary-operand-survives-a-later-call-releasing-its-owner -->

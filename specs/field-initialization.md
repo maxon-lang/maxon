@@ -185,7 +185,6 @@ as a String record, and the compiler access-violates (`0xC0000005`). A compiler 
 not a definition of what that program means.
 
 <!-- test: type-parameter-field-expression-default-errors -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -210,7 +209,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/field-initialization/type-parameter-field-expression-default-errors.maxon:6:19: Unsupported: a default value on field 'value' of `type Box`, whose declared type is the type parameter 'T' — a default is produced by a function compiled ONCE from this type's shared body, where 'T' is an opaque word, so nothing written there can produce a value of it, and each instantiation may bind it to a different type. Declare the field at a concrete type, or give it a value at every struct literal of 'Box'
+error E2015: specs/field-initialization/type-parameter-field-expression-default-errors.maxon:7:19: Unsupported: a default value on field 'value' of `type Box`, whose declared type is the type parameter 'T' — a default is produced by a function compiled ONCE from this type's shared body, where 'T' is an opaque word, so nothing written there can produce a value of it, and each instantiation may bind it to a different type. Declare the field at a concrete type, or give it a value at every struct literal of 'Box'
 ```
 
 A cast LITERAL is the identical fault, so the rule is stated once, against the field's TYPE, before the
@@ -258,7 +257,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3086: specs/field-initialization/empty-literal-no-defaults-errors.maxon:10:14: Fields 'x', 'y' of type 'P' are not initialized (provide in literal, add a default value on the declaration, or assign via self.field in a static factory)
+error E3086: specs/field-initialization/empty-literal-no-defaults-errors.maxon:10:14: Field 'x' of type 'P' is not initialized (provide in literal, add a default value on the declaration, or assign via self.field in a static factory)
 ```
 
 <!-- test: missing-field-errors -->
@@ -308,7 +307,6 @@ error E3086: specs/field-initialization/missing-non-exported-errors.maxon:10:14:
 ```
 
 <!-- test: abandoned-factory-body-reports-only-its-own-error -->
-<!-- positions: moved -->
 ```maxon
 
 typealias EntryArray = Array with Entry

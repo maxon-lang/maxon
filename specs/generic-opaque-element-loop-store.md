@@ -253,7 +253,7 @@ function main() returns ExitCode
 	var b = NumBag.create()
 	b.fillTo(4, value: 9 as Num)
 	let third = try b.at(3) otherwise return 1
-	return third
+	return try third as ExitCode otherwise panic("third is not an exit code")
 end 'main'
 ```
 ```exitcode

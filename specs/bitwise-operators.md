@@ -812,7 +812,7 @@ function main() returns ExitCode
 	let orResult = consume(f.a or f.b)
 	let andResult = consume(f.a and f.c)
 	let bothFalse = consume(f.b or f.b)
-	return orResult * 4 + andResult * 2 + bothFalse
+	return try (orResult * 4 + andResult * 2 + bothFalse) as ExitCode otherwise panic("orResult * 4 + andResult * 2 + bothFalse is not an exit code")
 end 'main'
 ```
 ```exitcode

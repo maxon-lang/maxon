@@ -940,7 +940,6 @@ beyond sequenceNumberExhausted
 ```
 
 <!-- test: tls-record.a-tls13-suite-is-refused-by-tls12 -->
-<!-- positions: moved -->
 <!-- tier: stdlib/net/tls -->
 A TLS 1.3 suite is not a `Tls12CipherSuite`: the compiler refuses a `Tls12RecordProtection` created with one.
 ```maxon
@@ -956,5 +955,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:45: argument type mismatch for 'suite': expected 'Tls12CipherSuite', got 'Tls13CipherSuite'
+error E3005: specs/tls-record/tls-record.a-tls13-suite-is-refused-by-tls12.maxon:7:45: argument type mismatch for 'suite': expected 'Tls12CipherSuite', got 'Tls13CipherSuite'
 ```

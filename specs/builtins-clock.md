@@ -317,7 +317,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.currentTimeMs' takes exactly 0 arguments, but 1 was given
+error E3036: specs/builtins-clock/builtins-clock.arity-checked.maxon:3:20: '__Builtins.currentTimeMs' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: builtins-clock.unknown-intrinsic -->
@@ -525,7 +525,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:20: '__Builtins.threadCpuTicks' takes exactly 0 arguments, but 1 was given
+error E3036: specs/builtins-clock/builtins-clock.thread-cpu-ticks-arity-checked.maxon:3:20: '__Builtins.threadCpuTicks' expects 0 argument(s) but 1 were provided
 ```
 
 <!-- test: builtins-clock.thread-cpu-ticks-rejected-on-wasm -->

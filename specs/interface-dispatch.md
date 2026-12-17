@@ -245,7 +245,6 @@ end 'main'
 
 
 <!-- test: dispatch-error-missing-arg-label -->
-<!-- positions: moved -->
 The label grammar is the SAME rule at an interface dispatch as at a direct call:
 `parameter-labels` rules that the first argument is positional unless its parameter
 has a default, and every argument after it must carry a `name:` label. Only the FIRST argument's label is optional
@@ -289,7 +288,6 @@ error E2053: <fragment>:22:23: the second and later arguments must be named ('na
 
 
 <!-- test: dispatch-error-unknown-arg-label -->
-<!-- positions: moved -->
 A label that names no parameter of the dispatched requirement is the same error it
 is at a direct call. A dispatch path that consumed a label without reading it would
 bind `bogus:` to `second` positionally and run — a wrong answer with no diagnostic,
@@ -586,7 +584,6 @@ error E3005: <fragment>:22:11: argument type mismatch for 'n': expected 'Integer
 
 
 <!-- test: dispatch-arg-wrong-function-shape-error -->
-<!-- positions: moved -->
 The FUNCTION-SHAPE half of the same door. Two different function types share the `function` tag exactly as
 two different structs share `structRef`, so the tag comparison the argument check ends with can never
 settle it — the shapes are compared whole-program, by the same `checkOneArgType` arm a direct call's
@@ -630,7 +627,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:27:11: argument type mismatch for 'f': expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
+error E3005: specs/interface-dispatch/dispatch-arg-wrong-function-shape-error.maxon:28:11: argument type mismatch for 'f': expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
 ```
 
 
@@ -681,7 +678,6 @@ v=42
 
 
 <!-- test: dispatch-throwing-arg-type-mismatch-error -->
-<!-- positions: moved -->
 And the refusal through the same op shape. The `try` decides how the error flag travels and says nothing
 about what may be passed, so the argument rule is the plain dispatch's, unchanged.
 ```maxon
@@ -1249,12 +1245,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer.maxon:17:2: return type mismatch in 'make': type 'Gadget' does not implement interface 'Producer'
+error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer.maxon:17:2: return type mismatch: type 'Gadget' does not implement interface 'Producer'
 ```
 
 
 <!-- test: error.interface-return-of-a-nonconformer-at-two-returns-beside-an-owned-local -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1284,8 +1279,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer-at-two-returns-beside-an-owned-local.maxon:20:3: return type mismatch in 'make': type 'Gadget' does not implement interface 'Producer'
-error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer-at-two-returns-beside-an-owned-local.maxon:24:2: return type mismatch in 'make': type 'Gadget' does not implement interface 'Producer'
+error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer-at-two-returns-beside-an-owned-local.maxon:19:3: return type mismatch: type 'Gadget' does not implement interface 'Producer'
+error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer-at-two-returns-beside-an-owned-local.maxon:22:2: return type mismatch: type 'Gadget' does not implement interface 'Producer'
 ```
 
 
@@ -2153,7 +2148,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:10: field type mismatch for 'Holder.t': type 'Plain' does not implement interface 'Tagged'
+error E3005: specs/interface-dispatch/error.non-conformer-stored-directly-in-an-interface-field.maxon:20:10: cannot assign to field 't' of 'Holder': type 'Plain' does not implement interface 'Tagged'
 ```
 
 <!-- test: error.float-stored-directly-in-an-interface-field -->
@@ -2663,7 +2658,6 @@ error E2015: specs/interface-dispatch/error.interface-typed-requirement-paramete
 
 <!-- test: error.interface-typed-requirement-parameter-through-a-type-parameter -->
 <!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 The SECOND dispatch door. The requirement is refused at its declaration, so it does not matter which
 receiver reaches it — but both doors collapse the formal identically (139 on x64, a trap on wasm,
 through a `where T is` body exactly as through an existential), so a refusal placed at either dispatch
@@ -3199,7 +3193,6 @@ error E2015: specs/interface-dispatch/error.interface-typed-function-type-return
 
 <!-- test: dispatch-arg-per-instance-alias-mismatch-error -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 ⭐ **A WITNESS DISPATCH AGREES WITH A DIRECT CALL, one identity KIND over.** `witnessFormalDeclaredType`
 recovers the formal's pre-erasure identity for more than a boxed enum: a PER-INSTANCE ranged alias erases
 to bare `integer` exactly as a boxed enum does, so with no carrier the formal would read as a plain int
@@ -3525,7 +3518,7 @@ typealias PointBox = Box with Point
 
 function main() returns ExitCode
 	let b = PointBox.create(Point.create(7))
-	return b.constantAnswer()
+	return try b.constantAnswer() as ExitCode otherwise panic("b.constantAnswer() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -3574,7 +3567,7 @@ typealias PointBox = Box with Point
 
 function main() returns ExitCode
 	let b = PointBox.create(Point.create(3))
-	return b.itemDigest()
+	return try b.itemDigest() as ExitCode otherwise panic("b.itemDigest() is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -4114,7 +4107,6 @@ tally 2: 7 12
 ```
 
 <!-- test: error.interface-requirement-result-keeps-its-alias -->
-<!-- positions: moved -->
 A call through an interface-typed value is typed by the requirement's declared return alias, exactly as a
 direct call to the conformer is: `Other` is a second alias of the same instance, so the result of `m.make()`
 does not fit an `Other` parameter.
@@ -4156,11 +4148,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/interface-dispatch/error.interface-requirement-result-keeps-its-alias.maxon:29:9: argument type mismatch for 'xs': expected 'Other', got 'IntArray'
+error E3005: specs/interface-dispatch/error.interface-requirement-result-keeps-its-alias.maxon:31:9: argument type mismatch for 'xs': expected 'Other', got 'IntArray'
 ```
 
 <!-- test: error.a-witness-argument-of-another-instance-is-refused -->
-<!-- positions: moved -->
 An argument to a call through an interface-typed value is judged against the requirement's declared
 parameter alias, exactly as a direct call to the conformer judges it: a `Strings` is not an `IntArray`.
 ```maxon
@@ -4199,11 +4190,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/interface-dispatch/error.a-witness-argument-of-another-instance-is-refused.maxon:27:11: argument type mismatch for 'xs': expected 'IntArray', got 'Strings'
+error E3005: specs/interface-dispatch/error.a-witness-argument-of-another-instance-is-refused.maxon:29:11: argument type mismatch for 'xs': expected 'IntArray', got 'Strings'
 ```
 
 <!-- test: error.a-witness-argument-of-another-alias-is-refused -->
-<!-- positions: moved -->
 `Other` is a second alias of the same instance as `IntArray`, so an `Other` argument does not fit the
 requirement's `IntArray` parameter through the interface, as it does not fit it in a direct call.
 ```maxon
@@ -4242,7 +4232,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/interface-dispatch/error.a-witness-argument-of-another-alias-is-refused.maxon:27:11: argument type mismatch for 'xs': expected 'IntArray', got 'Other'
+error E3005: specs/interface-dispatch/error.a-witness-argument-of-another-alias-is-refused.maxon:29:11: argument type mismatch for 'xs': expected 'IntArray', got 'Other'
 ```
 
 <!-- test: interface-requirement-returning-a-character-through-two-conformers -->
@@ -4280,7 +4270,7 @@ end 'Mark'
 function codeOf(g Glyphs) returns ExitCode
 	let c = g.glyph()
 	for cp in c.codepoints() 'first'
-		return cp
+		return try cp as ExitCode otherwise panic("cp is not an exit code")
 	end 'first'
 	return 0
 end 'codeOf'
@@ -4294,7 +4284,6 @@ end 'main'
 ```
 
 <!-- test: error.a-witness-argument-to-a-character-formal-is-refused -->
-<!-- positions: moved -->
 An argument to a requirement's `Character` parameter is judged through the interface exactly as a direct
 call to the conformer judges it: an integer is not a `Character`.
 ```maxon
@@ -4329,7 +4318,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:27:11: argument type mismatch for 'c': expected 'Character', got 'int'
+error E3005: specs/interface-dispatch/error.a-witness-argument-to-a-character-formal-is-refused.maxon:25:11: argument type mismatch for 'c': expected 'Character', got 'int'
 ```
 
 <!-- test: interface-returning-function-with-a-panic-path -->

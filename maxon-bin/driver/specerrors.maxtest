@@ -1,0 +1,185 @@
+// The spec runner's hold on a maxoncstderr block: the block is the compiler's diagnostics exactly, and --update-errors writes the
+// compiler's text into a block only where the codes of the two agree, in order.
+
+let errorsHeader = "---\nfeature: errors\n---\n# errors\n\n## Tests\n\n"
+
+let errorsProgram = "```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n"
+
+let errorsNext = "\n<!-- test: errors.next -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
+
+let errorsWords = "'q' is passed at two arguments of this call"
+
+// errorsSpec is a spec file whose one case has the block, then the case that follows it.
+function errorsSpec(block String) returns String
+	return "{errorsHeader}<!-- test: errors.case -->\n{errorsProgram}```maxoncstderr\n{block}\n```\n{errorsNext}"
+end 'errorsSpec'
+
+// errorsFound is the diagnostics of a compile that found one error of the code, at line and column of the fragment.
+function errorsFound(code String, message String, line Count, col Count) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	diag.pushLocatedError(errs, code: code.clone(), message: message.clone(), file: fragmentToken, line: line, col: col)
+	return errs
+end 'errorsFound'
+
+// errorsChecked is the verdict on the case of spec for the compile that found errs, on target.
+function errorsChecked(spec String, errs diag.ErrorList, target ast.Target) returns TestResult
+	var found = errs.clone()
+	let tests = readTests(spec)
+	if tests.count() == 0 then panic("the spec holds no case")
+	let test = tests.get(0).clone()
+	return checkSpecError(test, text: spec, stem: "errors", target: target, errs: found, sections: SourceSections.create(0))
+end 'errorsChecked'
+
+function requireFailsOn(spec String, errs diag.ErrorList, what String)
+	let verdict = errorsChecked(spec, errs: errs, target: hostTarget())
+	if verdict.outcome != TestOutcome.testFailed then panic("{what} passed")
+	if not verdict.detail.startsWith("wrong compile error: ") then panic("{what} failed with {verdict.detail}")
+end 'requireFailsOn'
+
+// errorsMintedLine is the line as a minted block writes it: the case's file by its path under specs, as every block of a spec names it.
+function errorsMintedLine(code String, line Count, col Count, message String) returns String
+	return "error {code}: specs/errors/errors.case.maxon:{line}:{col}: {message}"
+end 'errorsMintedLine'
+
+function requireNotMinted(verdict TestResult, what String)
+	if verdict.outcome != TestOutcome.testFailed or verdict.mint.count() > 0 then panic("{what} is minted or passes")
+end 'requireNotMinted'
+
+// errorsLine is the line that the compiler's diagnostic prints.
+function errorsLine(code String, line Count, col Count, message String) returns String
+	return "error {code}: {fragmentToken}:{line}:{col}: {message}"
+end 'errorsLine'
+
+// mintedSpec is spec with the edits of the verdict applied, which must be the verdict's.
+function mintedSpec(spec String, verdict TestResult) returns String
+	if verdict.mint.count() == 0 then panic("the failure carries no mint: {verdict.detail}")
+	return syntax.applyEdits(spec, edits: verdict.mint.clone())
+end 'mintedSpec'
+
+test 'a block that is the compiler diagnostics exactly passes'
+	let spec = errorsSpec(errorsLine("E3102", line: 5, col: 3, message: errorsWords))
+	let verdict = errorsChecked(spec, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: hostTarget())
+	if verdict.outcome != TestOutcome.testPassed then panic("an exact block failed: {verdict.detail}")
+	if verdict.mint.count() > 0 then panic("an exact block is minted")
+end 'a block that is the compiler diagnostics exactly passes'
+
+test 'a block whose message is not the compiler message fails'
+	let spec = errorsSpec(errorsLine("E3102", line: 5, col: 3, message: "other words"))
+	requireFailsOn(spec, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), what: "a changed message")
+end 'a block whose message is not the compiler message fails'
+
+test 'a block with a note line the compiler does not print fails'
+	let spec = errorsSpec("{errorsLine("E3102", line: 5, col: 3, message: errorsWords)}\n  note: declared here")
+	requireFailsOn(spec, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), what: "an extra note line")
+end 'a block with a note line the compiler does not print fails'
+
+test 'a block that names another place fails, and so does an error that names none'
+	requireFailsOn(errorsSpec(errorsLine("E3102", line: 6, col: 3, message: errorsWords)), errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), what: "a moved line")
+	requireFailsOn(errorsSpec(errorsLine("E3102", line: 5, col: 9, message: errorsWords)), errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), what: "a moved column")
+	requireFailsOn(errorsSpec("error E3102: {errorsWords}"), errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), what: "an expected error that names no place")
+end 'a block that names another place fails, and so does an error that names none'
+
+test 'a block lists the errors the compiler printed, all of them, in its order'
+	var two = errorsFound("E3102", message: errorsWords, line: 7, col: 3)
+	diag.pushLocatedError(two, code: "E3102", message: errorsWords, file: fragmentToken, line: 5, col: 3)
+	let ordered = "{errorsLine("E3102", line: 5, col: 3, message: errorsWords)}\n{errorsLine("E3102", line: 7, col: 3, message: errorsWords)}"
+	let verdict = errorsChecked(errorsSpec(ordered), errs: two, target: hostTarget())
+	if verdict.outcome != TestOutcome.testPassed then panic("the compiler's order of two errors failed: {verdict.detail}")
+	requireFailsOn(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: errorsWords)), errs: two, what: "one error of two")
+end 'a block lists the errors the compiler printed, all of them, in its order'
+
+test 'a failure that lists the compiler codes in order carries the block that mints it'
+	let reworded = errorsSpec(errorsLine("E3102", line: 4, col: 1, message: "old words"))
+	let verdict = errorsChecked(reworded, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: hostTarget())
+	let want = errorsSpec(errorsMintedLine("E3102", line: 5, col: 3, message: errorsWords))
+	let got = mintedSpec(reworded, verdict: verdict)
+	if got != want then panic("the minted spec is\n{got}\nwant\n{want}")
+	let again = errorsChecked(got, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: hostTarget())
+	if again.outcome != TestOutcome.testPassed then panic("the minted block does not pass: {again.detail}")
+end 'a failure that lists the compiler codes in order carries the block that mints it'
+
+test 'a block that lists other codes, or the codes in another order, or another count, is not minted'
+	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
+	let other = errorsChecked(errorsSpec(errorsLine("E3103", line: 5, col: 3, message: errorsWords)), errs: found, target: hostTarget())
+	requireNotMinted(other, what: "a block of another code")
+	var two = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
+	diag.pushLocatedError(two, code: "E3103", message: errorsWords, file: fragmentToken, line: 7, col: 3)
+	let swapped = "{errorsLine("E3103", line: 7, col: 3, message: errorsWords)}\n{errorsLine("E3102", line: 5, col: 3, message: errorsWords)}"
+	let reordered = errorsChecked(errorsSpec(swapped), errs: two, target: hostTarget())
+	requireNotMinted(reordered, what: "a block of the codes in another order")
+	let fewer = errorsChecked(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: errorsWords)), errs: two, target: hostTarget())
+	requireNotMinted(fewer, what: "a block of fewer errors")
+end 'a block that lists other codes, or the codes in another order, or another count, is not minted'
+
+test 'a run that updates errors counts a mintable failure as passed and keeps its edit, and any other failure stays one'
+	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
+	let words = errorsChecked(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: "old words")), errs: found, target: hostTarget())
+	let codes = errorsChecked(errorsSpec(errorsLine("E3103", line: 5, col: 3, message: errorsWords)), errs: found, target: hostTarget())
+	let job = SpecJob.make(0, key: "errors.md: errors.case", test: SpecTest.make("errors.case"), listed: false, byHand: false, replayed: Option.none)
+	var updating = SpecOptions.new()
+	updating.updatesErrors = true
+	var run = unwrittenRun(updating, before: PassedRows.create(0), host: "x64-windows")
+	if run.settled(job, result: words).outcome != TestOutcome.testPassed then panic("a mintable failure is not counted as passed")
+	if run.minted.count() != 1 then panic("a mintable failure kept no edit")
+	if run.settled(job, result: codes).outcome != TestOutcome.testFailed then panic("a failure of other codes is counted as passed")
+	if run.minted.count() != 1 then panic("a failure of other codes kept an edit")
+	var plain = unwrittenRun(SpecOptions.new(), before: PassedRows.create(0), host: "x64-windows")
+	if plain.settled(job, result: words).outcome != TestOutcome.testFailed or plain.minted.count() != 0 then panic("a run that does not update errors minted")
+end 'a run that updates errors counts a mintable failure as passed and keeps its edit, and any other failure stays one'
+
+test 'a text that differs on a target of its own is a block of that target, and the target that owns the unqualified block rewrites it'
+	let runs = runTargets(SpecTest.make("errors.case"))
+	if runs.count() < 2 then panic("a case with no directive runs for one target")
+	let owner = runs.get(0).clone()
+	let other = runs.get(1).clone()
+	let spec = errorsSpec(errorsLine("E3102", line: 4, col: 1, message: "old words"))
+	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
+	let compiler = errorsMintedLine("E3102", line: 5, col: 3, message: errorsWords)
+	let rewritten = mintedSpec(spec, verdict: errorsChecked(spec, errs: found, target: owner))
+	if rewritten != errorsSpec(compiler) then panic("the target of the unqualified block did not rewrite it:\n{rewritten}")
+	let added = mintedSpec(spec, verdict: errorsChecked(spec, errs: found, target: other))
+	let want = "{errorsHeader}<!-- test: errors.case -->\n{errorsProgram}```maxoncstderr\n{errorsLine("E3102", line: 4, col: 1, message: "old words")}\n```\n```{compilerErrorTargetFence}{targetSeparator}{other.name()}\n{compiler}\n```\n{errorsNext}"
+	if added != want then panic("another target did not get a block of its own:\n{added}")
+	let own = errorsChecked(added, errs: found, target: other)
+	if own.outcome != TestOutcome.testPassed then panic("the block of the target does not hold on it: {own.detail}")
+	let kept = errorsChecked(added, errs: errorsFound("E3102", message: "old words", line: 4, col: 1), target: owner)
+	if kept.outcome != TestOutcome.testPassed then panic("the unqualified block changed for the target that owns it: {kept.detail}")
+	let again = mintedSpec(added, verdict: errorsChecked(added, errs: errorsFound("E3102", message: "newer words", line: 5, col: 3), target: other))
+	if again.countOccurrences(compilerErrorTargetFence) != 1 or not again.contains("newer words") then panic("a block of the target was added twice:\n{again}")
+end 'a text that differs on a target of its own is a block of that target, and the target that owns the unqualified block rewrites it'
+
+// errorsTwoBlocks is a case whose unqualified block is plain and that holds a block qualified for target, then the case that follows.
+function errorsTwoBlocks(plain String, target ast.Target, qualified String) returns String
+	return "{errorsHeader}<!-- test: errors.case -->\n{errorsProgram}```maxoncstderr\n{plain}\n```\n```{compilerErrorTargetFence}{targetSeparator}{target.name()}\n{qualified}\n```\n{errorsNext}"
+end 'errorsTwoBlocks'
+
+test 'a block of a target that the compiler text now repeats from the unqualified block is deleted, not rewritten'
+	let runs = runTargets(SpecTest.make("errors.case"))
+	let other = runs.get(1).clone()
+	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
+	let compiler = errorsMintedLine("E3102", line: 5, col: 3, message: errorsWords)
+	let spec = errorsTwoBlocks(compiler, target: other, qualified: errorsLine("E3102", line: 4, col: 1, message: "old words"))
+	let minted = mintedSpec(spec, verdict: errorsChecked(spec, errs: found, target: other))
+	if minted != errorsSpec(compiler) then panic("the block of the target that the unqualified block now holds is not deleted:\n{minted}")
+	let held = errorsChecked(minted, errs: found, target: other)
+	if held.outcome != TestOutcome.testPassed then panic("the unqualified block does not hold on the target: {held.detail}")
+end 'a block of a target that the compiler text now repeats from the unqualified block is deleted, not rewritten'
+
+test 'an unqualified block that is rewritten takes the blocks of other targets that now have its text with it'
+	let runs = runTargets(SpecTest.make("errors.case"))
+	let owner = runs.get(0).clone()
+	let other = runs.get(1).clone()
+	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
+	let compiler = errorsMintedLine("E3102", line: 5, col: 3, message: errorsWords)
+	let spec = errorsTwoBlocks(errorsLine("E3102", line: 4, col: 1, message: "old words"), target: other, qualified: compiler)
+	let minted = mintedSpec(spec, verdict: errorsChecked(spec, errs: found, target: owner))
+	if minted != errorsSpec(compiler) then panic("the block of another target that has the new text of the unqualified block is kept:\n{minted}")
+	let held = errorsChecked(minted, errs: found, target: other)
+	if held.outcome != TestOutcome.testPassed then panic("the unqualified block does not hold on the other target: {held.detail}")
+end 'an unqualified block that is rewritten takes the blocks of other targets that now have its text with it'
+
+test 'fix names the error a block expects by its code and its line, whatever its words and column'
+	if heldText(namedPlace(errorsLine("E3102", line: 5, col: 3, message: "words")), absent: "none") != "error E3102: {fragmentToken}:5" then panic("a placed error is not named by its line")
+	if heldText(namedPlace("error E3102: words"), absent: "none") != "error E3102" then panic("an error that names no place is not named by its code")
+	if heldText(namedPlace("  note: declared here"), absent: "none") != "none" then panic("a note names an error")
+end 'fix names the error a block expects by its code and its line, whatever its words and column'

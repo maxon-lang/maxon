@@ -57,7 +57,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3213: <fragment>:11:2: this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
+error E3213: specs/promise-must-use/a-promise-overwritten-before-it-is-consumed-is-refused.maxon:11:2: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
 ```
 
 <!-- test: a-discarded-promise-is-refused -->
@@ -81,7 +81,6 @@ error E3213: <fragment>:10:2: this drops a promise that was never awaited, cance
 ```
 
 <!-- test: a-promise-awaited-on-one-path-only-is-refused -->
-<!-- positions: moved -->
 The `await` sits in one branch, so the other path reaches the end of `main` with the promise still held.
 
 ```maxon
@@ -105,11 +104,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3213: <fragment>:16:2: this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
+error E3213: specs/promise-must-use/a-promise-awaited-on-one-path-only-is-refused.maxon:18:2: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
 ```
 
 <!-- test: an-early-return-before-the-await-of-a-promise-is-refused -->
-<!-- positions: moved -->
 The early `return 1` leaves with the promise held.
 
 ```maxon
@@ -134,7 +132,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3213: <fragment>:13:3: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
+error E3213: specs/promise-must-use/an-early-return-before-the-await-of-a-promise-is-refused.maxon:12:3: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
 ```
 
 <!-- test: a-promise-stored-in-a-field-is-accepted -->
@@ -296,7 +294,6 @@ sent
 ```
 
 <!-- test: a-service-reply-held-in-a-local-and-never-consumed-is-refused -->
-<!-- positions: moved -->
 Binding the reply makes it a promise in a local, so the end of `main` drops it.
 
 ```maxon

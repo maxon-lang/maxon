@@ -542,7 +542,6 @@ FAIL main.maxon:5: Expect.equal
 ```
 
 <!-- test: error.forgotten-try -->
-<!-- positions: moved -->
 A matcher is a throwing call, so omitting `try` is a compile error — the property that makes an
 assertion whose failure nothing observes unwritable.
 ```maxon
@@ -558,11 +557,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/testing-assertions/error.forgotten-try.maxon:4:9: throwing function requires try: 'stdlib.Expect.equal'
+error E3057: specs/testing-assertions/error.forgotten-try.maxon:4:9: throwing function requires try: 'equal'
 ```
 
 <!-- test: error.forgotten-try-names-the-callee-by-its-source-name -->
-<!-- positions: moved -->
 The same refusal on a `String` argument of `Expect.equal` names the callee exactly as an `int`
 argument does. A callee's internal signature key is not something the author wrote.
 ```maxon
@@ -578,5 +576,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/testing-assertions/error.forgotten-try-names-the-callee-by-its-source-name.maxon:4:9: throwing function requires try: 'stdlib.Expect.equal'
+error E3057: specs/testing-assertions/error.forgotten-try-names-the-callee-by-its-source-name.maxon:4:9: throwing function requires try: 'equal'
 ```

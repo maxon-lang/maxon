@@ -108,7 +108,6 @@ end 'main'
 
 <!-- test: wrong-instance-error -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -323,7 +322,6 @@ slot is the genuine cross-instance mismatch.
 
 <!-- test: error.cast-does-not-launder-source -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -408,7 +406,6 @@ decay into a variable of another alias.
 
 <!-- test: error.reassign-is-refused-by-the-vars-own-alias -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 Every `var` names its alias, so an instance's member alias does not decay into a plain binding: an
 `IW.Idx` stored into an `Integer` var is refused at the store.
 ```maxon
@@ -569,7 +566,6 @@ end 'main'
 ### The member is the ENCLOSING TYPE's, and an extension over ANOTHER type does not see it
 
 <!-- test: error.a-nested-member-does-not-leak-to-another-types-extension -->
-<!-- positions: moved -->
 The whole point of the `<Type>.<member>` key, and the control the widening above owes: `Idx` is a
 member of `Holder`, so an `extension Other` naming it bare is still refused. Under either reference
 compiler's flat bare-name table this program compiles.
@@ -665,7 +661,6 @@ disagree.
 
 <!-- test: error.an-extension-bodys-inner-alias-is-per-instance -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 The alias and its user are in ONE file, in two `extension` bodies.
 ```maxon
 // --- file: a.maxon
@@ -715,7 +710,6 @@ error E3005: <fragment>:37:11: argument type mismatch for 't': expected 'WB.Idx'
 
 <!-- test: error.a-cross-file-extension-inner-alias-is-per-instance -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 The same program with the second `extension Wrapper` moved to its own file — the shape
 `stdlib/helpers/sort/` has six times over. It is the construct the cross-file rule above admits, so it
 owes the same refusal: admitting the SPELLING must not quietly admit the wrong instance's value with it.
@@ -829,7 +823,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:33:19: Duplicate typealias 'Items': `Box.Items` is already declared by an `extension` in a.maxon
+error E3061: specs/per-instance-typealias/error.two-extensions-declare-different-instances-of-one-member.maxon:33:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon
 ```
 
 ### Two extensions in two files declare the SAME instance of one member
@@ -886,7 +880,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:33:19: Duplicate typealias 'Items': `Box.Items` is already declared by an `extension` in a.maxon
+error E3061: specs/per-instance-typealias/error.two-extensions-declare-the-same-instance-of-one-member.maxon:33:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon
 ```
 
 ### Two extensions in ONE file declare one member
@@ -941,7 +935,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:32:19: Duplicate typealias 'Items': `Box.Items` is already declared by an `extension` in ext.maxon
+error E3061: specs/per-instance-typealias/error.two-extensions-in-one-file-declare-one-member.maxon:32:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in ext.maxon
 ```
 
 ### One extension body declares a member twice
@@ -986,7 +980,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3061: <fragment>:25:19: Duplicate typealias 'Items': `Box.Items` is already declared by an `extension` in ext.maxon
+error E3061: specs/per-instance-typealias/error.one-extension-body-declares-a-member-twice.maxon:25:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in ext.maxon
 ```
 
 ### The refusal covers the ranged, function and tuple forms too
@@ -2144,7 +2138,6 @@ end 'main'
 
 <!-- test: error.a-ranged-member-of-the-programs-is-held-to-its-own-range -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 The program's `NodePower` is `int(0 to 9)`, so the `50` that a sibling extension's `narrow` is handed is held to
 the program's range and not to the library's `int(0 to 64)`.
 ```maxon
@@ -2393,7 +2386,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:13:27: typealias 'ElementArray' is not exported
+error E3008: specs/per-instance-typealias/error.another-files-extension-naming-a-private-member-of-the-programs.maxon:13:27: 'ElementArray' is not exported from module ext: mark it 'export' to use it from the project root
 ```
 
 ## A NON-GENERIC type's member has a FILE-SCOPE name; a generic type's member does not
@@ -2549,7 +2542,6 @@ end 'main'
 ### A GENERIC type's member generic alias is per-instance and has NO file-scope name
 
 <!-- test: error.generic-type-member-generic-alias-has-no-file-scope-name -->
-<!-- positions: moved -->
 The control the widening owes, and the reason the rule is the enclosing type's PARAMETER LIST rather
 than "a nested alias is a top-level declaration written indented" — which is what both reference
 compilers do. `Bag = Array with T` is a different array for every `Holder with …`, so there is no one
@@ -2586,7 +2578,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3011: <fragment>:24:20: Unknown type 'Bag'
+error E3011: specs/per-instance-typealias/error.generic-type-member-generic-alias-has-no-file-scope-name.maxon:23:20: Unknown type 'Bag'
 ```
 
 ### Two plain types in two directories may declare one member name, exactly as two file-scope aliases may

@@ -425,7 +425,6 @@ end 'main'
 
 <!-- test: error.struct-literal-field-is-a-call -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 ### A struct literal whose field is a static factory call is refused
 
 A field is an ARGUMENT, and a call among the arguments is a call in the initializer.
@@ -556,7 +555,6 @@ E3076 is the ordinary constructor restriction, reached from a static field's ini
 from a method body — the type name is what decides, not the position.
 
 <!-- test: error.struct-literal-initializer-nested-other-type -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -580,7 +578,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3076: specs/lazy-static/error.struct-literal-initializer-nested-other-type.maxon:11:39: type 'Inner' can only be constructed from within its own methods; use a static factory method instead
+error E3076: specs/lazy-static/error.struct-literal-initializer-nested-other-type.maxon:10:39: type 'Inner' can only be constructed from within its own methods; use a static factory method instead
 ```
 
 ### Error: a struct literal at FILE scope is refused, including for the type's own name
@@ -615,7 +613,6 @@ the opposite of a call's rule. The refusal is the grammar's own, in the same wor
 method body gets.
 
 <!-- test: error.struct-literal-initializer-positional-fields -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -636,7 +633,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/lazy-static/error.struct-literal-initializer-positional-fields.maxon:8:27: Expected identifier but got '1'
+error E2010: specs/lazy-static/error.struct-literal-initializer-positional-fields.maxon:7:27: Expected '}' but got '1'
 ```
 
 ### Error: a static field's initializer must consume everything up to the end of its line

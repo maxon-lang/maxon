@@ -777,7 +777,6 @@ ks-err-007 invalidSecretLength
 ```
 
 <!-- test: tls13-key-schedule.a-tls12-suite-is-refused -->
-<!-- positions: moved -->
 <!-- tier: stdlib/net/tls -->
 A TLS 1.2 suite is not a `Tls13CipherSuite`: the compiler refuses it, so no call can name a suite the TLS 1.3 key schedule does not define.
 ```maxon
@@ -790,5 +789,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:34: argument type mismatch for 'suite': expected 'Tls13CipherSuite', got 'Tls12CipherSuite'
+error E3005: specs/tls13-key-schedule/tls13-key-schedule.a-tls12-suite-is-refused.maxon:5:34: argument type mismatch for 'suite': expected 'Tls13CipherSuite', got 'Tls12CipherSuite'
 ```

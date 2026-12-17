@@ -311,7 +311,6 @@ end 'main'
 ```
 
 <!-- test: error.void-throwing-self-receiver-in-value-position -->
-<!-- positions: moved -->
 ⚠ **THE CONTROL, AND WITHOUT IT THE CASE ABOVE IS ALSO GREEN WHEN THE CHECK IS SIMPLY GONE.** A void
 throwing method under a `try` in VALUE position is still refused — by the TAG, at the `try`'s own
 position (`parseTry`'s `voidInValue`, E3059).
@@ -359,7 +358,6 @@ error E3059: <fragment>:23:11: type mismatch: ''Gate.bump' does not return a val
 ```
 
 <!-- test: error.two-throwing-calls-in-one-chain -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -379,12 +377,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxon:14:21: throwing function requires try: 'stdlib.Array.slice'
+error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxon:16:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+```Maxoncstderr:x64-windows
+error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxon:16:9: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.chained-non-throwing-method -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -407,7 +407,6 @@ error E3055: specs/try-postfix-target/error.chained-non-throwing-method.maxon:12
 
 <!-- test: error.non-throwing-array-accessor -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -426,7 +425,6 @@ error E3055: specs/try-postfix-target/error.non-throwing-array-accessor.maxon:8:
 
 <!-- test: error.non-throwing-builtin-static-constructor -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 
 `Array.create(0)` cannot fail, so `try` on it is E3055 exactly as `try arr.count()`
 is. ⚠ Accepted, this program would be WRONG: a `tryCall` on a callee that never
@@ -503,7 +501,6 @@ error E3055: specs/try-postfix-target/error.throwing-argument-non-throwing-calle
 
 <!-- test: error.chained-non-throwing-after-throwing -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -630,5 +627,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:14:2: unexpected token: '('
+error E2001: specs/try-postfix-target/error.a-parenthesized-field-read-is-not-a-statement.maxon:14:2: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='
 ```

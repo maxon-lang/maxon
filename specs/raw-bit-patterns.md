@@ -870,11 +870,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:11: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615))
+error E3005: specs/raw-bit-patterns/a-signed-counter-argument-to-an-unsigned-quantity-parameter-is-refused.maxon:10:11: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-2 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-signed-counter-through-a-function-value-to-an-unsigned-quantity-parameter-is-refused -->
-<!-- positions: moved -->
 ### …and at a call through a FUNCTION VALUE, where the call site checks it
 A call through a function value checks its argument at the call, where the argument's domain is known, so
 the entry of the callee takes no sign test that would refuse a large unsigned word.
@@ -894,7 +893,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:12: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615))
+error E3005: specs/raw-bit-patterns/a-signed-counter-through-a-function-value-to-an-unsigned-quantity-parameter-is-refused.maxon:11:12: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-2 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-count-difference-through-a-function-value-panics-at-the-call -->
@@ -926,7 +925,6 @@ Stack trace:
 ```
 
 <!-- test: a-narrower-unsigned-topped-parameter-still-refuses-below-its-floor -->
-<!-- positions: moved -->
 ### A narrower unsigned-topped range still refuses below its floor
 ```maxon
 typealias AboveTen = int(10 to u64.max)
@@ -944,7 +942,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:11: Value 5 is outside the range of 'AboveTen' (int(10 to 18446744073709551615))
+error E3005: specs/raw-bit-patterns/a-narrower-unsigned-topped-parameter-still-refuses-below-its-floor.maxon:11:11: Value 5 is outside the range of 'AboveTen' (int(10 to 18446744073709551615)) — 'AboveTen' does not hold every value of 'int(5 to 5)': cast it with 'as AboveTen', which fails or converts a value outside 'AboveTen', or give it a type that 'AboveTen' holds
 ```
 
 <!-- test: a-narrower-unsigned-topped-parameter-keeps-its-entry-guard -->
@@ -1008,7 +1006,6 @@ Stack trace:
 ```
 
 <!-- test: a-signed-counter-through-an-interface-to-an-unsigned-quantity-parameter-is-refused -->
-<!-- positions: moved -->
 ### …and at a call through an INTERFACE, where the call site checks it
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1043,7 +1040,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:24:13: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615))
+error E3005: specs/raw-bit-patterns/a-signed-counter-through-an-interface-to-an-unsigned-quantity-parameter-is-refused.maxon:24:13: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-2 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-count-difference-through-an-interface-panics-at-the-call -->
@@ -1092,7 +1089,6 @@ Stack trace:
 ```
 
 <!-- test: a-signed-counter-into-an-async-unsigned-quantity-parameter-is-refused -->
-<!-- positions: moved -->
 On wasm32-wasi this case's expected diagnostic is displaced by the E3104 its `async` call earns (wasm32-wasi has no green threads), so the lane is excluded.
 
 ### …and at an `async` call, where the call site checks it
@@ -1115,7 +1111,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:17: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615))
+error E3005: specs/raw-bit-patterns/a-signed-counter-into-an-async-unsigned-quantity-parameter-is-refused.maxon:13:17: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-2 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-signed-counter-through-an-associated-type-to-an-unsigned-quantity-parameter-panics -->

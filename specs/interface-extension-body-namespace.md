@@ -254,7 +254,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3018: <fragment>:39:15: type 'Square1' has no field named 'spare'
+error E3018: specs/interface-extension-body-namespace/error.an-extension-method-refused-only-by-the-second-conformer-is-reported-once.maxon:39:15: type 'Self' has no field named 'spare'
 ```
 
 <!-- test: error.an-extension-method-refused-only-by-the-first-conformer-is-reported-once -->
@@ -307,5 +307,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3018: <fragment>:39:15: type 'Square1' has no field named 'spare'
+error E3018: specs/interface-extension-body-namespace/error.an-extension-method-refused-only-by-the-first-conformer-is-reported-once.maxon:39:15: type 'Self' has no field named 'spare'
 ```

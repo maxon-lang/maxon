@@ -262,7 +262,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 		if ast.isIntType(ms.types, reads: p.types, t: ty) 'int'
 			let slot = slotOf(r, local: id)
 			let st = r.st
-			r.states.setSpan(st, slot: slot, v: typeSpan(ms.types, reads: p.types, t: ty))
+			r.states.setSpan(st, slot: slot, v: heldSpan(ms.types, reads: p.types, t: ty))
 		end 'int'
 	end 'locals'
 	let outerWide = exchange(r.wide, value: r.states.spansOf(r.st))
@@ -410,7 +410,7 @@ function rangeWrite(mutates r Ranges, p ast.Project, ms ast.ModuleState, place P
 	let st = r.st
 	r.states.listAt(st).drop(Gone.overlapping(place.clone()))
 	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
-		r.states.refine(st, p: place, v: s.clamp(typeSpan(ms.types, reads: p.types, t: t)))
+		r.states.refine(st, p: place, v: s.clamp(heldSpan(ms.types, reads: p.types, t: t)))
 	end 'int'
 end 'rangeWrite'
 
@@ -434,7 +434,7 @@ end 'rangeTouch'
 // rangeChanged is a place that a call may change: what was known of it no longer holds.
 function rangeChanged(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID)
 	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
-		rangeWrite(r, p: p, ms: ms, place: place, s: typeSpan(ms.types, reads: p.types, t: t), t: t)
+		rangeWrite(r, p: p, ms: ms, place: place, s: heldSpan(ms.types, reads: p.types, t: t), t: t)
 		return
 	end 'int'
 	rangeWrite(r, p: p, ms: ms, place: place, s: Span.make(ast.I128.zero(), hi: ast.I128.zero()), t: t)
@@ -530,7 +530,7 @@ end 'nodeLocalOf'
 
 // rangeSpanAt is what is known of an integer place in the state s: a count nothing else bounds lies below maxElementCount.
 function rangeSpanAt(r Ranges, p ast.Project, ms ast.ModuleState, s Count, place Place, t ast.TypeID) returns Span
-	let typed = typeSpan(ms.types, reads: p.types, t: t)
+	let typed = heldSpan(ms.types, reads: p.types, t: t)
 	if isDead(r, s: s) then return typed
 	return match consumes r.states.knownAt(s, place: place) 'known'
 		some(v) gives v
@@ -622,7 +622,7 @@ function rangeLetStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 		return
 	end 'init'
 	var v = Span.make(ast.I128.zero(), hi: ast.I128.zero())
-	if ast.isIntType(ms.types, reads: p.types, t: ty) then v = typeSpan(ms.types, reads: p.types, t: ty)
+	if ast.isIntType(ms.types, reads: p.types, t: ty) then v = heldSpan(ms.types, reads: p.types, t: ty)
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: ty)
 end 'rangeLetStmt'
 
@@ -747,7 +747,7 @@ function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 		if not rangeTouch(r, place: place) then return
 		let st = r.st
 		r.states.listAt(st).shiftPlace(place, by: o.by)
-		r.states.refine(st, p: place, v: v.clamp(typeSpan(ms.types, reads: p.types, t: t)))
+		r.states.refine(st, p: place, v: v.clamp(heldSpan(ms.types, reads: p.types, t: t)))
 		return
 	end 'moved'
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
@@ -972,7 +972,7 @@ function rangeLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s as
 	if not ast.isIntType(ms.types, reads: p.types, t: ty) then return top
 	var hi = upper.hi.clone()
 	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
-	let v = Span.make(from.lo.clone(), hi: hi).clamp(typeSpan(ms.types, reads: p.types, t: ty))
+	let v = Span.make(from.lo.clone(), hi: hi).clamp(heldSpan(ms.types, reads: p.types, t: ty))
 	let bound = rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s))
 	let start = rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
 	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, bound: bound, start: start)
@@ -1238,7 +1238,7 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), converts: converts, unfit: unfit)
 			end 'nested' else 'value'
 				v = rangeEval(r, p: p, ms: ms, e: value)
-				if converts != ast.noType and not isDead(r, s: r.st) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: converts) != ast.failNone 'unfit'
+				if converts != ast.noType and not isDead(r, s: r.st) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: converts).here != ast.failNone 'unfit'
 					unfit.push(value as diag.U32)
 				end 'unfit'
 			end 'value'
@@ -1281,15 +1281,15 @@ function rangeArmState(mutates r Ranges, p ast.Project, ms ast.ModuleState, star
 		let form = ast.patternForm(ms.tree(), id: pat)
 		var s = Span.make(ast.I128.zero(), hi: ast.I128.zero())
 		if form == ast.PatternKind.patLiteral 'literal'
-			s = typeSpan(ms.types, reads: p.types, t: typeOf(r, e: ast.patternValue(ms.tree(), id: pat)))
+			s = heldSpan(ms.types, reads: p.types, t: typeOf(r, e: ast.patternValue(ms.tree(), id: pat)))
 		end 'literal' else if form == ast.PatternKind.patRange 'range'
 			let lowNode = ast.patternValue(ms.tree(), id: pat)
 			let highNode = ast.patternHigh(ms.tree(), id: pat)
-			var lo = ast.typeEntry(ms.types, reads: p.types, t: t).minVal.clone()
-			if lowNode != 0 then lo = typeSpan(ms.types, reads: p.types, t: typeOf(r, e: lowNode)).lo.clone()
-			var hi = ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.clone()
+			var lo = heldLo(ms.types, reads: p.types, t: t)
+			if lowNode != 0 then lo = heldSpan(ms.types, reads: p.types, t: typeOf(r, e: lowNode)).lo.clone()
+			var hi = heldHi(ms.types, reads: p.types, t: t)
 			if highNode != 0 'closedAbove'
-				hi = typeSpan(ms.types, reads: p.types, t: typeOf(r, e: highNode)).hi.clone()
+				hi = heldSpan(ms.types, reads: p.types, t: typeOf(r, e: highNode)).hi.clone()
 				if not ast.patternInclusive(ms.tree(), id: pat) then hi = hi.sub(ast.I128.one())
 			end 'closedAbove'
 			s = Span.make(lo, hi: hi)

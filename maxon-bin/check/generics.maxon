@@ -58,7 +58,7 @@ function reaches(p ast.Project, mutates ms ast.ModuleState, from ast.TypeID, tar
 	if kind == ast.TypeKind.record 'record'
 		for fi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).fields.count() 'fields'
 			let held = ast.fieldType(ms.types, reads: p.types, owner: from, index: fi)
-			let edge = "{ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name}: {ast.typeName(ms.types, reads: p.types, t: held)}"
+			let edge = "{ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name}: {nameOfType(p, ms: ms, t: held)}"
 			if followEdge(p, ms: ms, edge: edge, held: held, target: target, path: path, members: members, visited: visited, growing: growing) 'found'
 				return true
 			end 'found'
@@ -67,7 +67,7 @@ function reaches(p ast.Project, mutates ms ast.ModuleState, from ast.TypeID, tar
 		for ci in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'cases'
 			for pi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payload.count() 'payload'
 				let held = ast.payloadType(ms.types, reads: p.types, owner: from, caseIndex: ci, index: pi)
-				let edge = "{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).name}.{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payloadAt(pi).name}: {ast.typeName(ms.types, reads: p.types, t: held)}"
+				let edge = "{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).name}.{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payloadAt(pi).name}: {nameOfType(p, ms: ms, t: held)}"
 				if followEdge(p, ms: ms, edge: edge, held: held, target: target, path: path, members: members, visited: visited, growing: growing) 'found'
 					return true
 				end 'found'
@@ -279,7 +279,7 @@ function requireCapabilities(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
 		let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: own)
 		if lacking.missing 'lacks'
-			failAt(c, p: p, ms: ms, node: site, code: lackCode(copies), msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(ms.types, reads: p.types, info: lacking, capName: capName)}; {lackFixText(ms.types, reads: p.types, info: lacking, capName: capName)}", errs: errs)
+			failAt(c, p: p, ms: ms, node: site, code: lackCode(copies), msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(p, ms: ms, info: lacking, capName: capName)}; {lackFixText(p, ms: ms, info: lacking, capName: capName)}", errs: errs)
 			return false
 		end 'lacks'
 	end 'extends'
@@ -509,24 +509,18 @@ function signatureText(p ast.Project, ms ast.ModuleState, name String, isStatic 
 	var parts = ast.StringList.create(0)
 	for i in 0 upto specs.count() 'each'
 		if specs.get(i).conv == ast.Convention.convMutates 'written'
-			parts.push("{specs.get(i).name} mutable {brandedName(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}")
+			parts.push("{specs.get(i).name} mutable {nameOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}")
 		end 'written' else 'read'
-			parts.push("{specs.get(i).name} {brandedName(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}")
+			parts.push("{specs.get(i).name} {nameOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}")
 		end 'read'
 	end 'each'
 	var lent = ""
 	if result == ast.ResultConv.resultBorrowed then lent = "borrowed "
-	var text = "{name}({parts.joined(separator: ", ")}) returns {lent}{brandedName(p, ms: ms, t: ret, b: retBrand)}"
+	var text = "{name}({parts.joined(separator: ", ")}) returns {lent}{nameOfType(p, ms: ms, t: ret, b: retBrand)}"
 	if isStatic then text = "static {text}"
 	if err != ast.noType then text = "{text} throws {nameOfType(p, ms: ms, t: err)}"
 	return text
 end 'signatureText'
-
-// brandedName is how a signature names the type t of a place of brand b: by the brand's typealias where it carries one.
-function brandedName(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand) returns String
-	if b != ast.noBrand then return brandName(p, b: b)
-	return nameOfType(p, ms: ms, t: t)
-end 'brandedName'
 
 // verifyBounds checks the type arguments that the module's instances and inferred calls give against their parameters'
 // bounds. Each bound an argument fails is reported, as maxon reports each clause; the bounds of a conditional extension's method
@@ -793,8 +787,8 @@ function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 		// there, since the drop of what holds it cancels it (partLacks), where a promise of its own in a local is must-use.
 		let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.of(iface == p.builtins.copyableTy), t: arg)
 		if lacking.missing 'lacks'
-			let why = lackWhyText(ms.types, reads: p.types, info: lacking, capName: ifaceName)
-			let fix = lackFixText(ms.types, reads: p.types, info: lacking, capName: ifaceName)
+			let why = lackWhyText(p, ms: ms, info: lacking, capName: ifaceName)
+			let fix = lackFixText(p, ms: ms, info: lacking, capName: ifaceName)
 			checkFailFixed(c.modID, off: off, code: diag.errBoundNotMet, msg: "the type argument '{argName}' for '{paramName}' must be {ifaceName}, but {why}: {fix}", fix: lackBoundFix(p, ms: ms, fn: inFn, info: lacking, capName: ifaceName), errs: errs)
 		end 'lacks'
 		return

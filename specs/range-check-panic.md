@@ -309,7 +309,6 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.error.literal-argument -->
-<!-- positions: moved -->
 The compile-time half at a call argument. `clamp(101)` never reaches a runtime check because it never builds.
 ```maxon
 typealias Percent = int(0 to 100)
@@ -323,11 +322,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/range-check-panic/range-check-panic.error.literal-argument.maxon:9:10: Value 101 is outside the range of 'Percent' (int(0 to 100))
+error E3005: specs/range-check-panic/range-check-panic.error.literal-argument.maxon:9:9: Value 101 is outside the range of 'Percent' (int(0 to 100))
 ```
 
 <!-- test: range-check-panic.error.literal-argument-through-interface -->
-<!-- positions: moved -->
 And through an interface-typed receiver, where the interface's declared parameter is the range the literal must fit.
 ```maxon
 typealias ByteCount = int(1 to 8)
@@ -371,7 +369,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:32:25: Value 9 is outside the range of 'ByteCount' (int(1 to 8))
+error E3005: specs/range-check-panic/range-check-panic.error.literal-argument-through-interface.maxon:33:23: Value 9 is outside the range of 'ByteCount' (int(1 to 8))
 ```
 
 <!-- test: range-check-panic.witness-literal-argument-to-an-associated-type-is-not-checked-against-a-same-named-alias -->
@@ -486,7 +484,6 @@ end 'tiny'
 ```
 
 <!-- test: range-check-panic.error.an-exported-field-of-a-file-private-alias-is-refused -->
-<!-- positions: moved -->
 Two unmarked `Item` aliases coexist in two directories. A literal stored to `Box.item` from another file would have to be checked against the alias the field was declared with, and the field is refused where it is declared: an exported field cannot be typed by an unmarked alias.
 ```maxon
 // --- file: a/a.maxon
@@ -514,7 +511,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: a/<fragment>:6:22: exported field 'a.Box.item' names unexported typealias 'Item' in its type
+error E3167: a/specs/range-check-panic/range-check-panic.error.an-exported-field-of-a-file-private-alias-is-refused.maxon:6:21: exported field 'a.Box.item' names unexported typealias 'Item' in its type
 ```
 
 <!-- test: range-check-panic.witness-literal-argument-to-a-base-interfaces-associated-type -->
@@ -728,7 +725,6 @@ Stack trace:
 
 <!-- test: range-check-panic.error.literal-cast-to-inner-alias -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 A literal cast to an alias declared inside an extension body is checked against that alias's range.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -840,7 +836,6 @@ end 'main'
 
 <!-- test: range-check-panic.error.a-nested-alias-index-on-an-array-conformer-is-checked -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 An `Array` conformer declares its `get` index as an alias nested in its body, and an out-of-range literal index is refused against that alias. The conformer stores its elements in a `__ManagedMemory`, which only a source file under `stdlib/` or `runtime/` may name (E3185), so the case compiles in the library tier.
 ```maxon
@@ -921,7 +916,6 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.error.literal-float-field-out-of-range -->
-<!-- positions: moved -->
 A float literal at a struct-literal field is checked against the field's float range.
 ```maxon
 typealias Real = float(0.0 to 100.0)
@@ -944,11 +938,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:17: Value 150 is outside the range of 'Real' (float(0 to 100))
+error E3005: specs/range-check-panic/range-check-panic.error.literal-float-field-out-of-range.maxon:8:15: Value 150 is outside the range of 'Real' (float(0 to 100))
 ```
 
 <!-- test: range-check-panic.error.literal-struct-field -->
-<!-- positions: moved -->
 And at a struct-literal field, which is the same rule at a different place.
 ```maxon
 typealias Percent = int(0 to 100)
@@ -967,7 +960,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/range-check-panic/range-check-panic.error.literal-struct-field.maxon:8:17: Value 101 is outside the range of 'Percent' (int(0 to 100))
+error E3005: specs/range-check-panic/range-check-panic.error.literal-struct-field.maxon:8:15: Value 101 is outside the range of 'Percent' (int(0 to 100))
 ```
 
 <!-- test: range-check-panic.runtime-argument -->
@@ -1029,7 +1022,6 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.float-argument -->
-<!-- positions: moved -->
 ⭐ A narrowed FLOAT parameter is checked on exactly the same terms as an integer one. The loop counter here is
 the literal 2, so `i * 1.0` is a float whose interval is `[2.0, 2.0]`, and the argument is refused where it is
 written rather than at the parameter's entry guard.
@@ -1051,7 +1043,7 @@ end 'main'
 typealias Real = float(f64.min to f64.max)
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:18: argument type mismatch for 'r': expected 'Ratio', got 'FullRangeFloat' — 'Ratio' does not hold every value of 'FullRangeFloat': cast it with 'as Ratio', which fails or converts a value outside 'Ratio', or give it a type that 'Ratio' holds
+error E3005: specs/range-check-panic/range-check-panic.float-argument.maxon:11:16: argument type mismatch for 'r': expected 'Ratio', got 'FullRangeFloat' — 'Ratio' does not hold every value of 'FullRangeFloat': cast it with 'as Ratio', which fails or converts a value outside 'Ratio', or give it a type that 'Ratio' holds
 ```
 
 <!-- test: range-check-panic.float-argument-unproven -->
@@ -1089,7 +1081,6 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.error.literal-argument-into-a-divisor -->
-<!-- positions: moved -->
 ⭐ **THE COMPILE-TIME HALF FIRES FIRST, AND IT IS STRICTLY BETTER THAN THE RUNTIME ONE.** `divide`
 carries an entry guard, but a literal argument never reaches it: E3005 refuses the program at the
 line that wrote the `0`, naming the value, the type and its bounds — a caller-anchored diagnostic the
@@ -1108,7 +1099,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/range-check-panic/range-check-panic.error.literal-argument-into-a-divisor.maxon:10:10: Value 0 is outside the range of 'NonZero' (int(1 to 9223372036854775807))
+error E3005: specs/range-check-panic/range-check-panic.error.literal-argument-into-a-divisor.maxon:11:9: Value 0 is outside the range of 'NonZero' (int(1 to 9223372036854775807))
 ```
 
 <!-- test: range-check-panic.entry-guard-on-a-parameter-no-body-reads -->
@@ -1657,7 +1648,6 @@ total=2016
 
 
 <!-- test: range-check-panic.a-counted-loop-one-past-the-alias-is-refused -->
-<!-- positions: moved -->
 ⚠ **THE DISCRIMINATING CASE FOR THE EXCLUSIVE ARITHMETIC.** One more trip and the counter reaches 64,
 which `RegNum` does not admit — so the cast is refused at compile time. A rule that took the interval as
 `[0, b-2]`, or that compared it the other way round, would compile it.
@@ -1677,7 +1667,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:15: Value 64 is outside the range of 'RegNum' (int(0 to 63))
+error E3005: specs/range-check-panic/range-check-panic.a-counted-loop-one-past-the-alias-is-refused.maxon:9:11: Value 64 is outside the range of 'RegNum' (int(0 to 63))
 ```
 
 
@@ -1705,7 +1695,6 @@ total=2016
 
 
 <!-- test: range-check-panic.an-inclusive-counted-loop-one-past-its-top-bound-is-refused -->
-<!-- positions: moved -->
 ⚠ **THE DISCRIMINATING CASE FOR THE INCLUSIVE ARITHMETIC**, and it is the one that would go silently
 wrong if `to` were read as `upto`: under `[0, 63]` the cast would be admitted rather than refused at 64.
 ```maxon
@@ -1724,7 +1713,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:15: Value 64 is outside the range of 'RegNum' (int(0 to 63))
+error E3005: specs/range-check-panic/range-check-panic.an-inclusive-counted-loop-one-past-its-top-bound-is-refused.maxon:9:11: Value 64 is outside the range of 'RegNum' (int(0 to 63))
 ```
 
 
@@ -2108,7 +2097,6 @@ total=2080
 
 
 <!-- test: range-check-panic.a-counted-loop-past-a-callees-parameter-is-refused -->
-<!-- positions: moved -->
 ⚠ The negative control for the inlined cascade: the counter is not inside `RegNum`, so the argument is
 refused at compile time.
 ```maxon
@@ -2130,7 +2118,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:21: Value 99 is outside the range of 'RegNum' (int(0 to 63)) — 'RegNum' does not hold every value of 'int(0 to 99)': cast it with 'as RegNum', which fails or converts a value outside 'RegNum', or give it a type that 'RegNum' holds
+error E3005: specs/range-check-panic/range-check-panic.a-counted-loop-past-a-callees-parameter-is-refused.maxon:13:19: Value 99 is outside the range of 'RegNum' (int(0 to 63)) — 'RegNum' does not hold every value of 'int(0 to 99)': cast it with 'as RegNum', which fails or converts a value outside 'RegNum', or give it a type that 'RegNum' holds
 ```
 
 
@@ -2279,7 +2267,7 @@ function main() returns ExitCode
 			total = total + (q as Integer)
 		end 'positive'
 	end 'l'
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("total is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -2627,7 +2615,6 @@ end 'main'
 ```
 
 <!-- test: a-negative-value-into-a-generic-cell-is-refused-where-it-enters -->
-<!-- positions: moved -->
 `n` is derived from a counted loop's counter, so the `-1` it reaches is known at compile time and the
 cell's `Count` parameter refuses it with E3005.
 ```maxon
@@ -2661,7 +2648,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:26:24: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-1 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
+error E3005: specs/range-check-panic/a-negative-value-into-a-generic-cell-is-refused-where-it-enters.maxon:25:24: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-1 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-large-count-reaches-a-service-handler -->
@@ -2705,7 +2692,6 @@ end 'main'
 
 <!-- test: a-negative-value-sent-to-a-service-handler-is-refused-at-the-send -->
 <!-- skip: language difference: signed arithmetic past the range of its type fails with overflow into the try around it, where maxon's overflow is no throw and panics past the try, so the try's fallback runs where maxon reports the range check (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
-<!-- positions: moved -->
 On wasm32-wasi this case's expected diagnostic is displaced by E3104 ('spawn' lowers to the runtime entry '__cown_spawn', which has no wasm32-wasi implementation), so the lane is excluded.
 
 `i - 1` is arithmetic over a counted loop's counter, so the `-1` it reaches is known at compile time and
@@ -2771,7 +2757,6 @@ end 'main'
 ```
 
 <!-- test: a-negative-value-through-a-closure-is-refused-at-the-call -->
-<!-- positions: moved -->
 A negative value handed to a closure's `Count` parameter is refused where the closure is called. `n` is
 derived from a counted loop's counter, so its interval is known and the refusal is a compile error.
 ```maxon
@@ -2785,7 +2770,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:12: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-1 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
+error E3005: specs/range-check-panic/a-negative-value-through-a-closure-is-refused-at-the-call.maxon:6:12: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-1 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
 <!-- test: a-negative-difference-into-a-generic-cell-panics-at-the-subtraction -->
@@ -4401,7 +4386,6 @@ end 'main'
 ```
 
 <!-- test: error.an-integer-constant-cast-to-a-float-alias-outside-its-range -->
-<!-- positions: moved -->
 ```maxon
 typealias Real = float(-1000.0 to 1000.0)
 
@@ -4412,7 +4396,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:15: Value 3000 is outside the range of 'Real' (float(-1000 to 1000))
+error E3005: specs/range-check-panic/error.an-integer-constant-cast-to-a-float-alias-outside-its-range.maxon:5:15: Value 3000 is outside the range of 'Real' (float(-1000 to 1000))
 ```
 
 <!-- test: an-integer-cast-to-a-float-alias-outside-its-range-panics-at-run-time -->

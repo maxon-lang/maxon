@@ -371,7 +371,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: stdlib-user-shadows.error.the-mint-is-not-reachable-from-user-code -->
-<!-- positions: moved -->
 ⭐ **THE MINTED NAME IS NOT A NAME USER CODE MAY *WRITE* IN A CALL, AND THAT IS THE WHOLE SAFETY ARGUMENT
 FOR MOVING THE STDLIB DECLARATION INTO THE RESERVED SPACE.** `stdlib/Clock.maxon`'s `Clock.nowMs()` becomes
 `__Clock.nowMs()` under this shadow, and the reserved-CALL door has to admit that callee wherever the
@@ -400,7 +399,6 @@ error E3004: <fragment>:7:17: call to undefined function '__Clock.nowMs': the '_
 ```
 
 <!-- test: stdlib-user-shadows.error.a-user-reserved-declaration-beside-a-shadow -->
-<!-- positions: moved -->
 ⚠ **A USER `__` DECLARATION IS E2051 WHETHER OR NOT IT COLLIDES WITH A MINT, AND THE DIAGNOSTIC POINTS AT
 THE USER'S OWN LINE.** This case is the TYPE half, and what guards it is that the mint re-probes past every
 name a user declaration already holds — even an ILLEGAL one — so `Clock` moves past this declaration
@@ -431,7 +429,6 @@ error E2051: <fragment>:2:6: identifier '__Clock' is reserved: declarations star
 ```
 
 <!-- test: stdlib-user-shadows.error.a-user-reserved-function-beside-a-shadow -->
-<!-- positions: moved -->
 ⚠⚠ **AND THE OTHER HALF, WHICH THE RE-PROBE STRUCTURALLY CANNOT COVER: `requireUnreservedName` GUARDS EIGHT
 DECLARATION KINDS AND THE CONTEST KNOWS ONLY TYPE NAMES.** A `function`/`let`/`var`/field/parameter/enum-case
 named `__Clock` is invisible to `userDeclaredTypeNames`, so the mint for a shadowed `Clock` IS `__Clock` and
@@ -463,7 +460,6 @@ error E2051: <fragment>:10:10: identifier '__Clock' is reserved: declarations st
 ```
 
 <!-- test: stdlib-user-shadows.two-user-declarations-still-collide -->
-<!-- positions: moved -->
 ```maxon
 type Clock
 	export var x as Integer
@@ -785,7 +781,7 @@ end 'half'
 function main() returns ExitCode
 	let bytes = "hi".toByteArray()
 	let quarter = wide.half(0.5)
-	return ((try bytes.get(1) otherwise 0) + (1 if quarter < 0.5 else 0)) as ExitCode
+	return try ((try bytes.get(1) otherwise 0) + (1 if quarter < 0.5 else 0)) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -907,7 +903,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:18:9: argument type mismatch for 'info': expected 'stdlib.FileInfo', got 'FileInfo'
+error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.error.an-argument-at-the-moved-library-type-is-named-as-written.maxon:18:9: argument type mismatch for 'info': expected 'FileInfo (built in)', got 'FileInfo (declared in specs/stdlib-user-shadows/stdlib-user-shadows.error.an-argument-at-the-moved-library-type-is-named-as-written.maxon)'
 ```
 
 <!-- test: stdlib-user-shadows.a-member-typealias-after-a-method-stays-a-member -->
@@ -983,7 +979,6 @@ Stack trace:
 ```
 
 <!-- test: stdlib-user-shadows.error.a-type-the-library-keeps-private-is-hidden-bare-and-qualified -->
-<!-- positions: moved -->
 `stdlib/FilePath.maxon`'s `ParentComponentRule` carries no `public`, so no author file can name it — bare or
 qualified, one rule for both spellings.
 ```maxon
@@ -1000,8 +995,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:2:17: type 'ParentComponentRule' is not exported
-error E3008: <fragment>:7:22: type 'stdlib.ParentComponentRule' is not exported
+error E3008: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-type-the-library-keeps-private-is-hidden-bare-and-qualified.maxon:2:17: 'ParentComponentRule' is not exported from module stdlib.system.filepath: mark it 'export' to use it from the project root
+error E3008: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-type-the-library-keeps-private-is-hidden-bare-and-qualified.maxon:6:22: 'ParentComponentRule' is not exported from module stdlib.system.filepath: mark it 'export' to use it from the project root
 ```
 
 <!-- test: stdlib-user-shadows.a-method-outranks-a-library-function-the-program-cannot-see -->
@@ -1053,7 +1048,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:4:13: function 'maskOf' is not exported
+error E3008: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-bare-call-only-a-hidden-library-function-has-is-hidden.maxon:4:13: 'maskOf' is not exported from module stdlib.system.process: mark it 'export' to use it from the project root
 ```
 
 <!-- test: stdlib-user-shadows.error.a-bare-call-in-a-method-only-a-hidden-library-function-has-is-hidden -->
@@ -1079,7 +1074,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:6:10: function 'maskOf' is not exported
+error E3008: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-bare-call-in-a-method-only-a-hidden-library-function-has-is-hidden.maxon:6:10: 'maskOf' is not exported from module stdlib.system.process: mark it 'export' to use it from the project root
 ```
 
 <!-- test: stdlib-user-shadows.an-extension-method-beside-a-library-one-the-program-cannot-see-is-not-ambiguous -->
@@ -1237,7 +1232,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:41: operator '+' requires both operands to be the same type: 'stdlib.FullRangeFloat' and 'FullRangeFloat' are different typealiases — cast one side with 'as'
+error E3005: <fragment>:6:41: operator '+' requires both operands to be the same type: 'FullRangeFloat (built in)' and 'FullRangeFloat (declared in <fragment>)' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: stdlib-user-shadows.a-librarys-count-and-the-programs-own-count-do-not-mix -->
@@ -1254,7 +1249,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:25: operator '+' requires both operands to be the same type: 'stdlib.Count' and 'Count' are different typealiases — cast one side with 'as'
+error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.a-librarys-count-and-the-programs-own-count-do-not-mix.maxon:7:25: operator '+' requires both operands to be the same type: 'Count (built in)' and 'Count (declared in specs/stdlib-user-shadows/stdlib-user-shadows.a-librarys-count-and-the-programs-own-count-do-not-mix.maxon)' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: stdlib-user-shadows.an-async-spawn-reaches-a-shadowed-library-type-by-its-qualified-name -->
@@ -1341,7 +1336,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:8:15: Type 'stdlib.Range' has no method named 'count'
+error E4006: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-missing-method-on-a-shadowed-library-type-is-named-as-written.maxon:8:15: Type 'Range' has no method named 'count'
 ```
 
 <!-- test: stdlib-user-shadows.error.a-missing-static-on-a-shadowed-library-type-is-named-as-written -->
@@ -1455,7 +1450,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: cannot assign a value of type 'stdlib.Count' to variable 'mine', which holds 'Count' — cast the value with 'as Count'
+error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-result-declared-as-the-librarys-count-does-not-land-in-the-programs-own-count.maxon:11:2: cannot assign a value of type 'Count (built in)' to variable 'mine', which holds 'Count (declared in specs/stdlib-user-shadows/stdlib-user-shadows.error.a-result-declared-as-the-librarys-count-does-not-land-in-the-programs-own-count.maxon)'
 ```
 
 <!-- test: stdlib-user-shadows.a-generic-function-binds-the-librarys-byte-in-a-file-declaring-its-own -->
@@ -1681,7 +1676,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:3:11: Duplicate method 'hash' in type 'ParseError': the compiler supplies it to 'ParseError', and a layer above the one that declares 'ParseError' may not declare it — rename the method, or wrap 'ParseError' in a type of your own that declares it
+error E3006: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-hash-on-a-library-enum-is-a-member-the-compiler-supplies.maxon:3:11: Duplicate method 'hash' in type 'ParseError'
 ```
 
 <!-- test: stdlib-user-shadows.error.a-mismatched-hash-on-a-library-enum-is-the-same-refusal-not-e3130 -->
@@ -1699,7 +1694,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:3:11: Duplicate method 'hash' in type 'ParseError': the compiler supplies it to 'ParseError', and a layer above the one that declares 'ParseError' may not declare it — rename the method, or wrap 'ParseError' in a type of your own that declares it
+error E3006: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-mismatched-hash-on-a-library-enum-is-the-same-refusal-not-e3130.maxon:3:11: Duplicate method 'hash' in type 'ParseError'
 ```
 
 <!-- test: stdlib-user-shadows.error.a-clone-on-a-library-struct-is-a-member-the-compiler-supplies -->
@@ -1717,7 +1712,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:3:11: Duplicate method 'clone' in type 'CivilDate': the compiler supplies it to 'CivilDate', and a layer above the one that declares 'CivilDate' may not declare it — rename the method, or wrap 'CivilDate' in a type of your own that declares it
+error E3006: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-clone-on-a-library-struct-is-a-member-the-compiler-supplies.maxon:3:11: 'clone' is built in for every type; name the method something else
 ```
 
 <!-- test: stdlib-user-shadows.an-enum-the-program-declares-may-declare-its-own-hash -->

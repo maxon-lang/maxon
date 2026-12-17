@@ -105,7 +105,6 @@ end 'main'
 ```
 
 <!-- test: error.an-inferred-count-is-nominal -->
-<!-- positions: moved -->
 ```maxon
 typealias Row = int(0 to 100)
 
@@ -127,7 +126,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:10: argument type mismatch for 'r': expected 'Row', got 'Count' — 'Row' does not hold every value of 'Count': cast it with 'as Row', which fails or converts a value outside 'Row', or give it a type that 'Row' holds
+error E3005: specs/generic-functions/error.an-inferred-count-is-nominal.maxon:17:10: argument type mismatch for 'r': expected 'Row', got 'Count' — 'Row' does not hold every value of 'Count': cast it with 'as Row', which fails or converts a value outside 'Row', or give it a type that 'Row' holds
 ```
 
 <!-- test: two-aliases-infer-their-nearest-common-ancestor -->
@@ -161,7 +160,6 @@ end 'main'
 ```
 
 <!-- test: error.the-common-ancestor-is-neither-argument -->
-<!-- positions: moved -->
 ```maxon
 typealias Distance = int(0 to 1000)
 
@@ -188,11 +186,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:10: argument type mismatch for 'm': expected 'Meters', got 'Distance' — 'Meters' does not hold every value of 'Distance': cast it with 'as Meters', which fails or converts a value outside 'Meters', or give it a type that 'Meters' holds
+error E3005: specs/generic-functions/error.the-common-ancestor-is-neither-argument.maxon:22:10: argument type mismatch for 'm': expected 'Meters', got 'Distance' — 'Meters' does not hold every value of 'Distance': cast it with 'as Meters', which fails or converts a value outside 'Meters', or give it a type that 'Meters' holds
 ```
 
 <!-- test: error.sibling-aliases-with-no-common-ancestor -->
-<!-- positions: moved -->
 ```maxon
 typealias Apples = int(0 to 100)
 
@@ -217,7 +214,6 @@ error E3180: <fragment>:16:10: the arguments of 'larger' give type parameter 'T'
 ```
 
 <!-- test: error.two-files-same-range-limits-give-no-one-type -->
-<!-- positions: moved -->
 Three files in three directories each declare an unmarked `Limit`: `a/a.maxon` and `b/b.maxon` over one
 range, `c/c.maxon` over another. The first two are still two declarations, so a value of each gives `T`
 two types. The exported fields that carry those values name an unmarked alias, which E3167 refuses too.
@@ -268,13 +264,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: a/<fragment>:6:18: exported field 'a.Ha.v' names unexported typealias 'Limit' in its type
-error E3167: b/<fragment>:17:18: exported field 'b.Hb.v' names unexported typealias 'Limit' in its type
-error E3180: <fragment>:43:11: the arguments of 'larger' give type parameter 'T' no one type: 'a.Limit' and 'b.Limit' share no alias they both implement
+error E3167: a/specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:6:18: exported field 'a.Ha.v' names unexported typealias 'Limit' in its type
+error E3167: b/specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:17:18: exported field 'b.Hb.v' names unexported typealias 'Limit' in its type
+error E3180: specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:42:11: the arguments of 'larger' give type parameter 'T' no one type: 'Limit' and 'Limit' share no alias they both implement
 ```
 
 <!-- test: error.a-record-that-is-not-equatable -->
-<!-- positions: moved -->
 ```maxon
 type Crate
 	export var size as CrateSize
@@ -298,7 +293,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:19:10: Type 'Crate' does not satisfy constraint 'Equatable' required by type parameter 'T' of 'same'
+error E3017: specs/generic-functions/error.a-record-that-is-not-equatable.maxon:19:10: 'Crate' must be Equatable for 'T': declare 'type Crate implements stdlib.core.Equatable' and add the method(s) equals
 ```
 
 <!-- test: error.an-uninferable-type-parameter -->
@@ -315,11 +310,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3179: <fragment>:4:29: type parameter 'T' of 'make' cannot be inferred: no parameter is declared 'T'
+error E3179: specs/generic-functions/error.an-uninferable-type-parameter.maxon:4:29: type parameter 'T' of 'make' cannot be inferred: no parameter is declared 'T'. Declare a parameter whose type is 'T', so that a call can infer it from its argument
 ```
 
 <!-- test: error.an-argument-from-an-undefined-call-is-the-only-report-of-a-generic-call -->
-<!-- positions: moved -->
 The type parameter cannot be inferred from an argument whose type nothing knows, and that argument has
 already been refused at its call, so inference reports nothing.
 ```maxon
@@ -386,7 +380,6 @@ end 'main'
 ```
 
 <!-- test: error.a-method-of-a-generic-type-declares-its-own-type-parameter -->
-<!-- positions: moved -->
 ```maxon
 type Box uses T
 	var item as T
@@ -645,7 +638,6 @@ end 'main'
 
 <!-- test: error.an-instance-cannot-reach-a-private-method-that-is-no-requirement -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 ```maxon
 // --- file: lib.maxon
 export function weigh(a T, b T) uses T returns bool where T implements Comparable
@@ -860,7 +852,6 @@ end 'main'
 
 <!-- test: error.an-instance-cannot-read-a-field-named-like-a-method-of-its-constraint -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 What a constraint grants is its methods. A field of the same name is a member of the type, and is hidden with it.
 ```maxon
 // --- file: lib.maxon
@@ -958,7 +949,6 @@ error E3006: <fragment>:12:10: duplicate definition of 'pick' — already declar
 ```
 
 <!-- test: error.a-private-generic-is-not-callable-from-another-file -->
-<!-- positions: moved -->
 ```maxon
 // --- file: a/a.maxon
 function pick(a T) uses T returns T where T implements Copyable
@@ -976,7 +966,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:13:20: function 'pick' is not exported
+error E3008: specs/generic-functions/error.a-private-generic-is-not-callable-from-another-file.maxon:13:22: 'pick' is not exported from module a: mark it 'export' to use it from the project root
 ```
 
 <!-- test: a-private-generic-is-bound-past-another-directorys-exported-generic-of-one-name -->
@@ -1086,7 +1076,6 @@ error E3005: <fragment>:3:13: argument type mismatch for 'actual': expected 'Ass
 ```
 
 <!-- test: error.an-undeclared-argument-is-reported-once -->
-<!-- positions: moved -->
 ```maxon
 function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
@@ -1101,7 +1090,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:11:17: call to undefined function 'nope'
+error E3004: specs/generic-functions/error.an-undeclared-argument-is-reported-once.maxon:10:17: call to undefined function 'nope'
 ```
 
 <!-- test: two-same-named-files-in-two-directories-each-bind-their-own-directorys-generic -->
@@ -1185,7 +1174,6 @@ end 'main'
 
 <!-- test: error.a-bare-call-to-a-generic-two-directories-export-is-ambiguous -->
 <!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-<!-- positions: moved -->
 Two directories export a generic `larger` and a third file calls it bare, which is the ambiguity two exported non-generic functions of one name make.
 ```maxon
 // --- file: alpha/a.maxon
@@ -1373,7 +1361,6 @@ end 'main'
 
 
 <!-- test: error.two-files-of-one-directory-declare-a-generic-beside-another-directorys-generic-of-one-name -->
-<!-- positions: moved -->
 Another directory declaring the name does not make room for a second declaration in `alpha/`.
 ```maxon
 // --- file: alpha/a.maxon
@@ -1404,7 +1391,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: alpha/<fragment>:12:17: duplicate definition of 'larger' — already declared as `function larger`
+error E3006: alpha/specs/generic-functions/error.two-files-of-one-directory-declare-a-generic-beside-another-directorys-generic-of-one-name.maxon:11:17: duplicate definition of 'larger' — already declared as `function larger`
 ```
 
 
@@ -1701,7 +1688,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3018: <fragment>:69:15: type 'Kind1' has no field named 'missing'
+error E3018: specs/generic-functions/error.a-template-refusing-in-every-instance-names-the-same-instance-in-any-declaration-order.maxon:69:15: type 'T' has no field named 'missing'
 ```
 
 <!-- test: error.a-generic-call-skips-an-argument-whose-parameter-type-was-refused -->

@@ -362,7 +362,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:24: '__Builtins.gtIsComplete' takes exactly 1 argument, but 0 were given
+error E3036: specs/promise-peek/promise-peek.arity-checked.maxon:3:24: '__Builtins.gtIsComplete' expects 1 argument(s) but 0 were provided
 ```
 
 <!-- test: promise-peek.error.operand-type -->
@@ -377,11 +377,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:24: '__Builtins.gtIsComplete' requires an argument of type int, but its argument is String
+error E3005: <fragment>:3:24: '__Builtins.gtIsComplete' requires an argument of type Count, but its argument is String
 ```
 
 <!-- test: promise-peek.rejected-on-wasm -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⭐ **THE REFUSAL NAMES THE YIELD POINT, NOT THE PEEK.** `__gt_is_complete` is a load and a compare and
 lowers on every backend, so it is not in the Win32-substrate set; what a peeking program cannot have on

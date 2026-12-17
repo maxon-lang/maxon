@@ -204,7 +204,9 @@ belongs in a local `var` passed to a `mutates` parameter, in a field of a value 
 - `a == b` and `a != b` on two records call the type's own `equals(other)` method, which must return `bool`.
   Two values of one generic instance (`Box with Score`) compare the same way, through the generic type's
   `equals`. Declaring `implements Equatable` is not required. A type with no `equals` cannot be compared:
-  **E3005** (`cannot compare Box with Box`, naming the type). Ordering (`<`) on records is refused the same way.
+  **E3005** (`cannot compare two values of 'Box' with '==': 'Box' declares no 'equals', ...`, naming the type); an
+  `equals` that does not return `bool` is **E3005** too (`Operator '==' dispatches 'Box.equals', which returns 'String' ...`).
+  Ordering (`<`) on records with no usable `compare` is refused as `cannot compare Box with Box`.
 - `a == b` on two arrays of one type compares them element by element, through the element's own `equals`.
   It needs an element that is `Hashable` and `Equatable` (**E4006** otherwise).
 - `a is b` asks whether two names refer to the **same record**

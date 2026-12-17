@@ -543,7 +543,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:7: 'equals' requires an argument of type String, but its argument is int
+error E3005: specs/string-conformance/error.direct-equals-rejects-a-non-string-argument.maxon:4:7: argument type mismatch for 'other': expected 'String', got 'int'
 ```
 
 <!-- test: string-conformance.the-conformance-method-may-be-named-statically -->

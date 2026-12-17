@@ -17,9 +17,11 @@ type MatchState
 	export var clashed as bool
 	// brand is the brand of the arms joined so far (ast.Brand), which an arm of another brand does not join.
 	export var brand as ast.Brand
+	// subject is the brand of the value matched on, which a message names it by.
+	export var subject as ast.Brand
 
-	static function make(at diag.U32) returns MatchState
-		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, result: ast.noType, at: at, clashed: false, brand: ast.noBrand}
+	static function make(at diag.U32, subject ast.Brand) returns MatchState
+		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, result: ast.noType, at: at, clashed: false, brand: ast.noBrand, subject: subject}
 	end 'make'
 end 'MatchState'
 
@@ -139,7 +141,7 @@ function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		return ast.noType
 	end 'unfit'
 	let expect = c.expect
-	var state = MatchState.make(offsetOf(c, p: p, ms: ms, node: core))
+	var state = MatchState.make(offsetOf(c, p: p, ms: ms, node: core), subject: operandBrand(c, p: p, ms: ms, e: subject, t: st))
 	pushBlock(c, label: ast.matchCoreLabel(ms.tree(), id: core).clone(), isLoop: false, node: core)
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	let owned = ast.matchCoreConsumes(ms.tree(), id: core)
@@ -223,13 +225,13 @@ function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			let first = ms.tree().listAt(patternsRef, index: 0) as ast.NodeID
 			let mark = errs.count()
 			if ast.patternForm(ms.tree(), id: first) == ast.PatternKind.patLiteral 'literal'
-				var state = MatchState.make(off)
+				var state = MatchState.make(off, subject: operandBrand(c, p: p, ms: ms, e: subject, t: st))
 				checkLiteralPattern(c, p: p, ms: ms, pattern: first, st: st, state: state, errs: errs)
 			end 'literal'
 			if failedSince(errs, mark: mark) then return false
 		end 'patterns'
 	end 'arms'
-	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "cannot match on a value of {nameOfType(p, ms: ms, t: st)}", errs: errs)
+	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "cannot match on a value of {operandName(c, p: p, ms: ms, e: subject, t: st)}", errs: errs)
 	return false
 end 'checkSubject'
 
@@ -347,7 +349,7 @@ function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, v
 		state.clashed = true
 		return
 	end 'brands'
-	if state.brand == ast.noBrand then state.brand = brandOf(c, p: p, ms: ms, e: value)
+	if isInertBrand(c, p: p, ms: ms, b: state.brand) then state.brand = adoptedBrand(state.brand, given: brandOf(c, p: p, ms: ms, e: value))
 	if state.result == ast.noType 'first'
 		state.result = t
 		return
@@ -554,7 +556,8 @@ function checkLiteralPattern(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		_ = coerceExpected(c, p: p, ms: ms, node: value, src: t, target: expected, errs: errs)
 		return
 	end 'integer'
-	checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(clashName(p, ms: ms, t: t, other: st), scrutinee: clashName(p, ms: ms, t: st, other: t)), errs: errs)
+	let names = clashNames(p, ms: ms, a: t, b: st, aBrand: operandBrand(c, p: p, ms: ms, e: value, t: t), bBrand: state.subject)
+	checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(names.first, scrutinee: names.second), errs: errs)
 end 'checkLiteralPattern'
 
 function recordBoolPattern(mutates c Checker, p ast.Project, ms ast.ModuleState, pattern ast.NodeID, value ast.NodeID, mutates state MatchState, mutates errs diag.ErrorList)

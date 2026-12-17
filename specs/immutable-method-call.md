@@ -36,7 +36,6 @@ end 'main'
 ```
 
 <!-- test: append-on-let-string-error -->
-<!-- positions: moved -->
 Calling `append` on a `let` string should produce a compile-time error.
 
 ```maxon
@@ -48,7 +47,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:5:4: 's' is a let and cannot be passed to the `mutable` parameter 'self'; bind it to a `var`
+error E2013: specs/immutable-method-call/append-on-let-string-error.maxon:5:2: 's' is a let and cannot be reassigned
 ```
 
 <!-- test: append-on-string-parameter-ok -->
@@ -393,7 +392,6 @@ end 'main'
 
 <!-- test: error.push-through-a-field-chain-off-a-static-let -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A chain through a `static let` reaches immutable image data: `Facts.shared.counts` is a chain, so
 the receiver of the push is the field's own record rather than the binding. The push would write a page mapped
 read-only, which is a fault on x64 and, on wasm32-wasi, a silent rewrite of the constant.
@@ -526,7 +524,6 @@ abXY
 
 <!-- test: error.append-to-a-string-field-off-a-static-let -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ```maxon
 type Holder
 	export var name as String

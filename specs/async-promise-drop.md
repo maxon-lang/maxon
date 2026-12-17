@@ -903,7 +903,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: async-promise-drop.error.rearm-aliased-thread -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 Re-arming a promise `var` whose thread is still named by a LIVE ALIAS is refused: `let q = p` gives
 the thread a second name, so re-arming `p` would drop it while `q` still names it, and `await q` would then
 reclaim freed memory — a use-after-free E3100 cannot catch (it is not a double await). A compile error, not a
@@ -929,7 +928,6 @@ error E2015: <fragment>:9:2: Unsupported: cannot re-arm the promise binding ('p'
 ```
 
 <!-- test: async-promise-drop.error.await-then-reassign-nonpromise -->
-<!-- positions: moved -->
 ⛔ **A `var` DOES NOT CHANGE TYPE, AND A PROMISE BINDING IS NO EXCEPTION.** The spawn is typed, so `p`
 holds a `Promise with Integer` for its whole life and assigning an `int` to it is the same refusal assigning
 an `int` to any other declared type earns.
@@ -954,7 +952,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: cannot assign a value of type 'int' to variable 'p', which holds 'struct'
+error E3005: specs/async-promise-drop/async-promise-drop.error.await-then-reassign-nonpromise.maxon:11:2: cannot assign a value of type 'int' to variable 'p', which holds 'Promise with Integer'
 ```
 
 <!-- test: async-promise-drop.branch-store-into-a-container-on-both-arms -->
@@ -1223,7 +1221,6 @@ end 'main'
 
 <!-- test: async-promise-drop.error.awaiting-a-promise-held-in-a-let-field-is-refused -->
 <!-- skip: language difference: an await or a cancel moves the promise out of a field of an owned local, so no place is written and a let field is no refusal (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `await` consumes the promise: it empties the slot it was read from. A `let` field is never reassigned, so the await is refused. A `var` field (`a-struct-field-drops-the-promise-it-holds`) is accepted.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1254,7 +1251,6 @@ error E2013: <fragment>:19:10: 'p' is a let field and cannot be reassigned
 
 <!-- test: async-promise-drop.error.cancelling-a-promise-held-in-a-let-field-is-refused -->
 <!-- skip: language difference: an await or a cancel moves the promise out of a field of an owned local, so no place is written and a let field is no refusal (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `cancel` consumes the promise the same way, so it is refused through a `let` field for the same reason.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1285,7 +1281,6 @@ error E2013: <fragment>:19:6: 'p' is a let field and cannot be reassigned
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-read-through-a-borrow-door -->
-<!-- positions: moved -->
 ⭐ **A CORPUS MEMBER MAY HAND A PROMISE ELEMENT OVER ONLY IF IT STOPPED HOLDING IT.** `last()` reads the
 element and leaves it in the array. For a refcounted element that is sound — the read RETAINS, so both
 holders own a reference — and for a green thread it is impossible: there is no second reference to take,
@@ -1317,12 +1312,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:14:17: a promise cannot be borrowed through 'last': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. Read it through a door that names its slot (`get(i)`, `first()`, `for … in`, or an array's cursor), or move it out with `pop`/`remove`
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-promise-element-read-through-a-borrow-door.maxon:17:20: 'l' is or holds a promise this function only borrows, so it cannot be moved into an 'await': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-an-instance-alias -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A static of a generic type that returns the element of the instance it is handed reads a promise out of the box that holds it, exactly as a method does, so it is refused where the instance is concrete.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1360,7 +1354,6 @@ error E3141: <fragment>:26:21: a promise cannot be borrowed through 'first': it 
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-on-an-inferred-instance -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The same read through a bare generic name, where the call infers the instance from its argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1398,7 +1391,6 @@ error E3141: <fragment>:26:14: a promise cannot be borrowed through 'first': it 
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-later-argument -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The instance a static reads from need not be its first argument: any argument that is an instance of the generic type holds the promise the static would hand out.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1439,7 +1431,6 @@ error E3141: <fragment>:30:21: a promise cannot be borrowed through 'second': it
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-an-array-of-instances -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 An argument that holds the generic type's instances, here an array of boxes, can carry the promise out just as one box can.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1485,7 +1476,6 @@ error E3141: <fragment>:35:21: a promise cannot be borrowed through 'firstOf': i
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-that-returns-a-borrowed-promise-is-refused -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The move-out exemption belongs to the library's `pop`/`remove` doors, which take the element out of the container. A user generic that gives its own method one of those names and returns the element it still holds is refused like any other accessor.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1523,7 +1513,6 @@ error E3141: <fragment>:26:12: a promise cannot be borrowed through 'pop': it ow
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-nested-arrays -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A holder is any argument whose type graph reaches a promise, however deep: an array of arrays of the generic type's element holds the thread the static would hand out.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1572,7 +1561,6 @@ error E3141: <fragment>:38:21: a promise cannot be borrowed through 'firstOf': i
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-map -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A map whose values are the generic type's element holds the thread just as an array does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1617,7 +1605,6 @@ error E3141: <fragment>:34:21: a promise cannot be borrowed through 'fromMap': i
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-tuple -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A tuple argument that carries an instance of the generic type is a holder.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1659,7 +1646,6 @@ error E3141: <fragment>:30:21: a promise cannot be borrowed through 'fromPair': 
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-struct-holding-an-instance -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A struct with a field of the generic type's instance is a holder.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1802,7 +1788,6 @@ end 'main'
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-that-returns-a-borrow-of-its-array-is-refused -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The same `pop` that returns `self.items.last()` hands back an element its array still holds, so the name earns it nothing.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1906,7 +1891,6 @@ end 'main'
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-through-a-nested-user-type-whose-pop-borrows-is-refused -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The name `pop` on a field earns nothing: `inner` is a user type whose `pop` returns what its array still holds, so the outer `pop` hands back a borrow and is refused like any accessor.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2047,7 +2031,6 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-static-returning-a-parameter-written-as-an-alias-hands-back-a-borrowed-promise -->
-<!-- positions: moved -->
 The parameter `x` is written through the `Pair` alias and the result as the tuple itself, so the two spellings differ while naming one type: `x` is what `relay` hands back, and the caller's `held` only lent it, so the result is a borrow.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2082,7 +2065,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:27:26: a promise cannot be borrowed through 'relay': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. A pair keeps no slot for the promise it carries: destructure an array's `withIterator()` pair in the loop header (`for (it, p) in a.withIterator()`), read the array with `get(i)`, or move the promise out with `pop`/`remove`
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-static-returning-a-parameter-written-as-an-alias-hands-back-a-borrowed-promise.maxon:16:10: 'x' is or holds a promise this function only borrows, so it cannot be moved into the return value: a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.a-user-pop-moving-out-through-a-local-hands-the-thread-over -->
@@ -2173,7 +2156,6 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-user-extension-cannot-redeclare-a-library-move-out-door -->
-<!-- positions: moved -->
 A library move-out door cannot be redeclared from an `extension`: the name belongs to the container's own member, so the extension's declaration is a duplicate.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2198,7 +2180,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:6:11: Duplicate method 'remove' in type 'Array'
+error E3006: specs/async-promise-drop/async-promise-drop.error.a-user-extension-cannot-redeclare-a-library-move-out-door.maxon:7:11: Duplicate method 'remove' in type 'Array'
 ```
 
 <!-- test: async-promise-drop.a-cursor-over-a-container-of-promises-names-its-slot -->
@@ -2258,7 +2240,6 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.cancel-a-promise-no-frame-owns -->
-<!-- positions: moved -->
 ⭐⭐ **`cancel` IS A CONSUME, SO IT ASKS THE SAME OWNERSHIP QUESTION `await` ASKS.**
 `requireConsumedPromiseIsOwned` guards both doors, so this program and its `await` twin — the SAME program
 with one word changed — are refused with the same E3141, each naming its own door. A reclaim the compiler
@@ -2297,7 +2278,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:23:5: a promise cannot be borrowed through 'cancel': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+error E3141: specs/async-promise-drop/async-promise-drop.error.cancel-a-promise-no-frame-owns.maxon:25:2: 'p' is or holds a promise this function only borrows, so it cannot be moved into an 'await': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.a-callee-awaits-the-promise-it-is-handed -->
@@ -2365,7 +2346,6 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-promise-handed-to-an-awaiting-callee-is-consumed -->
-<!-- positions: moved -->
 The negative of the two above: handing the promise over is a MOVE, so the caller has stopped naming the
 thread and a later `await` of its binding is refused at that second use — at the CALLER's line, which is
 where the mistake is. The refusal the caller earns is the ordinary use-after-move: the thread is alive and
@@ -2391,7 +2371,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:17:26: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/async-promise-drop/async-promise-drop.error.a-promise-handed-to-an-awaiting-callee-is-consumed.maxon:18:30: use of moved value 'p': its ownership moved to parameter 'p'
 ```
 
 <!-- test: async-promise-drop.an-instance-method-awaits-the-promise-it-is-handed -->
@@ -2532,7 +2512,6 @@ end 'main'
 
 <!-- test: async-promise-drop.error.a-whole-pair-from-withIterator-over-promises -->
 <!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-<!-- positions: moved -->
 A `withIterator` pair bound WHOLE carries the promise its array still holds, and a pair can be passed anywhere,
 so no slot follows it. Only the destructuring spelling moves the promise back to its array slot; this one is
 refused where the pair is read.
@@ -2564,7 +2543,6 @@ error E3141: <fragment>:15:6: a promise cannot be borrowed through 'current': it
 ```
 
 <!-- test: async-promise-drop.error.a-map-iterator-over-promise-values -->
-<!-- positions: moved -->
 A `Map`'s iterator hands each entry back as a `(key, value)` pair while the map keeps the value, and a map has
 no index a slot could name — so a promise value read through it is refused.
 ```maxon
@@ -2590,7 +2568,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:15:6: a promise cannot be borrowed through 'current': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. A pair keeps no slot for the promise it carries: destructure an array's `withIterator()` pair in the loop header (`for (it, p) in a.withIterator()`), read the array with `get(i)`, or move the promise out with `pop`/`remove`
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-map-iterator-over-promise-values.maxon:18:30: 'v' is or holds a promise this function only borrows, so it cannot be moved into an 'await': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.a-cursor-read-twice-without-moving-aborts -->
@@ -2833,7 +2811,6 @@ end 'main'
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-twice -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The store above emptied `a`'s slot and handed the thread to `b`, so the name that read it out has stopped
 denoting a thread this frame can give away a second time. The refusal is the ordinary use-after-move, at the
 second store and naming the binding — the same sentence the spawn spelling of this mistake already earns.
@@ -2865,7 +2842,6 @@ error E3102: <fragment>:21:9: use of moved value 'p': its ownership moved to ano
 ```
 
 <!-- test: async-promise-drop.error.a-retired-slot-read-stored -->
-<!-- positions: moved -->
 Two reads of one slot hold one thread, and the first store empties the slot both of them name — so `q` names
 a thread no frame owns any longer. Nothing moved `q` itself, which is why the refusal names the door it was
 carried through rather than a move: the sentence an author needs here is that the slot was already consumed
@@ -2896,7 +2872,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:22:4: a promise cannot be borrowed through 'push': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-retired-slot-read-stored.maxon:19:9: 'p' is or holds a promise this function only borrows, so it cannot be moved into parameter 'value': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.a-slot-read-stored-in-exclusive-arms-is-owned-once -->
@@ -2946,7 +2922,6 @@ end 'main'
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-in-one-arm-is-spent-past-the-join -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The other side of the control above: a thread given away on ONE reaching edge is spent past the join, so the
 store after the `if` is a use of a name that no longer denotes a thread on every path. That is
 `reconcileMovesAtMerge`'s own rule, and the refusal is the ordinary use-after-move.
@@ -2985,7 +2960,6 @@ error E3102: <fragment>:28:9: use of moved value 'p': its ownership moved to ano
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-inside-a-loop-it-was-read-outside -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A store inside a loop runs on every trip, so a slot read taken OUTSIDE the loop empties `a`'s slot on the
 first trip and would meet an already-empty one on the second, while `b` collected two entries naming one
 thread. The second trip reads a value the first moved, which is E3102; the cure is to read the element
@@ -3021,7 +2995,6 @@ error E3102: <fragment>:21:10: use of moved value 'p': it was moved in an earlie
 
 <!-- test: async-promise-drop.error.a-slot-read-awaited-inside-a-loop-it-was-read-outside -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 **CONTROL for the refusal above.** The await twin of the same mistake is caught by a DIFFERENT road and must
 go on being caught by it: linearity is decided on the IR, where the await is reachable from itself across the
 back edge without re-passing an `async` that would re-arm the thread. Its sentence names the rule the author
@@ -3057,7 +3030,6 @@ error E3100: <fragment>:21:11: this promise has already been awaited: 'await' is
 ```
 
 <!-- test: async-promise-drop.error.a-retired-slot-read-awaited -->
-<!-- positions: moved -->
 The await spelling of the case above, and the one that fixes its sentence: the first await empties the slot
 both reads name, so the second names a thread no frame owns. It is not a move — nothing moved `q` — and the
 refusal must say what actually happened, which is that the slot was consumed by another read of it.
@@ -3084,12 +3056,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:19:15: a promise cannot be borrowed through 'await': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-retired-slot-read-awaited.maxon:18:20: 'p' is or holds a promise this function only borrows, so it cannot be moved into an 'await': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-given-away-in-a-while-condition -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A `while` CONDITION runs on every trip exactly as its body does, so giving a slot read away inside one
 moves it on every trip — passing a promise to a callee that awaits it is a move, and the second trip would
 hand over a thread the first already gave up. That second trip is E3102.
@@ -3126,7 +3097,6 @@ error E3102: <fragment>:22:14: use of moved value 'p': it was moved in an earlie
 
 <!-- test: async-promise-drop.error.a-slot-read-awaited-inside-a-nested-loop-it-was-read-outside -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A slot read taken in the OUTER loop's body and awaited in the INNER loop is spent by the inner loop's first
 trip, so the inner loop's back edge is the refusal, exactly as for a read taken outside every loop.
 ```maxon
@@ -3165,7 +3135,6 @@ error E3100: <fragment>:24:17: this promise has already been awaited: 'await' is
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-inside-a-nested-loop-it-was-read-outside -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The store twin of the case above: the inner loop stores the outer body's slot read on every trip, so its
 second trip reads a value the first moved.
 ```maxon
@@ -3722,7 +3691,6 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-ternary-of-promise-parameters-is-returned -->
-<!-- positions: moved -->
 ⭐⭐ **A `return` IS A CONSUME DOOR, SO IT ASKS THE OWNERSHIP QUESTION EVERY OTHER DOOR ASKS.** A ternary over
 two promises is a merge, and a merge has no owner — `await` and `cancel` refuse the same value with this same
 E3141. Handed back, the caller would adopt a thread its own spawn still owned: the statement's drain would
@@ -3748,11 +3716,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:11:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-promise-parameters-is-returned.maxon:12:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
 ```
 
 <!-- test: async-promise-drop.error.a-ternary-of-owned-promises-is-returned -->
-<!-- positions: moved -->
 The same merge over two spawns this frame owns: each binding keeps its own drop, so the merged value has no
 owner to hand back. Returned, the frame's exit would drop both spawns — the returned one included — and the
 caller would await a cancelled thread, the deadlock, **exit 2**.
@@ -3779,11 +3746,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:13:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-owned-promises-is-returned.maxon:14:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
 ```
 
 <!-- test: async-promise-drop.error.an-alias-of-a-promise-parameter-is-returned -->
-<!-- positions: moved -->
 A `let` alias of a promise parameter names the parameter's thread without owning it, and the declaration sweep
 reads a hand-back only off the parameter's own name — the rule `await` follows too. So returning the alias
 is refused: handed back, the caller would adopt a second owner of the thread its own spawn still owns, and
@@ -3810,7 +3776,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:12:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+error E3141: specs/async-promise-drop/async-promise-drop.error.an-alias-of-a-promise-parameter-is-returned.maxon:12:10: 'q' is or holds a promise this function only borrows, so it cannot be moved into variable 'r': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.an-awaited-parenthesized-parameter-is-owned -->
@@ -3903,7 +3869,6 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-promise-handed-to-peeking-parameters-of-an-async-call -->
-<!-- positions: moved -->
 A coroutine can still be running after the frame that started it has ended, and that frame reclaims the threads
 it owns when it ends. A promise the coroutine only reads would then name a reclaimed thread, so an `async` call
 hands a promise only to a parameter the callee takes.
@@ -3933,12 +3898,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:21:22: a promise cannot be borrowed through 'watch': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. A coroutine can still be running after the frame that started it has ended, and by then that frame has reclaimed the thread, so a coroutine that only reads this promise would read a reclaimed thread. Pass the promise to a parameter the callee takes (`await`, `.cancel()`, a store or a `return` of it), or pass the result instead
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-promise-handed-to-peeking-parameters-of-an-async-call.maxon:21:22: this argument is a promise, and the parameter 'p' only reads it, while a promise has one owner that awaits it: pass it to a parameter that takes it ('consumes'), or await it and pass the result
 ```
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-two-awaiting-parameters-of-an-async-call -->
 <!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-<!-- positions: moved -->
 Both parameters would reclaim the one thread, so exactly one of them may be handed it. The second argument
 names a promise the first already gave away, which is the ordinary use-after-move.
 ```maxon
@@ -3968,7 +3932,6 @@ error E3102: <fragment>:16:24: use of moved value 'p': it is passed at two argum
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-two-awaiting-parameters-of-a-call -->
 <!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-<!-- positions: moved -->
 The ordinary call refuses the same program for the same reason: the callee would await the one thread twice.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3997,7 +3960,6 @@ error E3102: <fragment>:16:18: use of moved value 'p': it is passed at two argum
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-an-awaiting-and-a-peeking-parameter-of-an-async-call -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- positions: moved -->
 The awaiting parameter reclaims the thread the peeking parameter still names, so a read through the second
 name can land on a reclaimed thread. The one promise may be handed to one parameter that takes it, and to no other.
 ```maxon
@@ -4028,7 +3990,6 @@ error E3102: <fragment>:17:26: use of moved value 'p': it is passed at two argum
 
 <!-- test: async-promise-drop.error.one-promise-read-out-of-an-array-handed-to-two-awaiting-parameters-of-an-async-call -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 A promise read out of a container is bound to a name like any other, and handing that name to two parameters
 that take it is refused at the second argument, naming the binding.
 ```maxon
@@ -4061,7 +4022,6 @@ error E3102: <fragment>:19:24: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.a-coroutine-that-reads-a-promise-can-outlive-the-frame-that-owns-it -->
-<!-- positions: moved -->
 `launch` ends while `watch` is still running, and `main` then awaits `p`, which reclaims the thread — and a
 later spawn reuses its record. `watch` would read `p` through a name for a thread that is no longer `p`'s, and
 answer for another coroutine's thread.
@@ -4107,7 +4067,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:29:22: a promise cannot be borrowed through 'watch': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. A coroutine can still be running after the frame that started it has ended, and by then that frame has reclaimed the thread, so a coroutine that only reads this promise would read a reclaimed thread. Pass the promise to a parameter the callee takes (`await`, `.cancel()`, a store or a `return` of it), or pass the result instead
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-coroutine-that-reads-a-promise-can-outlive-the-frame-that-owns-it.maxon:28:22: this argument is a promise, and the parameter 'p' only reads it, while a promise has one owner that awaits it: pass it to a parameter that takes it ('consumes'), or await it and pass the result
 ```
 
 <!-- test: async-promise-drop.a-peek-of-an-emptied-slot-aborts-instead-of-reading-null -->
@@ -4147,7 +4107,6 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.error.a-record-holding-a-promise-handed-to-a-peeking-coroutine -->
-<!-- positions: moved -->
 A record that holds a promise is a promise's holder: the coroutine reads the field after the caller has
 awaited it out of the record, and the slot is empty.
 ```maxon
@@ -4200,12 +4159,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:37:22: a promise cannot be borrowed through 'watch': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. This argument holds a promise, and a coroutine can still be running after the frame that started it has ended — by then the promise may have been awaited out of what holds it, or its thread reclaimed, and a coroutine that only reads it would read a thread that is gone. Pass the promise itself to a parameter the callee takes (`await`, `.cancel()`, a store or a `return` of it), or pass the result instead
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-record-holding-a-promise-handed-to-a-peeking-coroutine.maxon:10:20: 'p' is or holds a promise this function only borrows, so it cannot be moved into field 'p': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.error.an-array-of-promises-handed-to-a-peeking-coroutine -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The same hazard through an array: the caller awaits the element out of its slot while the coroutine still
 holds the array.
 ```maxon
@@ -4259,7 +4217,6 @@ error E3141: <fragment>:31:22: a promise cannot be borrowed through 'watch': it 
 ```
 
 <!-- test: async-promise-drop.error.an-undeclared-async-callee-is-undefined-not-a-borrowed-promise -->
-<!-- positions: moved -->
 A callee nothing declares has no parameters to take a promise, so the call is refused for what it is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4282,7 +4239,6 @@ error E3004: <fragment>:11:16: call to undefined function 'nosuch'
 
 <!-- test: async-promise-drop.error.the-alias-written-at-the-second-argument-is-the-name-reported -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The refusal names the binding the author wrote at the argument it points at, not another name for the same
 promise.
 ```maxon
@@ -4317,7 +4273,6 @@ error E3102: <fragment>:20:24: use of moved value 'z': it is passed at two argum
 
 <!-- test: async-promise-drop.error.the-original-written-at-the-second-argument-is-the-name-reported -->
 <!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 The same promise under the other order: the second argument spells the original name, and that is the name
 reported.
 ```maxon
@@ -4382,7 +4337,6 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-record-holding-a-promise-and-an-os-handle-handed-to-a-peeking-coroutine -->
-<!-- positions: moved -->
 Whether a graph reaches a promise does not depend on what else it holds: the record also holds a union whose
 payload is a socket, which no copy can duplicate, and the coroutine still reads a promise the caller awaits
 out of the record.
@@ -4442,7 +4396,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:43:22: a promise cannot be borrowed through 'watch': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. This argument holds a promise, and a coroutine can still be running after the frame that started it has ended — by then the promise may have been awaited out of what holds it, or its thread reclaimed, and a coroutine that only reads it would read a thread that is gone. Pass the promise itself to a parameter the callee takes (`await`, `.cancel()`, a store or a `return` of it), or pass the result instead
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-record-holding-a-promise-and-an-os-handle-handed-to-a-peeking-coroutine.maxon:16:20: 'p' is or holds a promise this function only borrows, so it cannot be moved into field 'p': a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.a-tuple-literal-holding-a-spawn-pushed-into-an-array -->
@@ -4721,7 +4675,6 @@ read 2
 ```
 
 <!-- test: async-promise-drop.error.a-promise-given-away-in-every-iteration-of-a-loop-is-used-after-its-move -->
-<!-- positions: moved -->
 Handing a promise declared outside a loop to a callee that takes it, on every iteration, reads it again after the first iteration moved it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4754,7 +4707,6 @@ error E3102: <fragment>:20:16: use of moved value 'p': it was moved in an earlie
 ```
 
 <!-- test: async-promise-drop.error.a-promise-given-away-inside-a-loop-that-may-not-run-is-refused -->
-<!-- positions: moved -->
 A promise declared outside a loop and handed to a callee that takes it inside the loop is still held on the path where the loop does not run, so the loop is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4783,11 +4735,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3213: <fragment>:19:2: this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
+error E3213: specs/async-promise-drop/async-promise-drop.error.a-promise-given-away-inside-a-loop-that-may-not-run-is-refused.maxon:20:16: this drops 'p', which was never awaited, cancelled, stored or returned: `await p`, call `p.cancel()`, store it or return it
 ```
 
 <!-- test: async-promise-drop.error.an-alias-of-a-promise-given-away-cannot-be-awaited -->
-<!-- positions: moved -->
 After a promise is handed to a callee that takes it, an alias bound before the call no longer owns it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4814,5 +4765,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:19:16: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/async-promise-drop/async-promise-drop.error.an-alias-of-a-promise-given-away-cannot-be-awaited.maxon:19:15: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
 ```

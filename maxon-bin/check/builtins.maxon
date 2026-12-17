@@ -10,7 +10,7 @@ function hasZero(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.enumTy) 'enum'
 		return ast.enumZeroIsFirstCase(ms.types, reads: p.types, t: t)
 	end 'enum'
-	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and ast.typeEntry(ms.types, reads: p.types, t: t).minVal.le(ast.I128.zero()) and ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.ge(ast.I128.zero())
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and intRangeHolds(ms.types, reads: p.types, dst: t, v: ast.I128.zero())
 end 'hasZero'
 
 // ZeroSlotSite is a place that makes slots of an array's element start as zero.
@@ -187,7 +187,7 @@ end 'checkManagedByteAtArgs'
 
 // isByteElement is whether the element type t is a byte: an integer from 0 to 255, the element a ByteArray has.
 function isByteElement(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isZero() and ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.eq(ast.I128.fromCount(255 as Count))
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and heldSpan(ms.types, reads: p.types, t: t).same(Span.make(ast.I128.zero(), hi: ast.I128.fromCount(255 as Count)))
 end 'isByteElement'
 
 // checkWordReadArgs refuses a word read, readWord64, readWord32 or readWord16, of an array or a view of it, owner, whose elements are not bytes,
@@ -319,7 +319,7 @@ function checkOrderedWordWidth(mutates c Checker, p ast.Project, ms ast.ModuleSt
 		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{method}' requires a constant width of 2, 4 or 8, but its argument is a value not known at compile time", errs: errs)
 		return
 	end 'computed'
-	let value = ast.typeEntry(ms.types, reads: p.types, t: t).minVal.clone()
+	let value = heldLo(ms.types, reads: p.types, t: t)
 	let known = value.eq(ast.I128.fromCount(orderedWordWidthTwo)) or value.eq(ast.I128.fromCount(orderedWordWidthFour)) or value.eq(ast.I128.fromCount(orderedWordWidthEight))
 	if not known 'width'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{method}' requires a constant width of 2, 4 or 8, but its argument is {value.toString()}", errs: errs)
@@ -331,7 +331,7 @@ end 'checkOrderedWordWidth'
 function checkFloatToBitsArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let arg = try ordered.get(0) otherwise panic("ordered: index out of range")
 	if ms.tree().kindOf(arg) == ast.NodeKind.intLit or ast.isIntType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: arg)) 'integer'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'__Builtins.floatToBits' requires an argument of type float, but its argument is int", errs: errs)
+		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: diag.builtinArgTypeMismatch("__Builtins.floatToBits", expected: "float", got: "int"), errs: errs)
 	end 'integer'
 end 'checkFloatToBitsArgs'
 

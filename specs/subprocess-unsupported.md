@@ -34,7 +34,6 @@ The case makes sense only on wasm32-wasi — on native targets the same program
 compiles and runs — so it excludes the four native lanes.
 
 <!-- test: subprocess-unsupported-on-wasm -->
-<!-- positions: moved -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ```maxon
 function main() returns ExitCode

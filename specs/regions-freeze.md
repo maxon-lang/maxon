@@ -56,7 +56,6 @@ end 'main'
 
 <!-- test: freeze-of-a-mutable-local-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `cursor` is read as ordinary mutable data before the `freeze`, so other code may still name it: it belongs to the current region and cannot be frozen in place.
 
 ```maxon
@@ -85,7 +84,6 @@ error E3200: <fragment>:16:22: 'cursor' is used as mutable at line 14; freeze a 
 
 <!-- test: use-after-freeze -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 `freeze` consumes the isolated local, so the read of `bag` after it is a use of a moved value.
 
 ```maxon
@@ -124,7 +122,6 @@ error E3102: <fragment>:28:14: use of moved value 'bag': its ownership moved to 
 ```
 
 <!-- test: let-of-an-isolated-local-moves-it -->
-<!-- positions: moved -->
 `let b = a` hands the isolated region from `a` to `b`, so the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -147,7 +144,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-freeze/let-of-an-isolated-local-moves-it.maxon:15:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-of-an-isolated-local-runs-through-the-new-name -->
@@ -464,7 +461,6 @@ frozen-tag-with-a-heap-string:2 300 300
 
 <!-- test: error.freeze-of-an-interface-whose-converted-conformer-holds-an-os-handle -->
 <!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon refuses its freeze (docs/DIFFERENCES.md: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` and `TcpListener.bind` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 The `Holder` frozen here holds a `Plain`, but `open` converts a `Port` to `Shape`, so a frozen `Holder` may reach a listening socket that no share walk can mark.
@@ -539,7 +535,6 @@ note: <fragment>:51:9: `Port` is converted to `Shape` here
 
 <!-- test: error.freeze-reaching-an-interface-through-a-conformers-own-interface-field -->
 <!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon refuses its freeze (docs/DIFFERENCES.md: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` and `TcpListener.bind` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `Wrapper` stands at `Outer` and holds an `Inner`, and `Port` stands at `Inner`, so a frozen `Holder` may reach a listening socket two interfaces down.
@@ -635,7 +630,6 @@ note: <fragment>:67:9: `Port` is converted to `Inner` here
 
 <!-- test: error.freeze-of-an-interface-whose-generic-conformer-is-built-at-a-function-value -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `Wrap` converts a `Gen with T` to `Sink` in its generic body, and the program builds `Wrap with Step`, so a `Gen with Step` holding a function value stands at `Sink`.
@@ -762,7 +756,6 @@ end 'main'
 
 <!-- test: error.a-closure-conformer-is-refused-once-a-service-is-spawned -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 The program above with one idle service spawned: a value it shares may now reach the service's strand, so the `freeze` and the `SharedValue` door each refuse the `Holder`, whose `Closure` no share walk can mark.
@@ -1082,7 +1075,6 @@ end 'main'
 
 <!-- test: error.freeze-in-a-generic-type-body-whose-instance-reaches-an-unwalkable-conformer -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `Froze`'s body is compiled once, and its `freeze` is judged at every instance the program builds: at `Froze with Holder` it freezes a `Cell with Holder`, whose `Shape` is a `Stepper` holding a function value.
@@ -1161,7 +1153,6 @@ note: <fragment>:64:40: `Stepper` is converted to `Shape` here
 
 <!-- test: error.freeze-in-a-generic-type-body-whose-instance-holds-a-function-value -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 At `Froze with Stepper` the compiled-once `freeze` reaches `Stepper`'s function value with no interface in between.
@@ -1363,7 +1354,6 @@ end 'main'
 
 <!-- test: error.freeze-through-a-generic-type-that-calls-another-generic-type-reaches-a-function-value -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `Outer` builds `Froze` over its own parameter, and `Froze`'s generic body converts a `Gen with T` to `Shape`; the program builds `Outer with Stepper`, so the instance that stands at `Shape` is a `Gen with Stepper` that no `Outer` body names directly.
@@ -1451,7 +1441,6 @@ note: <fragment>:54:24: `Gen with Stepper` is converted to `Shape` here
 
 <!-- test: error.freeze-through-a-generic-type-that-names-another-by-its-bare-name-reaches-a-function-value -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 The same chain with `Outer` calling `Froze.run` by its bare name, so the instance is inferred from the argument rather than spelled.
@@ -1537,7 +1526,6 @@ note: <fragment>:54:24: `Gen with Stepper` is converted to `Shape` here
 
 <!-- test: error.freeze-door-in-a-generic-type-reached-through-another-generic-types-body -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 The `freeze` sits in `Froze`'s generic body and the program reaches `Froze` only through `Outer with Holder`, so the frozen `Cell with Holder` is an instance no entry of the program names.
@@ -1788,7 +1776,6 @@ end 'main'
 
 <!-- test: error.freeze-door-of-ever-deeper-instances-whose-fields-hold-the-growing-parameter -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 `Box` freezes a `Box with (Cell with T)` whose field holds the growing argument, so the instances a share door must judge are an unbounded chain.
 
 ```maxon
@@ -1940,7 +1927,6 @@ end 'main'
 
 <!-- test: error.freeze-of-a-generic-bodys-own-instance-holding-a-function-value -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `Gen`'s own body widens its instance to `Sink`, and the program builds it at a `Stepper`, which holds a function value; `Gen with Tally` beside it stays walkable.
@@ -2018,7 +2004,6 @@ note: <fragment>:42:10: `StepGen` is converted to `Sink` here
 
 <!-- test: error.freeze-names-the-path-through-a-nested-conformer-to-the-function-value -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, docs/DIFFERENCES.md: interface values) (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `W` holds a `Stepper` in a field, so the function value is `s.step`: the reason names the path to the part no walk can mark, not the field that holds a record.
@@ -2195,7 +2180,6 @@ a root string that lives on the heap 1
 
 <!-- test: error.freeze-names-an-arrays-element-slot-through-the-array-field -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, docs/DIFFERENCES.md: interface values) (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 A conformer's `Array with Stepper` field is a library container, so the refusal names the field that holds it and what it holds — the elements' own `step` — and not the container's private storage.
@@ -2302,7 +2286,6 @@ note: <fragment>:84:9: `ArrShape` is converted to `Shape` here
 
 <!-- test: error.freeze-names-a-maps-values-through-the-map-field -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, docs/DIFFERENCES.md: interface values) (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 A conformer's `Map with (String, Stepper)` field is named by the field and by what it holds: the `Stepper` values, whose `step` is the function value. The map's private `values` storage is not part of the path.
@@ -2406,7 +2389,6 @@ note: <fragment>:82:9: `MapShape` is converted to `Shape` here
 
 <!-- test: error.freeze-names-a-lists-elements-through-the-list-field -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, docs/DIFFERENCES.md: interface values) (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 A `List with Stepper` field reads as an `Array` and a `Map` do: the field holds `Stepper` elements, whose `step` is the function value, and the list's private chain is not part of the path.
@@ -2510,7 +2492,6 @@ note: <fragment>:82:9: `ListShape` is converted to `Shape` here
 
 <!-- test: error.freeze-names-a-tuple-element-as-an-author-writes-it -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, docs/DIFFERENCES.md: interface values) (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 A tuple element is named by its position as an author writes it, `pair.0`, and not by the field name the compiler gives the tuple's storage.
@@ -3159,7 +3140,6 @@ end 'main'
 
 <!-- test: error.freeze-through-interfaces-names-tuple-and-instance-conformers -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, docs/DIFFERENCES.md: interface values) (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 A conformer holding a tuple, an instance and nested arrays of tuples is named in the spelling the program wrote, each interface with its own article.
@@ -3298,7 +3278,6 @@ note: <fragment>:115:28: `DeepBag` is converted to `I3` here
 
 <!-- test: error.a-conversion-note-points-at-the-arm-that-returned-the-conformer -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, docs/DIFFERENCES.md: interface values) (docs/DIFFERENCES.md: Interface values) -->
-<!-- positions: moved -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `pick` returns `plain` from one arm and `stepper` from the other, so the note naming where `Stepper` becomes a `Shape` points at the second arm.

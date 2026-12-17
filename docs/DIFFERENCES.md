@@ -1948,8 +1948,7 @@
   `end` is missing is refused at the line that dedents, where maxon reads the lines after it into the block and refuses
   what it finds there. The spec tests that expect maxon's code for such a source, or that expect a later pass's code for
   a form the grammar refuses, are skipped with this reason; one that expects maxon's `E2010` and gets it at another place, where
-  minimaxon's grammar stops, gets a `<!-- positions: moved -->` line from `fix` (`stopsElsewhereInGrammar`), so its code is
-  compared and its place is not.
+  minimaxon's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as minimaxon's parser words and places that error.
 - **An enum whose cases are written as string or character literals.** The grammar wants a name per case; an enum names its cases and gives a raw value with `= value` (#426).
 - **A float pattern in a `match`.** It is not in the grammar; a float is matched by an `if` chain (#427).
 - **`if let _ = try f()`.** An `if let` binds a name; the discard `_` is not in the grammar (#428).

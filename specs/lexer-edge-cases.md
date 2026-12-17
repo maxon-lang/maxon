@@ -56,7 +56,6 @@ error E1002: specs/lexer-edge-cases/unterminated-dquote-eof.maxon:2:9: Untermina
 
 <!-- test: string-with-newline -->
 <!-- skip: language difference: a single-quoted string ends at its line, where maxon's holds the line break (docs/DIFFERENCES.md: A single-quoted string ends at its line) -->
-<!-- positions: moved -->
 ```maxon
 let x = 'hel
 
@@ -181,7 +180,6 @@ error E2001: specs/lexer-edge-cases/float-eof.maxon:6:1: Expected function decla
 
 <!-- test: float-exponent-eof -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -215,7 +213,7 @@ end 'main'
 0x
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/bare-hex-prefix-eof.maxon:6:1: Expected function declaration, got '0x'
+error E2001: specs/lexer-edge-cases/bare-hex-prefix-eof.maxon:6:1: incomplete integer
 ```
 
 ### Comments at EOF
@@ -229,7 +227,6 @@ error E3001: No 'main' function found
 ```
 
 <!-- test: unterminated-block-comment -->
-<!-- positions: moved -->
 ```maxon
 /* no close
 
@@ -239,7 +236,6 @@ error E1007: specs/lexer-edge-cases/unterminated-block-comment.maxon:2:1: Unterm
 ```
 
 <!-- test: block-comment-multiline -->
-<!-- positions: moved -->
 ```maxon
 // a
 // b
@@ -249,7 +245,6 @@ error E3001: No 'main' function found
 ```
 
 <!-- test: empty-block-comment -->
-<!-- positions: moved -->
 ```maxon
 //
 ```
@@ -294,7 +289,7 @@ end 'main'
 !
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/single-bang-eof.maxon:6:1: Expected function declaration, got '!'
+error E2001: specs/lexer-edge-cases/single-bang-eof.maxon:6:1: unexpected character '!'
 ```
 
 <!-- test: single-slash-eof -->
@@ -313,7 +308,6 @@ error E2001: specs/lexer-edge-cases/single-slash-eof.maxon:6:1: Expected functio
 ### Line endings
 
 <!-- test: crlf-handling -->
-<!-- positions: moved -->
 ```maxon
 let x = 1
 
@@ -324,7 +318,6 @@ error E3001: No 'main' function found
 ```
 
 <!-- test: bare-cr-handling -->
-<!-- positions: moved -->
 ```maxon
 let x = 1
 
@@ -337,12 +330,11 @@ error E3001: No 'main' function found
 ### Stray characters
 
 <!-- test: stray-question-mark-after-type -->
-<!-- positions: moved -->
 ```maxon
 function f(a Count ?, b Count)
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-question-mark-after-type.maxon:2:19: Unexpected character '?'
+error E1010: specs/lexer-edge-cases/stray-question-mark-after-type.maxon:2:20: unexpected character '?'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-question-mark-after-expression -->
@@ -350,18 +342,17 @@ error E1010: specs/lexer-edge-cases/stray-question-mark-after-type.maxon:2:19: U
 let x = 5 ?
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-question-mark-after-expression.maxon:2:11: Unexpected character '?'
+error E1010: specs/lexer-edge-cases/stray-question-mark-after-expression.maxon:2:11: unexpected character '?'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-question-mark-before-more-source -->
-<!-- positions: moved -->
 ```maxon
 let x = 5 ?
 
 let y = 6
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-question-mark-before-more-source.maxon:2:11: Unexpected character '?'
+error E1010: specs/lexer-edge-cases/stray-question-mark-before-more-source.maxon:2:11: unexpected character '?'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-question-mark-in-interpolation -->
@@ -369,11 +360,10 @@ error E1010: specs/lexer-edge-cases/stray-question-mark-before-more-source.maxon
 let s = "n{5 ?}"
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-question-mark-in-interpolation.maxon:2:14: Unexpected character '?'
+error E1010: specs/lexer-edge-cases/stray-question-mark-in-interpolation.maxon:2:14: unexpected character '?'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-question-mark-in-function-body -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let x = 1 ?
@@ -381,16 +371,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-question-mark-in-function-body.maxon:3:11: Unexpected character '?'
+error E1010: specs/lexer-edge-cases/stray-question-mark-in-function-body.maxon:3:12: unexpected character '?'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-semicolon -->
-<!-- positions: moved -->
 ```maxon
 let x = 1 ;
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-semicolon.maxon:2:10: Unexpected character ';'
+error E1010: specs/lexer-edge-cases/stray-semicolon.maxon:2:11: unexpected character ';'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-pipe -->
@@ -398,25 +387,23 @@ error E1010: specs/lexer-edge-cases/stray-semicolon.maxon:2:10: Unexpected chara
 let x = a | b
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-pipe.maxon:2:11: Unexpected character '|'
+error E1010: specs/lexer-edge-cases/stray-pipe.maxon:2:11: unexpected character '|'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-ampersand -->
-<!-- positions: moved -->
 ```maxon
 let x = a & & b
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-ampersand.maxon:2:11: Unexpected character '&'
+error E1010: specs/lexer-edge-cases/stray-ampersand.maxon:2:11: unexpected character '&'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-dollar -->
-<!-- positions: moved -->
 ```maxon
 let x = $ y
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-dollar.maxon:2:9: Unexpected character '$'
+error E1010: specs/lexer-edge-cases/stray-dollar.maxon:2:9: unexpected character '$'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-percent -->
@@ -424,16 +411,15 @@ error E1010: specs/lexer-edge-cases/stray-dollar.maxon:2:9: Unexpected character
 let x = 7 % 2
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-percent.maxon:2:11: Unexpected character '%'
+error E1010: specs/lexer-edge-cases/stray-percent.maxon:2:11: unexpected character '%'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-tilde -->
-<!-- positions: moved -->
 ```maxon
 let x = ~ 1
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-tilde.maxon:2:9: Unexpected character '~'
+error E1010: specs/lexer-edge-cases/stray-tilde.maxon:2:9: unexpected character '~'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-caret -->
@@ -441,16 +427,15 @@ error E1010: specs/lexer-edge-cases/stray-tilde.maxon:2:9: Unexpected character 
 let x = 1 ^ 2
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-caret.maxon:2:11: Unexpected character '^'
+error E1010: specs/lexer-edge-cases/stray-caret.maxon:2:11: unexpected character '^'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-backtick -->
-<!-- positions: moved -->
 ```maxon
 let x = ` y `
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-backtick.maxon:2:9: Unexpected character '`'
+error E1010: specs/lexer-edge-cases/stray-backtick.maxon:2:9: unexpected character '`'; remove it, or move it into a string literal or a comment
 ```
 
 <!-- test: stray-non-ascii-letter -->
@@ -458,16 +443,15 @@ error E1010: specs/lexer-edge-cases/stray-backtick.maxon:2:9: Unexpected charact
 let x = é
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-non-ascii-letter.maxon:2:9: Unexpected character 'é'
+error E1010: specs/lexer-edge-cases/stray-non-ascii-letter.maxon:2:9: unexpected character 'é': a name is ASCII letters, digits and '_', and any other character goes only in a comment or a string literal
 ```
 
 <!-- test: stray-curly-quote -->
-<!-- positions: moved -->
 ```maxon
 let x = “ hello ”
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-curly-quote.maxon:2:9: Unexpected character '“'
+error E1010: specs/lexer-edge-cases/stray-curly-quote.maxon:2:9: unexpected character '“': a name is ASCII letters, digits and '_', and any other character goes only in a comment or a string literal
 ```
 
 <!-- test: question-mark-is-text-in-strings-and-comments -->
@@ -500,12 +484,11 @@ end 'main'
 ```
 
 <!-- test: stray-byte-order-mark-mid-file -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	﻿ return 0
 end 'main'
 ```
 ```maxoncstderr
-error E1010: specs/lexer-edge-cases/stray-byte-order-mark-mid-file.maxon:3:2: Unexpected character '﻿'
+error E1010: specs/lexer-edge-cases/stray-byte-order-mark-mid-file.maxon:3:2: unexpected character '﻿': a name is ASCII letters, digits and '_', and any other character goes only in a comment or a string literal
 ```

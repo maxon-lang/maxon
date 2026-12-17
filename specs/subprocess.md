@@ -1995,7 +1995,7 @@ function main() returns ExitCode
 		argv.push("exit 7")
 	#endif
 	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 2
-	return result.exitCode() as ExitCode
+	return try result.exitCode() as ExitCode otherwise panic("result.exitCode() is not an exit code")
 end 'main'
 ```
 ```exitcode

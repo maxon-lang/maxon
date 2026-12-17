@@ -181,7 +181,6 @@ end 'main'
 ```
 
 <!-- test: error.assigning-to-the-binding-of-a-let-payload -->
-<!-- positions: moved -->
 Assigning to the binding of a payload reassigns a `let`.
 
 ```maxon
@@ -210,11 +209,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/let-union-payloads/error.assigning-to-the-binding-of-a-let-payload.maxon:21:19: 'cell' is a let and cannot be reassigned
+error E2013: specs/let-union-payloads/error.assigning-to-the-binding-of-a-let-payload.maxon:20:19: 'cell' is a let and cannot be reassigned
 ```
 
 <!-- test: error.assigning-to-the-binding-of-a-payload-under-a-var-scrutinee -->
-<!-- positions: moved -->
 A `var` scrutinee does not make a payload reassignable: every payload is a `let`.
 
 ```maxon
@@ -235,7 +233,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:13:20: 'level' is a let and cannot be reassigned
+error E2013: specs/let-union-payloads/error.assigning-to-the-binding-of-a-payload-under-a-var-scrutinee.maxon:12:20: 'level' is a let and cannot be reassigned
 ```
 
 <!-- test: error.let-before-a-payload -->
@@ -252,7 +250,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:7: Expected identifier but got 'let'
+error E2010: specs/let-union-payloads/error.let-before-a-payload.maxon:3:7: Expected ')' but got 'let'
 ```
 
 <!-- test: a-let-payload-read-into-a-var -->

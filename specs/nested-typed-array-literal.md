@@ -272,7 +272,6 @@ end 'main'
 ```
 
 <!-- test: nested-typed-array-literal.error.an-element-of-another-instance -->
-<!-- positions: moved -->
 An inner literal whose instance is not the declared element is still refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -289,11 +288,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:24: argument type mismatch for 'value': expected 'Ints', got 'Words'
+error E3005: specs/nested-typed-array-literal/nested-typed-array-literal.error.an-element-of-another-instance.maxon:11:24: argument type mismatch for 'value': expected 'Ints', got 'Words'
 ```
 
 <!-- test: nested-typed-array-literal.error.a-value-of-another-brand -->
-<!-- positions: moved -->
 Two aliases over one instance are two brands, and a literal element is judged exactly as `push` judges it: a `B` does not fit an `Array with A`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -312,11 +310,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:24: argument type mismatch for 'value': expected 'A', got 'B'
+error E3005: specs/nested-typed-array-literal/nested-typed-array-literal.error.a-value-of-another-brand.maxon:13:24: argument type mismatch for 'value': expected 'A', got 'B'
 ```
 
 <!-- test: nested-typed-array-literal.error.push-refuses-the-same-brand -->
-<!-- positions: moved -->
 The `push` spelling of the same store is refused in the same words.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -336,11 +333,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:7: argument type mismatch for 'value': expected 'A', got 'B'
+error E3005: specs/nested-typed-array-literal/nested-typed-array-literal.error.push-refuses-the-same-brand.maxon:14:7: argument type mismatch for 'value': expected 'A', got 'B'
 ```
 
 <!-- test: nested-typed-array-literal.error.an-outer-literal-of-another-brand-at-a-declared-slot -->
-<!-- positions: moved -->
 An outer literal with no head takes the declared slot's instance, so its elements are judged against the slot's brand.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -364,7 +360,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:16: argument type mismatch for 'value': expected 'A', got 'B'
+error E3005: specs/nested-typed-array-literal/nested-typed-array-literal.error.an-outer-literal-of-another-brand-at-a-declared-slot.maxon:19:16: argument type mismatch for 'value': expected 'A', got 'B'
 ```
 
 <!-- test: nested-typed-array-literal-an-unbranded-literal-fits-either-brand -->

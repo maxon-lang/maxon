@@ -919,7 +919,6 @@ end 'main'
 ### The `__ManagedMemory` mutators are not `Array` methods, and a `let` receiver says so
 
 <!-- test: error.managed-memory-mutator-is-not-an-array-method -->
-<!-- positions: moved -->
 
 `__ManagedMemory` IS an `Array with Byte`, so a `__ManagedMemory` member necessarily arrives on
 an array receiver and can only be gated on that INSTANCE. `setLength`/`setByte` are therefore dispatched only
@@ -940,7 +939,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:8: Unsupported: `Array` member 'setLength' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.managed-memory-mutator-is-not-an-array-method.maxon:8:8: Unsupported: `Array` member 'setLength' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
 ```
 
 ### An element size the compiler has no element TYPE for is refused, not silently truncated
@@ -1578,7 +1577,6 @@ end 'main'
 
 <!-- test: error.byte-at-without-try -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 ⭐ **THE SAME E3057 RULE, THE `__ManagedMemory` FAMILY'S NOUN.** `byteAt` throws
@@ -2096,7 +2094,6 @@ buffer, and the declaration is doing all the work.
 
 <!-- test: error.declared-parameter-has-the-buffer-surface -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 `count` is an `Array` member and not a buffer one, so a parameter declared `__ManagedMemory` is refused it —
@@ -2189,7 +2186,6 @@ end 'main'
 
 <!-- test: error.declared-field-has-the-buffer-surface -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 The FIELD spelling. The bit rides `StructLayout` beside the field's declared type, in the column the SWEEP
@@ -2247,7 +2243,6 @@ typealias Integer = int(i64.min to i64.max)
 ### The `Array` roster is DERIVED from the arms it describes
 
 <!-- test: error.array-roster-names-managed-and-not-create -->
-<!-- positions: moved -->
 
 ⭐⭐ **THE CASE WHOSE PURPOSE IS THE LIST ITSELF**, so an edit to `arraySurfaceMemberNames` has a
 test that speaks for it rather than only `maxoncstderr` blocks that happen to quote it. A HAND-WRITTEN refusal literal can
@@ -2278,11 +2273,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:13: Unsupported: `Array` member 'frobnicate' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.array-roster-names-managed-and-not-create.maxon:9:13: Unsupported: `Array` member 'frobnicate' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.a-static-through-an-instance-answers-the-same-for-array-and-for-a-user-type -->
-<!-- positions: moved -->
 
 ⭐⭐ **`Array` AND A USER `type` GIVE THE IDENTICAL ANSWER TO A STATIC REACHED THROUGH AN INSTANCE.**
 `arr.create()` is an ordinary call to a corpus `static` and takes the ordinary door: the receiver is prepended
@@ -2329,8 +2323,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:16:10: 'Array.create' expects 0 argument(s) but 1 were provided
-error E3036: <fragment>:18:8: 'P.make' expects 0 argument(s) but 1 were provided
+error E3036: specs/managed-memory-methods/error.a-static-through-an-instance-answers-the-same-for-array-and-for-a-user-type.maxon:17:10: 'Array.create' is a static function, which has no receiver: call it on the type, not on a value
+error E3036: specs/managed-memory-methods/error.a-static-through-an-instance-answers-the-same-for-array-and-for-a-user-type.maxon:19:8: 'P.make' expects 0 argument(s) but 1 were provided
 ```
 
 ### The buffer surface rides a SLOT, so a tuple element and an array element carry it
@@ -2683,7 +2677,6 @@ end 'main'
 ```
 
 <!-- test: error.managed-field-chain-does-not-mark-the-array -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 And the surface does NOT flow back onto the receiver: after `arr.managed.length()`, `arr` is still an
@@ -2702,7 +2695,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:10:18: Unsupported: `Array` member 'length' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.managed-field-chain-does-not-mark-the-array.maxon:11:18: Unsupported: `Array` member 'length' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: managed-field-as-a-value-binds-serves-the-roster-and-drops-once -->
@@ -2753,7 +2746,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.managed-field-as-a-value-does-not-mark-the-array -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 The VALUE form's surface mark rides the value `.managed` MINTS, never the receiver — the same property the
@@ -2773,7 +2765,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:9:27: Unsupported: `Array` member 'length' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.managed-field-as-a-value-does-not-mark-the-array.maxon:10:27: Unsupported: `Array` member 'length' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: managed-field-on-a-value-receiver-binds-and-serves-the-roster -->
@@ -2795,7 +2787,6 @@ end 'main'
 ```
 
 <!-- test: error.managed-field-alone-is-not-a-statement -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 The value form is claimed in EXPRESSION position only. A statement of it would build a buffer reference and
@@ -2814,7 +2805,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:2: Unsupported: identifier statement
+error E2015: specs/managed-memory-methods/error.managed-field-alone-is-not-a-statement.maxon:9:2: Unsupported: identifier statement: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='
 ```
 
 <!-- test: managed-field-as-a-value-releases-in-every-forking-region -->
@@ -3131,7 +3122,6 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-slot-of-byte-arrays-keeps-the-array-surface -->
-<!-- positions: moved -->
 
 ⭐⭐ **THE OVER-ACCEPTANCE CONTROL FOR THE ALIAS SLOT.** `Array with ByteArray` and
 `Array with __ManagedMemory` share one `GenericInstanceId`, so the slot's element surface may not be keyed on
@@ -3154,7 +3144,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:11: Unsupported: `Array` member 'length' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.a-tuple-slot-of-byte-arrays-keeps-the-array-surface.maxon:8:11: Unsupported: `Array` member 'length' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-tuple-slot-of-byte-arrays-still-serves-count -->
@@ -3314,7 +3304,6 @@ end 'seed'
 
 <!-- test: error.a-sibling-files-alias-in-a-tuple-slot-is-refused-alias-file-first -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE HEADLINE CASE. Without the refusal this program COMPILES AND RUNS** — `make().0` is served the
@@ -3353,7 +3342,6 @@ error E2015: <fragment>:20:12: Unsupported: `Array` member 'length' — the comp
 
 <!-- test: error.a-sibling-files-alias-in-a-tuple-slot-is-refused-alias-file-last -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 ⚠ **THE OTHER ORDER — the identical program, its two files declared the other way round.** This order is refused even without the refusal
@@ -3876,7 +3864,6 @@ end 'main'
 
 <!-- test: error.a-buffer-alias-at-a-struct-field-refuses-an-array-member -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 The refusal half. `count` is an `Array` member and not a buffer one, so the field is refused it — and refused
@@ -3905,7 +3892,6 @@ error E2015: <fragment>:15:15: Unsupported: `__ManagedMemory` member 'count' —
 ```
 
 <!-- test: error.an-array-alias-at-a-struct-field-keeps-the-array-surface -->
-<!-- positions: moved -->
 
 ⭐⭐ **THE OVER-ACCEPTANCE CONTROL, and it is the load-bearing one.** `__ManagedMemory with Byte` and
 `Array with Byte` intern to the IDENTICAL instance, so this field's `MaxonType` is the very one the case
@@ -4380,7 +4366,6 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-arguments-array-spelling-keeps-the-array-surface -->
-<!-- positions: moved -->
 
 ⭐⭐ **THE OVER-ACCEPTANCE CONTROL, and the whole reason the fact may not live on the instance.** This is
 the identical program at the identical `GenericInstanceId`; only the ARGUMENT's spelling differs, and it
@@ -4549,7 +4534,6 @@ end 'main'
 ```
 
 <!-- test: error.an-inner-alias-return-over-a-byte-array-keeps-the-array-surface -->
-<!-- positions: moved -->
 
 The two-hop over-acceptance control. Both hops are the same one `GenericInstanceId` pair as the one-hop
 case, so a rule that leaked at either of them would serve the buffer's roster here.
@@ -4589,7 +4573,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:32:25: Unsupported: `Array` member 'length' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.an-inner-alias-return-over-a-byte-array-keeps-the-array-surface.maxon:33:25: Unsupported: `Array` member 'length' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-two-hop-byte-array-argument-still-serves-count -->
@@ -4637,7 +4621,6 @@ end 'main'
 ## The two buffer members the corpus keeps to itself
 
 <!-- test: error.buffer-toCString-is-library-tier -->
-<!-- positions: moved -->
 ### `toCString()` is LIBRARY-TIER
 
 A user file never reaches this member: the `.managed` read that would hand it a buffer is refused first, with

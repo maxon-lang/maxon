@@ -221,7 +221,6 @@ end 'main'
 ```
 
 <!-- test: error.get-at-a-constant-index-past-the-size-is-refused -->
-<!-- positions: moved -->
 A constant index beyond the fixed size is refused at compile time.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -236,7 +235,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:21: Value 5 is outside the range of the indices of 'FixedArray with 2' (int(0 to 1))
+error E3005: specs/fixed-array/error.get-at-a-constant-index-past-the-size-is-refused.maxon:8:25: Value 5 is outside the range of the indices of 'FixedArray with 2' (int(0 to 1))
 ```
 
 <!-- test: set-out-of-bounds-throws -->
@@ -264,7 +263,6 @@ end 'main'
 ```
 
 <!-- test: error.set-at-a-constant-index-past-the-size-is-refused -->
-<!-- positions: moved -->
 A constant index beyond the fixed size is refused at compile time for a write too.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -278,7 +276,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:8: Value 5 is outside the range of the indices of 'FixedArray with 2' (int(0 to 1))
+error E3005: specs/fixed-array/error.set-at-a-constant-index-past-the-size-is-refused.maxon:8:12: Value 5 is outside the range of the indices of 'FixedArray with 2' (int(0 to 1))
 ```
 
 <!-- test: single-element -->
@@ -385,7 +383,7 @@ function main() returns ExitCode
 	v.set(3, value: 40)
 	let a = v.get(0)
 	let b = v.get(3)
-	return a + b
+	return try (a + b) as ExitCode otherwise panic("a + b is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -764,7 +762,6 @@ end 'main'
 ```
 
 <!-- test: error.wrong-size-fixed-array-argument -->
-<!-- positions: moved -->
 The size is part of the type, so a differently-sized fixed array is not a widening — it is a different
 type, and passing one where the other is declared is refused rather than silently accepted.
 ```maxon
@@ -784,11 +781,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:9: argument type mismatch for 'v': expected 'Vec4', got 'Vec3'
+error E3005: specs/fixed-array/error.wrong-size-fixed-array-argument.maxon:14:9: argument type mismatch for 'v': expected 'Vec4', got 'Vec3'
 ```
 
 <!-- test: error.same-size-aliases-are-two-brands -->
-<!-- positions: moved -->
 Two names for one size are one INSTANCE under two brands, and the brand is the type: a `Triple` does
 not reach a `Vec3` parameter unasked (`nominal-generic-alias.md`).
 ```maxon
@@ -811,7 +807,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:13:10: argument type mismatch for 'v': expected 'Vec3', got 'Triple'
+error E3005: specs/fixed-array/error.same-size-aliases-are-two-brands.maxon:15:10: argument type mismatch for 'v': expected 'Vec3', got 'Triple'
 ```
 
 <!-- test: same-size-aliases-cross-through-as -->
@@ -852,7 +848,6 @@ than by luck: `dispatchMethodOnReceiver`'s array arm tests `isArrayInstanceAt`, 
 and a `FixedArray`'s base is not an `Array`'s. All five growth spellings are pinned.
 
 <!-- test: error.push-is-refused-off-the-declaration -->
-<!-- positions: moved -->
 The spelling `W86` named first, and the one a hijacked receiver would have ANSWERED rather than refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -866,11 +861,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:7:4: Type 'FixedArray' has no method named 'push'
+error E4006: specs/fixed-array/error.push-is-refused-off-the-declaration.maxon:8:4: Type 'FixedArray' has no method named 'push'
 ```
 
 <!-- test: error.resize-is-refused-off-the-declaration -->
-<!-- positions: moved -->
 The growth spelling that, served, would let `resize(9)` then `count()` answer **9** — a three-element
 type grown to nine with no diagnostic.
 ```maxon
@@ -885,11 +879,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:7:4: Type 'FixedArray' has no method named 'resize'
+error E4006: specs/fixed-array/error.resize-is-refused-off-the-declaration.maxon:8:4: Type 'FixedArray' has no method named 'resize'
 ```
 
 <!-- test: error.clear-is-refused-off-the-declaration -->
-<!-- positions: moved -->
 `clear` empties the record. A fixed-size container whose `count()` could reach 0 is not fixed.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -903,11 +896,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:7:4: Type 'FixedArray' has no method named 'clear'
+error E4006: specs/fixed-array/error.clear-is-refused-off-the-declaration.maxon:8:4: Type 'FixedArray' has no method named 'clear'
 ```
 
 <!-- test: error.insert-is-refused-off-the-declaration -->
-<!-- positions: moved -->
 ⚠ **`insert` AND `remove` ARE REFUSED WITHOUT BEING LISTED ANYWHERE.** Neither is declared, so neither
 is served — no typed-out list of refused members exists to drift.
 ```maxon
@@ -922,11 +914,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:7:8: Type 'FixedArray' has no method named 'insert'
+error E4006: specs/fixed-array/error.insert-is-refused-off-the-declaration.maxon:8:8: Type 'FixedArray' has no method named 'insert'
 ```
 
 <!-- test: error.remove-is-refused-off-the-declaration -->
-<!-- positions: moved -->
 The second of that pair, and the one that SHRINKS.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -939,11 +930,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:7:15: Type 'FixedArray' has no method named 'remove'
+error E4006: specs/fixed-array/error.remove-is-refused-off-the-declaration.maxon:8:15: Type 'FixedArray' has no method named 'remove'
 ```
 
 <!-- test: error.a-bare-growth-call-inside-an-extension-body-is-refused -->
-<!-- positions: moved -->
 ⛔⛔ **THE SECOND ENTRANCE `W86`'s LANDMINE COULD HAVE COME IN BY, AND IT IS SHUT FOR A DIFFERENT REASON
 FROM THE FIVE ABOVE.** `implicitSelfTakesTheArrayRoster` gives a BARE call inside a container's own body
 the ARRAY roster, which is what makes `stdlib/Array.maxon`'s own `containsSequence(sequence)` reach `get`. Its gate
@@ -969,12 +959,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:7:3: call to undefined function 'push'
+error E3004: specs/fixed-array/error.a-bare-growth-call-inside-an-extension-body-is-refused.maxon:8:3: call to undefined function 'push'
 ```
 
 <!-- test: error.the-buffer-under-a-fixed-array-is-still-the-buffer -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **THE THIRD ENTRANCE.** `bufferSurfaceOfDeclaredRecord` deliberately RETYPES a sized container's
 `managed` read to `Array with Element`, so that `stdlib/FixedArray.maxon`'s own `FixedArrayIter.create(managed)`
@@ -1100,7 +1089,6 @@ end 'main'
 
 <!-- test: error.a-write-through-a-let-fixed-array-literal-is-refused-off-the-declaration -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1242,7 +1230,6 @@ a=10 b=7 zero=0 count=4
 ```
 
 <!-- test: error.a-managed-instantiation-of-a-fixed-array-field-is-refused -->
-<!-- positions: moved -->
 A type parameter can be instantiated at a managed type, whose zero is not a value, so a `create()` over one is refused (E3106) at the `create()` that would publish its slots — not at the instantiation, and not at run time. A managed element starts from `create(n, value:)` instead.
 
 ⚠ **THE REFUSAL IS A STATED POSITION RATHER THAN AN OVERSIGHT.** A zeroed slot is a value for a trivial element and a NULL for a managed one, so the shared body's `create()` could publish an array whose `count()` answers 4 while every `get` reports an empty slot. This extends the position the compiler holds for a CONCRETE managed element (see `error.a-concrete-managed-element-is-refused` below) to the instantiated case, so the two arms of one rule agree.
@@ -1270,11 +1257,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:21: 'FixedArray.create' cannot publish slots of a type parameter: 'StrHolder' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.a-managed-instantiation-of-a-fixed-array-field-is-refused.maxon:9:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: error.an-enum-instantiation-whose-raw-values-exclude-zero-refuses-a-fixed-array-field -->
-<!-- positions: moved -->
 The shared body publishes zeroed slots for every instantiation, so an instantiation at an enum whose raw values exclude 0 refuses it as a concrete `FixedArray with 4 Level` is refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1305,11 +1291,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:15:21: 'FixedArray.create' cannot publish slots of a type parameter: 'LevelHolder' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.an-enum-instantiation-whose-raw-values-exclude-zero-refuses-a-fixed-array-field.maxon:14:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: error.a-zero-excluding-alias-instantiation-refuses-a-fixed-array-field -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1336,7 +1321,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:11:21: 'FixedArray.create' cannot publish slots of a type parameter: 'PercentHolder' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.a-zero-excluding-alias-instantiation-refuses-a-fixed-array-field.maxon:11:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: an-enum-instantiation-with-a-zero-case-keeps-a-fixed-array-field -->
@@ -1374,7 +1359,6 @@ end 'main'
 ```
 
 <!-- test: error.one-zero-excluding-instantiation-refuses-the-shared-body -->
-<!-- positions: moved -->
 The rule is existential here as it is for a managed instantiation: a trivial instantiation that admits 0 standing beside the enum does not buy the body back.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1408,7 +1392,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:15:21: 'FixedArray.create' cannot publish slots of a type parameter: 'LevelHolder' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.one-zero-excluding-instantiation-refuses-the-shared-body.maxon:14:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: a-fixed-array-literal-publishes-no-zero-slot -->
@@ -1436,7 +1420,6 @@ high high
 ```
 
 <!-- test: error.a-contested-alias-instantiation-that-excludes-zero-refuses-a-fixed-array-field -->
-<!-- positions: moved -->
 `Count` is the standard library's `int(0 to u64.max)`, which admits 0, and this program declares its own `Count` that does not. The program's instantiation means its own declaration, so the body is refused although the library's declaration of the name admits 0.
 ```maxon
 typealias Count = int(1 to 9)
@@ -1462,11 +1445,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:21: 'FixedArray.create' cannot publish slots of a type parameter: 'CountHolder' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.a-contested-alias-instantiation-that-excludes-zero-refuses-a-fixed-array-field.maxon:9:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: error.a-library-tier-fixed-array-field-is-refused-for-a-zero-excluding-instantiation -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The refusal of a `FixedArray with N <type parameter>` field holds in every tier.
 ```maxon
@@ -1498,11 +1480,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:15:21: 'FixedArray.create' cannot publish slots of a type parameter: 'LevelHolder' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.a-library-tier-fixed-array-field-is-refused-for-a-zero-excluding-instantiation.maxon:14:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: error.a-nested-generic-instantiation-refuses-the-inner-fixed-array-field -->
-<!-- positions: moved -->
 `Outer` holds a `Holder with T` and is itself instantiated at `Level`; the only `Holder` row that exists is the one `Outer with Level` substitutes into its inner alias, which no author wrote.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1546,11 +1527,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:15:21: 'FixedArray.create' cannot publish slots of a type parameter: 'LevelOuter' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.a-nested-generic-instantiation-refuses-the-inner-fixed-array-field.maxon:14:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: error.one-managed-instantiation-refuses-the-shared-body -->
-<!-- positions: moved -->
 The body is compiled ONCE and serves every instantiation, so the rule is EXISTENTIAL: one managed
 instantiation refuses it, and a trivial instantiation standing beside it does not buy it back.
 ```maxon
@@ -1580,11 +1560,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:21: 'FixedArray.create' cannot publish slots of a type parameter: 'StrHolder' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.one-managed-instantiation-refuses-the-shared-body.maxon:9:21: 'FixedArray.create' cannot publish slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: error.a-managed-instantiation-another-file-reaches-refuses-the-shared-body-holder-first -->
-<!-- positions: moved -->
 The same rule when the managed instantiation is written nowhere: `Holder with String` exists only because a
 SECOND file builds an `Outer with String`, whose field is a `Holder` over `Outer`'s own parameter. The body is
 refused whichever file is parsed first — an instantiation is a fact about the program, not about the files
@@ -1627,11 +1606,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:11:21: 'FixedArray.create' cannot publish slots of a type parameter: 'StrOuter' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.a-managed-instantiation-another-file-reaches-refuses-the-shared-body-holder-first.maxon:10:21: 'FixedArray.create' cannot publish slots of a type parameter: 'T' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: error.a-managed-instantiation-another-file-reaches-refuses-the-shared-body-use-first -->
-<!-- positions: moved -->
 ```maxon
 // --- file: a_use.maxon
 typealias StrOuter = Outer with String
@@ -1670,7 +1648,7 @@ export type Outer uses T
 end 'Outer'
 ```
 ```maxoncstderr
-error E3106: <fragment>:19:21: 'FixedArray.create' cannot publish slots of a type parameter: 'StrOuter' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+error E3106: specs/fixed-array/error.a-managed-instantiation-another-file-reaches-refuses-the-shared-body-use-first.maxon:18:21: 'FixedArray.create' cannot publish slots of a type parameter: 'T' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'
 ```
 
 <!-- test: a-fixed-array-in-an-extension-body-over-an-associated-type -->
@@ -1735,7 +1713,6 @@ error E3106: <fragment>:5:10: 'FixedArray.create' cannot publish slots of 'Strin
 ```
 
 <!-- test: error.a-service-handle-element-is-refused -->
-<!-- positions: moved -->
 A `<Service>.handle` is a pointer to a cown box, so `Slots.create()` would publish null handles that a send dereferences. It is refused as a `String` is, and the array starts from `create(value: h)` instead.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -1794,7 +1771,6 @@ end 'main'
 ```
 
 <!-- test: error.a-handle-of-a-type-nothing-spawns-is-an-unknown-fixed-array-element -->
-<!-- positions: moved -->
 Without a `spawn` there is no `Worker.handle` to hold, so the element is an unknown type and not a type judged for a zero value.
 ```maxon
 export typealias Digit = int(0 to 9)
@@ -1817,12 +1793,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3011: <fragment>:14:37: Unknown type 'Worker.handle'
+error E3011: specs/fixed-array/error.a-handle-of-a-type-nothing-spawns-is-an-unknown-fixed-array-element.maxon:14:37: Unknown type 'Worker.handle': 'Worker' is no service, so nothing spawns it
 ```
 
 <!-- test: error.an-element-that-is-neither-scalar-nor-managed-is-refused -->
 <!-- skip: language difference: a fixed array holds an element of any type that has a zero value, and its create() refuses one that has none (E3106), where maxon refuses at the alias an element that is neither scalar nor managed (E2015) (docs/DIFFERENCES.md: FixedArray) -->
-<!-- positions: moved -->
 An element must be an integer, a bool, a float or a managed value. A `Promise` is none of them, so the alias over it is E2015, before any slot is published.
 ```maxon
 typealias Count = int(0 to 100)
@@ -2024,7 +1999,6 @@ end 'main'
 ```
 
 <!-- test: error.a-value-label-inside-a-braced-argument-is-not-a-value-fill -->
-<!-- positions: moved -->
 A `value:` that sits inside a struct literal in the length argument labels a field, not the fill, so the plain `create` rule applies: `Level` has no zero and `Levels.create(n)` is E3106.
 ```maxon
 typealias Level = int(1 to 9)
@@ -2046,11 +2020,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:16: 'FixedArray.create' cannot publish slots of 'Level': every slot is zero and zero is not a value of 'Level'
+error E3106: specs/fixed-array/error.a-value-label-inside-a-braced-argument-is-not-a-value-fill.maxon:11:16: 'FixedArray.create' cannot publish slots of 'Level': every slot is zero and zero is not a value of 'Level'
 ```
 
 <!-- test: error.a-value-label-inside-a-braced-argument-is-not-a-type-sized-value-fill -->
-<!-- positions: moved -->
 A type-sized alias states its length, so a length argument is E3194 however the argument is written, and a braced `value:` is not the fill; `Level` has no zero, so the plain `create` rule is asked first and refuses with E3106.
 ```maxon
 typealias Level = int(1 to 9)
@@ -2072,7 +2045,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:10:14: 'FixedArray.create' cannot publish slots of 'Level': every slot is zero and zero is not a value of 'Level'
+error E3106: specs/fixed-array/error.a-value-label-inside-a-braced-argument-is-not-a-type-sized-value-fill.maxon:11:14: 'FixedArray.create' cannot publish slots of 'Level': every slot is zero and zero is not a value of 'Level'
 ```
 
 <!-- test: refill-overwrites-every-element-in-place -->
@@ -2942,7 +2915,6 @@ name1 name2 name9
 ```
 
 <!-- test: error.a-type-sized-managed-element-has-no-zero -->
-<!-- positions: moved -->
 ```maxon
 typealias Trio = FixedArray with 3 String
 
@@ -2956,7 +2928,6 @@ error E3106: <fragment>:5:13: 'FixedArray.create' cannot publish slots of 'Strin
 ```
 
 <!-- test: error.a-value-form-needs-a-length-on-a-runtime-sized-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -2968,7 +2939,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3194: <fragment>:6:16: 'Buf' states no length in its type, so 'create' needs one: write 'Buf.create(n)'
+error E3194: specs/fixed-array/error.a-value-form-needs-a-length-on-a-runtime-sized-alias.maxon:7:16: 'Buf' states no length in its type, so 'create' needs one: write 'Buf.create(n)'
 ```
 
 ## A Sized Container's Buffer May Not Change Its Own Length
@@ -2997,7 +2968,6 @@ cannot produce; this refusal costs nothing at runtime and closes the seam one le
 
 <!-- test: error.a-sized-containers-buffer-may-not-be-cleared -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 **ENTRANCE A — the bare `managed` read inside an `extension FixedArray`**, the primary shape. `managed` is
 not exported, so this is the shortest spelling that reaches the record.
@@ -3024,7 +2994,6 @@ error E2015: <fragment>:7:11: Unsupported: `__ManagedMemory` member 'clear' — 
 
 <!-- test: error.a-sized-containers-buffer-may-not-be-relengthened -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `setLength` is the member the measurement caught moving the length furthest — `grow(64)` then
 `setLength(64)` read `count=3 walked=64 g40=0`.
@@ -3051,7 +3020,6 @@ error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'setLength' 
 
 <!-- test: error.a-sized-containers-buffer-may-not-lose-an-element -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `remove` shrinks by one and slides the tail — 5 to 4.
 ```maxon
@@ -3077,7 +3045,6 @@ error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'remove' —
 
 <!-- test: error.a-sized-containers-buffer-may-not-be-appended-to -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⭐ **THIS CASE ALSO PRE-EMPTS A COMPILER PANIC, AND THAT IS A CONSEQUENCE OF THE REFUSAL RATHER THAN ITS
 POINT.** The refusal here runs AHEAD of `parseArrayAppend`, so the path
@@ -3119,7 +3086,6 @@ error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'append' —
 
 <!-- test: error.the-chained-self-managed-reaches-the-same-refusal -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 **ENTRANCE B — `self.managed`, which mints NO value to mark** and passes the surface along the dispatch
 instead (`viaManagedField`). It is a different carrier from entrance A and is closed separately; open,
@@ -3147,7 +3113,6 @@ error E2015: <fragment>:7:16: Unsupported: `__ManagedMemory` member 'clear' — 
 
 <!-- test: error.a-local-bound-to-the-buffer-reaches-the-same-refusal -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 **ENTRANCE C — the buffer bound to a local first.** The compiler has no stack slots, so `m` binds to the
 surface's own `ValueId` and the value mark answers for it; the case exists because that is a PROPERTY
@@ -3177,7 +3142,6 @@ error E2015: <fragment>:8:5: Unsupported: `__ManagedMemory` member 'clear' — t
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-return-it -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 ⛔⛔ **ENTRANCE D — THE RECORD LEAVING BY `return`, FROM A USER FILE.** A user extension cannot reach a
 fixed array's record at all, so it cannot hand it out either. The first raw door in this program is the
 signature: `returns ElementMemory` names the raw buffer type (`ElementMemory` is `__ManagedMemory with
@@ -3266,7 +3230,6 @@ end 'main'
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-pass-it-to-a-helper -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 ⛔⛔ **ENTRANCE E — THE ARGUMENT DIRECTION OF D.** An `extension FixedArray` whose `bust()` is `wipe(managed)`
 and whose `wipe(m ElementMemory)` is `m.clear()` would leave the type saying 3 while the walk finds nothing
 (`count=3 walked=0`). From a user file it never gets that far: the bare `managed` in `bust()` is the first
@@ -3370,7 +3333,6 @@ at its first raw door by **E3185**, before any value of the record exists to car
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-push-it-into-a-container -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 **ROUTE F — THE RECORD AS A CONTAINER'S ELEMENT.** `Array with ElementMemory` would hold the record, and
 `get` would hand it back with no mark. The first raw door is the element type in the extension's
 `typealias`.
@@ -3402,7 +3364,6 @@ error E3185: <fragment>:6:30: 'ElementMemory' named outside the library tiers: t
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-put-it-in-a-tuple -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 **ROUTE G — THE RECORD AS A TUPLE SLOT**, which needs no container type spelled anywhere: two tokens of
 punctuation would launder the mark. The only raw door is the bare `managed` inside the tuple, and it is
 refused there.
@@ -3429,7 +3390,6 @@ error E3185: <fragment>:7:12: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-store-it-in-a-field -->
-<!-- positions: moved -->
 **ROUTE H — THE RECORD ASSIGNED INTO A GROWABLE `Array`'s OWN `managed` FIELD.** The growable record's
 buffer carries no sized mark, so every length writer would be served on it. The first raw door is the
 `.managed` on the assignment's target, `a.managed`, ahead of the bare `managed` it would be assigned.
@@ -3455,12 +3415,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:10:5: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
+error E3185: specs/fixed-array/error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-store-it-in-a-field.maxon:11:5: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
 ```
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-hand-it-to-a-generic -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 ⛔⛔ **ROUTE I — THE RECORD THROUGH A USER'S OWN GENERIC.** A nine-line `Box uses T` would take the record
 in and hand it straight back out with no mark on it. From a user file the extension cannot spell the
 instantiation: `Box with ElementMemory` names the raw buffer type, and that is the first raw door.
@@ -3569,7 +3528,6 @@ facts:
 
 <!-- test: error.a-buffer-through-a-ternary-reaches-the-same-refusal -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 **ROUTE J — THE TERNARY MERGE.** The degenerate `x if c else x` is deliberate: both edges are the same
 expression, so nothing about the program needs two answers — only the phi's fresh `ValueId` could give one.
@@ -3597,7 +3555,6 @@ error E2015: <fragment>:8:5: Unsupported: `__ManagedMemory` member 'clear' — t
 
 <!-- test: error.a-buffer-through-a-try-fallback-reaches-the-same-refusal -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 **ROUTE K — THE `try … otherwise` MERGE**, which needs no second spelling of the record at all: the ok
 edge is a legal `slice` and only the FALLBACK is the record, so a rule that looked at either edge alone
@@ -3885,7 +3842,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:13:10: typealias 'Pair' is not exported
+error E3008: specs/fixed-array/error.a-fixed-array-from-head-another-file-keeps-private-is-refused.maxon:13:10: 'Pair' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
 <!-- test: a-let-fixed-array-read-is-range-known -->
@@ -3946,7 +3903,6 @@ error E3207: <fragment>:4:2: 'set' writes its receiver (line 137: `try managed.s
 ```
 
 <!-- test: error.the-name-vector-is-not-a-builtin -->
-<!-- positions: moved -->
 The fixed-size type is `FixedArray`. `Vector` names no builtin, so `Vector with 3 Int` does not parse as
 a sized instance: the size `3` stands where a type argument is expected.
 ```maxon
@@ -3960,7 +3916,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:27: Expected 'a type' but got '3'
+error E2010: specs/fixed-array/error.the-name-vector-is-not-a-builtin.maxon:4:27: Expected 'a type' but got '3'
 ```
 
 ## A Fixed Array Beside Counted Records
@@ -4198,7 +4154,6 @@ end 'main'
 ```
 
 <!-- test: error.a-runtime-sized-bare-get-requires-try -->
-<!-- positions: moved -->
 No index is proven inside a length the type does not state, so a bare `get` is E3057.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4217,7 +4172,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:11:18: throwing function requires try: 'stdlib.FixedArray.get'
+error E3057: specs/fixed-array/error.a-runtime-sized-bare-get-requires-try.maxon:12:21: 'buf.get(0)' needs 0 < buf.count(), which is not known here: guard it with 'if 0 < buf.count()', or check it with 'try buf.get(0) otherwise …'
 ```
 
 <!-- test: runtime-sized-runtime-zero-length -->
@@ -4437,7 +4392,6 @@ end 'main'
 ```
 
 <!-- test: error.a-type-sized-create-takes-no-length -->
-<!-- positions: moved -->
 The length is in the type, so `create` takes no argument.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4450,11 +4404,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3194: <fragment>:6:15: 'Vec3' states its length in its type (FixedArray with 3 Int), so 'create' takes no length: write 'Vec3.create()' or 'Vec3.create(value: v)'
+error E3194: specs/fixed-array/error.a-type-sized-create-takes-no-length.maxon:7:15: 'Vec3' states its length in its type (FixedArray with 3 Int), so 'create' takes no length: write 'Vec3.create()' or 'Vec3.create(value: v)'
 ```
 
 <!-- test: error.a-runtime-sized-create-needs-a-length -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -4466,11 +4419,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3194: <fragment>:6:16: 'Buf' states no length in its type, so 'create' needs one: write 'Buf.create(n)'
+error E3194: specs/fixed-array/error.a-runtime-sized-create-needs-a-length.maxon:7:16: 'Buf' states no length in its type, so 'create' needs one: write 'Buf.create(n)'
 ```
 
 <!-- test: error.a-runtime-sized-create-takes-no-zeroed-argument -->
-<!-- positions: moved -->
 A fixed array is always zeroed and never grows, so there is no `zeroed:` argument; the growable `Array` has the unpublished buffer.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4483,11 +4435,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3194: <fragment>:6:16: 'Buf.create' takes a length and an optional 'value:': a fixed array never grows. Use 'Array.create(n, zeroed: false)' for a growable buffer
+error E3194: specs/fixed-array/error.a-runtime-sized-create-takes-no-zeroed-argument.maxon:7:16: 'Buf.create' takes a length and an optional 'value:': a fixed array never grows. Use 'Array.create(n, zeroed: false)' for a growable buffer
 ```
 
 <!-- test: error.push-is-refused-on-a-runtime-sized-fixed-array -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -4504,11 +4455,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:11:6: Type 'FixedArray' has no method named 'push'
+error E4006: specs/fixed-array/error.push-is-refused-on-a-runtime-sized-fixed-array.maxon:12:6: Type 'FixedArray' has no method named 'push'
 ```
 
 <!-- test: error.a-zero-excluding-element-under-create-n -->
-<!-- positions: moved -->
 The slots of `create(n)` are zero, and zero is not a value of `Positive`.
 ```maxon
 typealias Positive = int(1 to 100)
@@ -4521,11 +4471,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:6:12: 'FixedArray.create' cannot publish slots of 'Positive': every slot is zero and zero is not a value of 'Positive'
+error E3106: specs/fixed-array/error.a-zero-excluding-element-under-create-n.maxon:7:12: 'FixedArray.create' cannot publish slots of 'Positive': every slot is zero and zero is not a value of 'Positive'
 ```
 
 <!-- test: error.an-enum-element-whose-raw-values-exclude-zero-under-create-n -->
-<!-- positions: moved -->
 The slots of `create(n)` are zero, and zero names no case of `Level`.
 ```maxon
 enum Level
@@ -4569,7 +4518,6 @@ idle
 ```
 
 <!-- test: error.a-managed-element-under-create-n -->
-<!-- positions: moved -->
 ```maxon
 typealias Names = FixedArray with String
 
@@ -4583,7 +4531,6 @@ error E3106: <fragment>:5:14: 'FixedArray.create' cannot publish slots of 'Strin
 ```
 
 <!-- test: error.a-length-of-another-integer-type-names-the-cast -->
-<!-- positions: moved -->
 A length that may be negative is not an `ElementIndex` until a cast proves it, as for `Array.create(n)`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4598,7 +4545,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:12: argument type mismatch for 'count': expected 'ElementIndex', got 'FullRangeInt' — 'ElementIndex' does not hold every value of 'FullRangeInt': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
+error E3005: specs/fixed-array/error.a-length-of-another-integer-type-names-the-cast.maxon:9:16: argument type mismatch for 'count': expected 'ElementIndex', got 'FullRangeInt' — 'ElementIndex' does not hold every value of 'FullRangeInt': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
 ```
 
 <!-- test: a-constant-length-create-is-the-sized-type -->
@@ -4705,7 +4652,6 @@ end 'main'
 
 <!-- test: error.try-on-a-proven-index-of-a-constant-length-create -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 The array is a `FixedArray with 4 Int`, so slot 0 is proven and the `try` is E3055, exactly as on a `Vec4`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4723,7 +4669,6 @@ error E3055: <fragment>:7:14: try requires a throwing function: this `get` canno
 ```
 
 <!-- test: error.a-constant-index-past-a-constant-length -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -4736,11 +4681,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:17: Value 4 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
+error E3005: specs/fixed-array/error.a-constant-index-past-a-constant-length.maxon:8:21: Value 4 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
 <!-- test: error.a-constant-length-of-zero -->
-<!-- positions: moved -->
 A fixed array of zero constant length has nothing to hold: it is E2069, as `FixedArray with 0 Int` is.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4753,7 +4697,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2069: <fragment>:6:23: A `FixedArray` element count runs from 1 to 4294967295, and create's length is the constant 0
+error E2069: specs/fixed-array/error.a-constant-length-of-zero.maxon:7:23: A `FixedArray` element count runs from 1 to 4294967295, and create's length is the constant 0
 ```
 
 <!-- test: a-top-level-let-of-a-constant-length-create-is-sized -->
@@ -4825,7 +4769,6 @@ end 'main'
 ```
 
 <!-- test: error.a-runtime-sized-value-where-a-sized-one-is-declared -->
-<!-- positions: moved -->
 The widening runs one way. A runtime-sized value has no length in its type to satisfy a `Vec3`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4848,7 +4791,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:9: argument type mismatch for 'v': expected 'Vec3', got 'Buf' — a runtime-sized fixed array's length is not part of its type; build it with a constant length
+error E3005: specs/fixed-array/error.a-runtime-sized-value-where-a-sized-one-is-declared.maxon:18:9: argument type mismatch for 'v': expected 'Vec3', got 'Buf'
 ```
 
 <!-- test: error.fixed-array-with-a-constant-name-as-count -->
@@ -4957,7 +4900,6 @@ end 'main'
 ```
 
 <!-- test: error.a-runtime-sized-alias-is-not-built-by-a-struct-literal -->
-<!-- positions: moved -->
 A runtime-sized alias is built by `create(n)` alone. A struct literal of it is the refusal every record gets.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -4970,11 +4912,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3076: <fragment>:6:16: type 'Buf' can only be constructed from within its own methods; use a static factory method instead
+error E3076: specs/fixed-array/error.a-runtime-sized-alias-is-not-built-by-a-struct-literal.maxon:7:12: type 'Buf' can only be constructed from within its own methods; use a static factory method instead
 ```
 
 <!-- test: error.an-inner-runtime-sized-alias-literal-states-no-length -->
-<!-- positions: moved -->
 Inside the type that declares the alias, `Cells{}` would be an empty container for a growable `Array`; for a runtime-sized fixed array there is no length to build it at.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -5045,7 +4986,6 @@ end 'main'
 ```
 
 <!-- test: error.a-static-witness-reading-countof-Self-through-a-runtime-sized-alias -->
-<!-- positions: moved -->
 A `static` requirement is not dispatchable through a type parameter at all, so a witness table can never hand a runtime-sized instance a count that only a record could answer: the call is refused before any table is read.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -5087,7 +5027,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3116: <fragment>:23:15: 'Item.slots' is a `static` requirement, and a `static` member has no receiver to dispatch on — so the type parameter 'Item' cannot reach it. Call a `static` member on a concrete type
+error E3116: specs/fixed-array/error.a-static-witness-reading-countof-Self-through-a-runtime-sized-alias.maxon:24:15: 'Item.slots' is a `static` requirement, and a `static` member has no receiver to dispatch on — so the type parameter 'Item' cannot reach it. Call a `static` member on a concrete type
 ```
 
 <!-- test: a-conditional-joins-a-sized-and-a-runtime-sized-fixed-array-in-either-order -->
@@ -5220,7 +5160,6 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-length-above-the-largest-count -->
-<!-- positions: moved -->
 A constant length past `4294967295` cannot be a type's count either: it is E2069.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -5233,7 +5172,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2069: <fragment>:6:23: A `FixedArray` element count runs from 1 to 4294967295, and create's length is the constant 4294967296
+error E2069: specs/fixed-array/error.a-constant-length-above-the-largest-count.maxon:7:23: A `FixedArray` element count runs from 1 to 4294967295, and create's length is the constant 4294967296
 ```
 
 <!-- test: a-negative-runtime-length-panics-at-the-range-check -->
@@ -5264,7 +5203,6 @@ Stack trace:
 ```
 
 <!-- test: error.a-negative-constant-length-is-one-diagnostic -->
-<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -5276,7 +5214,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:12: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
+error E3005: specs/fixed-array/error.a-negative-constant-length-is-one-diagnostic.maxon:7:16: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
 ```
 
 <!-- test: runtime-sized-reached-through-a-witness-table-that-also-holds-a-static-requirement -->

@@ -150,7 +150,6 @@ end 'main'
 ```
 
 <!-- test: error-missing-param-name -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -168,7 +167,6 @@ error E2053: <fragment>:10:16: the second and later arguments must be named ('na
 ```
 
 <!-- test: error-unknown-param-name -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -186,7 +184,6 @@ error E3037: <fragment>:10:19: 'greet' has no parameter named 'person'
 ```
 
 <!-- test: error-first-arg-named -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -204,7 +201,6 @@ error E2052: <fragment>:10:13: the first argument cannot be named because its pa
 ```
 
 <!-- test: error-method-first-arg-named -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)

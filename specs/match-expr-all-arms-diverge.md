@@ -103,7 +103,6 @@ error E2015: specs/match-expr-all-arms-diverge/error.default-panic-is-the-only-a
 ```
 
 <!-- test: error.every-arm-throws -->
-<!-- positions: moved -->
 The other divergent keyword, and a mix of the two doors: a `throws` pattern arm and a `throws` default,
 inside a function that declares `throws`. The condition is "no arm reaches the merge", so which keyword
 diverged and which arm position it sat in make no difference to the answer.

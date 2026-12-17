@@ -2565,7 +2565,9 @@ A custom formatter is lent a `LogRecord`: a record as the logger made it.
 ### ExitCode
 
 `ExitCode` is the return type of `main`: `int(0 to u32.max)` on Windows and `int(0 to 255)` on Linux, macOS
-and WASI, matching what each platform can report.
+and WASI, matching what each platform can report. Each target checks a value going into `ExitCode` against its
+own range, and a computed value not proven inside it is converted with `try code as ExitCode otherwise …`,
+which builds on every target; a value of `ExitCode` is taken to lie anywhere in `0` to `u32.max`.
 
 ### Members
 
@@ -2821,7 +2823,7 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 | `close()` | — | — | Lets go of the host's hold on the process. The process itself is untouched. |
 
 `details()` says `ended` for a figure of a process that has ended, `denied` for one the host keeps from this user, and `unsupported` for one the
-host never gives; it never says 0. `signal` and `kill` throw `notFound` for a process that has ended (whether or not it has been waited for), and
+host never gives; it never says 0. `signal` and `kill` throw `notFound` for a process that has ended (whether or not it has been waited for) or whose exit is under way, and
 `notPermitted` for a process of another user or a protected one.
 
 `waitExit` blocks no thread, so a program that waits only for a process meets no deadlock. Any number of green threads may wait for one process,

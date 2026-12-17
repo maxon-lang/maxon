@@ -20,7 +20,6 @@ clause cannot spell either bound.
 ## Tests
 
 <!-- test: a-sendable-bound-refuses-a-plain-record -->
-<!-- positions: moved -->
 `Pool with Job` binds `T` to a mutable record the caller keeps, which a `sendable` bound refuses.
 
 ```maxon
@@ -51,7 +50,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:20:11: 'Job' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain record is shared with the caller; use `immutable Job`, or a value or a service handle
+error E3215: specs/regions-bounds/a-sendable-bound-refuses-a-plain-record.maxon:20:11: 'Job' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain value is shared with the caller; use `frozen with Job`, or a value or a service handle
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record -->
@@ -121,7 +120,6 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-a-unique-type -->
-<!-- positions: moved -->
 A `unique` value is never sendable as a type: whether it can be sent depends on the value.
 
 ```maxon
@@ -152,11 +150,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:20:11: 'Token' is `unique`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a unique value moves between owners instead of being shared; bound 'T' with `isolated` instead
+error E3215: specs/regions-bounds/a-sendable-bound-refuses-a-unique-type.maxon:20:11: 'Token' is `noncopyable`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a noncopyable value moves between owners instead of being shared; bound 'T' with `isolated` instead
 ```
 
 <!-- test: an-isolated-bound-refuses-a-plain-record -->
-<!-- positions: moved -->
 `Cell with Job` is a mutable record the caller keeps, which an `isolated` bound refuses.
 
 ```maxon
@@ -187,7 +184,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:20:11: 'Job' is not isolated, so it cannot be 'T' of 'Cell', which declares `where T implements isolated`: the bound takes a value, a service handle or a `unique` type
+error E3215: specs/regions-bounds/an-isolated-bound-refuses-a-plain-record.maxon:20:11: 'Job' is not isolated, so it cannot be 'T' of 'Cell', which declares `where T implements isolated`: the bound takes a value, a service handle or a `noncopyable` type
 ```
 
 <!-- test: an-isolated-bound-accepts-a-unique-type -->
@@ -228,7 +225,6 @@ end 'main'
 ```
 
 <!-- test: a-function-where-clause-cannot-spell-a-region-bound -->
-<!-- positions: moved -->
 A bound belongs to a generic type, where every instantiation is checked; a function's clause would be a bound nothing checks.
 
 ```maxon
@@ -242,11 +238,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:2:44: a function's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
+error E3215: specs/regions-bounds/a-function-where-clause-cannot-spell-a-region-bound.maxon:2:63: a function's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
 ```
 
 <!-- test: an-extension-where-clause-cannot-spell-a-region-bound -->
-<!-- positions: moved -->
 An extension's clause is no bound of the type either: an instance written elsewhere is checked against the type's own `where`, never against the clause of an extension that adds a conformance. The refusal is the one error: a call of the extension's method is no second.
 
 ```maxon
@@ -274,11 +269,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:13:51: an extension's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
+error E3215: specs/regions-bounds/an-extension-where-clause-cannot-spell-a-region-bound.maxon:14:51: an extension's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound -->
-<!-- positions: moved -->
 `Outer uses T` holds `Pool with T` and declares no bound on `T`, so the instance is refused once, where `Outer` writes it; `JobOuter` fills `T` with a plain record and adds no report.
 
 ```maxon
@@ -322,7 +316,6 @@ error E3215: <fragment>:21:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-generic-function-where-clause-with-a-bound-is-refused-at-its-template -->
-<!-- positions: moved -->
 A generic function whose `where` clause bounds `T` with `isolated` is refused where it is declared, with the same rule as an extension's.
 
 ```maxon
@@ -347,7 +340,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:12:40: a function's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
+error E3215: specs/regions-bounds/a-generic-function-where-clause-with-a-bound-is-refused-at-its-template.maxon:12:59: a function's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
 ```
 
 <!-- test: a-sendable-bound-refuses-a-container-instance-named-through-a-conformance-an-extension-gives -->

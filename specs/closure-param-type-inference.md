@@ -114,7 +114,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:17: argument type mismatch for 'transform': expected 'fn(int) returns int', got 'fn(Integer, Integer) returns int'
+error E3005: specs/closure-param-type-inference/error-a-fully-typed-transform-of-the-wrong-arity-is-still-refused.maxon:6:17: the closure takes 2 parameter(s), and 'fn(Integer) returns Integer' takes 1; give it one for each
 ```
 
 <!-- test: error-a-transform-that-declares-no-parameter-is-refused-too -->
@@ -130,11 +130,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:5:17: argument type mismatch for 'transform': expected 'fn(int) returns int', got 'fn() returns int'
+error E3005: specs/closure-param-type-inference/error-a-transform-that-declares-no-parameter-is-refused-too.maxon:5:17: the closure takes 0 parameter(s), and 'fn(int(1 to 3)) returns int(1 to 3)' takes 1; give it one for each
 ```
 
 <!-- test: error-a-named-function-of-the-wrong-arity-is-refused-at-the-argument -->
-<!-- positions: moved -->
 ⭐ **The shape a closure-literal check structurally cannot see.** There is no closure here at all — a bare
 reference to a function declared elsewhere — so the arity is not a fact the parse of this line holds. It is
 pinned so a later refactor cannot quietly narrow the rule back to closure literals and keep the suite
@@ -153,7 +152,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:17: argument type mismatch for 'transform': expected 'fn(int) returns int', got 'fn(Integer, Integer) returns Integer'
+error E3005: specs/closure-param-type-inference/error-a-named-function-of-the-wrong-arity-is-refused-at-the-argument.maxon:10:17: argument type mismatch for 'transform': expected 'fn(Integer) returns Integer', got 'fn(Integer, Integer) returns Integer'
 ```
 
 <!-- test: error-a-second-untyped-closure-parameter-is-uninferrable -->

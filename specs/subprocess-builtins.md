@@ -2900,7 +2900,6 @@ spawned=true echoed=true len=17
 ```
 
 <!-- test: subprocess-builtins.rejected-on-wasm -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The subprocess substrate is gated on `HostFacility.subprocess`, which every native lane provides

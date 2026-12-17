@@ -98,7 +98,7 @@ end 'Adder'
 
 function main() returns ExitCode
 	let a = Adder.create(41)
-	return Adder.bump(a)
+	return try Adder.bump(a) as ExitCode otherwise panic("Adder.bump(a) is not an exit code")
 end 'main'
 ```
 ```exitcode

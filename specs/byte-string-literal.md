@@ -304,7 +304,6 @@ end 'main'
 
 <!-- test: byte-string-literal.error.tobytearray-global-is-refused -->
 <!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-<!-- positions: moved -->
 
 A global's initializer calls nothing, so a method call whose result is a record is refused there; the `ByteArray`
 is built where it is used.
@@ -672,7 +671,6 @@ end 'main'
 
 <!-- test: error.byte-string-literal.constant-pushed-into-a-container-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 
 ⭐ **THE EIGHT CLONE CASES ABOVE WRITE A HEAP COPY. A LITERAL'S OWN RECORD, INLINE OR BOUND TO A MODULE-LEVEL
 `let`, IS `.rdata` ITSELF**, so a mutation reached through it would write a read-only page.
@@ -700,7 +698,6 @@ error E3196: <fragment>:8:10: cannot store an immutable 'ByteArray' into 'an ele
 
 <!-- test: error.byte-string-literal.constant-handed-to-a-factory-that-keeps-it-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 
 The other durable sink: a field of a record a factory builds. `Holder.create` keeps its argument in a plain
 `ByteArray` field, so the record it returns holds the constant and is read-only for the caller; writing through
@@ -730,7 +727,6 @@ error E3197: <fragment>:14:7: cannot write 'a container' through 'a call result'
 
 <!-- test: error.byte-string-literal.constant-appended-to-a-corpus-container-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 
 `List.append` is a CORPUS member, so the constant reaches storage through a parameter the stdlib body keeps
 rather than through a compiler-emitted container primitive. The refusal is the same at either door.
@@ -755,7 +751,6 @@ error E3196: <fragment>:8:12: cannot store an immutable 'ByteArray' into 'List.a
 
 <!-- test: error.byte-string-literal.a-var-bound-to-a-literal-is-not-writable -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 
 A `var` bound to a literal holds the literal's `immutable` image data, so writing it is E3207; take a
 `.clone()` for a writable array, as the cases above do.
@@ -771,7 +766,6 @@ error E3207: <fragment>:4:5: 'push' needs a writable receiver; 'a' is immutable
 ```
 
 <!-- test: error.byte-string-literal.negative-resize-is-refused -->
-<!-- positions: moved -->
 
 A NEGATIVE `resize` is the one mutator that could write outside its buffer entirely. With the
 `__ManagedMemory` guard stubbed out, `resize(-2)` on the clone of a byte-string literal takes a private
@@ -794,7 +788,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:5: Value -2 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
+error E3005: specs/byte-string-literal/error.byte-string-literal.negative-resize-is-refused.maxon:4:4: Value -2 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
 ```
 
 <!-- test: byte-string-literal.laundered-negative-resize-panics-at-the-door -->

@@ -141,7 +141,6 @@ error E3167: api/<fragment>:5:17: exported function 'api.f' names unexported typ
 ```
 
 <!-- test: error.an-export-function-throws-a-file-private-error -->
-<!-- positions: moved -->
 The throws clause is a signature position: a caller that wants to MATCH on the error has to be able to
 name it. The `otherwise` here does not, so nothing but this rule refuses the program.
 ```maxon
@@ -453,7 +452,6 @@ error E3167: api/<fragment>:6:11: exported function 'api.Stocked.items' names un
 ```
 
 <!-- test: error.a-narrower-alias-as-an-instance-argument-in-an-interface-requirement-is-refused -->
-<!-- positions: moved -->
 The structural walk reaches a requirement's parameters too. `Secrets` is `export`, but the element it carries
 is the unmarked `Secret`, and a conformer's caller hands `keep` an array of them.
 ```maxon
@@ -488,8 +486,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: api/<fragment>:4:18: exported typealias 'api.Secrets' names unexported typealias 'Secret' in its target
-error E3167: api/<fragment>:7:11: exported function 'api.Keeper.keep' names unexported typealias 'Secret' in the type of parameter 'xs'
+error E3167: api/specs/signature-type-visibility/error.a-narrower-alias-as-an-instance-argument-in-an-interface-requirement-is-refused.maxon:5:18: exported typealias 'api.Secrets' names unexported typealias 'Secret' in its target
+error E3167: api/specs/signature-type-visibility/error.a-narrower-alias-as-an-instance-argument-in-an-interface-requirement-is-refused.maxon:8:11: exported function 'api.Keeper.keep' names unexported typealias 'Secret' in the type of parameter 'xs'
 ```
 
 <!-- test: error.an-interface-inner-alias-over-a-file-private-type-is-refused -->
@@ -557,7 +555,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: api/<fragment>:4:15: typealias 'SeriesTermLimit' is not exported
+error E3008: api/specs/signature-type-visibility/error.a-stdlib-internal-alias-is-not-nameable-from-user-code.maxon:4:15: 'SeriesTermLimit' is not exported from module stdlib.math: mark it 'export' to use it from module api
 ```
 
 <!-- test: error.an-export-function-names-an-unmarked-type-declared-in-another-file -->
@@ -857,7 +855,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: api/<fragment>:10:18: exported function 'api.Wrapper.at' names unexported typealias 'Idx' in the type of parameter 'i'
+error E3167: api/specs/signature-type-visibility/error.an-unmarked-inner-alias-in-an-exported-signature-is-refused.maxon:10:18: exported function 'api.Wrapper.at' names unexported typealias 'Wrapper.Idx' in the type of parameter 'i'
 ```
 
 <!-- test: error.an-extension-in-another-file-naming-a-file-private-inner-alias-is-refused -->
@@ -887,11 +885,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: more/<fragment>:13:23: typealias 'Arr' is not exported
+error E3008: more/specs/signature-type-visibility/error.an-extension-in-another-file-naming-a-file-private-inner-alias-is-refused.maxon:13:23: 'Arr' is not exported from module api: mark it 'export' to use it from module more
 ```
 
 <!-- test: error.a-qualified-file-private-inner-alias-from-another-file-is-refused -->
-<!-- positions: moved -->
 Qualifying the name does not widen it. `Wrapper.Idx` is unmarked, so it is unmarked to `api/lib.maxon`
 however visible `Wrapper` is, and `app/main.maxon` cannot name it as `Wrapper.Idx` any more than bare.
 ```maxon
@@ -918,12 +915,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/<fragment>:16:14: typealias 'Wrapper.Idx' is not exported
+error E3008: app/specs/signature-type-visibility/error.a-qualified-file-private-inner-alias-from-another-file-is-refused.maxon:16:14: 'Wrapper.Idx' is not exported from module api: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-per-instance-spelling-of-a-file-private-inner-alias-is-refused -->
 <!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
-<!-- positions: moved -->
 An instance alias reaches the same member. `Pools` names `Pool with ExitCode`, so `Pools.Idx` is that
 instance's copy of `Pool`'s unmarked inner alias, unmarked to `api/lib.maxon`, and naming it from
 `app/main.maxon` is refused as the generic's own spelling is.
@@ -1090,7 +1086,6 @@ error E3092: pkg/<fragment>:3:13: exported type 'Item' is never referenced outsi
 ```
 
 <!-- test: error.a-contested-generic-alias-is-judged-by-the-readers-own-declaration -->
-<!-- positions: moved -->
 ⚠ **THE TIER IS THE READER'S DECLARATION'S, NOT THE FIRST ONE FILED UNDER THE NAME.** The library declares a
 `public` `StringArray`, and `pkg/lib.maxon` keeps an unmarked one of its own, which is what its bare
 `StringArray` means because the library takes no part in ambiguity. `pkg.apply` is `export` and its `Handler`
@@ -1122,13 +1117,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: pkg/<fragment>:12:18: exported typealias 'pkg.Handler' names unexported typealias 'StringArray' in its target
-error E3167: pkg/<fragment>:14:17: exported function 'pkg.apply' names unexported typealias 'StringArray' in the type of parameter 'h'
-error E3167: pkg/<fragment>:14:17: exported function 'pkg.apply' names unexported typealias 'StringArray' in the type of parameter 'b'
+error E3167: pkg/specs/signature-type-visibility/error.a-contested-generic-alias-is-judged-by-the-readers-own-declaration.maxon:12:18: exported typealias 'pkg.Handler' names unexported typealias 'StringArray' in its parameter 1
+error E3167: pkg/specs/signature-type-visibility/error.a-contested-generic-alias-is-judged-by-the-readers-own-declaration.maxon:14:17: exported function 'pkg.apply' names unexported typealias 'StringArray' in the type of parameter 'b'
+error E3167: pkg/specs/signature-type-visibility/error.a-contested-generic-alias-is-judged-by-the-readers-own-declaration.maxon:14:17: exported function 'pkg.apply' names unexported typealias 'StringArray' in the type of parameter 'h'
 ```
 
 <!-- test: error.an-alias-walked-from-another-file-judges-its-components-in-its-own-file -->
-<!-- positions: moved -->
 ⚠ **AN ALIAS'S COMPONENTS MEAN WHAT THEY MEAN WHERE THE ALIAS IS WRITTEN.** `Handler` is declared in
 `pkg/lib.maxon`, whose bare `StringArray` is its own unmarked alias. `pkg/use.maxon` declares no
 `StringArray`, so there the bare name would mean the library's `public` one. `apply` is written in
@@ -1151,12 +1145,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: pkg/<fragment>:5:18: exported typealias 'pkg.Handler' names unexported typealias 'StringArray' in its target
-error E3167: pkg/<fragment>:8:17: exported function 'pkg.apply' names unexported typealias 'StringArray' in the type of parameter 'h'
+error E3167: pkg/specs/signature-type-visibility/error.an-alias-walked-from-another-file-judges-its-components-in-its-own-file.maxon:5:18: exported typealias 'pkg.Handler' names unexported typealias 'StringArray' in its parameter 1
+error E3167: pkg/specs/signature-type-visibility/error.an-alias-walked-from-another-file-judges-its-components-in-its-own-file.maxon:8:17: exported function 'pkg.apply' names unexported typealias 'StringArray' in the type of parameter 'h'
 ```
 
 <!-- test: error.a-function-alias-over-a-file-private-instance-element-is-refused -->
-<!-- positions: moved -->
 A function alias's parameter that is a generic alias is asked like any other component. `Cb` is `export`,
 and its parameter `Secrets` is unmarked, so `f` names an unmarked alias. The walk stops at the first
 narrower declaration it reaches, so `Secret` inside `Secrets` is not reported as well.
@@ -1180,8 +1173,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: api/<fragment>:6:18: exported typealias 'api.Cb' names unexported typealias 'Secrets' in its target
-error E3167: api/<fragment>:8:17: exported function 'api.f' names unexported typealias 'Secrets' in the type of parameter 'cb'
+error E3167: api/specs/signature-type-visibility/error.a-function-alias-over-a-file-private-instance-element-is-refused.maxon:7:18: exported typealias 'api.Cb' names unexported typealias 'Secrets' in its parameter 1
+error E3167: api/specs/signature-type-visibility/error.a-function-alias-over-a-file-private-instance-element-is-refused.maxon:9:17: exported function 'api.f' names unexported typealias 'Secrets' in the type of parameter 'cb'
 ```
 
 <!-- test: error.a-file-private-tuple-alias-in-an-exported-signature-is-refused -->
@@ -1262,7 +1255,6 @@ end 'main'
 
 <!-- test: error.an-exported-services-message-names-a-file-private-type -->
 <!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-<!-- positions: moved -->
 ⭐⭐ **THE EXEMPTION STOPS AT THE SERVICE TYPE'S TIER, AND ONE WORD IS THE WHOLE DIFFERENCE.** This program
 is the case above with `export` written on `type Worker`; every other byte is the same. Now any file may
 name `Worker`, spawn one and hold the handle `run` sits on — so `run`'s reply has to be nameable at that
@@ -1311,7 +1303,6 @@ error E3167: api/<fragment>:20:18: exported function 'api.Worker.run' names unex
 ```
 
 <!-- test: error.a-contested-function-alias-is-named-as-written -->
-<!-- positions: moved -->
 Two directories declare an unmarked `Op` over two shapes, so each declaration is held under a name of its
 own inside the compiler. The refusal still names `Op`, which is what the author wrote.
 ```maxon
@@ -1341,7 +1332,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: aaa/<fragment>:6:17: exported function 'aaa.twice' names unexported typealias 'Op' in the type of parameter 'f'
+error E3167: aaa/specs/signature-type-visibility/error.a-contested-function-alias-is-named-as-written.maxon:7:17: exported function 'aaa.twice' names unexported typealias 'Op' in the type of parameter 'f'
 ```
 
 ## A top-level binding is judged by its type
@@ -2102,7 +2093,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: api/<fragment>:8:18: exported typealias 'api.Chooser' names unexported enum 'Mode' in its target
+error E3167: api/specs/signature-type-visibility/error.an-exported-function-alias-over-a-file-private-enum-is-refused.maxon:8:18: exported typealias 'api.Chooser' names unexported enum 'Mode' in its parameter 1
 ```
 
 <!-- test: error.an-exported-tuple-alias-over-a-file-private-enum-is-refused -->
@@ -2281,7 +2272,6 @@ error E3167: api/<fragment>:7:13: exported enum 'api.Mode' names unexported inte
 ```
 
 <!-- test: error.an-exported-type-constrained-by-a-file-private-interface-is-refused -->
-<!-- positions: moved -->
 A `where` constraint is a requirement every user of `Box` has to satisfy, so the interface it names has to be
 nameable wherever `Box` is.
 ```maxon
@@ -2578,7 +2568,6 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-alias-over-a-file-private-services-handle-is-refused -->
-<!-- positions: moved -->
 A service's handle is the service's own tier, so an alias naming `Worker.handle` names `Worker`.
 ```maxon
 // --- file: api/lib.maxon
@@ -2608,7 +2597,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: api/<fragment>:13:18: exported typealias 'api.WorkerArray' names unexported type 'Worker.handle' in its target
+error E3167: api/specs/signature-type-visibility/error.an-exported-alias-over-a-file-private-services-handle-is-refused.maxon:13:18: exported typealias 'api.WorkerArray' names unexported service 'Worker' in its target
 ```
 
 <!-- test: an-exported-alias-over-an-exported-services-handle-credits-the-service -->
@@ -2721,7 +2710,6 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-generic-function-constrained-by-a-file-private-interface-is-refused -->
-<!-- positions: moved -->
 A generic function's `where` constraint is a requirement every caller has to meet, so the interface it names is
 held to the function's tier. The refusal sits at the function name.
 ```maxon
@@ -2776,7 +2764,6 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-extension-method-constrained-by-a-file-private-interface-is-refused -->
-<!-- positions: moved -->
 The conditional extension's `where` clause is part of every method's contract: only a conformer of `Marker` has
 the method, so whoever can call it has to be able to name `Marker`.
 ```maxon

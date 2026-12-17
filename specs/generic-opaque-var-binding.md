@@ -489,7 +489,6 @@ item 42 long enough for a heap record 1 other 42 long enough for a heap record 2
 
 <!-- test: error.kept-promise-feed-stored-twice-is-moved -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 Binding `item` to `var copy` moves the promise, so storing `item` into a field as well reads it after the move, and the green thread's single owner rule refuses it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1325,7 +1324,6 @@ refused
 The body is checked once for an unbounded `Item` that may own, so reading `a` after `var b = a` is E3102 even when the only instantiation is a scalar.
 
 <!-- test: error.a-var-bound-from-an-owned-var-is-moved -->
-<!-- positions: moved -->
 ```maxon
 type Holder uses Item
 	var latest as Item
@@ -1351,7 +1349,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:10: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/generic-opaque-var-binding/error.a-var-bound-from-an-owned-var-is-moved.maxon:13:10: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 ### A `let` bound from an owned `var` is moved whatever the instantiation
@@ -1359,7 +1357,6 @@ error E3102: <fragment>:13:10: use of moved value 'a': its ownership moved to an
 Reading `a` after `let b = a` is E3102 in the body even when the only instantiation is a scalar.
 
 <!-- test: error.a-let-bound-from-an-owned-var-is-moved -->
-<!-- positions: moved -->
 ```maxon
 type Holder uses Item
 	var latest as Item
@@ -1385,7 +1382,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:10: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/generic-opaque-var-binding/error.a-let-bound-from-an-owned-var-is-moved.maxon:13:10: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 ### An owned `var` assigned to another `var` is moved whatever the instantiation
@@ -1393,7 +1390,6 @@ error E3102: <fragment>:13:10: use of moved value 'a': its ownership moved to an
 Reading `a` after `b = a` is E3102 in the body even when the only instantiation is a scalar.
 
 <!-- test: error.an-owned-var-assigned-to-another-var-is-moved -->
-<!-- positions: moved -->
 ```maxon
 type Holder uses Item
 	var latest as Item

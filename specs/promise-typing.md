@@ -38,7 +38,6 @@ A promise converts to no `int`. Its result arrives through `await`, and **`p.isC
 ## Tests
 
 <!-- test: promise-typing.error.return-a-promise-as-its-result-type -->
-<!-- positions: moved -->
 A promise is not its result. `grab` is declared `returns Integer` and returns `async plain()`, which is a
 `Promise with Integer` — the value that will eventually produce an `Integer`, not an `Integer`. Before
 promises were typed this compiled and printed the green thread's raw address (a different number on every
@@ -61,11 +60,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:3: Cannot return 'Promise with int' from function declared to return 'Integer'
+error E3005: specs/promise-typing/promise-typing.error.return-a-promise-as-its-result-type.maxon:10:2: Cannot return 'Promise with Integer' from function declared to return 'Integer'
 ```
 
 <!-- test: promise-typing.error.arithmetic-on-a-promise -->
-<!-- positions: moved -->
 A promise is not a number, so it has no arithmetic.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -83,11 +81,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:11:18: Cannot operate on Promise with int and int
+error E2004: specs/promise-typing/promise-typing.error.arithmetic-on-a-promise.maxon:11:17: Cannot operate on Promise with Integer and int
 ```
 
 <!-- test: promise-typing.error.a-promise-in-an-integer-parameter -->
-<!-- positions: moved -->
 An `Integer` parameter does not take a promise. The cure is to `await` it and pass the RESULT — which is
 also the only spelling that keeps the thread's one owner intact.
 ```maxon
@@ -108,11 +105,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:10: argument type mismatch for 'n': expected 'Integer', got 'Promise with int'
+error E3005: specs/promise-typing/promise-typing.error.a-promise-in-an-integer-parameter.maxon:15:9: argument type mismatch for 'n': expected 'Integer', got 'Promise with Integer'
 ```
 
 <!-- test: promise-typing.error.clone-a-promise -->
-<!-- positions: moved -->
 ⭐ The one that would be a latent double-reclaim rather than merely a wrong type. A promise owns a green
 thread that exactly one owner may reclaim; a `p.clone()` would hand back a second copy of the handle,
 with nothing to say which of the two owned the thread. `Promise` declares no `clone`, and synthesizing
@@ -133,11 +129,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:11:16: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Promise with int` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
+error E3141: specs/promise-typing/promise-typing.error.clone-a-promise.maxon:11:15: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Promise with Integer` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
 ```
 
 <!-- test: promise-typing.error.clone-a-map-of-promises -->
-<!-- positions: moved -->
 The same refusal one container deep: a `Map` whose values are promises would hand each thread to two maps.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -159,11 +154,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:14:22: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Pending` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
+error E3141: specs/promise-typing/promise-typing.error.clone-a-map-of-promises.maxon:16:21: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Map with (Integer, Promise with Integer)` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
 ```
 
 <!-- test: promise-typing.error.clone-a-record-holding-an-array-of-promises -->
-<!-- positions: moved -->
 And through a record whose field is an array of promises.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -194,12 +188,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:23:20: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Batch` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
+error E3141: specs/promise-typing/promise-typing.error.clone-a-record-holding-an-array-of-promises.maxon:25:19: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Batch` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
 ```
 
 <!-- test: promise-typing.error.append-an-array-of-promises -->
 <!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 `append` copies every element of its argument, so an array of promises appended to another would leave each
 thread with two arrays to reclaim it.
 ```maxon
@@ -227,7 +220,6 @@ error E3141: <fragment>:15:9: a promise cannot be borrowed through 'append': it 
 ```
 
 <!-- test: promise-typing.error.clone-an-array-of-records-holding-a-promise -->
-<!-- positions: moved -->
 And through an array whose element is a record holding a promise: the array's copy reaches the promise
 only through the element type.
 ```maxon
@@ -258,11 +250,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:22:19: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `JobArray` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
+error E3141: specs/promise-typing/promise-typing.error.clone-an-array-of-records-holding-a-promise.maxon:24:18: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Array with Job` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
 ```
 
 <!-- test: promise-typing.error.clone-a-list-of-promises -->
-<!-- positions: moved -->
 `List` declares its own `clone`, which walks the list and appends each element to a new one. Over promises
 that walk copies every handle, so the refusal is the same one a synthesized copy gets, at the call.
 ```maxon
@@ -285,12 +276,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:14:22: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `IntPromiseList` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
+error E3141: specs/promise-typing/promise-typing.error.clone-a-list-of-promises.maxon:16:21: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `List with (Promise with Integer)` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
 ```
 
 <!-- test: promise-typing.error.filter-a-list-of-promises -->
 <!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (docs/DIFFERENCES.md: A read of an element lends it) -->
-<!-- positions: moved -->
 `filter` keeps each element its predicate accepts by copying it into a new array, so a list of promises
 filtered would give each kept thread two owners.
 ```maxon
@@ -318,7 +308,6 @@ error E3141: <fragment>:14:22: a promise cannot be borrowed through 'filter': it
 
 <!-- test: promise-typing.error.clone-a-generic-array-field-instantiated-with-a-promise -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so its copy of an Array with T is refused in the body for want of a Copyable bound, where maxon refuses the instantiation that makes T a promise (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 A generic type's shared body copies an `Array with T` field without knowing what `T` is, so the copy is
 refused at the instantiation that makes `T` a promise, as every opaque-element copy is.
 ```maxon
@@ -367,7 +356,6 @@ note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the cons
 ```
 
 <!-- test: promise-typing.error.inner-is-library-tier -->
-<!-- positions: moved -->
 A program has no promise → `int` conversion, and a service REPLY is a promise like any other: its handle
 word `.inner` is library-tier surface, so a read of it from a program is refused at the member and the
 remedy names the safe peek. `services.md:a-reply-inner-compiles-in-the-library-tier` is the same program

@@ -66,7 +66,6 @@ marker.
 ## Tests
 
 <!-- test: async-linearity.error.double-await -->
-<!-- positions: moved -->
 `await` is linear: awaiting one promise twice in straight-line code is refused at the second await.
 ```maxon
 function makeValue() returns Integer
@@ -88,7 +87,6 @@ error E3142: <fragment>:10:16: this promise was already consumed by an earlier '
 ```
 
 <!-- test: async-linearity.error.double-await-in-loop -->
-<!-- positions: moved -->
 The check is flow-sensitive, and this is why it must be. There is exactly ONE `await` here lexically, so
 a "have I seen this promise awaited before?" check finds nothing — but it sits in a loop over a promise
 spawned OUTSIDE the loop, so it awaits the same green thread every iteration. Reachability catches it:
@@ -114,12 +112,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3100: <fragment>:12:11: this promise has already been awaited: 'await' is linear — a promise is awaited exactly once, because the awaited thunk hands its result over and a second await would release it twice
+error E3100: specs/async-linearity/async-linearity.error.double-await-in-loop.maxon:12:17: this promise has already been awaited: 'await' is linear — a promise is awaited exactly once, because the awaited thunk hands its result over and a second await would release it twice
 ```
 
 <!-- test: async-linearity.error.double-await-through-alias -->
 <!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 Linearity is a property of the GREEN THREAD, not of the identifier text. `let q = p` gives one green
 thread a second name; awaiting through both names awaits it twice. In the compiler `q` and `p` are the SAME SSA
 value, so the second await is refused with no thread-id sidetable — the value IS the thread's identity.
@@ -145,7 +142,6 @@ error E3142: <fragment>:11:16: this promise was already consumed by an earlier '
 
 <!-- test: async-linearity.error.double-await-through-alias-in-branch -->
 <!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The same alias, made in a DIFFERENT block from the `async` that spawned the thread. A cross-block read
 of the promise resolves to the same SSA value it was spawned as (there is no re-tag), so `p` and `q`
 inside the branch name one thread — and awaiting both is the second await it is.
@@ -178,7 +174,6 @@ error E3142: <fragment>:16:17: this promise was already consumed by an earlier '
 
 <!-- test: async-linearity.error.double-await-alias-outlives-rebind -->
 <!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 Re-arming `p` does NOT end the first thread's life while `q` still names it. The reachability walk stops
 a path only when the promise's DEFINITION is re-passed (a re-arm); reassigning `p` mints a NEW value, so
 `q` still names the first thread when it is awaited — and that await is the second one, refused.
@@ -205,7 +200,6 @@ error E3142: <fragment>:12:16: this promise was already consumed by an earlier '
 ```
 
 <!-- test: async-linearity.error.double-await-after-ternary-arm -->
-<!-- positions: moved -->
 An `await` in one ternary arm does NOT make the promise spent on the path where that arm was not taken —
 but the await AFTER the ternary is reachable from the arm that WAS taken, so on that path the thread is
 awaited twice. Exclusivity buys the arms nothing here: reachability decides, and the arm reaches the tail.
@@ -408,7 +402,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: async-linearity.error.use-after-await-through-alias -->
 <!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 ⭐ **A CONSUME POISONS EVERY NAME THAT SPELLS THE THREAD, NOT ONLY THE ONE THAT OWNS IT.** `let q = p`
 enrols no second owner — `q` simply reads `p`'s value — so a consume that poisoned only the owned-set
 entry would leave `q` fully live over a green thread the runtime has already reclaimed, and
@@ -439,7 +432,6 @@ error E3142: <fragment>:11:18: this promise was already consumed by an earlier '
 
 <!-- test: async-linearity.error.use-after-cancel-through-alias -->
 <!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The same hole down the `cancel` road, and it is the same hole because `cancel` reaches the same consume
 door (`consumePromiseThread`) that `await` does, and the struct it would read is the one
 `__gt_promise_drop` reclaims. `cancel` is not a
@@ -466,7 +458,6 @@ error E3142: <fragment>:11:18: this promise was already consumed by an earlier '
 ```
 
 <!-- test: async-linearity.error.cancel-twice -->
-<!-- positions: moved -->
 `cancel` is linear for the reason `await` is: it routes to `__gt_promise_drop`, which reclaims the GT
 struct and returns it to the free list, so a second one hands the allocator a slot it has already taken
 back.
@@ -490,7 +481,6 @@ error E3142: <fragment>:10:2: this promise was already consumed by an earlier 'c
 ```
 
 <!-- test: async-linearity.error.await-then-cancel -->
-<!-- positions: moved -->
 The two consumes are ONE consume between them, not one each — cancelling what you have already awaited
 is a second reclaim of one thread. This is the case that makes the rule a property of the PROMISE
 rather than of either keyword.
@@ -514,7 +504,6 @@ error E3142: <fragment>:10:2: this promise was already consumed by an earlier 'a
 ```
 
 <!-- test: async-linearity.error.cancel-then-await -->
-<!-- positions: moved -->
 And the other order. A cancelled promise has no result to hand over — awaiting it would park on a thread
 whose struct is on the free list.
 ```maxon

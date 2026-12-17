@@ -83,7 +83,6 @@ error E3081: specs/match-payload-discard-bindings/error.all-discard-in-a-gives-a
 
 <!-- test: error.all-discard-on-a-keyword-named-case -->
 <!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

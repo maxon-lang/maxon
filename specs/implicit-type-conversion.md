@@ -462,7 +462,6 @@ end 'main'
 ```
 
 <!-- test: float-to-int-field-literal-rejected -->
-<!-- positions: moved -->
 ⭐ **THE OTHER DIRECTION IS STILL REFUSED AT EVERY ONE OF THOSE DOORS**, and that is what makes the
 widening above safe to add: a rule that promoted in both directions would be a far worse bug than the
 one it replaced. Seven rejections, one message.
@@ -487,7 +486,6 @@ error E3009: specs/implicit-type-conversion/float-to-int-field-literal-rejected.
 ```
 
 <!-- test: float-to-int-field-write-rejected -->
-<!-- positions: moved -->
 ```maxon
 type Reading
 	export var value = 0 as Integer
@@ -510,7 +508,6 @@ error E3009: specs/implicit-type-conversion/float-to-int-field-write-rejected.ma
 ```
 
 <!-- test: float-to-int-self-field-rejected -->
-<!-- positions: moved -->
 ```maxon
 type Reading
 	export var value = 0 as Integer
@@ -537,7 +534,6 @@ error E3009: specs/implicit-type-conversion/float-to-int-self-field-rejected.max
 ```
 
 <!-- test: float-to-int-field-default-rejected -->
-<!-- positions: moved -->
 ```maxon
 type Reading
 	export var value = 3.7 as Integer
@@ -555,7 +551,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3009: specs/implicit-type-conversion/float-to-int-field-default-rejected.maxon:3:13: cannot implicitly convert 'float' to 'Integer': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
+error E3009: specs/implicit-type-conversion/float-to-int-field-default-rejected.maxon:3:13: Cannot cast from float to int
 ```
 
 <!-- test: float-to-int-alias-field-default-rejected -->
@@ -582,11 +578,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: specs/implicit-type-conversion/float-to-int-alias-field-default-rejected.maxon:6:13: cannot implicitly convert 'float' to 'Count': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
+error E3009: specs/implicit-type-conversion/float-to-int-alias-field-default-rejected.maxon:6:13: Cannot cast from float to int
 ```
 
 <!-- test: float-to-int-local-rejected -->
-<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var counter = 0 as Integer

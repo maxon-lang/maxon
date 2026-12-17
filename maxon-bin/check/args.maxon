@@ -259,10 +259,10 @@ end 'orderWithDefaults'
 
 // checkArgExpecting types the argument e of call as a value of the type of its parameter, where a closure of the wrong arity is
 // refused at the call.
-function checkArgExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function checkArgExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand) returns ast.TypeID
 	c.argNode = e
 	c.argCall = call
-	let t = checkExpecting(c, p: p, ms: ms, e: e, want: want, errs: errs)
+	let t = checkExpecting(c, p: p, ms: ms, e: e, want: want, errs: errs, brand: brand)
 	c.argNode = 0 as ast.NodeID
 	return t
 end 'checkArgExpecting'
@@ -282,7 +282,7 @@ function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			continue 'each'
 		end 'refused'
 		if not argsChecked 'type'
-			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: argumentWant(specs.get(i)), errs: errs) == ast.noType 'failed'
+			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: argumentWant(specs.get(i)), errs: errs, brand: paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))) == ast.noType 'failed'
 				return false
 			end 'failed'
 		end 'type'
@@ -296,8 +296,7 @@ end 'bindOrdered'
 // call pays nothing for it, and one that is no integer was refused where it was declared.
 function checkCallerLine(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, spec ast.ParamSpec, mutates errs diag.ErrorList) returns bool
 	if spec.callerLocation != ast.CallerLocation.line or spec.has(ast.ParamFlag.refused) or ast.typeKind(ms.types, reads: p.types, t: spec.ty) != ast.TypeKind.intRange then return true
-	let entry = ast.typeEntry(ms.types, reads: p.types, t: spec.ty)
-	if entry.minVal.le(ast.I128.fromCount(firstLine)) and entry.maxVal.ge(ast.I128.fromCount(lastLine)) then return true
+	if intRangeHolds(ms.types, reads: p.types, dst: spec.ty, v: ast.I128.fromCount(firstLine)) and intRangeHolds(ms.types, reads: p.types, dst: spec.ty, v: ast.I128.fromCount(lastLine)) then return true
 	let at = ms.tree().reportStartOf(call)
 	let line = ast.locateModuleOffset(p.moduleAt(c.modIdx), offset: at).line
 	let src = ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(line))
@@ -410,7 +409,7 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// carries no brand and stays exempt.
 	let origin = ast.originOf(ms.types, reads: p.types, t: t) if t != ast.noType else ast.noType
 	let array = t != ast.noType and (origin == p.builtins.arrayOrigin or origin == p.builtins.arrayViewOrigin)
-	if array and refusesBrand(c, p: p, ms: ms, e: value, expected: paramBrand(c, p: p, ms: ms, call: call, spec: spec), wrong: Mismatch.argument(argumentLabel(spec.name), element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'arrayBrand'
+	if array and refusesBrand(c, p: p, ms: ms, e: value, expected: paramBrand(c, p: p, ms: ms, call: call, spec: spec), wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'arrayBrand'
 		return false
 	end 'arrayBrand'
 	if spec.has(ast.ParamFlag.byteBuffer) and fixedBytes(p, ms: ms, t: t) then return true
@@ -419,10 +418,10 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// A built-in's let parameter of an array that has a span entry takes a view of its element, which the lowering gives the
 	// span entry as a span (ast.lendsAsView, the other way round).
 	if spec.has(ast.ParamFlag.takesView) and spec.conv == ast.Convention.convLet and ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: spec.ty, want: t) then return true
-	if not array and refusesBrand(c, p: p, ms: ms, e: value, expected: paramBrand(c, p: p, ms: ms, call: call, spec: spec), wrong: Mismatch.argument(argumentLabel(spec.name), element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'brand'
+	if not array and refusesBrand(c, p: p, ms: ms, e: value, expected: paramBrand(c, p: p, ms: ms, call: call, spec: spec), wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'brand'
 		return false
 	end 'brand'
-	if refusesFunctionBrands(c, p: p, ms: ms, e: value, expected: spec.ty, wrong: Mismatch.argument(argumentLabel(spec.name), element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'functionBrands'
+	if refusesFunctionBrands(c, p: p, ms: ms, e: value, expected: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'functionBrands'
 		return false
 	end 'functionBrands'
 	let temporary = ast.isMutatingFunction(ms.types, reads: p.types, t: spec.ty) and not ast.isStorage(ms.tree(), typing: c.typing, node: value)
@@ -437,11 +436,12 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		if t != spec.ty and not sameFunction 'different'
 			let expected = nameOfType(p, ms: ms, t: spec.ty)
 			let got = nameOfType(p, ms: ms, t: t)
-			var msg = diag.argTypeMismatch("'{spec.name}'", expected: expected, got: got)
+			let wrong = argumentMismatch(spec, callee: callee, element: false)
+			var msg = wrong.words(expected, got: got, advice: MismatchAdvice.none)
 			if t != ast.noType and ast.isSubtypeOf(ms.types, reads: p.types, sub: t, sup: spec.ty) 'subtype'
 				msg = "{msg}: the callee may write any '{expected}' through a by-reference parameter, which a '{got}' variable cannot hold. Declare the variable or field it names as {expected}, or pass a {expected} local"
 			end 'subtype' else if ast.isIntType(ms.types, reads: p.types, t: t) and ast.isIntType(ms.types, reads: p.types, t: spec.ty) 'integers'
-				msg = diag.argTypeMismatchCast("'{spec.name}'", expected: expected, got: got)
+				msg = wrong.words(expected, got: got, advice: MismatchAdvice.cast)
 			end 'integers'
 			var fix = diag.Fix.none()
 			if spec.conv == ast.Convention.convMutates and viewForArray(p, ms: ms, src: t, target: spec.ty) then fix = viewCopyAt(c, p: p, ms: ms, e: value, bound: true)
@@ -469,7 +469,7 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 			checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: value), code: diag.errFrozenChange, msg: "the {spec.conv.keyword()} parameter '{spec.name}' of '{callee}' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'", fix: fix, errs: errs)
 			return false
 		end 'keepsBoxed'
-		return boxInto(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, iface: spec.ty, wrong: Mismatch.argument(argumentLabel(spec.name), element: false), lent: spec.conv == ast.Convention.convLet, errs: errs)
+		return boxInto(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, iface: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), lent: spec.conv == ast.Convention.convLet, errs: errs)
 	end 'frozenBox'
 	if ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: t, want: spec.ty) and spec.conv == ast.Convention.convLet 'view'
 		// An array given to a let parameter of a view of its elements lends a view of the whole array (ir.wholeView).
@@ -483,7 +483,8 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if arguments.ofCase() and not typeHasKind(p, ms: ms, t: spec.ty, kind: ast.TypeKind.funcTy) 'payload'
 		return coerce(c, p: p, ms: ms, node: value, at: arguments.caseClose(), src: t, target: spec.ty, wrong: Mismatch.expectedGot, errs: errs)
 	end 'payload'
-	return coerce(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, target: spec.ty, wrong: Mismatch.argument(argumentLabel(spec.name), element: takesElement(c, p: p, ms: ms, call: call, spec: spec)), errs: errs)
+	let wrong = argumentMismatch(spec, callee: callee, element: takesElement(c, p: p, ms: ms, call: call, spec: spec))
+	return coerce(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, target: spec.ty, wrong: wrong, errs: errs, brand: paramBrand(c, p: p, ms: ms, call: call, spec: spec))
 end 'coerceArg'
 
 // argumentOffset is where an argument that does not fit its parameter is refused, as maxon places it: at the name that the call
@@ -510,11 +511,19 @@ function isPositional(name String) returns bool
 	return name.byteLength() > 0 and name.byteAt(0) >= asciiZero and name.byteAt(0) <= asciiNine
 end 'isPositional'
 
-// argumentLabel is how a message names the parameter that an argument goes to: its name in quotes, or its place for the parameter of a\n// function value, which has no name.
+// argumentLabel is how a message names the parameter that an argument goes to: its name in quotes, or its place for the
+// parameter of a function value, which has no name.
 function argumentLabel(name String) returns String
 	if isPositional(name) then return name.clone()
 	return "'{name}'"
 end 'argumentLabel'
+
+// argumentMismatch is how a refusal of the argument of spec words its place: by the parameter, or by callee for a built-in's
+// parameter, which has no name of its own. A parameter that a program names `_` is told by its flag, and is named as written.
+function argumentMismatch(spec ast.ParamSpec, callee String, element bool) returns Mismatch
+	if spec.name == positionalName and not spec.has(ast.ParamFlag.discard) then return Mismatch.operand(callee.clone(), element: element)
+	return Mismatch.argument(argumentLabel(spec.name), element: element)
+end 'argumentMismatch'
 
 // nameable is whether a type can be written as a type argument, so inference may choose it: an integer or float constant or
 // the range of an expression names no alias.
@@ -708,15 +717,15 @@ function literalSpan(c Checker, p ast.Project, mutates ms ast.ModuleState, param
 			return ast.noType
 		end 'notALiteral'
 		// A literal is its value, and a value of an unnamed range, arithmetic or a call that literals fixed, its range.
-		let least = rangeLo(ms.types, reads: p.types, t: given)
-		let most = rangeHi(ms.types, reads: p.types, t: given)
+		let least = heldLo(ms.types, reads: p.types, t: given)
+		let most = heldHi(ms.types, reads: p.types, t: given)
 		if integers == 0 or least.lt(low) then low = least.clone()
 		if integers == 0 or most.gt(high) then high = most.clone()
 		integers = integers + 1
 	end 'args'
 	if floats > 0 then return p.builtins.fullRangeFloatTy if integers == 0 else ast.noType
 	if integers == 0 or (low.isNeg() and high.gt(ast.I128.i64Max())) then return ast.noType
-	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: low, maxVal: high, inferred: true)
+	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(low, hi: high), inferred: true)
 end 'literalSpan'
 
 // inferRest fills the type arguments that are still open from the type the context expects of result, and those it leaves

@@ -331,7 +331,6 @@ true true 51
 
 <!-- test: aes-hardware.error.a-literal-array-is-refused-as-an-output -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A `var` bound to a literal still names the program's constant data, so the block cannot be stored into it.
 ```maxon
@@ -426,7 +425,6 @@ fatal error: a hardware crypto routine was handed a buffer or schedule of the wr
 ```
 
 <!-- test: aes-hardware.error.arity-checked -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `aesExpandKey` takes two arguments and the block calls five.
 ```maxon
@@ -437,11 +435,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:4:13: '__Builtins.aesExpandKey' takes exactly 2 arguments, but 1 was given
+error E3036: specs/aes-hardware/aes-hardware.error.arity-checked.maxon:4:13: '__Builtins.aesExpandKey' expects 2 argument(s) but 1 were provided
 ```
 
 <!-- test: aes-hardware.error.operand-types -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A buffer position takes a `ByteArray` and an offset position an integer.
 ```maxon
@@ -453,11 +450,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:5:13: '__Builtins.aesEncryptBlock' requires an argument of type ByteArray or FixedArray with Byte, but its argument is String
+error E3005: specs/aes-hardware/aes-hardware.error.operand-types.maxon:5:13: '__Builtins.aesEncryptBlock' requires an argument of type ByteArray, but its argument is String
 ```
 
 <!-- test: aes-hardware.error.refused-outside-the-library-tiers -->
-<!-- positions: moved -->
 Outside `stdlib/` and `runtime/` the call is refused at the member it names. It has no public replacement.
 ```maxon
 function main() returns ExitCode
@@ -468,11 +464,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:5:13: call to '__Builtins.aesExpandKey' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — it has no public replacement
+error E3185: specs/aes-hardware/aes-hardware.error.refused-outside-the-library-tiers.maxon:5:13: call to '__Builtins.aesExpandKey' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Aes.create(key)'
 ```
 
 <!-- test: aes-hardware.error.rejected-on-wasm -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 WASI has no AES instructions, so this lane refuses the call at its own span with `E3104`.
@@ -934,7 +929,6 @@ fatal error: a hardware crypto routine was handed a buffer or schedule of the wr
 ```
 
 <!-- test: aes-hardware.error.ctr-arity-checked -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `aesCtrXor` takes six arguments.
 ```maxon
@@ -945,7 +939,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:4:13: '__Builtins.aesCtrXor' takes exactly 6 arguments, but 1 was given
+error E3036: specs/aes-hardware/aes-hardware.error.ctr-arity-checked.maxon:4:13: '__Builtins.aesCtrXor' expects 6 argument(s) but 1 were provided
 ```
 
 <!-- test: aes-hardware.gcm-intrinsics-match-the-mcgrew-viega-vectors -->
@@ -1304,7 +1298,6 @@ true false 102
 
 <!-- test: aes-hardware.error.a-literal-key-block-is-refused-as-the-gcm-init-target -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A key block that names a literal cannot be filled by `aesGcmInit`.
 ```maxon
@@ -1560,7 +1553,6 @@ fatal error: a hardware crypto routine was handed a buffer or schedule of the wr
 ```
 
 <!-- test: aes-hardware.error.gcm-arity-checked -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `aesGcmInit` takes two arguments, `aesGcmSeal` and `aesGcmOpen` six.
 ```maxon
@@ -1585,13 +1577,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: <fragment>:3:13: '__Builtins.aesGcmInit' takes exactly 2 arguments, but 1 was given
-error E3036: <fragment>:7:13: '__Builtins.aesGcmSeal' takes exactly 6 arguments, but 1 was given
-error E3036: <fragment>:11:20: '__Builtins.aesGcmOpen' takes exactly 6 arguments, but 1 was given
+error E3036: specs/aes-hardware/aes-hardware.error.gcm-arity-checked.maxon:3:13: '__Builtins.aesGcmInit' expects 2 argument(s) but 1 were provided
+error E3036: specs/aes-hardware/aes-hardware.error.gcm-arity-checked.maxon:7:13: '__Builtins.aesGcmSeal' expects 6 argument(s) but 1 were provided
+error E3036: specs/aes-hardware/aes-hardware.error.gcm-arity-checked.maxon:11:20: '__Builtins.aesGcmOpen' expects 6 argument(s) but 1 were provided
 ```
 
 <!-- test: aes-hardware.error.gcm-operand-types -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A buffer position takes a `ByteArray` and the offset position an integer.
 ```maxon
@@ -1614,8 +1605,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:3:13: '__Builtins.aesGcmSeal' requires an argument of type int, but its argument is String
-error E3005: <fragment>:7:20: '__Builtins.aesGcmOpen' requires an argument of type ByteArray or FixedArray with Byte, but its argument is String
+error E3005: specs/aes-hardware/aes-hardware.error.gcm-operand-types.maxon:3:13: '__Builtins.aesGcmSeal' requires an argument of type ElementIndex, but its argument is String
+error E3005: specs/aes-hardware/aes-hardware.error.gcm-operand-types.maxon:7:20: '__Builtins.aesGcmOpen' requires an argument of type ByteArray, but its argument is String
 ```
 
 <!-- test: aes-hardware.gcm-large-messages-match-the-software-backing -->
@@ -1938,7 +1929,6 @@ open true true
 ```
 
 <!-- test: aes-hardware.error.a-fixed-array-of-wider-elements-is-not-a-buffer -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A buffer position takes a fixed array only of bytes.
 ```maxon
@@ -1958,5 +1948,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:13: '__Builtins.aesExpandKey' requires an argument of type ByteArray or FixedArray with Byte, but its argument is Words
+error E3005: <fragment>:13:13: '__Builtins.aesExpandKey' requires an argument of type Array with Byte, but its argument is FixedArray with Word
 ```

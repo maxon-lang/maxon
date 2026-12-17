@@ -390,7 +390,6 @@ end 'main'
 ```
 
 <!-- test: error.instance-sibling-bare-called-in-static -->
-<!-- positions: moved -->
 A bare call to an INSTANCE sibling from a STATIC method has no `self` to prepend,
 so it is refused as an instance method without a receiver (`E3193`).
 ```maxon

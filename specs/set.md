@@ -384,7 +384,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:13:10: typealias 'Counts' is not exported
+error E3008: specs/set/error.a-set-from-head-another-file-keeps-private-is-refused.maxon:13:10: 'Counts' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
 <!-- test: from-an-array-variable -->
@@ -501,7 +501,6 @@ end 'main'
 
 <!-- test: error.from-a-source-that-is-not-an-array-is-a-type-mismatch -->
 <!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-<!-- positions: moved -->
 The source of `from` must be an array; any other value is a type mismatch naming the array the head expects.
 ```maxon
 typealias Code = int(0 to 100)
@@ -520,7 +519,6 @@ error E3005: <fragment>:6:23: argument type mismatch for 'source': expected 'Arr
 
 <!-- test: error.from-an-array-of-another-element-is-a-type-mismatch -->
 <!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-<!-- positions: moved -->
 An alias head takes only an array of its own element type.
 ```maxon
 typealias Code = int(0 to 100)
@@ -616,7 +614,6 @@ end 'main'
 
 <!-- test: error.from-an-array-of-an-unhashable-element -->
 <!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-<!-- positions: moved -->
 A bare `Set` head over an array whose element is not `Hashable` and `Equatable` is refused by `Set`'s `where` clause, at the head.
 ```maxon
 typealias Coord = int(0 to 1000)
@@ -814,7 +811,6 @@ end 'main'
 ```
 
 <!-- test: error.an-alias-head-literal-member-of-another-type -->
-<!-- positions: moved -->
 Every member of an alias-headed literal is held to the alias's key type.
 ```maxon
 typealias Code = int(0 to 100)
@@ -827,7 +823,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:10: argument type mismatch for 'element': expected 'Code', got 'String'
+error E3005: specs/set/error.an-alias-head-literal-member-of-another-type.maxon:7:27: argument type mismatch for 'value': expected 'Code', got 'String'
 ```
 
 <!-- test: a-churn-of-inserts-and-removes-makes-the-same-allocations-wherever-the-keys-hash -->

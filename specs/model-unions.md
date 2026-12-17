@@ -281,7 +281,6 @@ end 'main'
 
 <!-- test: model-finding-ae-varpayload-nonlinear-iso-param -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `varpayload-nonlinear-iso-param` of redteamAE/p8.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -490,7 +489,6 @@ end 'main'
 
 <!-- test: model-hand-af-a15-isolated-var-match-then-peek -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a15-isolated-var-match-then-peek` of redteamAF.hand_af18, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -572,7 +570,6 @@ end 'main'
 
 <!-- test: model-hand-ag-m3-copy-use-after-arm -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m3-copy-use-after-arm` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -614,7 +611,6 @@ error E3102: <fragment>:30:8: use of moved value 'u': its ownership moved to ano
 
 <!-- test: model-hand-ag-m4-copy-use-after-arm-peek -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m4-copy-use-after-arm-peek` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -655,7 +651,6 @@ error E3102: <fragment>:30:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-ag-m8-copy-into-array -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m8-copy-into-array` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -695,7 +690,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:17: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-ag-m8-copy-into-array.maxon:33:13: use of moved value 'u': its ownership moved to parameter 'value'
 ```
 
 <!-- test: model-hand-ag-m11-copy-return-from-fn -->
@@ -1507,7 +1502,6 @@ end 'main'
 
 <!-- test: model-hand-ah-f2-rec-slot-copy-no -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-rec-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -2080,7 +2074,6 @@ end 'main'
 
 <!-- test: model-hand-ah-f2-urec-slot-copy-no -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-urec-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -2708,7 +2701,6 @@ end 'main'
 
 <!-- test: model-hand-ah-f2-nest-slot-copy-no -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-nest-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -3390,7 +3382,6 @@ end 'main'
 
 <!-- test: model-hand-ah-f2-nest2-slot-copy-no -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-nest2-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4101,7 +4092,6 @@ end 'main'
 
 <!-- test: model-hand-ah-f2-consself-self-call-no -->
 <!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4151,7 +4141,6 @@ error E3102: <fragment>:39:2: use of moved value 'h': its ownership moved to ano
 
 <!-- test: model-hand-ah-f2-consself-self-copy-no -->
 <!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4198,7 +4187,6 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 
 <!-- test: model-hand-ah-f2-consself-self-slot-no -->
 <!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-slot-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4245,7 +4233,6 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-rd -->
 <!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-rd` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4292,7 +4279,6 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-wr -->
 <!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4339,7 +4325,6 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-no -->
 <!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4385,7 +4370,6 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ah-f2-for-copy-no -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f2-for-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4419,7 +4403,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:24:22: use of moved value 'a': it was moved in an earlier iteration of this loop
+error E3102: specs/model-unions/model-hand-ah-f2-for-copy-no.maxon:25:29: use of moved value 'a': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ah-f2-for-call-no -->
@@ -4464,7 +4448,6 @@ end 'main'
 
 <!-- test: model-hand-ah-f2-for-assign-no -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `f2-for-assign-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4503,7 +4486,6 @@ error E3203: <fragment>:24:14: 'a' roots what 'f1' lends or iterates and cannot 
 
 <!-- test: model-hand-ah-f2-for-copy-elem-no -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-for-copy-elem-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4741,7 +4723,6 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-idc-copy-no -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `idc-copy-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4775,12 +4756,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:21: use of moved value 'u': its ownership moved to the parameter 'x' of 'id', which keeps it
+error E3102: specs/model-unions/model-hand-ah-idc-copy-no.maxon:26:28: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: model-hand-ah-cond3-copy-no -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `cond3-copy-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4850,7 +4830,6 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-idc-call-no -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `idc-call-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4891,7 +4870,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:19: use of moved value 'u': its ownership moved to the parameter 'x' of 'id', which keeps it
+error E3102: specs/model-unions/model-hand-ah-idc-call-no.maxon:33:19: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: model-hand-ah-cond3-call-no -->
@@ -5024,7 +5003,6 @@ end 'main'
 
 <!-- test: model-hand-ah-cond3-copy-w-no -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `cond3-copy-w-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -5640,7 +5618,6 @@ end 'main'
 
 <!-- test: model-hand-ai-b12-two-recv -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `b12-two-recv` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5677,7 +5654,6 @@ error E3102: <fragment>:25:27: 'u' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ai-b14-lend-and-cond -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `b14-lend-and-cond` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5713,7 +5689,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:31:26: 'u' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/model-unions/model-hand-ai-b14-lend-and-cond.maxon:28:26: 'u' is passed at two arguments of this call, and a unique value has one name; pass it once
 ```
 
 <!-- test: model-hand-ai-d2-root-writer-fn-nouse -->
@@ -5762,7 +5738,6 @@ end 'main'
 
 <!-- test: model-hand-ai-d7-root-writer-payload-pass -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3102, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `d7-root-writer-payload-pass` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5852,7 +5827,6 @@ end 'main'
 
 <!-- test: model-hand-ai-i2-for-plain-array-match -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `i2-for-plain-array-match` of redteamAI.hand_ai4, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5992,7 +5966,6 @@ end 'main'
 
 <!-- test: model-hand-ai-l3-loop-continue-before-refill -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l3-loop-continue-before-refill` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6041,7 +6014,6 @@ error E3102: <fragment>:30:9: use of moved value 'u': it was moved in an earlier
 
 <!-- test: model-hand-ai-l4-loop-refill-conditional -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l4-loop-refill-conditional` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6089,7 +6061,6 @@ error E3102: <fragment>:29:9: use of moved value 'u': it was moved in an earlier
 
 <!-- test: model-hand-ai-l5-loop-arm-refill -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l5-loop-arm-refill` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6179,7 +6150,6 @@ end 'main'
 
 <!-- test: model-hand-ai-l7-loop-while-cond-matches -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l7-loop-while-cond-matches` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6276,7 +6246,6 @@ end 'main'
 
 <!-- test: model-hand-ai-i1-both-arms-of-if -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `i1-both-arms-of-if` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6332,7 +6301,6 @@ error E3102: <fragment>:45:8: use of moved value 'u': its ownership moved to ano
 
 <!-- test: model-hand-ai-i2-both-arms-of-if-var-refill-one -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `i2-both-arms-of-if-var-refill-one` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6384,7 +6352,6 @@ error E3102: <fragment>:39:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ai-i3-match-in-cond-of-if -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `i3-match-in-cond-of-if` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6430,12 +6397,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:39:9: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-ai-i3-match-in-cond-of-if.maxon:38:9: use of moved value 'u': its ownership moved to parameter 'u'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-aj-union-discard -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `union-discard` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6480,7 +6446,6 @@ error E3102: <fragment>:35:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-union-literal-stored -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `union-literal-stored` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6521,7 +6486,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E3102: specs/model-unions/model-hand-aj-union-literal-stored.maxon:34:17: use of moved value 't': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-aj-ovo-arm-lend -->
@@ -6564,7 +6529,6 @@ end 'main'
 
 <!-- test: model-hand-al-ca-union-cond -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `ca-union-cond` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -6605,7 +6569,6 @@ error E3102: <fragment>:29:2: use of moved value 'q': its ownership moved to ano
 
 <!-- test: model-hand-al-w-swap-r-while-r-lent -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-swap-r-while-r-lent` of redteamAL/hand_al4.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -6668,7 +6631,6 @@ error E3102: <fragment>:50:29: 'u' is passed at two arguments of this call, and 
 
 <!-- test: model-hand-al-w-swap-r-arg-order -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-swap-r-arg-order` of redteamAL/hand_al4.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -6727,7 +6689,6 @@ error E3102: <fragment>:46:21: 'u' is passed at two arguments of this call, and 
 
 <!-- test: model-hand-an-c1-cond-field-reassign -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c1-cond-field-reassign` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6771,7 +6732,6 @@ error E3197: <fragment>:31:13: cannot write 'u' through 'h', which is read-only 
 
 <!-- test: model-hand-an-c1-cond-field-move -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c1-cond-field-move` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6815,7 +6775,6 @@ error E3214: <fragment>:31:21: cannot move or copy the unique value matched by '
 
 <!-- test: model-hand-an-c1-cond-field-byref -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `c1-cond-field-byref` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6863,7 +6822,6 @@ error E3207: <fragment>:35:22: 'clearHd2' needs a writable parameter 'x' at line
 
 <!-- test: model-hand-an-c1-cond-nested-local -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `c1-cond-nested-local` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6940,7 +6898,6 @@ end 'main'
 
 <!-- test: model-hand-an-c1-cond-iso-field -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c1-cond-iso-field` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -7047,7 +7004,6 @@ end 'main'
 
 <!-- test: model-hand-an-f1-for-elems-nb-byref-root -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `f1-for-elems-nb-byref-root` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -7107,7 +7063,6 @@ error E3207: <fragment>:43:20: 'clrXs' needs a writable parameter 'h' at line 35
 
 <!-- test: model-hand-an-f1-for-local-arr-nb -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `f1-for-local-arr-nb` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -7148,7 +7103,6 @@ error E3203: <fragment>:25:11: 'xs' roots what 'f1' lends or iterates and cannot
 
 <!-- test: model-hand-an-m1-move-unique-loop -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-move-unique-loop` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -7219,7 +7173,6 @@ end 'main'
 
 <!-- test: model-hand-an-n2-nb-iso-root-to-isoparam -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n2-nb-iso-root-to-isoparam` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -7308,7 +7261,6 @@ end 'main'
 ```
 
 <!-- test: model-hand-an-p1-cond-plain-payload-keep-other-sent -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p1-cond-plain-payload-keep-other-sent` of redteamAN.hand_an3, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -7360,7 +7312,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:46:10: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-an-p1-cond-plain-payload-keep-other-sent.maxon:44:10: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-an-p1-method-iso-result -->
@@ -7412,7 +7364,6 @@ end 'main'
 
 <!-- test: model-hand-ao-n3-for-cond-elem-match-cond-binding-two -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `n3-for-cond-elem-match-cond-binding-two` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7466,7 +7417,6 @@ error E3207: <fragment>:39:24: 'two' needs a writable parameter 'b' at line 29; 
 
 <!-- test: model-hand-ao-n4-match-cond-binding-plus-holder-call -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3102, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n4-match-cond-binding-plus-holder-call` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7516,7 +7466,6 @@ error E3207: <fragment>:36:23: 'two' needs a writable parameter 'b' at line 27; 
 
 <!-- test: model-hand-ao-n5-match-cond-binding-plus-cond-holder-call -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `n5-match-cond-binding-plus-cond-holder-call` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7565,7 +7514,6 @@ error E3207: <fragment>:36:23: 'two' needs a writable parameter 'b' at line 27; 
 
 <!-- test: model-hand-ao-p1-pin-match-cond-path-nb-plain-field-write -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1-pin-match-cond-path-nb-plain-field-write` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7651,7 +7599,6 @@ end 'main'
 
 <!-- test: model-hand-ao-p1i-pin-match-cond-path-nb-plain-field-write-iso-union -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1i-pin-match-cond-path-nb-plain-field-write-iso-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7833,7 +7780,6 @@ error E3203: <fragment>:14:13: 'a' roots what 'x1' lends or iterates and cannot 
 
 <!-- test: model-hand-ao-p2-pin-nested-cond-deep-path-nb -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p2-pin-nested-cond-deep-path-nb` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -8222,7 +8168,6 @@ end 'main'
 
 <!-- test: model-hand-ap-a1-param-idcall-iso -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102, E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a1-param-idcall-iso` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8274,7 +8219,6 @@ error E3102: <fragment>:41:17: use of moved value 'u': its ownership moved to th
 
 <!-- test: model-hand-ap-g1-recursive-plain-iso -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200, E4014. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `g1-recursive-plain-iso` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8321,7 +8265,6 @@ error E3200: <fragment>:39:9: 'l' is not isolated: only a clean call, a `swap` o
 ```
 
 <!-- test: model-hand-ap-m1-cond-same-keep -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-same-keep` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8372,11 +8315,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:44:17: use of moved value 'uV': its ownership moved to the parameter 'x' of 'stash', which keeps it
+error E3102: specs/model-unions/model-hand-ap-m1-cond-same-keep.maxon:44:13: use of moved value 'uV': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ap-m1-cond-moves-both-keep -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-moves-both-keep` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8428,12 +8370,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:45:17: use of moved value 'v': its ownership moved to the parameter 'x' of 'stash', which keeps it
+error E3102: specs/model-unions/model-hand-ap-m1-cond-moves-both-keep.maxon:45:13: use of moved value 'v': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ap-m1-cond-lend-leaf-iso -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m1-cond-lend-leaf-iso` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8475,7 +8416,6 @@ error E3200: <fragment>:33:8: 'c' is not isolated: only a clean call, a `swap` o
 ```
 
 <!-- test: model-hand-ap-m1-cond-lend-both-iso -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-lend-both-iso` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8521,12 +8461,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:41:17: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/model-unions/model-hand-ap-m1-cond-lend-both-iso.maxon:39:13: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: model-hand-ap-k1-cond-arg-beside-var -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-arg-beside-var` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8582,7 +8521,6 @@ error E3102: <fragment>:44:40: 'uV' is passed at two arguments of this call, and
 
 <!-- test: model-hand-ap-k1-plain-arg-beside-var -->
 <!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-plain-arg-beside-var` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8634,7 +8572,6 @@ error E3102: <fragment>:40:16: 'uV' is passed at two arguments of this call, and
 
 <!-- test: model-hand-ap-k1-cond-arg-keep-twice -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-arg-keep-twice` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8684,7 +8621,6 @@ error E3102: <fragment>:38:39: 'uV' is passed at two arguments of this call, and
 
 <!-- test: model-hand-ap-k1-cond-two-args-same -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-two-args-same` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8733,7 +8669,6 @@ error E3102: <fragment>:38:62: 'uV' is passed at two arguments of this call, and
 ```
 
 <!-- test: model-hand-ap-k1-cond-then-var-keep -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-then-var-keep` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8778,12 +8713,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:38:8: use of moved value 'uV': its ownership moved to the parameter 'x' of 'stash', which keeps it
+error E3102: specs/model-unions/model-hand-ap-k1-cond-then-var-keep.maxon:38:8: use of moved value 'uV': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ar-z-implicit-store-main -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `z-implicit-store-main` of redteamAR.hand_ar0, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -8859,7 +8793,6 @@ end 'main'
 
 <!-- test: model-hand-fa14-l-two-args -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l-two-args` of redteamFA14.hand_fa14e, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -9288,7 +9221,6 @@ end 'main'
 
 <!-- test: model-hand-fa15-e1-match-twice -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e1-match-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9329,7 +9261,6 @@ error E3102: <fragment>:27:8: use of moved value 'u': its ownership moved to ano
 
 <!-- test: model-hand-fa15-e2-bind-after -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e2-bind-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9367,7 +9298,6 @@ error E3102: <fragment>:27:10: use of moved value 'u': its ownership moved to an
 
 <!-- test: model-hand-fa15-e3-call-after -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e3-call-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9412,7 +9342,6 @@ error E3102: <fragment>:34:8: use of moved value 'u': its ownership moved to ano
 
 <!-- test: model-hand-fa15-e4-take-twice -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e4-take-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9449,7 +9378,6 @@ error E3102: <fragment>:26:25: use of moved value 'o': its ownership moved to an
 
 <!-- test: model-hand-fa15-e9-param-twice -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e9-param-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9493,7 +9421,6 @@ error E3102: <fragment>:26:8: use of moved value 'u': its ownership moved to ano
 
 <!-- test: model-hand-fa15-e13-pc-later -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e13-pc-later` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9535,7 +9462,6 @@ error E3102: <fragment>:30:8: use of moved value 'u': its ownership moved to ano
 
 <!-- test: model-hand-fa15-l2-slot -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l2-slot` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9582,7 +9508,6 @@ error E3198: <fragment>:35:20: 'o' is isolated and cannot be read outside a bloc
 
 <!-- test: model-hand-fa15-l3-plain-var -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l3-plain-var` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9619,7 +9544,6 @@ error E3198: <fragment>:25:20: 'o' is isolated and cannot be read outside a bloc
 
 <!-- test: model-hand-fa15-l4-plain-param -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l4-plain-param` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9695,7 +9619,6 @@ end 'main'
 
 <!-- test: model-hand-fa15-l6-lend-ok -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l6-lend-ok` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9777,7 +9700,6 @@ end 'main'
 
 <!-- test: model-hand-fa15-r38-lend-isolated -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r38-lend-isolated` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9818,7 +9740,6 @@ error E3102: <fragment>:28:17: use of moved value 'u': its ownership moved to an
 
 <!-- test: model-hand-fa15-r38-lend-method -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r38-lend-method` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9856,7 +9777,6 @@ error E3102: <fragment>:24:21: use of moved value 'u': its ownership moved to an
 
 <!-- test: model-hand-fa15-n-loop-outer-no-refill -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-loop-outer-no-refill` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9901,7 +9821,6 @@ error E3102: <fragment>:29:9: use of moved value 'u': it was moved in an earlier
 
 <!-- test: model-hand-fa15-n-cond-subject -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-cond-subject` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9947,7 +9866,6 @@ error E3102: <fragment>:32:8: use of moved value 'u': its ownership moved to ano
 
 <!-- test: model-hand-fa15-n-if-then-read -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-if-then-read` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10140,7 +10058,6 @@ end 'main'
 
 <!-- test: model-hand-fa15-c13-slot-union-lent -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `c13-slot-union-lent` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10187,7 +10104,6 @@ error E3198: <fragment>:35:20: 'o' is isolated and cannot be read outside a bloc
 
 <!-- test: model-hand-fa15-c15-for-element -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `c15-for-element` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10269,7 +10185,6 @@ end 'main'
 
 <!-- test: model-hand-fa15-c26-ret-var -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c26-ret-var` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10309,7 +10224,6 @@ error E3102: <fragment>:26:9: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-c27-param-then-caller-read -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c27-param-then-caller-read` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10346,7 +10260,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:31:4: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa15-c27-param-then-caller-read.maxon:30:4: use of moved value 'u': its ownership moved to parameter 'u'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-c31-isolated-from-plain-union -->
@@ -10384,7 +10298,6 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-r-literal -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-literal` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10429,12 +10342,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:41:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E3102: specs/model-unions/model-hand-fa17-r-literal.maxon:38:17: use of moved value 't': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-fa17-w-beside-binding -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-beside-binding` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10475,7 +10387,6 @@ error E3102: <fragment>:28:16: cannot lend 'u' to parameter 'x' of 'wrUT2', whic
 
 <!-- test: model-hand-fa17-w-beside-binding-lent -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-beside-binding-lent` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10517,7 +10428,6 @@ error E3102: <fragment>:29:16: cannot lend 'u' to parameter 'x' of 'wrUTt', whic
 
 <!-- test: model-hand-fa17-w-slot-then-clear -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-slot-then-clear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10580,7 +10490,6 @@ error E3102: <fragment>:51:32: cannot lend 'u' to parameter 'x' of 'clrW', which
 
 <!-- test: model-hand-fa17-w-clear-then-slot -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-clear-then-slot` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10643,7 +10552,6 @@ error E3102: <fragment>:51:20: cannot lend 'u' to parameter 'x' of 'clrW', which
 
 <!-- test: model-hand-fa17-w-bind-then-clear -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-bind-then-clear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10827,7 +10735,6 @@ end 'main'
 
 <!-- test: model-hand-fa18-m8-root-writer-replaces-nested-under-binding-view -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m8-root-writer-replaces-nested-under-binding-view` of redteamFA18.hand_fa18, in capmodel `reggio/REPORTFA18.txt`.
 
 ```maxon
@@ -10886,7 +10793,6 @@ error E3102: <fragment>:47:16: cannot lend 'u' to parameter 'u' of 'both', which
 
 <!-- test: model-hand-fa19-x-arm-stored-then-holder-isolated -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-stored-then-holder-isolated` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -10948,7 +10854,6 @@ error E3200: <fragment>:49:11: 'u' is not isolated: only a clean call, a `swap` 
 
 <!-- test: model-hand-fa19-x-arm-callee-local-holder-isolated -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-callee-local-holder-isolated` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -11089,7 +10994,6 @@ end 'main'
 
 <!-- test: model-hand-fa20-p5-for-root-writer -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `p5-for-root-writer` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -13119,7 +13023,6 @@ end 'main'
 
 <!-- test: model-hand-fa22-n-nonbinding-copies-root-then-reads -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-nonbinding-copies-root-then-reads` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -13602,7 +13505,6 @@ end 'main'
 
 <!-- test: model-hand-fa23-p1-iso-cond-reassign-nb -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-iso-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -13913,7 +13815,6 @@ end 'main'
 
 <!-- test: model-hand-fa23-p1-unique-cond-reassign-nb -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-unique-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14054,7 +13955,6 @@ end 'main'
 
 <!-- test: model-hand-fa23-p1-unique-cond-move-nb -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `p1-unique-cond-move-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14331,7 +14231,6 @@ end 'main'
 
 <!-- test: model-hand-fa23-p1-move-then-read -->
 <!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p1-move-then-read` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14366,7 +14265,6 @@ error E3102: <fragment>:23:10: use of moved value 'u': its ownership moved to an
 
 <!-- test: model-hand-fa23-p1-in-for -->
 <!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1-in-for` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14669,7 +14567,6 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p2-cond-moves-then -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p2-cond-moves-then` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14718,12 +14615,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:43:10: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa23-p2-cond-moves-then.maxon:42:10: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa23-p2-cond-moves-in-arm -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p2-cond-moves-in-arm` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14776,7 +14672,6 @@ error E3102: <fragment>:40:19: use of moved value 'p': its ownership moved to an
 
 <!-- test: model-hand-fa23-p2-cond-slot-arm -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3198. Model program `p2-cond-slot-arm` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14869,7 +14764,6 @@ end 'main'
 
 <!-- test: model-hand-fa23-p2-slot-lends -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `p2-slot-lends` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14965,7 +14859,6 @@ end 'main'
 
 <!-- test: model-hand-fa23-p2-fresh-plain-lends -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p2-fresh-plain-lends` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -15150,7 +15043,6 @@ end 'main'
 
 <!-- test: model-hand-fa24-c2-match-cond-path-nb-else-arm-local -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c2-match-cond-path-nb-else-arm-local` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15198,7 +15090,6 @@ error E3197: <fragment>:34:13: cannot write 'u' through 'g', which is read-only 
 
 <!-- test: model-hand-fa24-c3-match-cond-path-nb-nested-cond -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c3-match-cond-path-nb-nested-cond` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15243,7 +15134,6 @@ error E3197: <fragment>:32:13: cannot write 'u' through 'k', which is read-only 
 
 <!-- test: model-hand-fa24-c4-match-cond-path-nb-deep -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c4-match-cond-path-nb-deep` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15295,7 +15185,6 @@ error E3197: <fragment>:39:13: cannot write 'u' through 'hV.h', which is read-on
 
 <!-- test: model-hand-fa24-c5-match-cond-path-nb-byref -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `c5-match-cond-path-nb-byref` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15343,7 +15232,6 @@ error E3207: <fragment>:35:17: 'clr' needs a writable parameter 'x' at line 27; 
 
 <!-- test: model-hand-fa24-c6-match-cond-path-nb-move -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c6-match-cond-path-nb-move` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15387,7 +15275,6 @@ error E3214: <fragment>:31:21: cannot move or copy the unique value matched by '
 
 <!-- test: model-hand-fa24-d1-match-cond-path-plain-union-nb-reassign-root -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `d1-match-cond-path-plain-union-nb-reassign-root` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15423,7 +15310,6 @@ error E3203: <fragment>:23:13: 'h' roots what 'x1' lends or iterates and cannot 
 
 <!-- test: model-hand-fa24-d2-match-cond-path-plain-union-nb-move-root -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `d2-match-cond-path-plain-union-nb-move-root` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15459,7 +15345,6 @@ error E3214: <fragment>:23:21: cannot move or copy the unique value matched by '
 
 <!-- test: model-hand-fa24-d3-match-cond-path-mixed-union-plain-arm-field-write -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `d3-match-cond-path-mixed-union-plain-arm-field-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15811,7 +15696,6 @@ end 'main'
 
 <!-- test: model-hand-fa25-c-plain-part-isoparam -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15859,7 +15743,6 @@ error E3200: <fragment>:40:8: 'u' is not isolated: only a clean call, a `swap` o
 
 <!-- test: model-hand-fa25-c-plain-part-isodecl -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-isodecl` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15904,7 +15787,6 @@ error E3200: <fragment>:35:10: 'u as isolated UQ' is not isolated: only a clean 
 
 <!-- test: model-hand-fa25-c-arm-binding-isoparam -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-binding-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15941,7 +15823,6 @@ error E3214: <fragment>:26:19: cannot hand 'u' to an `isolated` position: 'u' is
 
 <!-- test: model-hand-fa25-c-arm-nobind-isodecl -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-nobind-isodecl` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15975,7 +15856,6 @@ error E3214: <fragment>:21:21: cannot hand 'u as isolated UT' to an `isolated` p
 
 <!-- test: model-hand-fa25-c-arm-nobind-merge -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-arm-nobind-merge` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16010,7 +15890,6 @@ error E3200: <fragment>:21:21: 'u' is not an isolated value; `merge` moves an is
 
 <!-- test: model-hand-fa25-c-arm-nobind-slot -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-nobind-slot` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16092,7 +15971,6 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-same-then-read -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-same-then-read` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16130,7 +16008,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:31:17: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa25-a-cond-same-then-read.maxon:31:13: use of moved value 'u': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa25-a-cond-nested -->
@@ -16217,7 +16095,6 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-moves-both -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-moves-both` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16256,11 +16133,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:17: use of moved value 'v': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa25-a-cond-two-vars-moves-both.maxon:32:13: use of moved value 'v': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-moves-first -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-moves-first` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16299,11 +16175,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:17: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa25-a-cond-two-vars-moves-first.maxon:32:13: use of moved value 'u': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-nested-moves -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-nested-moves` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16343,7 +16218,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:17: use of moved value 'w': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa25-a-cond-two-vars-nested-moves.maxon:33:13: use of moved value 'w': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa25-a-cond-arm-moves-arm-reads -->
@@ -16391,7 +16266,6 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-arm-moves-then-read -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-arm-moves-then-read` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16433,7 +16307,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:36:17: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa25-a-cond-arm-moves-then-read.maxon:35:13: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: model-hand-fa25-a-cond-both-arms-move-by-call -->
@@ -16521,7 +16395,6 @@ end 'main'
 
 <!-- test: model-hand-fa25-a-cond-in-loop-no-refill -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-in-loop-no-refill` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16567,7 +16440,6 @@ error E3102: <fragment>:32:12: use of moved value 'u': it was moved in an earlie
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-picks-second -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-picks-second` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16606,11 +16478,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:17: use of moved value 'v': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa25-a-cond-two-vars-picks-second.maxon:32:13: use of moved value 'v': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa25-a-cond-nested-picks-last -->
-<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-nested-picks-last` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16650,7 +16521,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:17: use of moved value 'w': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa25-a-cond-nested-picks-last.maxon:33:13: use of moved value 'w': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-picks-second-ok -->

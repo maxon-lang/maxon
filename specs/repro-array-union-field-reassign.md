@@ -26,7 +26,6 @@ pointer.
 ## Tests
 
 <!-- test: match-binding-shadowing-self-field-rejected -->
-<!-- positions: moved -->
 ### Match binding name shadowing a self field is rejected
 ```maxon
 typealias Idx = int(0 to 1024)
@@ -52,15 +51,14 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	return Holder.create().check(Op.literal(7))
+	return try Holder.create().check(Op.literal(7)) as ExitCode otherwise panic("Holder.create().check(Op.literal(7)) is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/repro-array-union-field-reassign/match-binding-shadowing-self-field-rejected.maxon:18:15: local 'payload' shadows self field 'Holder.payload' — rename the local to avoid silent type confusion at every read/write keyed on the name
+error E3006: specs/repro-array-union-field-reassign/match-binding-shadowing-self-field-rejected.maxon:18:4: local 'payload' shadows self field 'Holder.payload' — rename the local to avoid silent type confusion at every read/write keyed on the name
 ```
 
 <!-- test: param-shadowing-self-field-rejected -->
-<!-- positions: moved -->
 ### Function parameter shadowing a self field is rejected
 ```maxon
 typealias Idx = int(0 to 1024)
@@ -84,11 +82,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/repro-array-union-field-reassign/param-shadowing-self-field-rejected.maxon:11:17: local 'count' shadows self field 'Counter.count' — rename the local to avoid silent type confusion at every read/write keyed on the name
+error E3006: specs/repro-array-union-field-reassign/param-shadowing-self-field-rejected.maxon:11:16: local 'count' shadows self field 'Counter.count' — rename the local to avoid silent type confusion at every read/write keyed on the name
 ```
 
 <!-- test: let-shadowing-self-field-rejected -->
-<!-- positions: moved -->
 ### `let` declaration shadowing a self field is rejected
 ```maxon
 typealias Idx = int(0 to 1024)
@@ -107,15 +104,14 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	return Holder.create().compute()
+	return try Holder.create().compute() as ExitCode otherwise panic("Holder.create().compute() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/repro-array-union-field-reassign/let-shadowing-self-field-rejected.maxon:12:9: local 'value' shadows self field 'Holder.value' — rename the local to avoid silent type confusion at every read/write keyed on the name
+error E3006: specs/repro-array-union-field-reassign/let-shadowing-self-field-rejected.maxon:12:3: local 'value' shadows self field 'Holder.value' — rename the local to avoid silent type confusion at every read/write keyed on the name
 ```
 
 <!-- test: for-in-shadowing-self-field-rejected -->
-<!-- positions: moved -->
 ### `for ... in` loop variable shadowing a self field is rejected
 ```maxon
 typealias Idx = int(0 to 1024)
@@ -140,9 +136,9 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	return Holder.create().sum()
+	return try Holder.create().sum() as ExitCode otherwise panic("Holder.create().sum() is not an exit code")
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/repro-array-union-field-reassign/for-in-shadowing-self-field-rejected.maxon:15:9: local 'element' shadows self field 'Holder.element' — rename the local to avoid silent type confusion at every read/write keyed on the name
+error E3006: specs/repro-array-union-field-reassign/for-in-shadowing-self-field-rejected.maxon:16:3: local 'element' shadows self field 'Holder.element' — rename the local to avoid silent type confusion at every read/write keyed on the name
 ```

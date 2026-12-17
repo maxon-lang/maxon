@@ -944,8 +944,9 @@ elements, as `push` judges it, but for an element written from a literal itself 
 tuple keeps the brands of its items: a parameter, a field or a result written `(Xs, Item)` records them in declare
 (`ast.ModuleTables.tupleBrands`, `ast.tupleBrandOf`), a tuple literal carries those of its items, an item read out of one or
 bound by a destructuring carries its brand, and a tuple of other brands does not go where one is declared (`E3005`, naming
-both tuples, `'(Xs, Item)'`). A typealias of such a tuple (`typealias XPair = (Xs, Item)`) is a brand of its own, named
-`XPair` in messages, whose items' brands its declaration records. A
+both tuples, `'(Xs, Item)'`). A typealias of a tuple is a brand of its own, named by it in messages (`XPair` for
+`typealias XPair = (Xs, Item)`, `PX` for `typealias PX = ((int, int), int)`), whose items' brands its declaration records;
+two tuple brands meet only through their items' brands, so one whose items carry none refuses no value. A
 `var` of no brand takes the brand of its first branded store and keeps it; where that first store is of another `var` of no
 brand yet, it takes the brand that `var` settles on, settled at the end of the function in the order of the first stores (a
 `var` whose source is the one being settled takes the brand of its own first branded store). `return` re-brands as it

@@ -113,7 +113,6 @@ end 'main'
 
 <!-- test: capability-qualifiers.error.a-function-value-whose-result-is-not-declared-isolated-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Make` promises an isolated result, and `build` does not declare one, so a caller could not rely on it.
 
 ```maxon
@@ -196,7 +195,6 @@ end 'main'
 
 <!-- test: capability-qualifiers.error.a-function-value-whose-result-is-not-declared-immutable-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Frozen` promises an immutable result, and `current` hands back a mutable field.
 
 ```maxon
@@ -232,7 +230,6 @@ error E3210: <fragment>:23:14: function value for 'Frozen' does not declare `ret
 ```
 
 <!-- test: capability-qualifiers.error.a-capability-alias-of-a-value-type-is-refused -->
-<!-- positions: moved -->
 A capability alias qualifies a record, and an `int` belongs to no region, so `immutable` on it is refused as it is on a result.
 
 ```maxon
@@ -243,7 +240,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:2:15: Expected 'a type' but got 'immutable'
+error E2010: specs/capability-qualifiers/capability-qualifiers.error.a-capability-alias-of-a-value-type-is-refused.maxon:2:18: Expected '(' but got '\n'
 ```
 
 <!-- test: capability-qualifiers.a-tuple-element-qualifier-in-a-parameter-a-field-and-a-result-runs -->

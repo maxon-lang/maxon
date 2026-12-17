@@ -23,7 +23,6 @@ factory that `spawn` names. A message parameter that is a promise, a function va
 
 <!-- test: error.an-unmarked-record-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `plot` takes a `Point` with no capability word.
 
 ```maxon
@@ -62,7 +61,6 @@ error E3217: <fragment>:26:16: parameter `point` of the message `Plotter.plot` i
 
 <!-- test: error.an-unmarked-record-reply-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `origin` returns a `Point` with no capability word.
 
 ```maxon
@@ -101,7 +99,6 @@ error E3217: <fragment>:26:16: the message `Plotter.origin` returns a `Point` wi
 
 <!-- test: error.an-unmarked-union-reply-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A union that carries a `ByteArray` is data of the region like a record.
 
 ```maxon
@@ -137,7 +134,6 @@ error E3217: <fragment>:23:15: the message `Finder.find` returns a `Outcome` wit
 
 <!-- test: error.an-unmarked-union-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same union as a parameter.
 
 ```maxon
@@ -176,7 +172,6 @@ error E3217: <fragment>:27:15: parameter `outcome` of the message `Finder.record
 
 <!-- test: error.an-unmarked-array-of-records-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An array is data of the region whatever its element.
 
 ```maxon
@@ -216,7 +211,6 @@ error E3217: <fragment>:26:16: parameter `points` of the message `Plotter.plotAl
 
 <!-- test: error.an-unmarked-array-of-numbers-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An array of numbers is still an array: the elements are values, the array is not.
 
 ```maxon
@@ -248,7 +242,6 @@ error E3217: <fragment>:18:15: parameter `numbers` of the message `Summer.add` i
 
 <!-- test: error.an-unmarked-interface-value-parameter-is-refused -->
 <!-- skip: language difference: maxon refuses an interface value that holds a function value as a message's parameter (E3217), and this compiler lets it cross (D5); the call through the interface value that the message then makes is judged by E3221 unless the interface requires service (docs/SUBSET.md, Services) -->
-<!-- positions: moved -->
 A value held at an interface type is a record behind a witness.
 
 ```maxon
@@ -294,7 +287,6 @@ error E3217: <fragment>:33:16: parameter `shape` of the message `Painter.paint` 
 
 <!-- test: error.an-unmarked-factory-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `create` takes a `Point` with no capability word, and the `spawn` names `create`.
 
 ```maxon
@@ -375,7 +367,6 @@ end 'main'
 
 <!-- test: error.an-unmarked-record-parameter-of-a-default-service-is-refused -->
 <!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-<!-- positions: moved -->
 A `default` service is spawned by the declaration, and the declaration is where the refusal lands.
 
 ```maxon
@@ -556,7 +547,6 @@ end 'main'
 
 <!-- test: error.a-payload-free-union-takes-no-word -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A union whose cases carry nothing is a number to the checker, so it has no region for `isolated` to qualify.
 
 ```maxon
@@ -854,7 +844,6 @@ true
 
 <!-- test: error.a-record-holding-no-handle-keeps-its-word-beside-a-handle -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `TcpListener` parameter is accepted unmarked, and the plain `Point` beside it is still refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -890,7 +879,6 @@ error E3217: <fragment>:25:16: parameter `point` of the message `Watcher.watch` 
 ```
 
 <!-- test: error.a-promise-parameter-keeps-e3217-after-an-unmarked-record -->
-<!-- positions: moved -->
 The `Promise` parameter is refused first, by the rule that has always refused it, though the unmarked `Point` is declared before it.
 
 ```maxon
@@ -930,12 +918,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:30:13: parameter `p` of the message `Calc.hold` is a Promise, which is a green-thread handle its awaiter owns, and this `spawn` makes `Calc` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: specs/service-message-capabilities/error.a-promise-parameter-keeps-e3217-after-an-unmarked-record.maxon:25:18: the parameter 'p' of the message 'hold' takes a 'Promise with Integer', which cannot cross into a service: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: error.a-reply-the-cell-cannot-carry-keeps-e3140-after-an-unmarked-record -->
 <!-- skip: language difference: a message may throw a union whose cases carry payloads, which the reply cell holds, where maxon's cell carries one error word and refuses it (E3140) (docs/DIFFERENCES.md: A message may throw a union that carries payloads across its reply) -->
-<!-- positions: moved -->
 `wipe` throws a payload-carrying union, refused first by the rule that has always refused it, though `plot` declares an unmarked `Point` before it.
 
 ```maxon
@@ -980,7 +967,6 @@ error E3140: <fragment>:33:14: the message `Store.wipe` declares a reply that th
 ```
 
 <!-- test: error.a-state-field-holding-a-promise-keeps-e3216-beside-an-unmarked-record -->
-<!-- positions: moved -->
 The state's promise is refused before the message's unmarked `Point` is looked at.
 
 ```maxon
@@ -1017,11 +1003,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3216: <fragment>:27:12: `Svc.pending` is a `IntPromiseArray` that can hold a Promise, which is a green-thread handle whose coroutine belongs to the strand that started it. `Svc` is a service, and a service's state is run by whichever green thread takes its next message, so a promise kept in it could be awaited or dropped by a strand that does not own its coroutine. `await` the promise (or `.cancel()` it) before the message or factory returns and keep its result in the field
+error E3216: specs/service-message-capabilities/error.a-state-field-holding-a-promise-keeps-e3216-beside-an-unmarked-record.maxon:16:9: the state of the service 'Svc' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result
 ```
 
 <!-- test: error.a-type-parameter-keeps-e3217-beside-an-unmarked-record -->
-<!-- positions: moved -->
 `put` takes a bare `T` and `plot` an unmarked `Point`; the opaque parameter is refused first.
 
 ```maxon
@@ -1189,7 +1174,6 @@ end 'main'
 
 <!-- test: error.an-inline-range-message-parameter-is-refused-at-its-declaration -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 A message parameter spells its number type with a typealias. The refused declaration is reported once, at the parameter, and a send of that message adds nothing.
 
 ```maxon
@@ -1265,7 +1249,6 @@ end 'main'
 
 <!-- test: error.a-record-read-from-an-isolated-parameter-keeps-self-read-only-in-its-statement -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 A record read out of an `isolated` parameter is data its region still holds, so the statement that reads through it may not write the service's own field.
 
 ```maxon

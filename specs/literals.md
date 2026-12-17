@@ -273,7 +273,6 @@ error E3005: specs/literals/error.unsigned-literal-into-a-signed-parameter.maxon
 ```
 
 <!-- test: error.unsigned-literal-into-a-signed-field-of-a-static -->
-<!-- positions: moved -->
 ```maxon
 typealias Offset = int(i64.min to i64.max)
 
@@ -288,7 +287,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/literals/error.unsigned-literal-into-a-signed-field-of-a-static.maxon:7:27: Value 9223372036854775808 is outside the range of 'Offset' (int(-9223372036854775808 to 9223372036854775807))
+error E3005: specs/literals/error.unsigned-literal-into-a-signed-field-of-a-static.maxon:6:27: Value 9223372036854775808 is outside the range of 'Offset' (int(-9223372036854775808 to 9223372036854775807))
 ```
 
 <!-- test: error.unsigned-literal-into-a-signed-field-of-a-local -->
@@ -352,7 +351,6 @@ end 'main'
 ```
 
 <!-- test: error.a-top-level-cast-gives-the-global-its-alias -->
-<!-- positions: moved -->
 A top-level `let` initialized by a cast has the cast's type, so it does not pass where another alias is expected.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -371,11 +369,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/literals/error.a-top-level-cast-gives-the-global-its-alias.maxon:12:2: argument type mismatch for 'points': expected 'Score', got 'Tally' — cast the argument with 'as Score'
+error E3005: specs/literals/error.a-top-level-cast-gives-the-global-its-alias.maxon:13:2: argument type mismatch for 'points': expected 'Score', got 'Tally' — cast the argument with 'as Score'
 ```
 
 <!-- test: error.a-top-level-float-cast-gives-the-global-its-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -393,7 +390,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/literals/error.a-top-level-float-cast-gives-the-global-its-alias.maxon:12:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
+error E3005: specs/literals/error.a-top-level-float-cast-gives-the-global-its-alias.maxon:13:2: argument type mismatch for 'w': expected 'Weight', got 'Ratio'
 ```
 
 <!-- test: large-decimal-literal -->
@@ -841,7 +838,6 @@ end 'main'
 ```
 
 <!-- test: a-negative-value-through-a-function-value-is-refused-at-the-call -->
-<!-- positions: moved -->
 `i - 1` is arithmetic over a counted loop's counter, so the `-1` it reaches is known at compile time and
 the call through the function value refuses it with E3005.
 ```maxon
@@ -861,7 +857,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:13:12: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
+error E3005: specs/literals/a-negative-value-through-a-function-value-is-refused-at-the-call.maxon:12:15: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
 <!-- test: a-negative-difference-through-a-function-value-panics-at-the-call -->
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->

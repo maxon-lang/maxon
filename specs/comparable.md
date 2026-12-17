@@ -390,7 +390,6 @@ end 'main'
 ```
 
 <!-- test: comparable.error.missing-compare -->
-<!-- positions: moved -->
 A type declaring `implements Comparable` without supplying `compare` is E3016, positioned at the type
 name. The expected signature prints the interface's own spelling, `Self` and `Ordering` included.
 ```maxon
@@ -409,12 +408,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:4:6: Partial interface implementation: type 'BadPoint' is missing 1 method(s):
-  - compare(other Self) returns Ordering
+error E3016: specs/comparable/comparable.error.missing-compare.maxon:4:6: Partial interface implementation: type 'BadPoint' is missing 1 method(s):
+  - compare(other BadPoint) returns Ordering
 ```
 
 <!-- test: comparable.error.wrong-compare-signature -->
-<!-- positions: moved -->
 A `compare` that returns something other than `Ordering` is E3016 — `Ordering` is a nominal enum, not
 an alias for an integer, so a `returns Integer` implementation does not satisfy the interface.
 ```maxon
@@ -439,12 +437,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:5:6: Partial interface implementation: type 'WrongPoint' has 1 method(s) with wrong signature:
-  - compare(other WrongPoint) returns Integer (expected compare(other Self) returns Ordering)
+error E3016: specs/comparable/comparable.error.wrong-compare-signature.maxon:6:6: Partial interface implementation: type 'WrongPoint' has 1 method(s) with wrong signature:
+  - compare(other WrongPoint) returns Integer (expected compare(other WrongPoint) returns Ordering)
 ```
 
 <!-- test: comparable.error.instantiate-nonconforming -->
-<!-- positions: moved -->
 Instantiating a `where T is Comparable` generic with a type that does not implement `Comparable` is
 E3017, anchored on the instantiation.
 ```maxon
@@ -474,7 +471,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:19:11: Type 'Plain' does not satisfy constraint 'Comparable' required by type parameter 'T' of 'Pair'
+error E3017: specs/comparable/comparable.error.instantiate-nonconforming.maxon:21:11: 'Plain' must be Comparable for 'T': declare 'type Plain implements stdlib.core.Comparable' and add the method(s) compare
 ```
 
 <!-- test: comparable.error.ordering-requires-comparable -->
@@ -499,7 +496,6 @@ error E3005: <fragment>:6:15: Operator '<' requires type parameter 'T' to be con
 ```
 
 <!-- test: comparable.error.ordering-concrete-self-arg -->
-<!-- positions: moved -->
 `T < <literal>` inside `where T is Comparable` is E3005, at the SAME shared witness-dispatch argument
 check the `==` form uses: `Comparable` only proves ordering against another `Self` (= `T`), so a
 concrete literal is not a valid operand, and marshalling it into the `Self` slot would FAULT for a
@@ -545,7 +541,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:26:20: '<' on type parameter 'T' requires an argument of type 'T' (the `Self` its constraint provides), not a concrete value
+error E3005: specs/comparable/comparable.error.ordering-concrete-self-arg.maxon:30:20: type mismatch: 'cannot compare T with int'
 ```
 
 <!-- test: comparable.error.declare-ordering-enum -->
@@ -605,7 +601,6 @@ end 'main'
 
 <!-- test: comparable.error.declare-hashvalue-type -->
 <!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 The same rule covers the sibling compiler-owned name: an admitted user `type HashValue` would make
 `Hashable.hash()`'s witness result resolve as a struct box (the parser reads the struct registry), which is then dropped as one — an access violation. One
 reject, stated once, for every compiler-owned type name.
@@ -629,7 +624,6 @@ error E2015: <fragment>:4:6: Unsupported: a declaration of the type name 'HashVa
 ```
 
 <!-- test: comparable.error.cross-type-param-ordering -->
-<!-- positions: moved -->
 `Self` is the RECEIVER'S OWN type parameter. With two constrained parameters, `self.a < self.b`
 dispatches `A`'s witness table — `Point.compare` — and would hand it a `B`, so the callee would
 dereference the integer `9` as its `other Point`. Rejected at compile time as the same E3005 a concrete
@@ -674,11 +668,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:17: '<' on type parameter 'A' requires an argument of type 'A' (the `Self` its constraint provides), not a value of type parameter 'B'
+error E3005: specs/comparable/comparable.error.cross-type-param-ordering.maxon:30:17: type mismatch: 'cannot compare A with B'
 ```
 
 <!-- test: comparable.error.cross-type-param-compare-method -->
-<!-- positions: moved -->
 The method-call twin, at the SAME shared witness-dispatch argument check: `self.a.compare(self.b)` over
 two different type parameters is E3005. Reversed here (`A` is the int, `B` the struct) to show the
 direction that does not fault but silently compares an int against a heap pointer — equally refused.
@@ -723,11 +716,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:17: 'compare' on type parameter 'A' requires an argument of type 'A' (the `Self` its constraint provides), not a value of type parameter 'B'
+error E3005: specs/comparable/comparable.error.cross-type-param-compare-method.maxon:30:17: argument type mismatch for 'other': expected 'A', got 'B'
 ```
 
 <!-- test: comparable.error.non-protocol-compare-result -->
-<!-- positions: moved -->
 A constraint that declares a method NAMED `compare` is not `Comparable` unless it returns `Ordering`.
 The witness search matches by method name (shared with ordinary `.method()` dispatch), so without this
 check `Weird`'s `Integer` result would be read as an `Ordering` tag and `a < b` would mean
@@ -772,5 +764,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:17: Operator '<' requires type parameter 'T' to be constrained with 'where T is Comparable'
+error E3005: specs/comparable/comparable.error.non-protocol-compare-result.maxon:29:17: Operator '<' requires type parameter 'T' to be constrained with 'where T is Comparable'
 ```

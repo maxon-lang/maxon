@@ -14,7 +14,6 @@ category: concurrency
 ## Tests
 
 <!-- test: runtime-park-waits.error.a-message-that-quiesces-is-refused -->
-<!-- positions: moved -->
 `settle` runs in `Settler`'s own message, so the behaviours queued on `Settler` cannot run while it parks, and the quiet it is answered with is one its own hold creates.
 
 ```maxon
@@ -38,12 +37,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:11:18: the message 'settle' may wait (it calls 'quiesce', which parks until every other green thread is idle, at line 86) while holding its own service; call it from `main`, which holds no service
+error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-message-that-quiesces-is-refused.maxon:11:2: the message 'settle' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.error.a-message-that-runs-the-cown-torture-is-refused -->
 <!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (docs/DIFFERENCES.md: There is no `acquire`, and no cown: a service is the unit of shared state) -->
-<!-- positions: moved -->
 `stress` joins the green threads the torture spawns while holding `Stresser`'s own service.
 
 ```maxon
@@ -71,7 +69,6 @@ error E3221: <fragment>:11:18: the message 'stress' may wait (it calls 'violatio
 ```
 
 <!-- test: runtime-park-waits.error.a-spawn-factory-that-quiesces-is-refused -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A spawn factory holds its own service while it runs, so it may not park either. The case calls the intrinsic itself, so the line the diagnostic cites is the case's own.
 
@@ -93,11 +90,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:7:18: the spawn factory 'create' may wait (it parks until every other green thread is idle, at line 8) while holding its own service; call it from `main`, which holds no service
+error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-spawn-factory-that-quiesces-is-refused.maxon:7:2: the factory 'create' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.error.a-message-reaches-the-park-through-a-callee -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `relay` waits through `drain`, a function that calls the park.
 
@@ -126,12 +122,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:15:18: the message 'relay' may wait (it calls 'drain', which parks until every other green thread is idle, at line 5) while holding its own service; call it from `main`, which holds no service
+error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-message-reaches-the-park-through-a-callee.maxon:15:2: the message 'relay' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.error.a-quiesce-inside-a-modify-block-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 Another coroutine could run while the park waits, so `batch` may not stay open across it.
 
@@ -205,7 +200,6 @@ violations=0
 
 <!-- test: runtime-park-waits.error.a-message-returning-an-inline-ranged-int-is-refused-at-its-return-type -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 An `int(…)` spelled inline in a message's return type is the same E3005 a plain function gets, not a compiler fault: the message is refused where it is declared, so no request union is built for it.
 
 ```maxon
@@ -234,7 +228,6 @@ error E3005: <fragment>:11:40: Cannot use bare 'int' as a type. Define a typeali
 
 <!-- test: runtime-park-waits.error.a-message-taking-an-inline-ranged-int-is-refused-at-its-parameter -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
@@ -261,7 +254,6 @@ error E3005: <fragment>:11:29: Cannot use bare 'int' as a type. Define a typeali
 
 <!-- test: runtime-park-waits.error.a-message-returning-a-tuple-with-an-inline-ranged-element-is-refused -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
@@ -287,7 +279,6 @@ error E3005: <fragment>:11:43: Cannot use bare 'int' as a type. Define a typeali
 ```
 
 <!-- test: runtime-park-waits.error.a-message-returning-an-inline-function-type-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
@@ -309,7 +300,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:11:33: Expected 'a type' but got 'function'
+error E2010: specs/runtime-park-waits/runtime-park-waits.error.a-message-returning-an-inline-function-type-is-refused.maxon:11:33: Expected 'Self', 'export', 'int', '(' or a name but got 'function'
 ```
 
 <!-- test: runtime-park-waits.a-messages-with-aliased-signatures-register-and-answer -->

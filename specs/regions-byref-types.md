@@ -19,7 +19,6 @@ coroutines alike.
 ## Tests
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-is-refused -->
-<!-- positions: moved -->
 `widen` may write any `Wide` value, which the `Narrow` variable `x` cannot hold.
 
 ```maxon
@@ -39,11 +38,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:8: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-variable-at-a-wider-mutable-parameter-is-refused.maxon:12:2: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: a-wide-variable-at-a-narrower-mutable-parameter-is-refused -->
-<!-- positions: moved -->
 The variable's type must equal the parameter's in this direction too.
 
 ```maxon
@@ -63,11 +61,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: argument type mismatch for 'n': expected 'Narrow', got 'Wide' — cast the argument with 'as Narrow'
+error E3005: specs/regions-byref-types/a-wide-variable-at-a-narrower-mutable-parameter-is-refused.maxon:12:2: argument type mismatch for 'n': expected 'Narrow', got 'Wide' — cast the argument with 'as Narrow'
 ```
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-a-method-is-refused -->
-<!-- positions: moved -->
 A method call is a call like any other.
 
 ```maxon
@@ -96,11 +93,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:17: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-variable-at-a-wider-mutable-parameter-of-a-method-is-refused.maxon:21:10: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-an-async-callee-is-refused -->
-<!-- positions: moved -->
 The coroutine writes the variable itself, so the same rule holds.
 
 ```maxon
@@ -123,11 +119,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:25: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-variable-at-a-wider-mutable-parameter-of-an-async-callee-is-refused.maxon:14:16: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-a-generic-async-callee-is-refused -->
-<!-- positions: moved -->
 The generic instance a coroutine runs is checked as a direct call's is: `bumpWide` writes any `Wide` into the caller's variable.
 
 ```maxon
@@ -150,12 +145,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:25: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-variable-at-a-wider-mutable-parameter-of-a-generic-async-callee-is-refused.maxon:14:16: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: an-inline-range-at-a-mutable-parameter-is-refused-at-its-declaration -->
 <!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-<!-- positions: moved -->
 A `mutable` parameter has a named alias for its type, so no formal is an unnamed range the variable could be compared to.
 
 ```maxon
@@ -228,7 +222,6 @@ end 'main'
 ```
 
 <!-- test: a-narrow-field-at-a-wider-mutable-parameter-is-refused -->
-<!-- positions: moved -->
 A field cell handed by reference has the field's declared type.
 
 ```maxon
@@ -256,7 +249,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:19:8: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-field-at-a-wider-mutable-parameter-is-refused.maxon:20:2: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: a-parameter-relayed-at-its-own-type-is-accepted -->
@@ -289,7 +282,6 @@ end 'main'
 
 <!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-async -->
 <!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 A generic body cannot rebind a `mutable T` parameter, and the instance's own formal is `T` bound to its argument, so a variable handed there has exactly that type.
 
 ```maxon
@@ -315,7 +307,6 @@ error E2013: <fragment>:6:2: 'slot' is a generic parameter and cannot be reassig
 
 <!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-sync -->
 <!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
-<!-- positions: moved -->
 The direct call's twin of the coroutine above.
 
 ```maxon
@@ -338,7 +329,6 @@ error E2013: <fragment>:5:2: 'slot' is a generic parameter and cannot be reassig
 ```
 
 <!-- test: a-narrow-variable-at-a-type-parameter-by-reference-of-a-wider-instance-is-refused-async -->
-<!-- positions: moved -->
 The other arguments make `T` `Wide`, and the instance may overwrite the `Narrow` variable with any `Wide`.
 
 ```maxon
@@ -361,11 +351,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:21: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-variable-at-a-type-parameter-by-reference-of-a-wider-instance-is-refused-async.maxon:14:16: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: a-narrow-variable-at-a-type-parameter-by-reference-of-a-wider-instance-is-refused-sync -->
-<!-- positions: moved -->
 The direct call is refused as the coroutine is.
 
 ```maxon
@@ -386,7 +375,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:15: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-variable-at-a-type-parameter-by-reference-of-a-wider-instance-is-refused-sync.maxon:13:10: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: a-variable-of-the-instances-own-type-at-a-type-parameter-by-reference-is-accepted-async -->
@@ -446,7 +435,6 @@ end 'main'
 ```
 
 <!-- test: a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-sync -->
-<!-- positions: moved -->
 The `inner` instance is requested only while the `outer` instance's body is parsed, and its `T` is `Wide` through `other`.
 
 ```maxon
@@ -470,11 +458,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:15: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-sync.maxon:12:9: argument type mismatch for 'other': expected 'Narrow', got 'type parameter': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-async -->
-<!-- positions: moved -->
 The coroutine twin of the nested instance above.
 
 ```maxon
@@ -500,12 +487,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:13:22: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: specs/regions-byref-types/a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-async.maxon:13:16: argument type mismatch for 'other': expected 'Narrow', got 'type parameter': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-sync -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 `pass` hands its `slot` on to `widen`, whose formal is `mutable Wide`, so the instance `pass` with `T` as `Wide` may write any `Wide` through the `Narrow` variable.
 
 ```maxon
@@ -535,7 +521,6 @@ error E3005: <fragment>:16:7: argument type mismatch for 'slot': expected 'Wide'
 
 <!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-async -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 The coroutine twin of the relay above.
 
 ```maxon
@@ -605,7 +590,6 @@ end 'main'
 
 <!-- test: an-opaque-type-parameter-cannot-be-handed-to-a-generic-function-by-reference -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 The generic type's method cannot relay its `mutable T` formal to a generic function either.
 
 ```maxon
@@ -648,7 +632,6 @@ error E3181: <fragment>:21:3: type parameter 'T' of 'pass' cannot be 'type param
 ```
 
 <!-- test: a-method-of-a-primitive-cannot-assign-its-receiver -->
-<!-- positions: moved -->
 A method's receiver is read-only, so a `Narrow` variable it is called on is never overwritten.
 
 ```maxon
@@ -670,11 +653,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:7:3: unexpected token: 'self'
+error E2001: specs/regions-byref-types/a-method-of-a-primitive-cannot-assign-its-receiver.maxon:8:3: only a variable or a field can be assigned; set an element with set
 ```
 
 <!-- test: a-field-cell-declared-in-another-file-keeps-its-own-alias-when-the-reader-declares-the-name -->
-<!-- positions: moved -->
 The field's `Narrow` is the declaring file's, whatever `app/main.maxon` means by the same name, so it is compared with `Wide` as that declaration.
 
 ```maxon
@@ -707,11 +689,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:24:8: argument type mismatch for 'n': expected 'Wide', got 'a.Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'a.Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: app/specs/regions-byref-types/a-field-cell-declared-in-another-file-keeps-its-own-alias-when-the-reader-declares-the-name.maxon:25:2: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
 <!-- test: a-function-type-cannot-name-a-type-parameter -->
-<!-- positions: moved -->
 A function type is a typealias, and a typealias names no type parameter, so no function value has a `T` formal for a `Narrow` variable to be handed to.
 
 ```maxon
@@ -740,7 +721,6 @@ error E3011: <fragment>:4:35: Unknown type 'T'
 
 <!-- test: a-generic-function-is-not-a-function-value -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body before the use of the function as a value (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 A generic function has no single formal for a function value to carry, so it cannot be passed where a `mutable Wide` function is expected.
 
 ```maxon
@@ -774,7 +754,6 @@ error E2004: <fragment>:20:8: Undefined variable 'relay'
 ```
 
 <!-- test: a-narrow-tuple-variable-at-a-wider-mutable-tuple-parameter-is-refused -->
-<!-- positions: moved -->
 A tuple's elements are ranged too, so the callee may write a `Wide` element a `Narrow` element cannot hold.
 
 ```maxon
@@ -802,11 +781,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:2: argument type mismatch for 'p': expected 'WidePair', got '(Narrow, Narrow)'
+error E3005: specs/regions-byref-types/a-narrow-tuple-variable-at-a-wider-mutable-tuple-parameter-is-refused.maxon:20:2: argument type mismatch for 'p': expected '(Wide, Wide)', got '(Narrow, Narrow)'
 ```
 
 <!-- test: a-narrow-variable-at-a-mutable-exitcode-is-refused -->
-<!-- positions: moved -->
 `ExitCode` is a ranged alias of its own, so a `Narrow` variable is not an `ExitCode` variable.
 
 ```maxon
@@ -826,7 +804,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: argument type mismatch for 'code': expected 'ExitCode', got 'Narrow' — cast the argument with 'as ExitCode'
+error E3005: specs/regions-byref-types/a-narrow-variable-at-a-mutable-exitcode-is-refused.maxon:12:2: argument type mismatch for 'code': expected 'ExitCode', got 'Narrow' — cast the argument with 'as ExitCode'
 ```
 
 <!-- test: a-generic-and-a-non-generic-function-of-one-name-bind-in-their-own-directories -->
@@ -878,7 +856,6 @@ end 'main'
 ```
 
 <!-- test: a-generic-and-a-non-generic-function-cannot-share-a-name-in-one-directory -->
-<!-- positions: moved -->
 One directory declares a function name once, so a generic and a non-generic declaration never share a key.
 
 ```maxon
@@ -905,7 +882,6 @@ error E3006: <fragment>:8:10: duplicate definition of 'bump' — already declare
 
 <!-- test: a-private-generic-function-of-another-file-is-refused-as-not-exported-before-its-instance-is-judged -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-<!-- positions: moved -->
 The instance of `relay` is declared in `lib/lib.maxon` and the call names it from `app/main.maxon`, outside `lib/`, so the call is refused as naming a function that is not exported.
 
 ```maxon
@@ -938,7 +914,6 @@ error E3008: app/<fragment>:21:2: function 'relay' is not exported
 ```
 
 <!-- test: a-private-function-of-another-file-is-refused-as-not-exported-before-its-parameters-are-judged -->
-<!-- positions: moved -->
 `widen` is not exported, so the call is refused as naming it; the callee's `Wide` formal is not compared with the `Narrow` variable.
 
 ```maxon
@@ -964,5 +939,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/<fragment>:17:2: function 'widen' is not exported
+error E3008: app/specs/regions-byref-types/a-private-function-of-another-file-is-refused-as-not-exported-before-its-parameters-are-judged.maxon:18:2: 'widen' is not exported from module lib: mark it 'export' to use it from module app
 ```

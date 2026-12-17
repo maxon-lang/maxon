@@ -929,7 +929,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:13:10: typealias 'Readings' is not exported
+error E3008: specs/list/error.a-list-from-head-another-file-keeps-private-is-refused.maxon:13:10: 'Readings' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
 <!-- test: from-an-array-variable-keeps-order-and-duplicates -->
@@ -1000,7 +1000,6 @@ end 'main'
 
 <!-- test: error.from-a-source-that-is-not-an-array-is-a-type-mismatch -->
 <!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-<!-- positions: moved -->
 A bare `List` head needs an array to take its element type from; any other value is a type mismatch.
 ```maxon
 typealias Code = int(0 to 100)

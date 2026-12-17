@@ -470,7 +470,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:5:17: argument type mismatch for 'transform': expected 'fn(int) returns int', got 'fn(String) returns int'
+error E3005: specs/collection/error-map-transform-param-type-mismatch.maxon:5:17: argument type mismatch for 'transform': expected 'fn(int(1 to 3)) returns int(1 to 3)', got 'fn(String) returns int(1 to 3)'
 ```
 
 <!-- test: map-struct-element-preserved -->
@@ -624,5 +624,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:17: argument type mismatch for 'transform': expected 'fn(int) returns int', got 'fn(Color) returns int'
+error E3005: specs/collection/error-map-transform-param-enum-at-an-int-element.maxon:20:17: argument type mismatch for 'transform': expected 'fn(int(1 to 3)) returns int(1 to 3)', got 'fn(Color) returns int(1 to 3)'
 ```

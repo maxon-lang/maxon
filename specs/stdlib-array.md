@@ -775,7 +775,6 @@ end 'main'
 ```
 
 <!-- test: error.push-self-assignment-binds-a-void-result -->
-<!-- positions: moved -->
 The refusal itself, so the divergence above is pinned rather than asserted.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -789,7 +788,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:7:12: Function 'push' does not return a value
+error E2004: specs/stdlib-array/error.push-self-assignment-binds-a-void-result.maxon:8:12: Function 'arr.push' does not return a value
 ```
 
 ### Insert

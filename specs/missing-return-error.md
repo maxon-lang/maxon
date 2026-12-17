@@ -52,7 +52,6 @@ error E3013: specs/missing-return-error/no-return.maxon:2:10: missing return sta
 ```
 
 <!-- test: missing-else-return -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -147,7 +146,6 @@ end 'main'
 ```
 
 <!-- test: while-true-with-a-break-still-falls-off-the-end -->
-<!-- positions: moved -->
 A `break` gives the loop an exit, so control can reach the end of the function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -171,7 +169,6 @@ error E3013: specs/missing-return-error/while-true-with-a-break-still-falls-off-
 ```
 
 <!-- test: while-true-left-by-a-labelled-break-from-an-inner-loop-still-falls-off-the-end -->
-<!-- positions: moved -->
 A labelled `break` in an inner loop that targets the outer `while true` gives the outer loop an exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)

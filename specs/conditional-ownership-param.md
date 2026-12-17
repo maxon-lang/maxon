@@ -597,7 +597,6 @@ re-borrow it and `return q.x` would return 5; the retain makes the move real. (T
 down by one.)
 
 <!-- test: error.struct-use-after-move-retained-var -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -621,5 +620,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:9: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/conditional-ownership-param/error.struct-use-after-move-retained-var.maxon:15:9: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

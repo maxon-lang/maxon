@@ -368,7 +368,7 @@ function main() returns ExitCode
 	source.push(7 as Num)
 	b.copyFrom(source)
 	let second = try b.at(1) otherwise return 1
-	return second
+	return try second as ExitCode otherwise panic("second is not an exit code")
 end 'main'
 ```
 ```exitcode

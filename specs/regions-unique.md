@@ -16,7 +16,6 @@ declaration, and gets no generated `clone()`. The standard library's `Promise` i
 ## Tests
 
 <!-- test: unique-let-moves -->
-<!-- positions: moved -->
 `let second = first` moves the unique ticket, so the read of `first` that follows is a use of a moved value.
 
 ```maxon
@@ -45,7 +44,6 @@ error E3102: <fragment>:16:14: use of moved value 'first': its ownership moved t
 
 <!-- test: unique-clone-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A copy of a unique value would be a second owner, so `clone()` is refused.
 
 ```maxon
@@ -72,7 +70,6 @@ error E3214: <fragment>:14:13: 'Ticket' is unique and cannot be cloned
 
 <!-- test: holder-of-unique-is-unique -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Wallet` declares nothing, but its field holds a unique `Ticket`, so `Wallet` is unique and has no `clone()`.
 
 ```maxon
@@ -112,7 +109,6 @@ error E3214: <fragment>:26:13: 'Wallet' is unique (its field 'ticket' holds a un
 
 <!-- test: a-unique-union-kept-by-a-call-while-its-match-binding-is-read-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The `filled` arm lends `slot` to its `token` binding, so handing `slot` to `keep`, which keeps it, is refused whatever the call reads of `token`.
 
 ```maxon
@@ -154,7 +150,6 @@ error E3214: <fragment>:31:33: cannot pass 'slot' to parameter 'slot' of 'keep':
 
 <!-- test: a-match-binding-read-after-its-subject-is-moved-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The `filled` arm lends `slot` to its `token` binding, so handing `slot` to `keep`, which keeps it, is refused whatever the call reads of the payload binding `n`.
 
 ```maxon
@@ -195,7 +190,6 @@ error E3214: <fragment>:31:33: cannot pass 'slot' to parameter 'slot' of 'keep':
 ```
 
 <!-- test: a-unique-local-kept-by-a-call-is-refused-when-read-afterwards -->
-<!-- positions: moved -->
 `keep` stores its argument, which moves `ticket`, so reading it afterwards is a use of a moved value.
 
 ```maxon
@@ -225,11 +219,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:24:18: use of moved value 'ticket': its ownership moved to the parameter 'token' of 'keep', which keeps it
+error E3102: specs/regions-unique/a-unique-local-kept-by-a-call-is-refused-when-read-afterwards.maxon:23:18: use of moved value 'ticket': its ownership moved to parameter 'token'
 ```
 
 <!-- test: a-unique-parameter-kept-by-a-call-is-refused-when-read-afterwards -->
-<!-- positions: moved -->
 A parameter is moved by a keeping call like any other name.
 
 ```maxon
@@ -263,12 +256,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:24:17: use of moved value 'token': its ownership moved to the parameter 'token' of 'keep', which keeps it
+error E3102: specs/regions-unique/a-unique-parameter-kept-by-a-call-is-refused-when-read-afterwards.maxon:22:21: use of moved value 'token': its ownership moved to parameter 'token'
 ```
 
 <!-- test: a-unique-parameter-pushed-twice-is-refused -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- positions: moved -->
 A parameter the function itself keeps is moved by the first `push`, so the second reads a moved value.
 
 ```maxon
@@ -300,7 +292,6 @@ error E3102: <fragment>:16:13: use of moved value 'token': its ownership moved t
 ```
 
 <!-- test: a-unique-parameter-bound-to-a-second-name-twice-is-refused -->
-<!-- positions: moved -->
 `let first = token` moves a unique parameter exactly as it moves a local, so `let second = token` reads a moved value.
 
 ```maxon
@@ -397,7 +388,6 @@ end 'main'
 ```
 
 <!-- test: a-lent-unique-parameter-read-after-its-rebind-is-refused -->
-<!-- positions: moved -->
 The new name is live, and the parameter it was taken from is not.
 
 ```maxon
@@ -519,7 +509,6 @@ end 'main'
 ```
 
 <!-- test: a-unique-local-kept-by-a-call-in-a-loop-is-refused-on-the-next-lap -->
-<!-- positions: moved -->
 The second lap hands `ticket` over again after the first lap moved it.
 
 ```maxon
@@ -553,7 +542,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:20: use of moved value 'ticket': it was moved in an earlier iteration of this loop
+error E3102: specs/regions-unique/a-unique-local-kept-by-a-call-in-a-loop-is-refused-on-the-next-lap.maxon:24:20: use of moved value 'ticket': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: a-let-unique-handed-to-a-keeping-parameter-moves -->
@@ -704,7 +693,6 @@ end 'main'
 ```
 
 <!-- test: a-unique-union-kept-by-a-call-is-refused-when-matched-afterwards -->
-<!-- positions: moved -->
 `keep` stores the union, which moves `slot`, so matching it afterwards is a use of a moved value.
 
 ```maxon
@@ -742,12 +730,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:8: use of moved value 'slot': its ownership moved to the parameter 'slot' of 'keep', which keeps it
+error E3102: specs/regions-unique/a-unique-union-kept-by-a-call-is-refused-when-matched-afterwards.maxon:28:8: use of moved value 'slot': its ownership moved to parameter 'slot'
 ```
 
 <!-- test: a-unique-field-read-handed-to-a-keeping-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `keep` stores its argument, which would move the unique `token` out of `holder`'s field, and a field cannot be moved out.
 
 ```maxon
@@ -791,7 +778,6 @@ error E3214: <fragment>:32:14: cannot pass 'holder.token' to parameter 'token' o
 
 <!-- test: a-unique-element-read-handed-to-a-keeping-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An element read from an array names a slot the array goes on owning, so a keeping parameter cannot take it; `pop` moves one out.
 
 ```maxon
@@ -902,7 +888,6 @@ end 'main'
 ```
 
 <!-- test: an-array-of-uniques-kept-by-a-call-is-refused-when-read-afterwards -->
-<!-- positions: moved -->
 An array holding a unique is unique-holding, so `keep` storing it moves `tokens`.
 
 ```maxon
@@ -935,7 +920,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:18: use of moved value 'tokens': its ownership moved to the parameter 'tokens' of 'keep', which keeps it
+error E3102: specs/regions-unique/an-array-of-uniques-kept-by-a-call-is-refused-when-read-afterwards.maxon:26:18: use of moved value 'tokens': its ownership moved to parameter 'tokens'
 ```
 
 <!-- test: an-array-of-uniques-lent-to-a-reading-parameter-stays-readable -->
@@ -973,7 +958,6 @@ false 1
 ```
 
 <!-- test: a-tuple-holding-a-unique-kept-by-a-call-is-refused-when-read-afterwards -->
-<!-- positions: moved -->
 A tuple holding a unique is unique-holding, so `keep` storing it moves `pair`.
 
 ```maxon
@@ -1005,11 +989,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:25:18: use of moved value 'pair': its ownership moved to the parameter 'pair' of 'keep', which keeps it
+error E3102: specs/regions-unique/a-tuple-holding-a-unique-kept-by-a-call-is-refused-when-read-afterwards.maxon:25:18: use of moved value 'pair': its ownership moved to parameter 'pair'
 ```
 
 <!-- test: error.a-unique-payload-of-a-var-union-kept-by-a-call -->
-<!-- positions: moved -->
 The `filled` arm moves the payload of `slot` into `token`, so handing `slot` to `tally` after `keep(token)` in the same arm is a use of a moved value.
 
 ```maxon
@@ -1053,12 +1036,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:38:57: use of moved value 'token': its ownership moved to the parameter 'token' of 'keep', which keeps it
+error E3102: specs/regions-unique/error.a-unique-payload-of-a-var-union-kept-by-a-call.maxon:36:57: use of moved value 'slot': its ownership moved to a 'match consumes'
 ```
 
 <!-- test: a-payload-binding-read-after-its-subject-is-handed-to-a-consuming-call-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 The `filled` arm moves the payload of `slot` into `token`, so handing the whole union to `Box.wrap` makes the later read of `token` in the same statement a use of a moved value.
 
 ```maxon
@@ -1104,7 +1086,6 @@ error E3102: <fragment>:34:61: use of moved value 'token': its ownership moved t
 
 <!-- test: a-var-bound-to-a-unique-field-read-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `alias` would name the unique `token` while `holder` still holds it, and a unique value has one name.
 
 ```maxon
@@ -1140,7 +1121,6 @@ error E3214: <fragment>:22:6: cannot bind 'alias' to a unique value read out of 
 
 <!-- test: a-let-bound-to-a-unique-element-read-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An element read from an array names a slot the array goes on owning, so a name cannot alias it.
 
 ```maxon
@@ -1170,7 +1150,6 @@ error E3214: <fragment>:17:6: cannot bind 'alias' to a unique value read out of 
 
 <!-- test: a-conditional-with-a-unique-field-read-arm-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The conditional hands back the field's unique, which would then have two names.
 
 ```maxon
@@ -1211,7 +1190,6 @@ error E3214: <fragment>:21:28: cannot join a unique value read out of a field or
 
 <!-- test: a-let-bound-to-a-unique-tuple-element-read-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A tuple element read is a read out of a slot the tuple goes on owning.
 
 ```maxon
@@ -1275,7 +1253,6 @@ end 'main'
 
 <!-- test: error.a-unique-field-bound-to-a-view-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `view` is another spelling of `let`, and a `let` names the unique it is bound to, so the field is no longer the only name for it.
 
 ```maxon
@@ -1310,7 +1287,6 @@ error E3214: <fragment>:22:6: cannot bind 'lent' to a unique value read out of a
 
 <!-- test: a-for-binding-over-uniques-handed-to-a-keeping-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The loop lends each element of `tokens`, so `keep` cannot take it.
 
 ```maxon
@@ -1383,7 +1359,6 @@ end 'main'
 
 <!-- test: a-tuple-element-binding-handed-to-a-keeping-parameter-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Destructuring lends the tuple's element, so `keep` cannot take it.
 
 ```maxon
@@ -1418,7 +1393,6 @@ error E3214: <fragment>:24:10: cannot pass 'token' to parameter 'token' of 'keep
 
 <!-- test: a-record-holding-an-array-of-uniques-is-unique-and-cannot-be-cloned -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `Wallet`'s only field is an `Array with Ticket`, an instance rather than a named record, and the one walk that decides uniqueness reaches the `Ticket` inside it, so `clone()` is refused.
 
 ```maxon
@@ -1461,7 +1435,6 @@ error E3214: <fragment>:29:13: 'Wallet' is unique (its field 'tickets' holds a u
 
 <!-- test: a-record-holding-an-array-of-uniques-is-unique-and-cannot-be-frozen -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same `Wallet` is unique, so `freeze` is refused for the reason `clone()` is.
 
 ```maxon
@@ -1503,7 +1476,6 @@ error E3214: <fragment>:28:22: 'Wallet' is unique (its field 'tickets' holds a u
 
 <!-- test: a-for-binding-over-uniques-assigned-to-a-field-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The loop only lends each element of `tokens`, so storing it in `holder.token` would give a unique value two owners.
 
 ```maxon
@@ -1544,7 +1516,6 @@ error E3214: <fragment>:28:18: cannot store into 'token' a unique value read out
 
 <!-- test: a-for-binding-over-uniques-returned-from-the-function-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Returning the lent element would hand a unique value the array still owns to the caller.
 
 ```maxon
@@ -1581,7 +1552,6 @@ error E3214: <fragment>:16:10: cannot return a unique value read out of a field 
 
 <!-- test: a-for-binding-over-uniques-pushed-into-another-array-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Pushing the lent element into `kept` would give a unique value to a second array.
 
 ```maxon
@@ -1614,7 +1584,6 @@ error E3214: <fragment>:20:13: cannot store into 'an element of the container pu
 
 <!-- test: a-for-binding-over-uniques-bound-to-a-var-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Binding the lent element to a `var` would make a second name for a unique value.
 
 ```maxon
@@ -1646,7 +1615,6 @@ error E3214: <fragment>:19:7: cannot bind 'second' to a unique value read out of
 
 <!-- test: a-for-over-an-array-of-unique-payload-unions-may-not-write-the-array -->
 <!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-<!-- positions: moved -->
 Each element is a union holding a unique `Ticket`, so the loop drains `slots` and the body may not write it, as it may not write an array of uniques it drains.
 
 ```maxon
@@ -1686,7 +1654,6 @@ error E3197: <fragment>:29:9: cannot write through a read-only value while 'each
 
 <!-- test: freezing-an-array-of-uniques-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An array holding `Ticket`s is itself unique, so it cannot be frozen, as a record holding the same array cannot.
 
 ```maxon
@@ -1753,7 +1720,6 @@ end 'main'
 
 
 <!-- test: a-let-rebind-of-a-let-unique-value-moves-it -->
-<!-- positions: moved -->
 `first` is a `let` holding a unique value, and `let second = first` moves it, exactly as it does from a `var`: the read of `first` that follows is a use of a moved value.
 ```maxon
 typealias Number = int(0 to 999)
@@ -1782,7 +1748,6 @@ error E3102: <fragment>:19:10: use of moved value 'first': its ownership moved t
 ```
 
 <!-- test: a-let-rebind-of-a-reply-moves-it -->
-<!-- positions: moved -->
 A `Reply` is unique, so `let moved = pending` moves it out of `pending` and the later `pending.answer(4)` is a use of a moved value.
 ```maxon
 typealias Number = int(0 to 999)
@@ -1819,7 +1784,6 @@ error E3102: <fragment>:15:3: use of moved value 'pending': its ownership moved 
 
 <!-- test: a-unique-union-copied-in-the-arm-that-lends-it-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `match slot` lends the unique union to its arm, whose `token` binding views it, so `let copy = slot` in that arm gives the union a second name while it is lent.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1852,7 +1816,6 @@ error E3214: <fragment>:22:33: cannot move or copy the unique value matched by '
 
 <!-- test: a-unique-union-kept-by-a-call-in-the-arm-that-lends-it-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `keep` stores its argument, which moves `slot` out from under the `token` binding the arm reads, so the call is refused even though `token` is read before it.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1893,7 +1856,6 @@ error E3214: <fragment>:31:40: cannot pass 'slot' to parameter 'slot' of 'keep':
 
 <!-- test: a-unique-union-stored-in-a-field-in-the-arm-that-lends-it-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Storing `slot` into a field in its own arm moves it, which the arm refuses.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1935,7 +1897,6 @@ error E3214: <fragment>:31:36: cannot move or copy the unique value matched by '
 
 <!-- test: a-closure-capturing-the-matched-unique-union-in-its-arm-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A closure made in the arm captures `slot`, which moves it into the closure.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1981,7 +1942,6 @@ error E3214: <fragment>:35:60: cannot move or copy the unique value matched by '
 
 <!-- test: a-record-holding-the-matched-unique-union-kept-in-the-arm-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The arm of `match holder.slot` lends the record `holder` that owns the union, so a call that keeps `holder` is refused.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2031,7 +1991,6 @@ error E3207: <fragment>:39:51: 'keepHolder' needs a writable parameter 'holder' 
 
 <!-- test: an-operand-of-a-cond-scrutinee-kept-in-the-arm-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Either operand of a `cond` scrutinee may be the union the arm views, so keeping `other` in the arm is refused as keeping `slot` is.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2075,7 +2034,6 @@ error E3207: <fragment>:33:45: 'keep' needs a writable parameter 'slot' at line 
 
 <!-- test: a-by-reference-unique-union-kept-in-its-own-arm-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `mutable` parameter that is matched is lent to its arms the same way a local is.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2368,7 +2326,6 @@ end 'main'
 
 <!-- test: a-unique-parameter-read-after-its-discard-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The discard ends the function's use of the parameter.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2397,7 +2354,6 @@ error E3102: <fragment>:15:9: use of moved value 'a': its ownership moved to ano
 ```
 
 <!-- test: a-unique-parameter-discarded-in-a-loop-is-refused -->
-<!-- positions: moved -->
 The second lap discards a parameter the first lap already discarded.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2425,7 +2381,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:11: use of moved value 'a': it was moved in an earlier iteration of this loop
+error E3102: specs/regions-unique/a-unique-parameter-discarded-in-a-loop-is-refused.maxon:15:18: use of moved value 'a': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: a-unique-value-rebound-as-isolated-reads-through-the-new-name -->
@@ -2456,7 +2412,6 @@ end 'main'
 ```
 
 <!-- test: a-unique-value-read-through-its-source-after-an-isolated-rebind-is-refused -->
-<!-- positions: moved -->
 The source of an `as isolated` rebind no longer holds the value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2482,7 +2437,6 @@ error E3102: <fragment>:15:16: use of moved value 'r': its ownership moved to an
 
 <!-- test: a-union-holding-a-unique-cannot-be-cloned -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A union whose payload is unique holds a unique, so its `clone()` would give the payload a second owner.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2516,7 +2470,6 @@ error E3214: <fragment>:19:13: 'Slot' is unique (its field 't' holds a unique 'T
 
 <!-- test: a-unique-read-from-a-field-is-not-handed-to-a-service -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 A send hands its argument to the service's green thread, so a unique value only read out of a record's field, which the record keeps, cannot be sent.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2563,7 +2516,6 @@ error E3214: <fragment>:35:16: cannot hand 'holder.token' to argument `held` of 
 
 <!-- test: a-unique-payload-lent-by-a-match-is-not-handed-to-a-service -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 The arm's binding views the unique union it matched, so sending the payload would give the service a second owner while the union still holds it.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2610,7 +2562,6 @@ error E3214: <fragment>:35:30: cannot hand 't' to argument `held` of the message
 
 <!-- test: a-unique-element-of-an-array-field-is-not-handed-to-a-service -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Sending the array a record's field holds is a read of storage too: the record keeps the array and every unique in it.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2698,7 +2649,6 @@ end 'main'
 
 <!-- test: a-write-through-the-holder-of-an-array-of-uniques-in-a-for-over-it-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `for t in h.xs` lends elements that `h` holds, so `h` is read-only in the body.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2739,7 +2689,6 @@ error E3197: <fragment>:29:3: cannot write 'n' through 'h', which is read-only w
 
 <!-- test: the-holder-of-an-array-of-uniques-passed-to-a-writing-parameter-in-a-for-over-it-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `bump` writes `h`, which is read-only in the body of a `for` over `h.xs`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2784,7 +2733,6 @@ error E3207: <fragment>:34:8: 'bump' needs a writable parameter 'h' at line 26; 
 ```
 
 <!-- test: a-cond-of-lent-parameters-stored-keeps-the-then-arm -->
-<!-- positions: moved -->
 `stash` stores a `cond` of its two unique parameters, so it keeps both, and the caller's `t` moves into the call.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2823,11 +2771,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:14: use of moved value 't': its ownership moved to the parameter 't' of 'stash', which keeps it
+error E3102: specs/regions-unique/a-cond-of-lent-parameters-stored-keeps-the-then-arm.maxon:34:14: use of moved value 't': its ownership moved to parameter 't'
 ```
 
 <!-- test: a-cond-of-lent-parameters-stored-keeps-the-else-arm -->
-<!-- positions: moved -->
 The `else` arm of the stored `cond` is kept as the `then` arm is, so the caller's `t` passed at `t2` moves into the call.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2865,7 +2812,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:14: use of moved value 't': its ownership moved to the parameter 't2' of 'stash', which keeps it
+error E3102: specs/regions-unique/a-cond-of-lent-parameters-stored-keeps-the-else-arm.maxon:33:14: use of moved value 't': its ownership moved to parameter 't2'
 ```
 
 <!-- test: a-cond-of-unique-locals-passed-to-a-call-lends-them -->
@@ -3026,7 +2973,6 @@ picked 1
 ```
 
 <!-- test: a-cond-of-unique-locals-bound-moves-both -->
-<!-- positions: moved -->
 Binding a `cond` moves every unique local it names, whichever arm ran, so `q2` is moved.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3052,11 +2998,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:20:16: use of moved value 'q2': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-unique/a-cond-of-unique-locals-bound-moves-both.maxon:20:16: use of moved value 'q2': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-cond-of-one-unique-local-bound-moves-it -->
-<!-- positions: moved -->
 A `cond` that names one unique local in both arms moves it when bound: `r` would otherwise be a second name for `q`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3082,7 +3027,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:20:10: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-unique/a-cond-of-one-unique-local-bound-moves-it.maxon:20:10: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-bound-cond-of-unique-locals-releases-the-other-arm -->
@@ -3131,7 +3076,6 @@ end 'main'
 ```
 
 <!-- test: a-cond-of-unique-locals-stored-moves-them -->
-<!-- positions: moved -->
 Storing a `cond` into a field moves the unique locals it names.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3167,11 +3111,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:10: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-unique/a-cond-of-unique-locals-stored-moves-them.maxon:30:10: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-cond-of-unique-locals-passed-to-a-keeping-callee-moves-them -->
-<!-- positions: moved -->
 A callee that keeps its parameter takes every unique local of the `cond` passed there.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3204,11 +3147,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:10: use of moved value 'q2': its ownership moved to the parameter 't' of 'keep', which keeps it
+error E3102: specs/regions-unique/a-cond-of-unique-locals-passed-to-a-keeping-callee-moves-them.maxon:27:10: use of moved value 'q2': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-unique-local-passed-beside-a-cond-of-it-is-refused -->
-<!-- positions: moved -->
 The `cond` may be `q` itself, so passing `q` beside it would hand the callee two names for one unique value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3238,7 +3180,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:24:43: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-local-passed-beside-a-cond-of-it-is-refused.maxon:24:43: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-nested-cond-of-unique-locals-passed-to-a-call-lends-them -->
@@ -3310,7 +3252,6 @@ end 'main'
 ```
 
 <!-- test: a-nested-cond-bound-leaves-no-local-usable -->
-<!-- positions: moved -->
 `q3` is named only by the inner `cond`, and binding the outer one moves it too.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3337,11 +3278,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:16: use of moved value 'q3': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-unique/a-nested-cond-bound-leaves-no-local-usable.maxon:21:16: use of moved value 'q3': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-try-fallback-of-a-unique-local-bound-moves-it -->
-<!-- positions: moved -->
 Binding a value `try` whose fallback is a unique local moves the local, whichever edge ran: `r` would otherwise be a second name for `q`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3374,7 +3314,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:10: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-unique/a-try-fallback-of-a-unique-local-bound-moves-it.maxon:27:10: use of moved value 'q': its ownership moved to the result of a 'try'
 ```
 
 <!-- test: a-try-fallback-of-a-unique-local-passed-to-a-call-lends-it -->
@@ -3420,7 +3360,6 @@ end 'main'
 ```
 
 <!-- test: a-match-expression-naming-one-unique-local-in-every-arm-moves-it -->
-<!-- positions: moved -->
 A `match` expression whose every arm names `q` moves it once when bound, nested or not: `r` would otherwise be a second name for `q`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3464,12 +3403,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:24:9: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
-error E3102: <fragment>:34:9: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-unique/a-match-expression-naming-one-unique-local-in-every-arm-moves-it.maxon:24:9: use of moved value 'q': its ownership moved to the result of a conditional or match
+error E3102: specs/regions-unique/a-match-expression-naming-one-unique-local-in-every-arm-moves-it.maxon:34:9: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-try-fallback-in-a-cond-of-a-unique-local-bound-moves-it -->
-<!-- positions: moved -->
 A conditional whose arms are a value `try` falling back to `q` and `q` itself moves `q` when bound, whichever edge ran.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3506,7 +3444,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:10: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-unique/a-try-fallback-in-a-cond-of-a-unique-local-bound-moves-it.maxon:31:10: use of moved value 'q': its ownership moved to the result of a 'try'
 ```
 
 <!-- test: a-merge-naming-one-unique-local-in-every-arm-hands-it-on-once -->
@@ -3625,7 +3563,6 @@ end 'main'
 
 <!-- test: a-unique-parameter-passed-beside-a-cond-of-it-is-refused -->
 <!-- skip: language difference: a temporary is not changed by a mutates argument (E2013), so a conditional expression passed to a mutates parameter is refused beside maxon's error (docs/DIFFERENCES.md: A temporary is not changed) -->
-<!-- positions: moved -->
 A `cond` of two unique parameters may be `t` itself, so passing `t` beside it hands the callee two names for one unique value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3658,7 +3595,6 @@ error E3102: <fragment>:18:21: 't' is passed at two arguments of this call, and 
 
 <!-- test: a-bound-cond-of-unique-parameters-moves-them -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 Binding a `cond` of unique parameters moves them as `let u = t` moves `t`, so `t` is not read afterwards.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3687,7 +3623,6 @@ error E3102: <fragment>:14:2: use of moved value 't': its ownership moved to ano
 ```
 
 <!-- test: a-literal-naming-a-unique-local-after-a-cond-of-it-is-refused -->
-<!-- positions: moved -->
 A tuple, a struct literal and a union case that name `q` after a `cond` that may be `q` would hold two names for one unique value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3741,13 +3676,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:17:37: 'q' is named at two fields of this literal, and a unique value has one name; name it once
-error E3102: <fragment>:33:35: 'q' is named at two elements of this tuple, and a unique value has one name; name it once
-error E3102: <fragment>:41:45: 'q' is named at two payloads of this case, and a unique value has one name; name it once
+error E3102: specs/regions-unique/a-literal-naming-a-unique-local-after-a-cond-of-it-is-refused.maxon:17:37: use of moved value 'q': its ownership moved to the result of a conditional or match
+error E3102: specs/regions-unique/a-literal-naming-a-unique-local-after-a-cond-of-it-is-refused.maxon:33:35: use of moved value 'q': its ownership moved to the result of a conditional or match
+error E3102: specs/regions-unique/a-literal-naming-a-unique-local-after-a-cond-of-it-is-refused.maxon:40:45: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-literal-naming-a-unique-local-before-a-cond-of-it-is-refused -->
-<!-- positions: moved -->
 The order does not matter: naming `q` first and the `cond` second is refused as well.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3801,9 +3735,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:17:24: 'q' is named at two fields of this literal, and a unique value has one name; name it once
-error E3102: <fragment>:33:14: 'q' is named at two elements of this tuple, and a unique value has one name; name it once
-error E3102: <fragment>:41:24: 'q' is named at two payloads of this case, and a unique value has one name; name it once
+error E3102: specs/regions-unique/a-literal-naming-a-unique-local-before-a-cond-of-it-is-refused.maxon:17:24: use of moved value 'q': its ownership moved to field 'a'
+error E3102: specs/regions-unique/a-literal-naming-a-unique-local-before-a-cond-of-it-is-refused.maxon:33:14: use of moved value 'q': its ownership moved to field '0'
+error E3102: specs/regions-unique/a-literal-naming-a-unique-local-before-a-cond-of-it-is-refused.maxon:40:24: use of moved value 'q': its ownership moved to field 'a'
 ```
 
 <!-- test: an-interpolated-cond-of-unique-locals-leaves-them-usable -->
@@ -3909,7 +3843,6 @@ end 'main'
 
 <!-- test: a-result-sharing-a-part-with-the-sender-does-not-cross -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `sharing` returns a `Conn` holding the caller's `d`, so the local bound from it is not the whole of its region and does not cross.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3975,7 +3908,6 @@ error E3200: <fragment>:53:31: 'c' crosses to the service it is sent to only as 
 
 <!-- test: a-try-fallback-of-a-loop-element-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A loop element stays owned by its array, so a value `try` whose fallback is one would give a second name to a unique value the array goes on owning, as `let r = t` would.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4020,7 +3952,6 @@ error E3214: <fragment>:31:11: cannot join a unique value read out of a field or
 
 <!-- test: a-cond-of-a-loop-element-and-a-fresh-value-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The fresh arm makes the `cond` own its result, and the loop element's arm is still a second name for a value the array owns.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4053,7 +3984,6 @@ error E3214: <fragment>:19:13: cannot join a unique value read out of a field or
 ```
 
 <!-- test: a-unique-operand-a-later-operand-moves-is-refused -->
-<!-- positions: moved -->
 A later argument that moves a unique value an earlier one already passed — through a nested tuple, a call that keeps it, a closure that captures it, or a `cond` — would hand the callee two names for one unique value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4144,18 +4074,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:44:22: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: <fragment>:49:26: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: <fragment>:55:26: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: <fragment>:61:47: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: <fragment>:66:36: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: <fragment>:71:23: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: <fragment>:75:22: 'p' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: <fragment>:79:26: 'p' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:45:22: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:50:26: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:56:26: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:62:47: use of moved value 'q': its ownership moved to the result of a conditional or match
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:67:13: use of moved value 'q': its ownership moved to the closure that captures it
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:72:23: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:76:22: 'p' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:80:26: 'p' is passed at two arguments of this call, and a unique value has one name; pass it once
 ```
 
 <!-- test: a-literal-whose-nested-operand-moves-a-unique-operand-is-refused -->
-<!-- positions: moved -->
 A field, an element or a payload naming `q` beside a nested literal or call that moves `q` is refused where the nested one names it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4223,15 +4152,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:25:31: 'q' is named at two fields of this literal, and a unique value has one name; name it once
-error E3102: <fragment>:41:15: 'q' is named at two elements of this tuple, and a unique value has one name; name it once
-error E3102: <fragment>:47:15: 'q' is named at two elements of this tuple, and a unique value has one name; name it once
-error E3102: <fragment>:55:25: 'q' is named at two payloads of this case, and a unique value has one name; name it once
+error E3102: specs/regions-unique/a-literal-whose-nested-operand-moves-a-unique-operand-is-refused.maxon:25:31: use of moved value 'q': its ownership moved to field 'a'
+error E3102: specs/regions-unique/a-literal-whose-nested-operand-moves-a-unique-operand-is-refused.maxon:41:15: use of moved value 'q': its ownership moved to field '0'
+error E3102: specs/regions-unique/a-literal-whose-nested-operand-moves-a-unique-operand-is-refused.maxon:47:15: use of moved value 'q': its ownership moved to field '0'
+error E3102: specs/regions-unique/a-literal-whose-nested-operand-moves-a-unique-operand-is-refused.maxon:54:25: use of moved value 'q': its ownership moved to field 'a'
 ```
 
 <!-- test: a-cond-of-unique-unions-as-a-match-subject-lends-each-to-the-arms -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `match` over a `cond` lends every union the `cond` names to its arms, as a `match` over one of them does, so an arm cannot hand `u` to a callee that keeps it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4283,7 +4211,6 @@ error E3207: <fragment>:40:29: 'keep' needs a writable parameter 's' at line 25;
 
 <!-- test: a-cond-of-unique-arrays-as-a-loop-source-keeps-each-read-only -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A loop over a `cond` holds every array the `cond` names, as a loop over one of them does, so the body cannot clear `xs`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4324,7 +4251,6 @@ error E3207: <fragment>:30:3: 'clear' needs a writable receiver at line 306; 'xs
 
 <!-- test: a-try-fallback-beside-a-unique-element-read-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `try` whose result is an element read out of an array of unique values and whose fallback is fresh would give the merge a second name for the element the array still owns.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4353,7 +4279,6 @@ error E3214: <fragment>:17:10: cannot join a unique value read out of a field or
 ```
 
 <!-- test: a-try-fallback-of-a-matched-payload-handed-to-a-keeping-call-moves-it -->
-<!-- positions: moved -->
 A `try` whose fallback is a payload the arm binds, handed to a call that keeps it, moves the payload out of the union as handing over the payload itself does, so the union is not read again.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4414,12 +4339,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:57:7: use of moved value 't': its ownership moved to the parameter 't' of 'Keeper.keep', which keeps it
+error E3102: specs/regions-unique/a-try-fallback-of-a-matched-payload-handed-to-a-keeping-call-moves-it.maxon:54:7: use of moved value 's': its ownership moved to a 'match consumes'
 ```
 
 <!-- test: a-field-path-over-a-cond-lends-every-holder-the-cond-names -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A loop over a field read through a `cond`, and a `match` on one, hold every holder the `cond` names read-only, whichever arm ran, as reading the field through one holder does.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4512,7 +4436,6 @@ error E3197: <fragment>:80:22: cannot write 'u' through 'g', which is read-only 
 
 <!-- test: error.a-unique-slot-path-beside-its-root-in-one-call-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `h.t` and `h` reach one unique value, and a callee is checked alone (ruling 18).
 ```maxon
 typealias Count = int(0 to 1000)
@@ -4550,7 +4473,6 @@ error E3102: <fragment>:27:15: 'h' is passed at two arguments of this call, and 
 
 <!-- test: error.a-container-reassigned-inside-a-for-that-lends-from-it-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The loop lends `tokens`' unique elements, so the variable holding the container stays put in the body.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -4626,7 +4548,6 @@ end 'main'
 
 <!-- test: error.a-unique-slot-path-beside-its-root-is-refused-in-either-order -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `h.t` and `h` reach one unique value whichever argument comes first (ruling 18).
 ```maxon
 typealias Count = int(0 to 1000)
@@ -4664,7 +4585,6 @@ error E3102: <fragment>:27:13: 'h' is passed at two arguments of this call, and 
 
 <!-- test: error.a-unique-slot-path-beside-its-receiver-names-self -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-<!-- positions: moved -->
 `self.t` and `self` reach one unique value, and the refusal names the receiver as it is written.
 ```maxon
 typealias Count = int(0 to 1000)

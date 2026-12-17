@@ -37,7 +37,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-file-open-read-int.maxon:3:29: argument type mismatch for 'path': expected '__ManagedMemory', got 'int'
+error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-file-open-read-int.maxon:3:29: argument type mismatch for 'path': expected '__ManagedMemory with Byte', got 'int'
 ```
 
 <!-- test: builtin-type-checking.error-managed-file-write-int -->
@@ -65,7 +65,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-file-write-int.maxon:19:27: argument type mismatch for 'managed': expected '__ManagedMemory', got 'int'
+error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-file-write-int.maxon:19:27: argument type mismatch for 'managed': expected '__ManagedMemory with Byte', got 'int'
 ```
 
 <!-- test: builtin-type-checking.error-managed-directory-open-search-int -->
@@ -110,7 +110,6 @@ error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-mem
 ```
 
 <!-- test: builtin-type-checking.error-managed-socket-tcp-connect-int -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -120,7 +119,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-socket-tcp-connect-int.maxon:3:31: argument type mismatch for 'host': expected '__ManagedMemory', got 'int'
+error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-socket-tcp-connect-int.maxon:3:31: argument type mismatch for 'host': expected '__ManagedMemory with Byte', got 'int'
 ```
 
 ### `cstring` parameters
@@ -173,7 +172,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:17: '__Builtins.subprocessResolveOnPath' requires an argument of type cstring, but its argument is __ManagedMemory with Byte
+error E3005: specs/builtin-type-checking/builtin-type-checking.error-subprocess-resolve-on-path-managed.maxon:6:17: '__Builtins.subprocessResolveOnPath' requires an argument of type cstring, but its argument is __ManagedMemory (the view of ByteArray)
 ```
 
 <!-- test: builtin-type-checking.error-subprocess-resolve-on-path-int -->
@@ -201,7 +200,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:5:17: '__Builtins.subprocessGetPid' requires an argument of type int, but its argument is cstring
+error E3005: <fragment>:5:17: '__Builtins.subprocessGetPid' requires an argument of type FullRangeInt, but its argument is cstring
 ```
 
 <!-- test: builtin-type-checking.subprocess-resolve-on-path-cstring -->

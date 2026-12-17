@@ -46,7 +46,6 @@ error E3009: specs/invalid-cast/error.string-to-int.maxon:6:14: Cannot cast from
 ```
 
 <!-- test: error.struct-to-int -->
-<!-- positions: moved -->
 ```maxon
 typealias Age = int(0 to 200)
 
@@ -67,7 +66,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: specs/invalid-cast/error.struct-to-int.maxon:15:14: Cannot cast from Point to int
+error E3009: specs/invalid-cast/error.struct-to-int.maxon:16:14: Cannot cast from Point to int
 ```
 
 <!-- test: error.struct-to-string -->
@@ -93,7 +92,6 @@ error E3009: specs/invalid-cast/error.struct-to-string.maxon:14:14: Cannot cast 
 ```
 
 <!-- test: error.function-to-int -->
-<!-- positions: moved -->
 ```maxon
 typealias Age = int(0 to 200)
 
@@ -110,7 +108,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: specs/invalid-cast/error.function-to-int.maxon:11:14: Cannot cast from function to int
+error E3009: specs/invalid-cast/error.function-to-int.maxon:12:14: Cannot cast from function to int
 ```
 
 <!-- test: valid.compatible-casts-still-compile -->

@@ -20,13 +20,6 @@ let specHeadingPrefix = "## "
 // a separator could be.
 let specSkipKey = "skip"
 
-// A test that expects a compiler error (its expectation names positions of the source as maxon laid it out) and whose
-// converted block is laid out differently carries this line after its test marker, so that the runner compares the codes and
-// messages of the errors and not their positions.
-let specPositionsKey = "positions"
-
-let specPositionsValue = "moved"
-
 // The kind of a test whose converted source minimaxon does not parse with no construct to blame (a warning explains the
 // rest): a syntax maxon accepts and minimaxon lacks, or a layout the tool does not fix yet. It is followed by the parser's
 // message.
@@ -125,10 +118,7 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 			i = i + 1
 			continue 'lines'
 		end 'skip'
-		if c.open and holdsDirective(line, key: specPositionsKey) and directiveValue(line).holds(specPositionsValue) 'positions'
-			// The original's layout is gone from converted text, so the mark it carries stays.
-			c.moved = true
-		end 'positions' else if opensCase(line) 'test'
+		if opensCase(line) 'test'
 			c.closeTest()
 			c.startTest(line)
 			let blocks = blocksOfCaseAt(doc, line: i + 1)
@@ -229,9 +219,7 @@ type SpecConverter
 	// warningsAt is how many warnings the file had when the open test began, so a test that is left out takes its own
 	// warnings with it.
 	export var warningsAt as Count
-	// moved is whether a block of the case is laid out differently from the original, so that a position in the expectation
-	// no longer names the same text; expectsError is whether the case has a compiler-error expectation.
-	export var moved as bool
+	// expectsError is whether the case has a compiler-error expectation.
 	export var expectsError as bool
 	// firstExpectsRegion is whether the first error that the case's first compiler-error expectation names has one of maxon's
 	// codes for the rules of its regions.
@@ -251,7 +239,7 @@ type SpecConverter
 	export var names as ProgramNames
 
 	static function of(consumes file String, consumes warnings Warnings) returns SpecConverter
-		return SpecConverter{file: file, out: StringArray.create(0), tests: SpecTests.create(0), warnings: warnings, open: false, markerAt: 0, kinds: StringArray.create(0), warningsAt: 0, moved: false, expectsError: false, firstExpectsRegion: false, rejected: StringArray.create(0), expectsSyntaxError: false, expected: StringArray.create(0), block: StringArray.create(0), blockFirst: 0, names: ProgramNames.withSpawned(StringArray.create(0))}
+		return SpecConverter{file: file, out: StringArray.create(0), tests: SpecTests.create(0), warnings: warnings, open: false, markerAt: 0, kinds: StringArray.create(0), warningsAt: 0, expectsError: false, firstExpectsRegion: false, rejected: StringArray.create(0), expectsSyntaxError: false, expected: StringArray.create(0), block: StringArray.create(0), blockFirst: 0, names: ProgramNames.withSpawned(StringArray.create(0))}
 	end 'of'
 
 	function startTest(mutates self, marker String)
@@ -266,7 +254,6 @@ type SpecConverter
 		kinds = StringArray.create(0)
 		rejected = StringArray.create(0)
 		expected = StringArray.create(0)
-		moved = false
 		expectsError = false
 		firstExpectsRegion = false
 		expectsSyntaxError = false
@@ -315,7 +302,6 @@ type SpecConverter
 			out.insert(at, value: Markdown.commentText("{specSkipKey}: {kind}"))
 			at = try at + 1 otherwise panic("out of range")
 		end 'marks'
-		if moved and expectsError then out.insert(at, value: Markdown.commentText("{specPositionsKey}: {specPositionsValue}"))
 	end 'closeTest'
 
 	// convertBlock converts the lines of one ```maxon block into block. firstLine is the 1-based line of the file that the
@@ -336,7 +322,6 @@ type SpecConverter
 		end 'lines'
 		let last = sectionOf(run, body: sliceBetween(body, start: start, stop: body.count()), firstLine: try firstLine + start otherwise panic("out of range"), source: source)
 		block.append(last)
-		if not sameLayout(body, converted: block) then moved = true
 	end 'convertBlock'
 
 	// markerHere is a section's marker line with the file it names as this library lays it out: a `// --- stdlib-overlay:`
@@ -387,16 +372,6 @@ type SpecConverter
 		return section
 	end 'convertSection'
 end 'SpecConverter'
-
-// sameLayout is whether the converted lines are the original's, line for line, so that a position of the original names the
-// same text in the converted block. Trailing white space carries no position.
-function sameLayout(original StringArray, converted StringArray) returns bool
-	if original.count() != converted.count() then return false
-	for (i, line) in original.enumerated() 'lines'
-		if trimRightBlanks(line) != trimRightBlanks(try converted.get(i) otherwise panic("out of range")) then return false
-	end 'lines'
-	return true
-end 'sameLayout'
 
 // maxonLibraryListing is how a spec lists maxon's stdlib directory, which holds maxon's files, and libraryFileSought the file
 // of it that such a spec looks for.

@@ -38,7 +38,6 @@ holding the next one's handle, is not a cycle.
 
 <!-- test: a-service-holding-a-handle-to-its-own-type-is-refused -->
 <!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 `Echo` keeps a handle to itself in a field.
 ```maxon
 service Echo
@@ -71,7 +70,6 @@ error E4014: <fragment>:2:6: type 'Echo' reaches a service handle that reaches i
 
 <!-- test: a-service-holding-its-own-handle-in-an-array-is-refused -->
 <!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 A handle kept in a container is still held.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -103,7 +101,6 @@ error E4014: <fragment>:5:6: type 'Echo' reaches a service handle that reaches i
 
 <!-- test: two-services-holding-each-others-handles-are-refused -->
 <!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 `Ping` holds `Pong`'s handle and `Pong` holds `Ping`'s.
 ```maxon
 typealias PongHandleArray = Array with Pong.handle
@@ -148,7 +145,6 @@ error E4014: <fragment>:5:6: type 'Ping' reaches a service handle that reaches i
 
 <!-- test: a-service-holding-an-interface-handle-it-conforms-to-is-refused -->
 <!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 `Hub` conforms to `Listener` and keeps `Listener` handles, which may address `Hub` itself.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -187,7 +183,6 @@ error E4014: <fragment>:9:6: type 'Hub' reaches a service handle that reaches it
 ```
 
 <!-- test: a-generic-that-expands-with-every-instantiation-is-refused-in-a-services-state-without-walking-it -->
-<!-- positions: moved -->
 `Rec` holds a `Rec` over `Rec with T`, so every instantiation names a larger one. A service whose state holds `Rec with Tally`
 makes the compiler read that state's graph for a promise; a walk over an instantiated type reads a field whose declaration
 grows without bound (`fieldTypeGrowsItsOwner`, the test E3184 itself applies) as its declared type instead of expanding it, so
@@ -232,7 +227,6 @@ error E3184: <fragment>:8:11: field 'x' of generic type 'Rec' is declared 'Rec.W
 
 <!-- test: a-service-keeping-a-closure-that-captures-its-own-handle-is-refused -->
 <!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 A function value holds what its closure captured, and the type of a function says nothing of that. A service state that holds a function value therefore reaches the handle of every service some closure in the program captures: here `attach` stores a closure that captures `Echo`'s own handle.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -277,7 +271,6 @@ error E4014: <fragment>:14:6: type 'Echo' reaches a service handle that reaches 
 
 <!-- test: two-services-keeping-closures-that-capture-each-others-handles-are-refused -->
 <!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 `Ping` keeps a closure over `Pong`'s handle and `Pong` keeps one over `Ping`'s. Each service's function-typed field reaches both captured handles, so the cycle is found whichever service is read first.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -344,7 +337,6 @@ error E4014: <fragment>:19:6: type 'Ping' reaches a service handle that reaches 
 
 <!-- test: a-service-holding-an-interface-implemented-by-a-generic-over-its-own-handle-is-refused -->
 <!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 `Echo` holds a `Sink`, and `Box with Echo.handle` implements `Sink`: the interface field may hold a `Box` whose type argument is `Echo`'s handle, so the walk substitutes the argument of the generic conformer.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -599,7 +591,6 @@ answer 42
 
 <!-- test: a-service-keeping-a-conformer-built-at-a-type-parameter-is-refused -->
 <!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-<!-- positions: moved -->
 `Wrap with T` hands out a `Gen with T` as a `Sink`, so used as `Wrap with Echo.handle` it builds a `Gen with Echo.handle` that no source text spells. `Echo` keeps a `Sink` in its state and `put` stores one of those, so the state reaches its own handle through an instance the program never writes: a conformer built at a type parameter stands for a holder of any service handle.
 ```maxon
 typealias Tally = int(0 to u64.max)

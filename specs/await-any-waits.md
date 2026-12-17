@@ -16,7 +16,6 @@ A message body may make an `HttpClient` request: the client waits on no other pa
 ## Tests
 
 <!-- test: await-any-waits.error.a-message-that-selects-over-replies-is-refused -->
-<!-- positions: moved -->
 `select` sends a request to `Peer`, then parks on the array of replies while holding `Probe`'s own service.
 
 ```maxon
@@ -60,12 +59,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:24:18: the message 'select' may wait (it selects over promises whose coroutines it cannot see, at line 27) while holding its own service
+error E3221: specs/await-any-waits/await-any-waits.error.a-message-that-selects-over-replies-is-refused.maxon:25:2: the message 'select' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: await-any-waits.error.a-select-inside-a-modify-block-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
-<!-- positions: moved -->
 Another coroutine could run while the select parks, so `batch` may not stay open across it.
 
 ```maxon
@@ -108,7 +106,6 @@ error E3205: <fragment>:24:18: cannot wait inside 'edit'; another coroutine coul
 
 <!-- test: await-any-waits.error.a-one-call-open-around-a-method-that-selects-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 `spin` selects over its helper coroutines, which could not run while `slot` is open for the call.
 
 ```maxon
@@ -157,7 +154,6 @@ error E3205: <fragment>:31:14: cannot call 'spin' inside 'slot'; it may wait (it
 
 <!-- test: await-any-waits.error.a-select-inside-an-acquire-block-is-refused -->
 <!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-<!-- positions: moved -->
 An `acquire` block holds its services, so it may not park on a select.
 
 ```maxon

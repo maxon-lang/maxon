@@ -82,7 +82,7 @@ function main() returns ExitCode
 			sum = try sum + memoized(cache, n: i) otherwise panic("out of range")
 		end 'keys'
 	end 'rounds'
-	return sum
+	return try sum as ExitCode otherwise panic("sum is not an exit code")
 end 'main'
 ```
 ```exitcode

@@ -100,7 +100,6 @@ end 'main'
 
 <!-- test: error.a-closure-parameter-of-that-name-does-not-excuse-it -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 The negative control for the case above, and the reason the closure's list is CLEARED
 rather than shared: `i` here is the closure's OWN parameter, a name the enclosing
 function never mentions, so the loop binding is still unused.

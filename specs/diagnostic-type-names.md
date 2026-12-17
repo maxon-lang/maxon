@@ -10,14 +10,18 @@ category: diagnostics
 ## Documentation
 
 A diagnostic that names the type of a value names it as the author wrote it: a declared struct by its name
-(`Point`), a generic instance by the alias the value was made through (`Ys` for a value of `typealias Ys =
-Array with Count`, even when `Xs` is another alias of the same instance), a tuple by its tuple type
-(`(int, int)`), a union or enum by its declared name (`Shape`, `Color`), a ranged alias by its alias wherever a
-declaration wrote one (`expected 'Digit', got 'bool'` for a parameter `n Digit`; `declared to return 'Digit'`;
-`which holds 'Digit'`; `cannot implicitly convert 'float' to 'Digit'`; the parameter of a function type
-included), a value that wears a ranged alias by that alias on the other side of the sentence too (`got 'Ratio'`,
-`Cannot return 'Digit' from function declared to return 'bool'`, `Cannot operate on Digit and bool`), and a scalar no declaration gave an alias by its
-primitive (`int`, `bool`). A float alias met by an integer alias is a mismatch between two aliases (E3005), at an
+(`Point`), a generic instance by the alias the value or the place was declared or made through (`Ys` for a value
+of `typealias Ys = Array with Count`, even when `Xs` is another alias of the same instance; `CoordBox` for a
+value made by `CoordBox.create`), an instance that no alias names by its generic and its arguments, each named
+as written (`Array with Ratio`, `Promise with Hash`), a tuple by its alias where it has one (`PX` for a value or a
+result declared `PX`, `typealias PX = ((int, int), int)`) and else by its items (`(int, int)`), a union or enum
+by its declared name (`Shape`, `Color`), a typealias that a type's body declares by that type and its name
+(`Holder.Items`), a ranged alias by its alias wherever a declaration wrote one (`expected
+'Digit', got 'bool'` for a parameter `n Digit`; `declared to return 'Digit'`; `which holds 'Digit'`; `cannot
+implicitly convert 'float' to 'Digit'`; the parameter of a function type included), a value that wears a ranged
+alias by that alias on the other side of the sentence too (`got 'Ratio'`, `Cannot return 'Digit' from function
+declared to return 'bool'`, `Cannot operate on Digit and bool`), a literal number by its primitive (`int`,
+`float`), `bool` as `bool`, and a range that no alias names by its range (`int(0 to 255)`). A float alias met by an integer alias is a mismatch between two aliases (E3005), at an
 argument, a return, an assignment, a field and a payload alike. A union value is not a number, so an arithmetic, bitwise or shift operator, unary `-`,
 `not` or a condition refuses it as it refuses a struct (`Cannot operate on Shape and int`); an integer- or
 float-backed enum keeps its numeric operators.
@@ -276,7 +280,6 @@ error E3005: <fragment>:23:7: type mismatch: 'cannot compare Point with Size'
 ```
 
 <!-- test: error.a-generic-instance-operand-of-an-operator-names-its-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Coord = int(0 to 1000)
 
@@ -300,7 +303,7 @@ end 'main'
 error E2004: <fragment>:16:12: Cannot operate on CoordBox and int
 ```
 
-<!-- test: error.an-instance-over-a-float-range-names-the-range-in-decimal -->
+<!-- test: error.an-instance-over-a-float-range-alias-names-the-alias -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -316,10 +319,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:10:22: Cannot operate on Array with float(0 to 1) and int
+error E2004: <fragment>:10:22: Cannot operate on Array with Ratio and int
 ```
 
-<!-- test: error.an-instance-over-a-bit-pattern-names-its-width -->
+<!-- test: error.an-instance-over-a-bit-pattern-alias-names-the-alias -->
 ```maxon
 typealias Hash = bits(64)
 
@@ -336,11 +339,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:11:17: Cannot operate on Promise with bits(64) and int
+error E2004: <fragment>:11:17: Cannot operate on Promise with Hash and int
 ```
 
 <!-- test: error.a-branded-instance-operand-of-an-operator-names-the-alias-the-value-wears -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -358,11 +360,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:11:13: Cannot operate on Ys and int
+error E2004: specs/diagnostic-type-names/error.a-branded-instance-operand-of-an-operator-names-the-alias-the-value-wears.maxon:13:13: Cannot operate on Ys and int
 ```
 
 <!-- test: error.a-branded-instance-compared-with-an-int-names-the-alias-the-value-wears -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -382,11 +383,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:8: type mismatch: 'cannot compare Ys with int'
+error E3005: specs/diagnostic-type-names/error.a-branded-instance-compared-with-an-int-names-the-alias-the-value-wears.maxon:13:8: type mismatch: 'cannot compare Ys with int'
 ```
 
 <!-- test: error.a-negated-branded-instance-names-the-alias-the-value-wears -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -404,11 +404,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:11:10: Cannot negate Ys
+error E2004: specs/diagnostic-type-names/error.a-negated-branded-instance-names-the-alias-the-value-wears.maxon:13:10: Cannot negate Ys
 ```
 
 <!-- test: error.an-otherwise-fallback-struct-against-a-float-result-names-the-struct -->
-<!-- positions: moved -->
 ```maxon
 typealias Coord = int(0 to 1000)
 
@@ -440,11 +439,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:26:10: type mismatch: 'otherwise type 'Point' does not match expected type 'Ratio''
+error E3059: specs/diagnostic-type-names/error.an-otherwise-fallback-struct-against-a-float-result-names-the-struct.maxon:27:10: type mismatch: 'otherwise type 'Point' does not match expected type 'Ratio''
 ```
 
 <!-- test: error.a-match-over-a-branded-instance-names-the-alias-the-value-wears -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -464,7 +462,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: <fragment>:12:3: pattern type 'int' does not match scrutinee type 'Ys'
+error E2028: specs/diagnostic-type-names/error.a-match-over-a-branded-instance-names-the-alias-the-value-wears.maxon:14:3: pattern type 'int' does not match scrutinee type 'Ys'
 ```
 
 <!-- test: error.a-match-over-a-struct-names-the-struct -->
@@ -511,7 +509,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:13: '__Builtins.sleep' requires an integer, but its argument is Point
+error E3005: <fragment>:14:13: '__Builtins.sleep' requires an argument of type int(0 to 18446744073709551615), but its argument is Point
 ```
 
 <!-- test: error.destructuring-a-struct-names-the-struct -->
@@ -537,7 +535,6 @@ error E2015: <fragment>:14:2: Unsupported: a destructuring binding of a 'Point' 
 ```
 
 <!-- test: error.an-equals-returning-a-struct-names-the-struct -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -567,7 +564,6 @@ error E3005: <fragment>:19:12: Operator '==' dispatches 'Box.equals', which retu
 
 <!-- test: error.a-generic-function-argument-of-an-instance-names-its-alias -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -881,7 +877,6 @@ error E3005: <fragment>:9:10: argument type mismatch for 'r': expected 'Ratio', 
 ```
 
 <!-- test: error.a-bool-pushed-onto-an-array-of-a-ranged-alias-names-the-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -894,7 +889,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:9: argument type mismatch for 'value': expected 'Digit', got 'bool'
+error E3005: specs/diagnostic-type-names/error.a-bool-pushed-onto-an-array-of-a-ranged-alias-names-the-alias.maxon:8:9: argument type mismatch for 'value': expected 'Digit', got 'bool'
 ```
 
 <!-- test: error.an-int-at-a-bool-parameter-names-the-primitive -->
@@ -1098,7 +1093,6 @@ error E3005: <fragment>:10:2: cannot assign a value of type 'function' to variab
 ```
 
 <!-- test: error.a-bool-passed-through-a-function-type-parameter-names-the-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1114,11 +1108,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:10: argument type mismatch for 1: expected 'Digit', got 'bool'
+error E3005: specs/diagnostic-type-names/error.a-bool-passed-through-a-function-type-parameter-names-the-alias.maxon:7:10: argument type mismatch for 1: expected 'Digit', got 'bool'
 ```
 
 <!-- test: error.a-bool-pushed-onto-an-array-of-a-ranged-float-alias-names-the-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -1131,7 +1124,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:9: argument type mismatch for 'value': expected 'Ratio', got 'bool'
+error E3005: specs/diagnostic-type-names/error.a-bool-pushed-onto-an-array-of-a-ranged-float-alias-names-the-alias.maxon:8:9: argument type mismatch for 'value': expected 'Ratio', got 'bool'
 ```
 
 <!-- test: error.a-bool-given-to-a-union-payload-of-a-ranged-alias-names-the-alias -->
@@ -1169,7 +1162,6 @@ error E3005: <fragment>:7:2: cannot assign a value of type 'bool' to variable 'r
 ```
 
 <!-- test: error.a-ratio-local-handed-to-a-callee-then-a-bool -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -1208,7 +1200,6 @@ error E3005: <fragment>:9:2: cannot assign a value of type 'bool' to variable 'r
 ```
 
 <!-- test: error.a-ratio-local-after-an-if-then-a-bool -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -1226,7 +1217,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:2: cannot assign a value of type 'bool' to variable 'r', which holds 'Ratio'
+error E3005: specs/diagnostic-type-names/error.a-ratio-local-after-an-if-then-a-bool.maxon:12:2: cannot assign a value of type 'bool' to variable 'r', which holds 'Ratio'
 ```
 
 <!-- test: error.a-ratio-local-from-a-ratio-call-then-a-bool -->
@@ -1266,7 +1257,6 @@ error E3005: <fragment>:7:3: cannot assign a value of type 'bool' to variable 'r
 ```
 
 <!-- test: error.a-ratio-value-at-a-digit-argument-is-a-mismatch -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1284,11 +1274,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 'n': expected 'Digit', got 'Ratio'
+error E3005: specs/diagnostic-type-names/error.a-ratio-value-at-a-digit-argument-is-a-mismatch.maxon:12:10: argument type mismatch for 'n': expected 'Digit', got 'Ratio'
 ```
 
 <!-- test: error.a-ratio-value-assigned-to-a-digit-variable-is-a-mismatch -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1303,7 +1292,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:2: cannot assign a value of type 'Ratio' to variable 'd', which holds 'Digit'
+error E3005: specs/diagnostic-type-names/error.a-ratio-value-assigned-to-a-digit-variable-is-a-mismatch.maxon:9:2: cannot assign a value of type 'Ratio' to variable 'd', which holds 'Digit'
 ```
 
 <!-- test: error.a-ratio-value-at-a-bool-argument-names-the-alias -->
@@ -1326,7 +1315,6 @@ error E3005: <fragment>:10:10: argument type mismatch for 'flag': expected 'bool
 ```
 
 <!-- test: error.a-bool-at-the-second-parameter-of-a-function-type -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1342,11 +1330,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:10: argument type mismatch for 2: expected 'Digit', got 'bool'
+error E3005: specs/diagnostic-type-names/error.a-bool-at-the-second-parameter-of-a-function-type.maxon:7:10: argument type mismatch for 2: expected 'Digit', got 'bool'
 ```
 
 <!-- test: error.a-bool-at-a-ratio-parameter-of-a-function-type -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -1362,7 +1349,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:10: argument type mismatch for 1: expected 'Ratio', got 'bool'
+error E3005: specs/diagnostic-type-names/error.a-bool-at-a-ratio-parameter-of-a-function-type.maxon:7:10: argument type mismatch for 1: expected 'Ratio', got 'bool'
 ```
 
 <!-- test: error.a-named-function-value-called-indirectly -->
@@ -1401,7 +1388,6 @@ error E3005: <fragment>:9:10: argument type mismatch for 'n': expected 'Digit', 
 ```
 
 <!-- test: error.a-generic-method-with-a-ranged-parameter -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1430,7 +1416,6 @@ error E3005: <fragment>:20:12: argument type mismatch for 'n': expected 'Digit',
 ```
 
 <!-- test: error.a-generic-type-parameter-instantiated-with-an-alias -->
-<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1500,7 +1485,6 @@ error E3005: <fragment>:7:3: cannot assign a value of type 'bool' to variable 'd
 ```
 
 <!-- test: error.a-ratio-parameter-reassigned-a-bool -->
-<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
@@ -1757,7 +1741,7 @@ end 'main'
 ```maxoncstderr
 error E2004: <fragment>:17:10: Cannot negate Named
 error E2004: <fragment>:22:12: Cannot operate on Named and int
-error E3005: <fragment>:27:10: 'abs' requires a number, but its argument is Named
+error E3005: <fragment>:27:10: 'abs' requires an argument of type FullRangeFloat, but its argument is Named
 error E3005: <fragment>:32:11: type mismatch: 'cannot compare Named with Count'
 ```
 

@@ -294,7 +294,7 @@ function apply(f PairOp) returns Num
 end 'apply'
 
 function main() returns ExitCode
-	return apply(pair)
+	return try apply(pair) as ExitCode otherwise panic("apply(pair) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -329,7 +329,7 @@ function apply(f PairOp) returns Num
 end 'apply'
 
 function main() returns ExitCode
-	return apply(forward)
+	return try apply(forward) as ExitCode otherwise panic("apply(forward) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -381,7 +381,7 @@ end 'echo'
 
 function main() returns ExitCode
 	let e = echo((5, 6))
-	return e.0 + e.1
+	return try (e.0 + e.1) as ExitCode otherwise panic("e.0 + e.1 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -417,7 +417,7 @@ function main() returns ExitCode
 	var xs = PairArray.create(0)
 	let r = stash(xs)
 	let q = try xs.get(0) otherwise panic("element 0 was just pushed")
-	return r.0 + r.1 + q.0 + q.1
+	return try (r.0 + r.1 + q.0 + q.1) as ExitCode otherwise panic("r.0 + r.1 + q.0 + q.1 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -452,7 +452,7 @@ end 'run'
 function main() returns ExitCode
 	let good = try run(10) otherwise 0
 	let bad = try run(950) otherwise 42
-	return good + bad
+	return try (good + bad) as ExitCode otherwise panic("good + bad is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -581,7 +581,7 @@ function main() returns ExitCode
 	let miss = probe(500)
 	let value = hit.1 if hit.0 else 100
 	let bonus = 200 if miss.0 else 0
-	return value + bonus
+	return try (value + bonus) as ExitCode otherwise panic("value + bonus is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -926,7 +926,7 @@ function main() returns ExitCode
 	let q = (3, 40) as Pair
 	let xs = [p, q]
 	let r = try xs.get(1) otherwise panic("pushed")
-	return r.0 + r.1 + count(xs)
+	return try (r.0 + r.1 + count(xs)) as ExitCode otherwise panic("r.0 + r.1 + count(xs) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1681,7 +1681,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:18:2: Cannot return '((String, String), int)' from function declared to return 'PX'
+error E3005: <fragment>:18:2: Cannot return 'PY' from function declared to return 'PX'
 ```
 
 <!-- test: error.nested-tuple-name-does-not-depend-on-which-file-declares-it-swapped -->
@@ -1716,11 +1716,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:18:2: Cannot return '((String, String), int)' from function declared to return 'PX'
+error E3005: <fragment>:18:2: Cannot return 'PY' from function declared to return 'PX'
 ```
 
 <!-- test: error.self-referential-tuple-alias -->
-<!-- positions: moved -->
 
 ⚠ **THE TERMINATION CASE FOR THE READ-DOOR REPAIR.** Resolving a tuple-alias element follows the alias to
 its target, and an alias NAME — unlike the nested tuple names the canonicalizing walk otherwise strips a
@@ -1754,11 +1753,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:2: Cannot return '((int, Int), Int)' from function declared to return 'P'
+error E3005: specs/tuples/error.self-referential-tuple-alias.maxon:4:16: the tuple typealias 'P' holds itself (P), so no tuple is of its type
 ```
 
 <!-- test: error.self-referential-tuple-alias-with-an-unrelated-tuple-interned-alongside -->
-<!-- positions: moved -->
 
 ⭐⭐ **THE CASE ABOVE, WITH AN UNRELATED SIBLING FILE THAT INTERNS TWO TUPLES OF ITS OWN.** The program
 `main.maxon` holds is byte-identical to the one above; `aaa.maxon` adds `((String, String), int)`, which is a
@@ -1791,11 +1789,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:2: Cannot return '((int, Int), Int)' from function declared to return 'P'
+error E3005: specs/tuples/error.self-referential-tuple-alias-with-an-unrelated-tuple-interned-alongside.maxon:12:16: the tuple typealias 'P' holds itself (P), so no tuple is of its type
 ```
 
 <!-- test: error.a-tuple-over-a-contested-alias-is-named-in-source-form -->
-<!-- positions: moved -->
 `pkg/lib.maxon` and `app/main.maxon` each declare an unmarked `Bytes` over a `Byte` of their own, and
 `Holder.pair` is a `(Bytes, String)` of `pkg/lib.maxon`'s. An exported field cannot be typed by a
 unmarked alias, even as a tuple's element, so the field is refused; the tuple it hands to
@@ -1831,8 +1828,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:25:9: argument type mismatch for 'p': expected '(Bytes, String)', got '(pkg.Bytes, String)'
-error E3167: pkg/<fragment>:6:13: exported field 'pkg.Holder.pair' names unexported typealias 'Bytes' in its type
+error E3005: app/specs/tuples/error.a-tuple-over-a-contested-alias-is-named-in-source-form.maxon:27:9: argument type mismatch for 'p': expected '(Bytes, String) (declared in main.maxon)', got '(Bytes, String) (declared in the module pkg)'
+error E3167: pkg/specs/tuples/error.a-tuple-over-a-contested-alias-is-named-in-source-form.maxon:7:13: exported field 'pkg.Holder.pair' names unexported typealias 'Bytes' in its type
 ```
 
 ### A tuple typealias as a GENERIC TYPE ARGUMENT — the RAW instance-argument doors
@@ -2972,7 +2969,6 @@ end 'main'
 ```
 
 <!-- test: error.a-signed-value-into-an-unsigned-column-is-refused -->
-<!-- positions: moved -->
 A tuple literal's unsigned column is a door like a struct field of that alias: a value of another alias is refused there.
 ```maxon
 typealias Wide = int(0 to u64.max)
@@ -2990,11 +2986,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:10: cannot assign a value of type 'Integer' to element 0 of tuple (Wide, Wide), which holds 'Wide' — 'Wide' does not hold every value of 'Integer': cast it with 'as Wide', which fails or converts a value outside 'Wide', or give it a type that 'Wide' holds
+error E3005: specs/tuples/error.a-signed-value-into-an-unsigned-column-is-refused.maxon:7:10: cannot assign a value of type 'Integer' to element 0 of tuple (Wide, Wide), which holds 'Wide' — 'Wide' does not hold every value of 'Integer': cast it with 'as Wide', which fails or converts a value outside 'Wide', or give it a type that 'Wide' holds
 ```
 
 <!-- test: error.a-tuple-of-one-alias-does-not-pass-as-another -->
-<!-- positions: moved -->
 Every tuple element keeps its alias, so a tuple of one alias is not a tuple of another.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -3015,7 +3010,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/tuples/error.a-tuple-of-one-alias-does-not-pass-as-another.maxon:14:10: argument type mismatch for 'p': expected '(Score, Score)', got '(Tally, Tally)'
+error E3005: specs/tuples/error.a-tuple-of-one-alias-does-not-pass-as-another.maxon:15:10: argument type mismatch for 'p': expected '(Score, Score)', got '(Tally, Tally)'
 ```
 
 <!-- test: error.a-tuple-element-keeps-its-range -->
@@ -3113,7 +3108,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:4:2: 't' is a let and cannot be reassigned
+error E2013: specs/tuples/error.a-let-tuple-field-write-is-refused.maxon:4:2: 't.0' cannot be changed because 't' is a let; declare it with 'var'
 ```
 
 <!-- test: a-tuple-literal-keeps-each-field-its-own-integer-type -->
@@ -3139,7 +3134,6 @@ greater
 ```
 
 <!-- test: error.a-tuple-literal-of-another-brand-is-refused-at-a-tuple-parameter -->
-<!-- positions: moved -->
 A tuple type is its element aliases in order, so `(Ys, Item)` is not `(Xs, Item)` even though both arrays are one instance.
 ```maxon
 typealias Item = int(0 to 100)
@@ -3163,11 +3157,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:2: argument type mismatch for 'p': expected '(Xs, Item)', got '(Ys, Item)'
+error E3005: specs/tuples/error.a-tuple-literal-of-another-brand-is-refused-at-a-tuple-parameter.maxon:18:2: argument type mismatch for 'p': expected '(Xs, Item)', got '(Ys, Item)'
 ```
 
 <!-- test: error.a-tuple-element-read-keeps-its-brand -->
-<!-- positions: moved -->
 An element read out of a `(Ys, Item)` is a `Ys`.
 ```maxon
 typealias Item = int(0 to 100)
@@ -3190,11 +3183,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: specs/tuples/error.a-tuple-element-read-keeps-its-brand.maxon:13:2: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
 ```
 
 <!-- test: error.a-destructured-tuple-element-keeps-its-brand -->
-<!-- positions: moved -->
 ```maxon
 typealias Item = int(0 to 100)
 
@@ -3215,11 +3207,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:2: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: specs/tuples/error.a-destructured-tuple-element-keeps-its-brand.maxon:16:2: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
 ```
 
 <!-- test: error.a-tuple-typealias-keeps-its-element-brands -->
-<!-- positions: moved -->
 ```maxon
 typealias Item = int(0 to 100)
 
@@ -3249,11 +3240,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:22:2: argument type mismatch for 'p': expected 'XPair', got '(Ys, Item)'
+error E3005: specs/tuples/error.a-tuple-typealias-keeps-its-element-brands.maxon:25:2: argument type mismatch for 'p': expected 'XPair', got 'YPair'
 ```
 
 <!-- test: error.a-callback-over-a-tuple-of-one-brand-refuses-a-body-over-another -->
-<!-- positions: moved -->
 ```maxon
 typealias Item = int(0 to 100)
 
@@ -3281,7 +3271,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:2: argument type mismatch for 'v': expected 'fn((Xs, Item))', got 'fn((Ys, Item))'
+error E3005: specs/tuples/error.a-callback-over-a-tuple-of-one-brand-refuses-a-body-over-another.maxon:23:2: argument type mismatch for 'v': expected 'fn((Xs, Item))', got 'fn((Ys, Item))'
 ```
 
 <!-- test: a-tuple-literal-element-without-a-brand-fits-a-branded-tuple-parameter -->
@@ -3341,7 +3331,6 @@ end 'main'
 ```
 
 <!-- test: error.two-tuples-differing-only-by-the-file-an-alias-brand-comes-from-name-each-one -->
-<!-- positions: moved -->
 `pkg/lib.maxon` and `app/main.maxon` each declare an unmarked `Xs` over one and the same instance, and `Holder.pair` is a `(Xs, Item)` of `pkg/lib.maxon`'s. An exported field cannot be typed by an unmarked alias, even as a tuple's element, so the field is refused; the tuple it hands to `app/main.maxon`'s `takes` is a different `Xs` and is refused beside it, each named by the file it comes from.
 ```maxon
 // --- file: item/item.maxon
@@ -3370,12 +3359,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:24:9: argument type mismatch for 'p': expected '(Xs, Item)', got '(pkg.Xs, Item)'
+error E3005: app/<fragment>:24:9: argument type mismatch for 'p': expected '(Xs, Item) (declared in main.maxon)', got '(Xs, Item) (declared in the module pkg)'
 error E3167: pkg/<fragment>:8:13: exported field 'pkg.Holder.pair' names unexported typealias 'Xs' in its type
 ```
 
 <!-- test: error.two-tuples-differing-only-by-brand-name-the-brands -->
-<!-- positions: moved -->
 Two tuples over one instance whose elements are branded differently print their brands, so the refusal reads `(Xs, Item)` against `(Ys, Item)`.
 ```maxon
 typealias Item = int(0 to 100)
@@ -3391,7 +3379,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:2: cannot assign a value of type '(Ys, Item)' to variable 'pair', which holds '(Xs, Item)'
+error E3005: specs/tuples/error.two-tuples-differing-only-by-brand-name-the-brands.maxon:10:2: cannot assign a value of type '(Ys, Item)' to variable 'pair', which holds '(Xs, Item)'
 ```
 
 <!-- test: a-borrowed-trivial-tuple-starts-a-service-as-a-copy -->
@@ -3491,7 +3479,7 @@ function pick(p Pair) returns Num
 end 'pick'
 
 export function first() returns ExitCode
-	return pick((3 as Num, 40 as Num))
+	return try pick((3 as Num, 40 as Num)) as ExitCode otherwise panic("pick((3 as Num, 40 as Num)) is not an exit code")
 end 'first'
 
 // --- file: second/second.maxon
@@ -3521,7 +3509,7 @@ export function second() returns ExitCode
 	let sum = try await t.total() otherwise panic("the tally is running")
 	t.handle.shutdown()
 	t.wait()
-	return sum
+	return try sum as ExitCode otherwise panic("sum is not an exit code")
 end 'second'
 
 // --- file: main.maxon
@@ -3570,7 +3558,7 @@ function head(xs Nums) returns Num
 end 'head'
 
 export function first() returns ExitCode
-	return head([3 as Num])
+	return try head([3 as Num]) as ExitCode otherwise panic("head([3 as Num]) is not an exit code")
 end 'first'
 
 // --- file: second/second.maxon
@@ -3602,7 +3590,7 @@ export function second() returns ExitCode
 	let sum = try await t.total() otherwise panic("the tally is running")
 	t.handle.shutdown()
 	t.wait()
-	return sum
+	return try sum as ExitCode otherwise panic("sum is not an exit code")
 end 'second'
 
 // --- file: main.maxon
@@ -3644,7 +3632,7 @@ function launch(p Pair) returns Num
 end 'launch'
 
 function main() returns ExitCode
-	return launch((3 as Num, 40 as Num))
+	return try launch((3 as Num, 40 as Num)) as ExitCode otherwise panic("launch((3 as Num, 40 as Num)) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -3870,7 +3858,6 @@ error E3005: <fragment>:10:8: cannot assign a value of type 'function' to elemen
 ```
 
 <!-- test: error.a-tuple-pushed-into-an-array-of-words-names-the-tuple-type -->
-<!-- positions: moved -->
 A tuple handed to an array of scalars is named by its tuple type, not by the kind word `struct`.
 ```maxon
 typealias Word = bits(64)
@@ -3885,7 +3872,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:8: argument type mismatch for 'value': expected 'Word', got '(int, int)'
+error E3005: specs/tuples/error.a-tuple-pushed-into-an-array-of-words-names-the-tuple-type.maxon:9:8: argument type mismatch for 'value': expected 'Word', got '(int(0 to 0), int(1 to 1))'
 ```
 
 <!-- test: error.a-tuple-operand-of-an-arithmetic-operator-names-the-tuple-type -->
@@ -3896,7 +3883,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:3:17: Cannot operate on (int, int) and int
+error E2004: specs/tuples/error.a-tuple-operand-of-an-arithmetic-operator-names-the-tuple-type.maxon:3:17: Cannot operate on (int(1 to 1), int(2 to 2)) and int
 ```
 
 <!-- test: error.a-tuple-operand-of-a-shift-names-the-tuple-type -->
@@ -3908,7 +3895,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:4:12: Cannot operate on (int, int) and int
+error E2004: specs/tuples/error.a-tuple-operand-of-a-shift-names-the-tuple-type.maxon:4:12: Cannot operate on (int(1 to 1), int(2 to 2)) and int
 ```
 
 <!-- test: error.a-tuple-dividend-names-the-tuple-type -->
@@ -3920,7 +3907,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:4:12: Cannot operate on (int, int) and int
+error E2004: specs/tuples/error.a-tuple-dividend-names-the-tuple-type.maxon:4:12: Cannot operate on (int(1 to 1), int(2 to 2)) and int
 ```
 
 <!-- test: error.the-same-tuple-on-both-sides-of-an-operator-names-the-tuple-type -->
@@ -3932,7 +3919,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:12: operator '+' is not defined for type '(int, int)'
+error E3005: specs/tuples/error.the-same-tuple-on-both-sides-of-an-operator-names-the-tuple-type.maxon:4:12: operator '+' is not defined for type '(int(1 to 1), int(2 to 2))'
 ```
 
 <!-- test: error.two-different-tuples-on-an-operator-name-both-tuple-types -->
@@ -3945,7 +3932,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:5:12: Cannot operate on (int, int) and (int, String)
+error E2004: specs/tuples/error.two-different-tuples-on-an-operator-name-both-tuple-types.maxon:5:12: Cannot operate on (int(1 to 1), int(2 to 2)) and (int(1 to 1), String)
 ```
 
 <!-- test: error.a-negated-tuple-names-the-tuple-type -->
@@ -3957,7 +3944,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:4:10: Cannot negate (int, int)
+error E2004: specs/tuples/error.a-negated-tuple-names-the-tuple-type.maxon:4:10: Cannot negate (int(1 to 1), int(2 to 2))
 ```
 
 <!-- test: error.not-of-a-tuple-names-the-tuple-type -->
@@ -3969,7 +3956,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:10: operator 'not' requires integer operands, but this one is (int, int)
+error E3005: specs/tuples/error.not-of-a-tuple-names-the-tuple-type.maxon:4:10: operator 'not' requires integer operands, but this one is (int(1 to 1), int(2 to 2))
 ```
 
 <!-- test: error.an-interpolated-tuple-names-the-tuple-type -->
@@ -3981,7 +3968,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:4:12: Type '(int, int)' used in string interpolation must have a toString method
+error E3016: specs/tuples/error.an-interpolated-tuple-names-the-tuple-type.maxon:4:12: Type '(int(1 to 1), int(2 to 2))' used in string interpolation must have a toString method
 ```
 
 <!-- test: error.a-tuple-scrutinee-names-the-tuple-type -->
@@ -3996,7 +3983,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: <fragment>:5:3: pattern type 'int' does not match scrutinee type '(int, int)'
+error E2028: specs/tuples/error.a-tuple-scrutinee-names-the-tuple-type.maxon:5:3: pattern type 'int' does not match scrutinee type '(int(1 to 1), int(2 to 2))'
 ```
 
 <!-- test: error.a-tuple-condition-names-the-tuple-type -->
@@ -4010,7 +3997,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:5: 'if' requires a bool condition, got '(int, int)'
+error E3005: specs/tuples/error.a-tuple-condition-names-the-tuple-type.maxon:4:5: 'if' requires a bool condition, got '(int(1 to 1), int(2 to 2))'
 ```
 
 <!-- test: error.a-tuple-ternary-condition-names-the-tuple-type -->
@@ -4022,7 +4009,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: <fragment>:4:12: ternary expression requires a bool condition, got '(int, int)'
+error E2028: specs/tuples/error.a-tuple-ternary-condition-names-the-tuple-type.maxon:4:12: ternary expression requires a bool condition, got '(int(1 to 1), int(2 to 2))'
 ```
 
 <!-- test: error.a-tuple-returned-as-a-scalar-names-the-tuple-type -->
@@ -4039,7 +4026,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:2: Cannot return '(int, int)' from function declared to return 'Integer'
+error E3005: specs/tuples/error.a-tuple-returned-as-a-scalar-names-the-tuple-type.maxon:6:2: Cannot return '(int(1 to 1), int(2 to 2))' from function declared to return 'Integer'
 ```
 
 <!-- test: error.a-tuple-assigned-to-a-scalar-variable-names-the-tuple-type -->
@@ -4054,7 +4041,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:2: cannot assign a value of type '(int, int)' to variable 'n', which holds 'Integer'
+error E3005: specs/tuples/error.a-tuple-assigned-to-a-scalar-variable-names-the-tuple-type.maxon:7:2: cannot assign a value of type '(int(1 to 1), int(2 to 2))' to variable 'n', which holds 'Integer'
 ```
 
 <!-- test: error.iterating-a-tuple-names-the-tuple-type -->
@@ -4068,7 +4055,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:2: Unsupported: `for … in` over a `(int, int)` value — the compiler iterates an `Array`, a `FixedArray`, a `List`, a `Map`'s `(key, value)` entries, a `String`'s grapheme clusters, the counted ranges `<lo> to <hi>` / `<lo> upto <hi>`, and any type declaring the cursor protocol `current()` + `advance() throws IterationError`
+error E2015: specs/tuples/error.iterating-a-tuple-names-the-tuple-type.maxon:4:2: Unsupported: `for … in` over a `(int(1 to 1), int(2 to 2))` value — the compiler iterates an `Array`, a `FixedArray`, a `List`, a `Map`'s `(key, value)` entries, a `String`'s grapheme clusters, the counted ranges `<lo> to <hi>` / `<lo> upto <hi>`, and any type declaring the cursor protocol `current()` + `advance() throws IterationError`
 ```
 
 <!-- test: error.a-tuple-range-bound-names-the-tuple-type -->
@@ -4083,7 +4070,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:5:11: Unsupported: a counted `for … in <lo> to|upto <hi>` range needs INTEGER bounds — got a '(int, int)'. The loop variable is a counter stepped by 1, which no other domain has a meaning for; iterate a `float`/`String` by indexing an `Array` over it
+error E2015: specs/tuples/error.a-tuple-range-bound-names-the-tuple-type.maxon:5:11: Unsupported: a counted `for … in <lo> to|upto <hi>` range needs INTEGER bounds — got a '(int(1 to 1), int(2 to 2))'. The loop variable is a counter stepped by 1, which no other domain has a meaning for; iterate a `float`/`String` by indexing an `Array` over it
 ```
 
 <!-- test: error.a-tuple-in-a-character-set-literal-names-the-tuple-type -->
@@ -4095,7 +4082,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:25: 'CharSet' requires an argument of type Character, but its argument is (int, int)
+error E3005: specs/tuples/error.a-tuple-in-a-character-set-literal-names-the-tuple-type.maxon:4:25: argument type mismatch for 'value': expected 'Character', got '(int(1 to 1), int(2 to 2))'
 ```
 
 <!-- test: multi-line-tuple-literal -->
@@ -4508,7 +4495,7 @@ function main() returns ExitCode
 	let first = sumOf(triple)
 	let second = sumOf(triple)
 	print("{first} {second}\n")
-	return sumOf(triple) as ExitCode
+	return try sumOf(triple) as ExitCode otherwise panic("sumOf(triple) is not an exit code")
 end 'main'
 ```
 ```stdout
@@ -4650,7 +4637,6 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-cast-refuses-a-constant-element-outside-its-target -->
-<!-- positions: moved -->
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -4664,7 +4650,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:27: Value 200000 is outside the range of 'MyWord' (int(0 to 100000))
+error E3005: specs/tuples/error.a-tuple-cast-refuses-a-constant-element-outside-its-target.maxon:8:27: Value 200000 is outside the range of 'MyWord' (int(0 to 100000))
 ```
 
 <!-- test: a-tuple-cast-panics-on-an-element-outside-its-target-at-run-time -->
@@ -4796,7 +4782,6 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-cast-from-float-to-integer-elements-is-refused-as-the-scalar-is -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -4818,11 +4803,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:11:12: Cannot cast from Real to int
+error E3009: specs/tuples/error.a-tuple-cast-from-float-to-integer-elements-is-refused-as-the-scalar-is.maxon:16:12: Cannot cast from Real to int
 ```
 
 <!-- test: error.a-tuple-cast-from-a-string-element-to-an-integer-is-refused-as-the-scalar-is -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -4842,7 +4826,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:10:12: Cannot cast from String to int
+error E3009: specs/tuples/error.a-tuple-cast-from-a-string-element-to-an-integer-is-refused-as-the-scalar-is.maxon:14:12: Cannot cast from String to int
 ```
 
 <!-- test: a-tuple-cast-converts-the-integer-elements-of-a-mixed-tuple-and-keeps-the-rest -->
@@ -4921,7 +4905,6 @@ a2 3.0
 ```
 
 <!-- test: error.a-tuple-cast-refuses-an-enum-element-as-the-scalar-does -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -4946,7 +4929,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:14:12: Cannot cast from enum to int
+error E3009: specs/tuples/error.a-tuple-cast-refuses-an-enum-element-as-the-scalar-does.maxon:19:12: Cannot cast from enum to int
 ```
 
 <!-- test: a-try-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it -->
@@ -5023,7 +5006,6 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-cast-refuses-an-integer-element-to-an-enum-as-the-scalar-does -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5048,11 +5030,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:14:12: Cannot cast from Wide to enum 'Color' — an integer is not a case; use 'Color.fromRawValue(raw)', which throws 'noSuchRawValue' for a value no case carries
+error E3009: specs/tuples/error.a-tuple-cast-refuses-an-integer-element-to-an-enum-as-the-scalar-does.maxon:19:12: Cannot cast from Wide to enum 'Color' — an integer is not a case; use 'Color.fromRawValue(raw)', which throws 'noSuchRawValue' for a value no case carries
 ```
 
 <!-- test: error.a-tuple-cast-refuses-a-container-element-as-the-scalar-does -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5080,7 +5061,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3131: <fragment>:15:12: Cannot cast to 'Narrows': a container's elements have a storage layout of their own, so 'Wides' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+error E3131: specs/tuples/error.a-tuple-cast-refuses-a-container-element-as-the-scalar-does.maxon:22:12: Cannot cast to 'Array with Narrow': a container's elements have a storage layout of their own, so 'Array with Wide' cannot be retagged as one — build the container with the element type you need, or convert it element by element
 ```
 
 <!-- test: a-tuple-literal-cast-whose-elements-already-fit-keeps-its-values -->
@@ -5135,7 +5116,6 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-cast-between-tuples-of-different-arity-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -5155,7 +5135,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:10:12: Cannot cast from a tuple of 2 elements to a tuple of 3 elements — a tuple converts only to a tuple with the same number of elements
+error E3009: specs/tuples/error.a-tuple-cast-between-tuples-of-different-arity-is-refused.maxon:14:12: Cannot cast from a tuple of 2 elements to a tuple of 3 elements — a tuple converts only to a tuple with the same number of elements
 ```
 
 <!-- test: a-tuple-cast-rebrands-a-function-element-as-the-scalar-does -->
@@ -5413,7 +5393,6 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-cast-refuses-an-enum-literal-element-as-the-scalar-does -->
-<!-- positions: moved -->
 A tuple literal's elements are cast as each value alone is, so a case of an enum is not a number.
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -5430,11 +5409,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:9:10: Cannot cast from enum to int
+error E3009: specs/tuples/error.a-tuple-cast-refuses-an-enum-literal-element-as-the-scalar-does.maxon:10:27: Cannot cast from enum to int
 ```
 
 <!-- test: error.a-tuple-cast-refuses-a-character-literal-element-as-the-scalar-does -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5447,11 +5425,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:6:10: Cannot cast from Character to int
+error E3009: specs/tuples/error.a-tuple-cast-refuses-a-character-literal-element-as-the-scalar-does.maxon:7:19: Cannot cast from Character to int
 ```
 
 <!-- test: error.a-tuple-cast-refuses-an-integer-raw-value-enum-element-as-the-scalar-does -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5469,11 +5446,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:11:10: Cannot cast from enum to int
+error E3009: specs/tuples/error.a-tuple-cast-refuses-an-integer-raw-value-enum-element-as-the-scalar-does.maxon:12:25: Cannot cast from enum to int
 ```
 
 <!-- test: error.a-tuple-cast-refuses-a-float-raw-value-enum-element-as-the-scalar-does -->
-<!-- positions: moved -->
 ```maxon
 enum Level
 	low = 1.5
@@ -5487,11 +5463,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3009: <fragment>:7:10: Cannot cast from enum to float
+error E3009: specs/tuples/error.a-tuple-cast-refuses-a-float-raw-value-enum-element-as-the-scalar-does.maxon:8:28: Cannot cast from enum to float
 ```
 
 <!-- test: error.a-tuple-cast-refuses-a-constant-collection-element-as-the-scalar-does -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5507,7 +5482,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3131: <fragment>:9:10: Cannot cast to 'Smalls': a container's elements have a storage layout of their own, so 'Array with int(1 to 3)' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+error E3131: specs/tuples/error.a-tuple-cast-refuses-a-constant-collection-element-as-the-scalar-does.maxon:10:18: Cannot cast to 'Array with Small': a container's elements have a storage layout of their own, so 'Array with int(1 to 3)' cannot be retagged as one — build the container with the element type you need, or convert it element by element
 ```
 
 <!-- test: a-tuple-literal-cast-takes-a-service-owner-into-its-handle-column -->
@@ -5542,7 +5517,6 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-cast-to-a-frozen-element-needs-a-freeze -->
-<!-- positions: moved -->
 A value and a frozen value of its type are two types, so a cast does not convert one into the other, as an assignment does not: `freeze` gives a value up to a frozen one and `thaw` copies one out.
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -5567,11 +5541,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:15: Cannot assign a value of type 'Box' to 'frozen with Box' — freeze it with 'freeze(value)'
+error E3005: specs/tuples/error.a-tuple-cast-to-a-frozen-element-needs-a-freeze.maxon:18:22: Cannot cast a value of type 'Box' to 'frozen with Box': a cast does not freeze a value — freeze it with 'freeze(value)' before the cast
 ```
 
 <!-- test: error.a-tuple-cast-to-a-frozen-element-of-a-nested-tuple-needs-a-freeze -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5595,11 +5568,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:15: Cannot assign a value of type 'Box' to 'frozen with Box' — freeze it with 'freeze(value)'
+error E3005: specs/tuples/error.a-tuple-cast-to-a-frozen-element-of-a-nested-tuple-needs-a-freeze.maxon:18:22: Cannot cast a value of type 'Box' to 'frozen with Box': a cast does not freeze a value — freeze it with 'freeze(value)' before the cast
 ```
 
 <!-- test: error.a-tuple-cast-from-a-frozen-element-needs-a-thaw -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5623,12 +5595,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:15: Cannot assign a value of type 'frozen with Box' to 'Box' — copy it out with 'thaw(value)'
+error E3005: specs/tuples/error.a-tuple-cast-from-a-frozen-element-needs-a-thaw.maxon:18:22: Cannot cast a value of type 'frozen with Box' to 'Box': a cast does not thaw a frozen value — copy it out with 'thaw(value)' before the cast
 ```
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-an-element -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A tuple cast keeps each element's capability: changing one would let a write through the other name reach a frozen element, or a frozen element be written.
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -5662,7 +5633,6 @@ error E3226: <fragment>:16:22: Cannot cast element 0 of a tuple from 'Box' to 'i
 
 <!-- test: error.a-tuple-cast-refuses-to-thaw-an-element -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5695,7 +5665,6 @@ error E3226: <fragment>:16:22: Cannot cast element 0 of a tuple from 'immutable 
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-an-element-of-a-nested-tuple -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5728,7 +5697,6 @@ error E3226: <fragment>:16:22: Cannot cast element 0.1 of a tuple from 'Box' to 
 
 <!-- test: error.a-tuple-literal-cast-refuses-to-freeze-a-mutable-element -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5818,7 +5786,6 @@ end 'main'
 
 <!-- test: error.a-tuple-literal-cast-refuses-to-freeze-a-freshly-built-element -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5932,7 +5899,6 @@ end 'main'
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-a-generic-service-handle-element -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5972,7 +5938,6 @@ error E3226: <fragment>:20:22: Cannot cast element 0 of a tuple from 'WideBoxHan
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-a-shared-value-element -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 1000)
 

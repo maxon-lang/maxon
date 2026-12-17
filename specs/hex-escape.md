@@ -136,7 +136,6 @@ end 'main'
 ```
 
 <!-- test: hex-escape.invalid-short -->
-<!-- positions: moved -->
 
 ```maxon
 function main() returns ExitCode
@@ -145,11 +144,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E1004: specs/hex-escape/hex-escape.invalid-short.maxon:3:15: Invalid hex escape '\xG0': expected 2 hex digits in byte string literal
+error E1004: specs/hex-escape/hex-escape.invalid-short.maxon:3:14: Invalid hex escape '\xG0': expected 2 hex digits in byte string literal
 ```
 
 <!-- test: hex-escape.invalid-truncated -->
-<!-- positions: moved -->
 
 ```maxon
 function main() returns ExitCode
@@ -158,5 +156,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E1004: specs/hex-escape/hex-escape.invalid-truncated.maxon:3:15: Invalid hex escape '\x4': expected 2 hex digits in byte string literal
+error E1004: specs/hex-escape/hex-escape.invalid-truncated.maxon:3:14: Invalid hex escape '\x4': expected 2 hex digits in byte string literal
 ```

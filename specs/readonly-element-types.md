@@ -197,7 +197,6 @@ end 'main'
 
 <!-- test: error.a-var-pushed-and-written-afterwards-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A mutable record has another writer, so an `immutable` element refuses it until it is frozen: E3196.
 
 ```maxon
@@ -227,7 +226,6 @@ error E3196: specs/readonly-element-types/error.a-var-pushed-and-written-afterwa
 
 <!-- test: error.a-map-value-upserted-and-written-afterwards-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same refusal for a `Map`'s `immutable` value.
 
 ```maxon
@@ -256,7 +254,6 @@ error E3196: specs/readonly-element-types/error.a-map-value-upserted-and-written
 ```
 
 <!-- test: error.an-element-read-by-get-is-not-written -->
-<!-- positions: moved -->
 An element read out by `get` is immutable, so a write through it is E3197.
 
 ```maxon
@@ -281,11 +278,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: specs/readonly-element-types/error.an-element-read-by-get-is-not-written.maxon:18:2: cannot write 'n' through 'first', which is immutable
+error E3197: specs/readonly-element-types/error.an-element-read-by-get-is-not-written.maxon:16:14: the consumes parameter 'value' of '(Array with Element).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: error.a-for-variable-over-immutable-elements-is-not-written -->
-<!-- positions: moved -->
 A `for` variable over an `immutable` array is immutable even though the array itself is mutable.
 
 ```maxon
@@ -311,11 +307,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: specs/readonly-element-types/error.a-for-variable-over-immutable-elements-is-not-written.maxon:19:3: cannot write 'n' through 'entry', which is immutable
+error E3197: specs/readonly-element-types/error.a-for-variable-over-immutable-elements-is-not-written.maxon:16:14: the consumes parameter 'value' of '(Array with Element).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: error.an-element-is-not-bound-to-a-var -->
-<!-- positions: moved -->
 An element bound to a `var` is still immutable: a write through the `var` is E3197.
 
 ```maxon
@@ -340,12 +335,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: specs/readonly-element-types/error.an-element-is-not-bound-to-a-var.maxon:18:2: cannot write 'n' through 'mine', which is immutable
+error E3197: specs/readonly-element-types/error.an-element-is-not-bound-to-a-var.maxon:16:14: the consumes parameter 'value' of '(Array with Element).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: error.an-element-is-not-pushed-into-a-plain-array -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 Storing an element into an array of writable elements would give it a second, writable holder.
 
 ```maxon
@@ -378,7 +372,6 @@ error E3196: specs/readonly-element-types/error.an-element-is-not-pushed-into-a-
 
 <!-- test: error.an-immutable-array-is-not-a-plain-array -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An `Array with immutable T` is not accepted where an `Array with T` is declared.
 
 ```maxon
@@ -411,7 +404,6 @@ error E3005: specs/readonly-element-types/error.an-immutable-array-is-not-a-plai
 
 <!-- test: error.a-plain-array-is-not-an-immutable-array -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 And an `Array with T` is not accepted where an `Array with immutable T` is declared.
 
 ```maxon
@@ -444,7 +436,6 @@ error E3005: specs/readonly-element-types/error.a-plain-array-is-not-an-immutabl
 
 <!-- test: error.immutable-on-a-map-key-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `Map` key is read-only once stored already, so it takes no qualifier.
 
 ```maxon
@@ -462,7 +453,6 @@ error E2010: <fragment>:2:28: Expected 'a type' but got 'immutable'
 
 <!-- test: error.immutable-on-a-set-element-is-refused -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A `Set` element is read-only once stored already, so it takes no qualifier.
 
 ```maxon
@@ -479,7 +469,6 @@ error E2010: <fragment>:2:28: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: error.a-for-variable-over-an-immutable-list-is-not-written -->
-<!-- positions: moved -->
 A `List` iterates through a cursor, and the cursor reads the same read-only elements.
 
 ```maxon
@@ -505,11 +494,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: specs/readonly-element-types/error.a-for-variable-over-an-immutable-list-is-not-written.maxon:19:3: cannot write 'n' through 'item', which is immutable
+error E3197: specs/readonly-element-types/error.a-for-variable-over-an-immutable-list-is-not-written.maxon:16:15: the consumes parameter 'value' of '(List with Element).append' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: error.a-for-value-over-an-immutable-map-is-not-written -->
-<!-- positions: moved -->
 A `Map`'s `immutable` value stays immutable when a `for` loop destructures an entry.
 
 ```maxon
@@ -535,11 +523,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: specs/readonly-element-types/error.a-for-value-over-an-immutable-map-is-not-written.maxon:19:3: cannot write 'n' through 'value', which is immutable
+error E3197: specs/readonly-element-types/error.a-for-value-over-an-immutable-map-is-not-written.maxon:16:27: the consumes parameter 'value' of '(Map with (Key, Value)).upsert' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: error.an-element-an-iterator-pair-yields-is-not-written -->
-<!-- positions: moved -->
 The element of a `withIterator()` pair is read out of the same array.
 
 ```maxon
@@ -565,11 +552,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: specs/readonly-element-types/error.an-element-an-iterator-pair-yields-is-not-written.maxon:19:3: cannot write 'n' through 'item', which is immutable
+error E3197: specs/readonly-element-types/error.an-element-an-iterator-pair-yields-is-not-written.maxon:16:14: the consumes parameter 'value' of '(Array with Element).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: error.the-element-a-cursor-reads-is-not-bound-to-a-var -->
-<!-- positions: moved -->
 An explicit cursor over an `immutable` array hands back the stored element, which nothing may write through.
 
 ```maxon
@@ -595,7 +581,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: specs/readonly-element-types/error.the-element-a-cursor-reads-is-not-bound-to-a-var.maxon:19:2: cannot write 'n' through 'current', which is immutable
+error E3197: specs/readonly-element-types/error.the-element-a-cursor-reads-is-not-bound-to-a-var.maxon:16:14: the consumes parameter 'value' of '(Array with Element).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: a-wrapper-storing-into-an-immutable-element-takes-a-frozen-argument -->
@@ -649,7 +635,6 @@ end 'main'
 
 <!-- test: error.a-wrapper-storing-into-a-plain-element-refuses-an-immutable-argument -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The same wrappers over an `Array with ByteArray` keep the value where something may write it, so the read-only
 `source.title` is refused for `register`.
 
@@ -734,7 +719,6 @@ end 'main'
 
 <!-- test: error.a-map-key-read-by-for-is-not-stored-into-a-var-field -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 A key read back out of a `Map` is read-only, so it cannot be stored into a `var` field, where it would have a
 second writer.
 
@@ -775,7 +759,6 @@ error E3196: specs/readonly-element-types/error.a-map-key-read-by-for-is-not-sto
 
 <!-- test: error.a-set-element-read-by-for-is-not-stored-into-a-var-field -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 An element read back out of a `Set` is read-only, so it cannot be stored into a `var` field, where it would have a
 second writer.
 

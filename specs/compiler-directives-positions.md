@@ -451,7 +451,6 @@ error E2063: specs/compiler-directives-positions/error.orphan-else.maxon:4:1: '#
 ```
 
 <!-- test: error.trailing-condition-tokens -->
-<!-- positions: moved -->
 ⭐⭐ **TEXT AFTER A CONDITION IS REFUSED, AND THE REASON IS THAT ACCEPTING IT WAS TARGET-DEPENDENT.**
 The condition grammar stops at the first token no production wants, and the filter resumes its walk
 from exactly there — so without this refusal, `os ( Linux )` here would be emitted **into the
@@ -473,7 +472,6 @@ error E2065: specs/compiler-directives-positions/error.trailing-condition-tokens
 ```
 
 <!-- test: error.malformed-condition -->
-<!-- positions: moved -->
 The OTHER shape E2065 answers: a condition that does not parse.
 A missing `)` is not an unknown predicate — the name `os` is perfectly good — which is why these two
 faults do not share E2064, whose registry text promises the reader that a predicate name is
@@ -490,11 +488,10 @@ end 'main'
 #endif
 ```
 ```maxoncstderr
-error E2065: specs/compiler-directives-positions/error.malformed-condition.maxon:5:15: Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses
+error E2065: specs/compiler-directives-positions/error.malformed-condition.maxon:6:15: Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses
 ```
 
 <!-- test: error.dead-branch-lexically-invalid -->
-<!-- positions: moved -->
 **A DEAD BRANCH IS STILL LEXED.** The whole file is tokenized before this pass runs at all, so
 lexical garbage in a branch nobody will parse is still an error — `E1002`, from the lexer, not from
 the filter. That is the boundary that makes the rest of this file's behaviour coherent: a dead branch escapes PARSING and NAME RESOLUTION,
@@ -511,7 +508,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E1002: specs/compiler-directives-positions/error.dead-branch-lexically-invalid.maxon:3:10: Unterminated string literal
+error E1002: specs/compiler-directives-positions/error.dead-branch-lexically-invalid.maxon:4:9: Unterminated string literal
 ```
 
 <!-- test: directives.second-else-is-dead -->
@@ -564,7 +561,6 @@ end 'main'
 ```
 
 <!-- test: error.refused-field-after-gated-first-field-poisons-the-type -->
-<!-- positions: moved -->
 A member refused for a lost declaration fact poisons the whole type when it is a field and only the method when it is inside one, and a type whose first member is a live `#if` field must still tell its later ungated field from the method before it. The refused `value` field is storage, so `h.absent` is a consequence of the refused type and goes unreported, while `other` stays independent.
 ```maxon
 type Holder
@@ -593,6 +589,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:11:13: 'value' names both a field and a method of type 'Holder'
-error E2004: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:20:16: Cannot operate on String and int
+error E3006: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:7:18: 'value' names both a field and a method of type 'Holder'
+error E2004: specs/compiler-directives-positions/error.refused-field-after-gated-first-field-poisons-the-type.maxon:19:16: Cannot operate on String and int
 ```

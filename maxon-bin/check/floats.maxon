@@ -83,10 +83,10 @@ function pickedInteger(c Checker, p ast.Project, mutates ms ast.ModuleState, off
 	if not anonymousInt(p, ms: ms, t: l) or not anonymousInt(p, ms: ms, t: r) 'alias'
 		return unifyInts(c, p: p, ms: ms, off: off, clash: Clash.operator(callee.clone()), l: l, r: r, errs: errs)
 	end 'alias'
-	let lLo = rangeLo(ms.types, reads: p.types, t: l)
-	let lHi = rangeHi(ms.types, reads: p.types, t: l)
-	let rLo = rangeLo(ms.types, reads: p.types, t: r)
-	let rHi = rangeHi(ms.types, reads: p.types, t: r)
+	let lLo = heldLo(ms.types, reads: p.types, t: l)
+	let lHi = heldHi(ms.types, reads: p.types, t: l)
+	let rLo = heldLo(ms.types, reads: p.types, t: r)
+	let rHi = heldHi(ms.types, reads: p.types, t: r)
 	if callee == "min" then return exactType(p, ms: ms, word: word, lo: ast.minI128(lLo, b: rLo), hi: ast.minI128(lHi, b: rHi))
 	return exactType(p, ms: ms, word: word, lo: ast.maxI128(lLo, b: rLo), hi: ast.maxI128(lHi, b: rHi))
 end 'pickedInteger'
@@ -105,7 +105,7 @@ end 'specsTyped'
 // constantBits is the double of a constant: a float constant's, or an integer constant's converted.
 function constantBits(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Count
 	if isConstFloat(p, ms: ms, t: t) then return ast.floatLowBits(ms.types, reads: p.types, t: t)
-	return ast.floatFromInt(ast.typeEntry(ms.types, reads: p.types, t: t).minVal)
+	return ast.floatFromInt(heldLo(ms.types, reads: p.types, t: t))
 end 'constantBits'
 
 // floatFits is whether a value of src goes where dst, a float range, is needed with no cast.
@@ -128,7 +128,7 @@ end 'floatValueText'
 function floatOutOfRange(p ast.Project, ms ast.ModuleState, value ast.TypeID, target ast.TypeID) returns String
 	let lo = ast.floatDiagnosticText(ast.floatLowBits(ms.types, reads: p.types, t: target))
 	let hi = ast.floatDiagnosticText(ast.floatHighBits(ms.types, reads: p.types, t: target))
-	return diag.floatOutOfRange(floatValueText(p, ms: ms, t: value), alias: ast.typeName(ms.types, reads: p.types, t: target), low: lo, high: hi)
+	return diag.floatOutOfRange(floatValueText(p, ms: ms, t: value), alias: nameOfType(p, ms: ms, t: target), low: lo, high: hi)
 end 'floatOutOfRange'
 
 // floatMismatch is the error for a value of src where the float range target is needed, which it does not fit.
@@ -138,31 +138,22 @@ function floatMismatch(c Checker, p ast.Project, ms ast.ModuleState, node ast.No
 		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: floatOutOfRange(p, ms: ms, value: src, target: target), errs: errs)
 		return
 	end 'constant'
-	let tName = ast.typeName(ms.types, reads: p.types, t: target)
+	let tName = nameOfType(p, ms: ms, t: target)
 	let castable = typeIsAnonFloat(ms.types, reads: p.types, t: src) or ast.isIntType(ms.types, reads: p.types, t: src)
 	var fix = diag.Fix.none()
-	var advice = CastAdvice.none
+	var advice = MismatchAdvice.none
 	if castable 'cast'
-		let keeps = castKeepsValue(p, ms: ms, node: node, src: src, target: target)
-		fix = castFix(ms.tree(), e: node, target: tName, keepsValue: keeps)
-		if not keeps then advice = CastAdvice.castOrType
+		let repair = castRepair(p, ms: ms, node: node, src: src, target: target, castTarget: tName)
+		if not repair.keepsValue then advice = MismatchAdvice.castOrType
+		fix = repair.fix
 	end 'cast'
-	failMismatch(c, p: p, ms: ms, at: at, src: src, target: target, wrong: wrong, advice: advice, fix: fix, errs: errs)
+	failMismatch(c, p: p, ms: ms, at: at, node: node, src: src, target: target, brand: ast.noBrand, wrong: wrong, advice: advice, fix: fix, errs: errs)
 end 'floatMismatch'
-
-// requireOneFloatAlias refuses two operands of float aliases with no common ancestor, as two integer aliases are.
-function requireOneFloatAlias(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if typeIsNamedFloat(ms.types, reads: p.types, t: l) and typeIsNamedFloat(ms.types, reads: p.types, t: r) and ast.commonSupertype(ms.types, reads: p.types, a: l, b: r) == ast.noType 'diff'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "the operands are {ast.typeName(ms.types, reads: p.types, t: l)} and {ast.typeName(ms.types, reads: p.types, t: r)}; cast one so both are the same type", errs: errs)
-		return false
-	end 'diff'
-	return true
-end 'requireOneFloatAlias'
 
 // requireFloatOperands refuses the operands of the float operator or comparison e that share no float alias, and records
 // the float that they are computed in as its operand.
-function requireFloatOperands(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, off diag.U32, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if not requireOneFloatAlias(c, p: p, ms: ms, off: off, l: l, r: r, errs: errs) then return false
+function requireFloatOperands(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, off diag.U32, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if not requireOneAlias(c, p: p, ms: ms, off: off, clash: Clash.operator(op.clone()), l: l, r: r, errs: errs) then return false
 	setOperand(c, node: e, operand: p.builtins.anonFloatTy)
 	return true
 end 'requireFloatOperands'
@@ -172,18 +163,18 @@ function checkFloatOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) 'nonNumeric'
 		// maxon reads both operands as numbers first (checkBinOpOperands), so a float beside what is no number is E2004.
-		checkFail(c.modID, off: off, code: diag.errExpressionError, msg: diag.nonNumericOperands(gotName(p, ms: ms, t: l), right: gotName(p, ms: ms, t: r)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errExpressionError, msg: diag.nonNumericOperands(operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l), right: operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)), errs: errs)
 		return ast.noType
 	end 'nonNumeric'
 	if op != "+" and op != "-" and op != "*" and op != "/" 'notArithmetic'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' needs integers, found {nameOfType(p, ms: ms, t: l)} and {nameOfType(p, ms: ms, t: r)}; a float has + - * / and no '{op}'", errs: errs)
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' needs integers, found {operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)} and {operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)}; a float has + - * / and no '{op}'", errs: errs)
 		return ast.noType
 	end 'notArithmetic'
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) 'notNumbers'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' needs numbers, found {nameOfType(p, ms: ms, t: l)} and {nameOfType(p, ms: ms, t: r)}", errs: errs)
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' needs numbers, found {operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)} and {operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)}", errs: errs)
 		return ast.noType
 	end 'notNumbers'
-	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, l: l, r: r, errs: errs) then return ast.noType
+	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.noType
 	let lConst = isConstFloat(p, ms: ms, t: l) or isConstInt(p, ms: ms, t: l)
 	let rConst = isConstFloat(p, ms: ms, t: r) or isConstInt(p, ms: ms, t: r)
 	if lConst and rConst 'folded'
@@ -206,10 +197,10 @@ end 'foldFloat'
 function checkFloatComparison(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) 'notNumbers'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.comparisonTypeMismatch(nameOfType(p, ms: ms, t: l), right: nameOfType(p, ms: ms, t: r)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.comparisonTypeMismatch(operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l), right: operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)), errs: errs)
 		return ast.noType
 	end 'notNumbers'
-	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, l: l, r: r, errs: errs) then return ast.noType
+	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.noType
 	return p.builtins.boolTy
 end 'checkFloatComparison'
 
@@ -242,8 +233,8 @@ export function floatConversionFails(p ast.Project, ms ast.ModuleState, src ast.
 		return ast.failNone
 	end 'covered'
 	if sk == ast.TypeKind.intRange 'integer'
-		let lo = ast.floatFromInt(ast.typeEntry(ms.types, reads: p.types, t: src).minVal)
-		let hi = ast.floatFromInt(ast.typeEntry(ms.types, reads: p.types, t: src).maxVal)
+		let lo = ast.floatFromInt(heldLo(ms.types, reads: p.types, t: src))
+		let hi = ast.floatFromInt(heldHi(ms.types, reads: p.types, t: src))
 		if ast.floatRangeHolds(ms.types, reads: p.types, t: dst, bits: lo) and ast.floatRangeHolds(ms.types, reads: p.types, t: dst, bits: hi) 'held'
 			return ast.failNone
 		end 'held'

@@ -14,13 +14,15 @@ type Column
 	var constants as bool
 	var joined as bool
 	var mapNoun as String
+	// brand is the brand of the place each element goes to, which a refusal names it by.
+	var brand as ast.Brand
 
-	static function fixedTo(ty ast.TypeID, consumes label String) returns Column
-		return Column{fixed: true, ty: ty, label: label, constants: false, joined: false, mapNoun: ""}
+	static function fixedTo(ty ast.TypeID, consumes label String, brand ast.Brand) returns Column
+		return Column{fixed: true, ty: ty, label: label, constants: false, joined: false, mapNoun: "", brand: brand}
 	end 'fixedTo'
 
 	static function open(consumes label String) returns Column
-		return Column{fixed: false, ty: ast.noType, label: label, constants: false, joined: false, mapNoun: ""}
+		return Column{fixed: false, ty: ast.noType, label: label, constants: false, joined: false, mapNoun: "", brand: ast.noBrand}
 	end 'open'
 
 	// ofMap is an open column of a map literal, whose noun is 'key' or 'value'.
@@ -67,7 +69,7 @@ function checkArrayLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
 	let given = expectedElement(p, ms: ms, want: want)
 	var elems = Column.open("'value'")
-	if given != ast.noType then elems = Column.fixedTo(given, label: "'value'")
+	if given != ast.noType then elems = Column.fixedTo(given, label: "'value'", brand: ast.elemBrandOf(p, ms: ms, b: c.expectBrand))
 	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
 		if not addToColumn(c, p: p, ms: ms, col: elems, node: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, errs: errs) 'bad'
 			return ast.noType
@@ -125,8 +127,8 @@ function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var keys = Column.ofMap("key")
 	var values = Column.ofMap("value")
 	if given.count() == 2 and given.get(0) != ast.noType and given.get(1) != ast.noType 'stated'
-		keys = Column.fixedTo(given.get(0), label: "'key'")
-		values = Column.fixedTo(given.get(1), label: "'value'")
+		keys = Column.fixedTo(given.get(0), label: "'key'", brand: ast.noBrand)
+		values = Column.fixedTo(given.get(1), label: "'value'", brand: ast.noBrand)
 	end 'stated'
 	for i in 0 upto ms.tree().listLen(keysRef) 'each'
 		if not addToColumn(c, p: p, ms: ms, col: keys, node: ms.tree().listAt(keysRef, index: i) as ast.NodeID, errs: errs) 'badKey'
@@ -203,8 +205,8 @@ end 'checkRangeExpr'
 
 // checkElementValue types an element of a tuple or of a literal, which holds a value: it is noType, with an error, for an
 // element that has none. noun is the tuple or the literal.
-function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList) returns ast.TypeID
-	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs)
+function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand) returns ast.TypeID
+	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs, brand: brand)
 	if t == ast.noType then return ast.noType
 	if t == p.builtins.voidTy or t == p.builtins.neverTy 'noValue'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errTypeMismatch, msg: "an element of a {noun} is an expression with no value", errs: errs)
@@ -217,7 +219,7 @@ end 'checkElementValue'
 function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates col Column, node ast.NodeID, mutates errs diag.ErrorList) returns bool
 	var wanted = col.ty
 	if not col.fixed and ast.isIntType(ms.types, reads: p.types, t: col.ty) then wanted = ast.noType
-	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "literal", errs: errs)
+	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "literal", errs: errs, brand: col.brand)
 	if t == ast.noType then return false
 	let off = offsetOf(c, p: p, ms: ms, node: node)
 	if col.fixed and ast.isTupleType(ms.types, reads: p.types, t: t) and isScalarKind(kindOfType(p, ms: ms, t: col.ty)) 'tuple'
@@ -255,7 +257,7 @@ function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			return false
 		end 'otherKind'
 	end 'folding'
-	return coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: col.ty, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs)
+	return coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: col.ty, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs, brand: col.brand)
 end 'addToColumn'
 
 // isScalarKind is whether a type of the kind is a number or a bool.
@@ -286,7 +288,7 @@ function fitJoinedColumn(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if not col.joined then return true
 	for i in 0 upto ms.tree().listLen(ref) 'each'
 		let node = ms.tree().listAt(ref, index: i) as ast.NodeID
-		if not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: ast.nodeType(c.typing, node: node), target: col.ty, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs) 'unfit'
+		if not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: ast.nodeType(c.typing, node: node), target: col.ty, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs, brand: col.brand) 'unfit'
 			return false
 		end 'unfit'
 	end 'each'
@@ -299,12 +301,12 @@ function requireCommonWord(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	let i64max = ast.I128.i64Max()
 	var negative = a
 	var large = b
-	if rangeLo(ms.types, reads: p.types, t: b).isNeg() and rangeHi(ms.types, reads: p.types, t: a).gt(i64max) 'swapped'
+	if heldLo(ms.types, reads: p.types, t: b).isNeg() and heldHi(ms.types, reads: p.types, t: a).gt(i64max) 'swapped'
 		negative = b
 		large = a
 	end 'swapped'
-	if rangeLo(ms.types, reads: p.types, t: negative).isNeg() and rangeHi(ms.types, reads: p.types, t: large).gt(i64max) 'mixed'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.noCommonIntegerType(rangeLo(ms.types, reads: p.types, t: negative).toString(), high: rangeHi(ms.types, reads: p.types, t: large).toString()), errs: errs)
+	if heldLo(ms.types, reads: p.types, t: negative).isNeg() and heldHi(ms.types, reads: p.types, t: large).gt(i64max) 'mixed'
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.noCommonIntegerType(heldLo(ms.types, reads: p.types, t: negative).toString(), high: heldHi(ms.types, reads: p.types, t: large).toString()), errs: errs)
 		return false
 	end 'mixed'
 	return true
@@ -318,7 +320,7 @@ function columnType(p ast.Project, mutates ms ast.ModuleState, col Column, wide 
 		return col.ty
 	end 'named'
 	if wide 'word'
-		if rangeHi(ms.types, reads: p.types, t: col.ty).gt(ast.I128.i64Max()) then return p.builtins.anonU64Ty
+		if heldHi(ms.types, reads: p.types, t: col.ty).gt(ast.I128.i64Max()) then return p.builtins.anonU64Ty
 		return p.builtins.anon64Ty
 	end 'word'
 	return spanningRange(p, ms: ms, a: col.ty, b: col.ty)

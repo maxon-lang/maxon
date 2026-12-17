@@ -69,13 +69,65 @@ function unsignedWord() returns Span
 	return Span.make(ast.I128.zero(), hi: ast.I128.u64Max())
 end 'unsignedWord'
 
-// typeSpan is the values of an integer type.
-export function typeSpan(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Span
+// The range of an integer type is read through one of three spans, which differ only for a type whose range is a fact of
+// the target (ExitCode). A value going INTO the type is refused and checked against fitSpan, the range on the target
+// compiled for. Whether such a conversion can fail at all, which decides whether a try is needless and whether a fix's
+// rewrite keeps every value, is judged against everyTargetFitSpan, so that the verdict is the same on every target. A
+// value OF the type lies in heldSpan, the values it holds on some target, so that what code may assume of it is the same
+// on every target too. No pass of the checker reads an entry's bounds but through these functions.
+export function fitSpan(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Span
+	let e = intEntry(tt, reads: reads, t: t)
+	return Span.make(e.minVal.clone(), hi: e.maxVal.clone())
+end 'fitSpan'
+
+export function everyTargetFitSpan(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Span
+	let e = intEntry(tt, reads: reads, t: t)
+	return Span.make(e.everyTargetMin.clone(), hi: e.everyTargetMax.clone())
+end 'everyTargetFitSpan'
+
+export function heldSpan(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Span
+	let e = intEntry(tt, reads: reads, t: t)
+	return Span.make(e.someTargetMin.clone(), hi: e.someTargetMax.clone())
+end 'heldSpan'
+
+function intEntry(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns borrowed ast.TypeEntry
 	if not ast.isIntType(tt, reads: reads, t: t) 'notInt'
 		panic("ranges: {ast.typeName(tt, reads: reads, t: t)} is not an integer")
 	end 'notInt'
-	return Span.make(ast.typeEntry(tt, reads: reads, t: t).minVal.clone(), hi: ast.typeEntry(tt, reads: reads, t: t).maxVal.clone())
-end 'typeSpan'
+	return ast.typeEntry(tt, reads: reads, t: t)
+end 'intEntry'
+
+// heldLo and heldHi are the ends of heldSpan, of an integer type or a constant, whose one value both are.
+export function heldLo(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.I128
+	return ast.typeEntry(tt, reads: reads, t: t).someTargetMin.clone()
+end 'heldLo'
+
+export function heldHi(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.I128
+	return ast.typeEntry(tt, reads: reads, t: t).someTargetMax.clone()
+end 'heldHi'
+
+// intRangeHolds is whether the value v goes into the integer type dst: whether fitSpan holds it.
+export function intRangeHolds(tt ast.TypeSlot, reads ast.TypeTable, dst ast.TypeID, v ast.I128) returns bool
+	return v.ge(ast.typeEntry(tt, reads: reads, t: dst).minVal) and v.le(ast.typeEntry(tt, reads: reads, t: dst).maxVal)
+end 'intRangeHolds'
+
+// intRangeCovers is whether every value of the integer type src goes into dst: whether dst's fitSpan holds src's heldSpan.
+// A value of a type goes into that type unconverted on every target, though its heldSpan may lie past the fitSpan.
+export function intRangeCovers(tt ast.TypeSlot, reads ast.TypeTable, dst ast.TypeID, src ast.TypeID) returns bool
+	if dst == src then return true
+	let to = ast.typeEntry(tt, reads: reads, t: dst)
+	let from = ast.typeEntry(tt, reads: reads, t: src)
+	return to.minVal.le(from.someTargetMin) and to.maxVal.ge(from.someTargetMax)
+end 'intRangeCovers'
+
+// everyTargetCovers is whether every value of the integer type src goes into dst on every target: whether dst's
+// everyTargetFitSpan holds src's heldSpan.
+export function everyTargetCovers(tt ast.TypeSlot, reads ast.TypeTable, dst ast.TypeID, src ast.TypeID) returns bool
+	if dst == src then return true
+	let to = ast.typeEntry(tt, reads: reads, t: dst)
+	let from = ast.typeEntry(tt, reads: reads, t: src)
+	return to.everyTargetMin.le(from.someTargetMin) and to.everyTargetMax.ge(from.someTargetMax)
+end 'everyTargetCovers'
 
 // ArithSpan is the span of the exact result of an operator, and how it fails beyond the result's range.
 export type ArithSpan

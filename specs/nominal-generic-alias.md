@@ -45,7 +45,6 @@ leaf, so a row read out of the first is an `Xs` and a row read out of the second
 ### The doors — one refusal each, and the literal that fits them all
 
 <!-- test: error.xs-into-ys-parameter -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -70,7 +69,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:10: argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+error E3005: specs/nominal-generic-alias/error.xs-into-ys-parameter.maxon:19:10: argument type mismatch for 'ys': expected 'Ys', got 'Xs'
 ```
 
 <!-- test: an-xs-converts-at-a-ys-return -->
@@ -102,7 +101,6 @@ end 'main'
 ```
 
 <!-- test: error.a-different-instance-returned-is-still-refused -->
-<!-- positions: moved -->
 The line that does not move: `WideCol` and `NarrowCol` are two INSTANCES (eight-byte and one-byte
 elements), not two brands of one, so the `return` refuses exactly as an argument would.
 ```maxon
@@ -126,11 +124,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:2: Cannot return 'WideCol' from function declared to return 'NarrowCol'
+error E3005: specs/nominal-generic-alias/error.a-different-instance-returned-is-still-refused.maxon:13:2: Cannot return 'WideCol' from function declared to return 'NarrowCol'
 ```
 
 <!-- test: error.rebind-across-brands -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -149,11 +146,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: cannot assign a value of type 'Xs' to variable 'ys', which holds 'Ys'
+error E3005: specs/nominal-generic-alias/error.rebind-across-brands.maxon:13:2: cannot assign a value of type 'Xs' to variable 'ys', which holds 'Ys'
 ```
 
 <!-- test: error.an-unbranded-var-adopts-the-brand-of-its-first-branded-store -->
-<!-- positions: moved -->
 A `var` initialized from a literal carries no brand until the first branded value is stored into it; from that store it is a variable of that brand for its whole life, and a store of another brand is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -175,7 +171,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:13:2: cannot assign a value of type 'Ys' to variable 'a', which holds 'Xs'
+error E3005: specs/nominal-generic-alias/error.an-unbranded-var-adopts-the-brand-of-its-first-branded-store.maxon:15:2: cannot assign a value of type 'Ys' to variable 'a', which holds 'Xs'
 ```
 
 <!-- test: an-unbranded-var-that-adopted-a-brand-reaches-that-brands-parameter -->
@@ -209,7 +205,6 @@ end 'main'
 ```
 
 <!-- test: error.an-adopted-brand-is-the-brand-every-later-read-has -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -239,7 +234,6 @@ error E3005: <fragment>:21:10: argument type mismatch for 'ys': expected 'Ys', g
 ```
 
 <!-- test: error.branches-storing-different-brands-are-refused-at-the-second -->
-<!-- positions: moved -->
 The first branded store in source order fixes the brand, whichever branch it sits in.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -265,11 +259,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:3: cannot assign a value of type 'Ys' to variable 'a', which holds 'Xs'
+error E3005: specs/nominal-generic-alias/error.branches-storing-different-brands-are-refused-at-the-second.maxon:18:3: cannot assign a value of type 'Ys' to variable 'a', which holds 'Xs'
 ```
 
 <!-- test: error.comparing-two-brands-of-one-instance-is-refused -->
-<!-- positions: moved -->
 An equality passes its right operand to a `Self`-typed parameter, and that parameter takes the receiver's brand.
 ```maxon
 typealias Xs = Array with String
@@ -290,7 +283,6 @@ error E3005: <fragment>:9:8: argument type mismatch for 'other': expected 'Xs', 
 ```
 
 <!-- test: error.equals-with-another-brand-is-refused -->
-<!-- positions: moved -->
 ```maxon
 typealias Xs = Array with String
 
@@ -304,11 +296,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:13: argument type mismatch for 'other': expected 'Xs', got 'Ys'
+error E3005: specs/nominal-generic-alias/error.equals-with-another-brand-is-refused.maxon:9:13: argument type mismatch for 'other': expected 'Xs', got 'Ys'
 ```
 
 <!-- test: error.a-self-parameter-of-a-declared-generic-takes-the-receivers-brand -->
-<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -336,7 +327,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:22:12: argument type mismatch for 'other': expected 'CountsA', got 'CountsB'
+error E3005: specs/nominal-generic-alias/error.a-self-parameter-of-a-declared-generic-takes-the-receivers-brand.maxon:23:12: argument type mismatch for 'other': expected 'CountsA', got 'CountsB'
 ```
 
 <!-- test: an-unbranded-argument-fits-a-self-parameter -->
@@ -380,11 +371,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:15:4: cannot assign a value of type 'Xs' to field 'items' of 'Holder', which holds 'Items'
+error E3005: <fragment>:15:4: cannot assign a value of type 'Xs' to field 'items' of 'Holder', which holds 'Holder.Items'
 ```
 
 <!-- test: error.otherwise-across-brands -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -409,11 +399,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:17:11: type mismatch: 'otherwise type 'Xs' does not match expected type 'Ys''
+error E3059: specs/nominal-generic-alias/error.otherwise-across-brands.maxon:19:11: type mismatch: 'otherwise type 'Xs' does not match expected type 'Ys''
 ```
 
 <!-- test: error.match-arms-across-brands -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -436,11 +425,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:10: match arms give incompatible types: 'Xs' vs 'Ys'
+error E3005: specs/nominal-generic-alias/error.match-arms-across-brands.maxon:9:10: match arms give incompatible types: 'Xs' vs 'Ys'
 ```
 
 <!-- test: error.struct-literal-field-store-across-brands -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -463,11 +451,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:15: cannot assign a value of type 'Ys' to field 'xs' of 'Holder', which holds 'Xs'
+error E3005: specs/nominal-generic-alias/error.struct-literal-field-store-across-brands.maxon:12:15: cannot assign a value of type 'Ys' to field 'xs' of 'Holder', which holds 'Xs'
 ```
 
 <!-- test: error.a-trailing-doc-comment-keeps-a-fields-brand -->
-<!-- positions: moved -->
 A trailing doc comment on a field's line does not change the field's declared type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -491,11 +478,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:15: cannot assign a value of type 'Ys' to field 'xs' of 'Holder', which holds 'Xs'
+error E3005: specs/nominal-generic-alias/error.a-trailing-doc-comment-keeps-a-fields-brand.maxon:12:15: cannot assign a value of type 'Ys' to field 'xs' of 'Holder', which holds 'Xs'
 ```
 
 <!-- test: error.union-payload-across-brands -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -519,11 +505,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:22: type mismatch: 'expected Ys, got Xs'
+error E3005: specs/nominal-generic-alias/error.union-payload-across-brands.maxon:16:15: argument type mismatch for 'v': expected 'Ys', got 'Xs'
 ```
 
 <!-- test: error.a-bare-generic-alias-parameter-refuses-another-alias-of-its-instance -->
-<!-- positions: moved -->
 `alpha/` names `Array with String` as `Rows`; `main.maxon` names the same instance `Mine`. Two aliases are two
 types wherever they are declared, so a `Mine` does not reach a parameter declared `Rows`.
 ```maxon
@@ -548,7 +533,6 @@ error E3005: <fragment>:15:9: argument type mismatch for 'rows': expected 'Rows'
 ```
 
 <!-- test: error.a-qualified-generic-alias-parameter-refuses-another-alias-of-its-instance -->
-<!-- positions: moved -->
 The same parameter spelled through its directory, `alpha.Rows`. A qualified spelling names the same alias as the
 bare one, so it is refused the same way.
 ```maxon
@@ -598,7 +582,6 @@ error E3005: <fragment>:15:9: argument type mismatch for 'xs': expected 'Xs', go
 ```
 
 <!-- test: error.a-qualified-generic-alias-parameter-is-a-rows-inside-its-body -->
-<!-- positions: moved -->
 The other direction: inside `relay`, the parameter declared `alpha.Rows` is a `Rows`, so it does not reach a
 parameter declared `Mine`.
 ```maxon
@@ -651,7 +634,7 @@ typealias Mine = Array with alpha.Integer
 function main() returns ExitCode
 	let m = alpha.makeRows() as Mine
 	print("{m.count()}")
-	return (try m.get(0) otherwise 0) as ExitCode
+	return try (try m.get(0) otherwise 0) as ExitCode otherwise panic("try m.get(0) otherwise 0 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -703,7 +686,7 @@ function main() returns ExitCode
 	let holder = Holder.create()
 	let narrow = seed()
 	print("{holder.count()}")
-	return (holder.first() as ExitCode) + (narrow as ExitCode)
+	return try ((holder.first() as Count) + (narrow as Count)) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -759,7 +742,6 @@ end 'main'
 ### Where a brand comes from
 
 <!-- test: error.a-loop-over-rows-carries-the-element-brand -->
-<!-- positions: moved -->
 `Rows = Array with Row` is spelled through the alias `Row`, so `for row in rows` binds a `Row` — and a
 `Row` is not a `Col`.
 ```maxon
@@ -791,7 +773,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:19: argument type mismatch for 'c': expected 'Col', got 'Row'
+error E3005: specs/nominal-generic-alias/error.a-loop-over-rows-carries-the-element-brand.maxon:23:19: argument type mismatch for 'c': expected 'Col', got 'Row'
 ```
 
 <!-- test: an-inline-spelled-element-carries-no-brand -->
@@ -838,7 +820,6 @@ end 'main'
 ```
 
 <!-- test: error.a-self-result-keeps-the-receivers-brand -->
-<!-- positions: moved -->
 `bump()` is declared `returns Self`; called on an `A`, its result is an `A`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -871,11 +852,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:10: argument type mismatch for 'b': expected 'B', got 'A'
+error E3005: specs/nominal-generic-alias/error.a-self-result-keeps-the-receivers-brand.maxon:26:10: argument type mismatch for 'b': expected 'B', got 'A'
 ```
 
 <!-- test: error.a-field-read-carries-the-fields-brand -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -907,7 +887,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:24:10: argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+error E3005: specs/nominal-generic-alias/error.a-field-read-carries-the-fields-brand.maxon:26:10: argument type mismatch for 'ys': expected 'Ys', got 'Xs'
 ```
 
 <!-- test: an-unbranded-merge-adopts-nothing -->
@@ -950,7 +930,6 @@ end 'main'
 ```
 
 <!-- test: error.interface-impl-brand-must-match -->
-<!-- positions: moved -->
 A conformance compares the brand each side declares — `take(xs Ys)` does not implement `take(xs Xs)` — and the
 diagnostic prints the spellings, not the instance mint.
 ```maxon
@@ -986,7 +965,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:10:6: Partial interface implementation: type 'Sack' has 1 method(s) with wrong signature:
+error E3016: specs/nominal-generic-alias/error.interface-impl-brand-must-match.maxon:12:6: Partial interface implementation: type 'Sack' has 1 method(s) with wrong signature:
   - take(xs Ys) returns Integer (expected take(xs Xs) returns Integer)
 ```
 
@@ -1057,7 +1036,7 @@ function main() returns ExitCode
 	let m = alpha.makeGrid() as Mine
 	let row = try m.get(0) otherwise panic("makeGrid pushed one row")
 	print("{m.count()}")
-	return (try row.get(0) otherwise 0) as ExitCode
+	return try (try row.get(0) otherwise 0) as ExitCode otherwise panic("try row.get(0) otherwise 0 is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1068,7 +1047,6 @@ end 'main'
 ```
 
 <!-- test: error.as-to-a-different-instance-is-still-refused -->
-<!-- positions: moved -->
 The boundary of the re-brand: `WideCol` and `NarrowCol` are two INSTANCES (eight-byte and one-byte
 elements), not two brands of one, and `type-casting.md`'s refusal stands unchanged.
 ```maxon
@@ -1092,11 +1070,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3131: <fragment>:14:12: Cannot cast to 'NarrowCol': a container's elements have a storage layout of their own, so 'WideCol' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+error E3131: specs/nominal-generic-alias/error.as-to-a-different-instance-is-still-refused.maxon:17:12: Cannot cast to 'Array with Narrow': a container's elements have a storage layout of their own, so 'Array with Wide' cannot be retagged as one — build the container with the element type you need, or convert it element by element
 ```
 
 <!-- test: error.a-cast-between-fixed-arrays-of-two-sizes-is-not-a-rebrand -->
-<!-- positions: moved -->
 Two files of one directory each declare an unmarked `Limit` over one range. `Wide` is a `FixedArray with 8`
 of `pkg/lib.maxon`'s and `Quad` a `FixedArray with 4` of `app/main.maxon`'s: the elements share a layout but the containers do not, and the cast is
 refused. The exported field that carries the value names an unmarked alias, which E3167 refuses too.
@@ -1125,8 +1102,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3131: app/<fragment>:19:30: Cannot cast to 'Quad': a container's elements have a storage layout of their own, so 'Wide' cannot be retagged as one — build the container with the element type you need, or convert it element by element
-error E3167: pkg/<fragment>:7:22: exported field 'pkg.Holder.slots' names unexported typealias 'Wide' in its type
+error E3131: app/specs/nominal-generic-alias/error.a-cast-between-fixed-arrays-of-two-sizes-is-not-a-rebrand.maxon:21:34: Cannot cast to 'FixedArray with 4 Limit': a container's elements have a storage layout of their own, so 'FixedArray with 8 Limit' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+error E3167: pkg/specs/nominal-generic-alias/error.a-cast-between-fixed-arrays-of-two-sizes-is-not-a-rebrand.maxon:8:22: exported field 'pkg.Holder.slots' names unexported typealias 'Wide' in its type
 ```
 
 <!-- test: a-cast-between-a-library-and-an-authors-same-layout-element-is-a-rebrand -->
@@ -1162,7 +1139,6 @@ end 'main'
 ```
 
 <!-- test: error.a-cast-between-elements-of-two-ranges-is-refused -->
-<!-- positions: moved -->
 Two files of one directory each declare an unmarked `Limit`, over two ranges of one byte width. `Lows`
 is an `Array` of `pkg/lib.maxon`'s `Limit` and `Highs` an `Array` of `app/main.maxon`'s: the elements share
 a name but not a range, so their layouts differ and the cast is refused. The exported field that carries the
@@ -1192,12 +1168,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3131: app/<fragment>:19:30: Cannot cast to 'Highs': a container's elements have a storage layout of their own, so 'Lows' cannot be retagged as one — build the container with the element type you need, or convert it element by element
-error E3167: pkg/<fragment>:7:22: exported field 'pkg.Holder.slots' names unexported typealias 'Lows' in its type
+error E3131: app/specs/nominal-generic-alias/error.a-cast-between-elements-of-two-ranges-is-refused.maxon:21:34: Cannot cast to 'Array with Limit': a container's elements have a storage layout of their own, so 'Array with Limit' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+error E3167: pkg/specs/nominal-generic-alias/error.a-cast-between-elements-of-two-ranges-is-refused.maxon:8:22: exported field 'pkg.Holder.slots' names unexported typealias 'Lows' in its type
 ```
 
 <!-- test: error.a-managed-buffer-of-one-brand-does-not-reach-another-brands-parameter -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `Xs` and `Ys` are two brands of one instance. `ys.managed` is `ys`'s own record, so handing it to a
 parameter declared `Xs` crosses from `Ys` to `Xs` without the `as` that door requires.
@@ -1217,7 +1192,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:9: argument type mismatch for 'x': expected 'Xs', got '__ManagedMemory with Byte'
+error E3005: specs/nominal-generic-alias/error.a-managed-buffer-of-one-brand-does-not-reach-another-brands-parameter.maxon:13:9: argument type mismatch for 'x': expected 'Xs', got '__ManagedMemory (the view of Ys)'
 ```
 
 <!-- test: a-managed-view-reaches-a-parameter-of-its-own-arrays-alias -->
@@ -1243,7 +1218,6 @@ end 'main'
 ```
 
 <!-- test: error.a-view-binding-does-not-take-another-aliass-view -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 A view keeps its array's brand wherever it is held, not only at a parameter. `m` is bound from
 `bytes.managed`, so it holds a view under `Bytes`; `other.managed` is under `Other`, and the rebind crosses
@@ -1264,11 +1238,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: cannot assign a value of type '__ManagedMemory with Byte' (the view of 'Other') to variable 'm', which holds '__ManagedMemory with Byte' (the view of 'Bytes')
+error E3005: specs/nominal-generic-alias/error.a-view-binding-does-not-take-another-aliass-view.maxon:12:2: cannot assign a value of type '__ManagedMemory (the view of Other)' to variable 'm', which holds '__ManagedMemory (the view of Bytes)'
 ```
 
 <!-- test: error.a-view-join-does-not-merge-two-aliases-views -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 The same crossing at a join: the two arms of the `match` give views under two brands.
 ```maxon
@@ -1291,7 +1264,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:10: match arms give incompatible types: '__ManagedMemory with Byte' (the view of 'Other') vs '__ManagedMemory with Byte' (the view of 'Bytes')
+error E3005: specs/nominal-generic-alias/error.a-view-join-does-not-merge-two-aliases-views.maxon:9:10: match arms give incompatible types: '__ManagedMemory (the view of Other)' vs '__ManagedMemory (the view of Bytes)'
 ```
 
 <!-- test: an-unbranded-view-reaches-a-branded-parameter-of-its-instance -->
@@ -1381,7 +1354,7 @@ function main() returns ExitCode
 	built.push(1)
 	built.push(2)
 	let viaPush = totalXs(built)
-	return (viaLiteral + viaOtherBrand + viaScalar + viaPush) as ExitCode
+	return try (viaLiteral + viaOtherBrand + viaScalar + viaPush) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1430,7 +1403,6 @@ end 'main'
 ```
 
 <!-- test: error.an-adopted-element-is-still-range-checked -->
-<!-- positions: moved -->
 ### Adoption CHECKS the elements; it does not assume them
 ⚠ **THE SAME-STRIDE CLASS IS WHERE THIS COULD HAVE BEEN LOST SILENTLY.** An element is sent through the
 conversion door — the one that carries the range guard — and a slot whose element merely occupies the same
@@ -1454,7 +1426,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:14:16: Value -1 is outside the range of 'Unsigned' (int(0 to 18446744073709551615))
+error E3005: specs/nominal-generic-alias/error.an-adopted-element-is-still-range-checked.maxon:15:16: Value -1 is outside the range of 'Unsigned' (int(0 to 18446744073709551615))
 ```
 
 <!-- test: a-conditional-hands-the-slot-to-both-arms -->
@@ -1479,7 +1451,7 @@ end 'total'
 function main() returns ExitCode
 	let taken = total([1, 2] if true else [30, 40])
 	let skipped = total([1, 2] if false else [30, 40])
-	return (taken + skipped) as ExitCode
+	return try (taken + skipped) as ExitCode otherwise panic("taken + skipped is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -1579,7 +1551,6 @@ end 'main'
 ```
 
 <!-- test: error.two-vars-each-first-storing-the-other-resolve-from-the-first-store-and-the-later-direct-store-is-refused -->
-<!-- positions: moved -->
 `b = a` and `a = b` each store a value whose brand is settled later. Resolution starts at the first store, `b = a`, which needs `a`'s brand. `a`'s first store, `a = b`, needs `b`'s brand, which is the one being resolved, so it carries nothing and `a` adopts the `Xs` of its direct store. `b = a` then carries `Xs`, `b` is an `Xs`, and the direct `Ys` store into it is the one refused.
 ```maxon
 typealias Xs = Array with String
@@ -1598,11 +1569,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:2: cannot assign a value of type 'Ys' to variable 'b', which holds 'Xs'
+error E3005: specs/nominal-generic-alias/error.two-vars-each-first-storing-the-other-resolve-from-the-first-store-and-the-later-direct-store-is-refused.maxon:12:2: cannot assign a value of type 'Ys' to variable 'b', which holds 'Xs'
 ```
 
 <!-- test: error.an-indirect-call-argument-of-another-brand-is-refused -->
-<!-- positions: moved -->
 The function value is `takeYs`, whose parameter is a `Ys`.
 ```maxon
 typealias Xs = Array with String
@@ -1621,7 +1591,7 @@ function takeYs(ys Ys)
 end 'takeYs'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:3: argument type mismatch for 1: expected 'Ys', got 'Xs'
+error E3005: specs/nominal-generic-alias/error.an-indirect-call-argument-of-another-brand-is-refused.maxon:9:2: argument type mismatch for 1: expected 'Ys', got 'Xs'
 ```
 
 <!-- test: a-tuple-alias-over-a-brand-declared-after-its-uses-is-the-tuple-a-literal-builds -->
@@ -1663,7 +1633,6 @@ typealias Xs = Array with String
 ```
 
 <!-- test: error.a-service-message-argument-of-another-brand-is-refused -->
-<!-- positions: moved -->
 The message parameter is a `Ys`; the argument is an `Xs`.
 ```maxon
 typealias Xs = Array with String
@@ -1692,11 +1661,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:13: argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+error E3005: specs/nominal-generic-alias/error.a-service-message-argument-of-another-brand-is-refused.maxon:23:8: argument type mismatch for 'ys': expected 'Ys', got 'Xs'
 ```
 
 <!-- test: error.a-call-result-of-a-qualified-return-wears-the-brand-it-names -->
-<!-- positions: moved -->
 `alpha/` and `beta/` each export a `Numbers` over one instance, so each file that writes one qualifies it. `makeA` returns `alpha.Numbers` and `takeB` takes `beta.Numbers`: the result wears `alpha/`'s brand and does not reach `beta/`'s parameter.
 ```maxon
 // --- file: alpha/a.maxon
@@ -1723,11 +1691,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:9: argument type mismatch for 'xs': expected 'beta.Numbers', got 'alpha.Numbers'
+error E3005: specs/nominal-generic-alias/error.a-call-result-of-a-qualified-return-wears-the-brand-it-names.maxon:22:14: argument type mismatch for 'xs': expected 'beta.Numbers', got 'alpha.Numbers'
 ```
 
 <!-- test: error.a-call-result-wears-the-brand-of-the-file-that-declared-the-callee -->
-<!-- positions: moved -->
 `a/` exports a `Numbers` and `makeA` returns it, written bare. `p/` declares a `Numbers` of its own over the same instance, visible to `p/` alone, and takes it as `p.Numbers`. `makeA` is declared in `a/a.maxon`, so its result is `a/`'s `Numbers` and not the `Numbers` the calling file declares.
 ```maxon
 // --- file: a/a.maxon
@@ -1753,7 +1720,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: p/<fragment>:20:9: argument type mismatch for 'xs': expected 'p.Numbers', got 'a.Numbers'
+error E3005: p/specs/nominal-generic-alias/error.a-call-result-wears-the-brand-of-the-file-that-declared-the-callee.maxon:21:9: argument type mismatch for 'xs': expected 'p.Numbers', got 'a.Numbers'
 ```
 
 <!-- test: a-call-result-of-a-qualified-existential-return-is-iterated -->
@@ -1807,7 +1774,6 @@ end 'main'
 ```
 
 <!-- test: error.a-field-read-wears-the-brand-of-the-file-that-declared-the-field -->
-<!-- positions: moved -->
 `a/` exports a `Numbers` and a type whose exported field `xs` holds one, written bare. `p/` declares a `Numbers` of its own over the same instance, visible to `p/` alone, and takes it as `p.Numbers`. The field is declared in `a/a.maxon`, so reading it from `p/` yields `a/`'s `Numbers` and not the `Numbers` the reading file declares.
 ```maxon
 // --- file: a/a.maxon
@@ -1838,11 +1804,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: p/<fragment>:25:9: argument type mismatch for 'xs': expected 'p.Numbers', got 'a.Numbers'
+error E3005: p/specs/nominal-generic-alias/error.a-field-read-wears-the-brand-of-the-file-that-declared-the-field.maxon:26:9: argument type mismatch for 'xs': expected 'p.Numbers', got 'a.Numbers'
 ```
 
 <!-- test: error.a-union-payload-read-wears-the-brand-of-the-file-that-declared-the-union -->
-<!-- positions: moved -->
 `a/` exports a `Numbers` and a union whose payload holds one. `p/` declares a `Numbers` of its own over the same instance and takes it as `p.Numbers`. The payload is declared in `a/a.maxon`, so the binding a `match` in `p/` makes wears `a/`'s `Numbers`.
 ```maxon
 // --- file: a/a.maxon
@@ -1881,7 +1846,6 @@ error E3005: p/<fragment>:28:24: argument type mismatch for 'xs': expected 'p.Nu
 ```
 
 <!-- test: error.a-field-store-judges-the-value-against-the-brand-of-the-file-that-declared-the-field -->
-<!-- positions: moved -->
 `a/`'s `Box` holds its field `xs` as `a/`'s `Numbers`. `p/` declares a `Numbers` of its own over the same instance and stores one into the field, so the store meets a `p.Numbers` against `a.Numbers`.
 ```maxon
 // --- file: a/a.maxon
@@ -1911,11 +1875,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: p/<fragment>:23:4: cannot assign a value of type 'p.Numbers' to field 'xs' of 'Box', which holds 'a.Numbers'
+error E3005: p/specs/nominal-generic-alias/error.a-field-store-judges-the-value-against-the-brand-of-the-file-that-declared-the-field.maxon:24:4: cannot assign a value of type 'p.Numbers' to field 'xs' of 'Box', which holds 'a.Numbers'
 ```
 
 <!-- test: error.a-field-declared-with-a-qualified-alias-wears-the-brand-it-names -->
-<!-- positions: moved -->
 `alpha/` and `beta/` each export a `Numbers` over one instance, so each file that writes one qualifies it. `Box` declares its field `xs` as `alpha.Numbers`; reading it yields `alpha/`'s brand, which does not reach `beta/`'s parameter.
 ```maxon
 // --- file: base/s.maxon
@@ -1949,11 +1912,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:29:9: argument type mismatch for 'xs': expected 'beta.Numbers', got 'alpha.Numbers'
+error E3005: specs/nominal-generic-alias/error.a-field-declared-with-a-qualified-alias-wears-the-brand-it-names.maxon:29:14: argument type mismatch for 'xs': expected 'beta.Numbers', got 'alpha.Numbers'
 ```
 
 <!-- test: error.a-field-declared-with-a-qualified-alias-is-read-in-the-declaring-file -->
-<!-- positions: moved -->
 `holder/` and the reading directory `q/` each see a different `alpha`: the root `alpha/` and `q/alpha/` both export a `Numbers` over one instance. `Box`'s field is declared `alpha.Numbers` in `holder/`, where `alpha` is the root directory, so the read in `q/` wears the root brand and does not reach `q/alpha`'s parameter.
 ```maxon
 // --- file: base/s.maxon
@@ -1987,11 +1949,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: q/<fragment>:29:9: argument type mismatch for 'xs': expected 'q.alpha.Numbers', got 'alpha.Numbers'
+error E3005: q/specs/nominal-generic-alias/error.a-field-declared-with-a-qualified-alias-is-read-in-the-declaring-file.maxon:29:17: argument type mismatch for 'xs': expected 'q.alpha.Numbers', got 'alpha.Numbers'
 ```
 
 <!-- test: error.a-union-payload-read-carries-the-payloads-brand -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2019,5 +1980,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:20:23: argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+error E3005: specs/nominal-generic-alias/error.a-union-payload-read-carries-the-payloads-brand.maxon:22:23: argument type mismatch for 'ys': expected 'Ys', got 'Xs'
 ```

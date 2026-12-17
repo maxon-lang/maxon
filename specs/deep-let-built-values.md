@@ -94,7 +94,7 @@ function main() returns ExitCode
 	var exchange = next(arrived)
 	exchange.bump()
 	exchange.stage = try exchange.stage + 1 otherwise panic("out of range")
-	return exchange.stage as ExitCode
+	return try exchange.stage as ExitCode otherwise panic("exchange.stage is not an exit code")
 end 'main'
 ```
 ```exitcode

@@ -448,7 +448,7 @@ function main() returns ExitCode
 	let p = Pair.create(7, h: 12)
 	let s = p.pickSmaller()
 	let d = p.describe()
-	return s + d
+	return try (s + d) as ExitCode otherwise panic("s + d is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -457,7 +457,6 @@ end 'main'
 
 <!-- test: ternary-expression.error.unused-loopvar-before-ternary -->
 <!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-<!-- positions: moved -->
 
 Regression: a postfix ternary appearing downstream of an inner-loop
 `try ... otherwise` (which allocates a `try_N.merge` block) inside an
@@ -989,11 +988,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:8: use of moved value 't': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/ternary-expression/ternary-expression.error.mutable-binding-arm-still-moves.maxon:13:8: use of moved value 't': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: ternary-expression.error.owned-string-arm-undeclared-call -->
-<!-- positions: moved -->
 ### An owned-String arm merged with an undeclared-call arm still reports the call error
 The owned interpolation arm makes the result phi owned, so the false arm is routed through the
 same borrowed-give promotion. Its value is UNRESOLVED (a call no file declares), which is not a
@@ -1370,7 +1368,6 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.function-arm-signature-mismatch -->
-<!-- positions: moved -->
 ### The two function arms must have the SAME signature
 The merged slot holds one signature and either arm may end up in it, so a caller checked
 against one arm's signature could be handed the other's.
@@ -1424,7 +1421,6 @@ error E2028: specs/ternary-expression/ternary-expression.error.function-arm-sign
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-reads -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by the TRUE arm
 The condition runs first but parses second, so the true arm's read of `u` is parsed before the condition's
 call hands `u` to `idUT`, which keeps it. The refusal is the one the same condition hoisted into a `let` earns
@@ -1469,11 +1465,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:11: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-reads.maxon:34:11: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-reads-hoisted -->
-<!-- positions: moved -->
 ### The hoisted control: the keep is made before the conditional
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1515,7 +1510,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:11: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-reads-hoisted.maxon:35:11: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-moves-then-arm-reads -->
@@ -1615,7 +1610,6 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.outer-condition-keeps-inner-arm-reads -->
-<!-- positions: moved -->
 ### A keep in an OUTER condition is seen by a read in a nested conditional's arm
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1656,11 +1650,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:12: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.outer-condition-keeps-inner-arm-reads.maxon:34:12: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.inner-condition-keeps-inner-arm-reads -->
-<!-- positions: moved -->
 ### A keep in a nested conditional's own condition is seen by that conditional's true arm
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1701,11 +1694,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:12: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.inner-condition-keeps-inner-arm-reads.maxon:34:12: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-closure-captures -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a closure the TRUE arm builds over the kept value
 The closure literal captures `u` by value, which is a read of `u`; the condition's call keeps `u` first.
 ```maxon
@@ -1746,11 +1738,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:35: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-closure-captures.maxon:34:35: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-field-read -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a field read in the TRUE arm
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1782,11 +1773,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:10: use of moved value 'u': its ownership moved to the parameter 'x' of 'idTk', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-field-read.maxon:26:10: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-method-call -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a method call in the TRUE arm
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1822,12 +1812,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:10: use of moved value 'u': its ownership moved to the parameter 'x' of 'idTk', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-method-call.maxon:30:10: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-lends-then-arm-reads-scalar -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- positions: moved -->
 ### A lend made in the CONDITION is seen by a scalar read in the TRUE arm
 The condition starts a coroutine that writes `n`, so `n` is lent until the promise is drained, and the true arm
 reads it.
@@ -1908,7 +1897,6 @@ end 'main'
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-statement-reads -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a read in a statement nested in the TRUE arm
 The true arm is a `try` whose handler block holds a `print`. The statement runs inside the arm, after the condition's call kept `u`, so its read of `u` is the use after the move that the hoisted control earns for the same condition made before the conditional.
 ```maxon
@@ -1974,7 +1962,6 @@ error E3102: <fragment>:47:18: use of moved value 'u': its ownership moved to th
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-statement-reads-hoisted -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 ### The hoisted control: the keep is made before the conditional
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2040,7 +2027,6 @@ error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to th
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-return-reads -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a `return` nested in the TRUE arm
 The read is inside the nested statement itself, and the statement is a `return`.
 ```maxon
@@ -2105,7 +2091,6 @@ error E3102: <fragment>:47:17: use of moved value 'u': its ownership moved to th
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-read-before-nested-statement -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a read that precedes the TRUE arm's nested statement
 The `try`'s call reads `u` before the handler block's statement is entered.
 ```maxon
@@ -2170,7 +2155,6 @@ error E3102: <fragment>:46:30: use of moved value 'u': its ownership moved to th
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-if-reads -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a read in an `if` nested in the TRUE arm
 The handler block holds an `if` whose body reads `u`.
 ```maxon
@@ -2237,7 +2221,6 @@ error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to th
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-while-reads -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a read in a `while` nested in the TRUE arm
 The handler block holds a `while` whose body reads `u`.
 ```maxon
@@ -2304,7 +2287,6 @@ error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to th
 
 <!-- test: ternary-expression.error.condition-keeps-nested-then-arm-statement-reads -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 ### A keep made in the OUTER condition is seen by a statement nested in a nested conditional's TRUE arm
 The inner conditional's true arm is the `try` whose handler block reads `u`; the outer condition keeps it.
 ```maxon
@@ -2437,7 +2419,6 @@ end 'main'
 
 <!-- test: ternary-expression.error.condition-lends-then-arm-statement-reads -->
 <!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-<!-- positions: moved -->
 ### A lend made in the CONDITION is seen by a read in a statement nested in the TRUE arm
 The condition starts a coroutine that writes `n`, so `n` is lent until the promise is drained, and the `print` in the
 true arm's handler block reads it.

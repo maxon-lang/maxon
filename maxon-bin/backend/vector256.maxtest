@@ -207,13 +207,7 @@ function hostHasAvx2() returns bool
 	let id = addFunction(p, name: "main", errTy: ast.noType)
 	var probe = mirAvx2Probe(ast.funcLinkName(p, fid: id))
 	allocateColoured(probe, spilled: false)
-	var u = CodeUnit.new()
-	var lay = BlockLayout.new()
-	encodeX64Function(u, fn: probe, instance: false, start: functionAlignment, lay: lay)
-	u.asm.endLabels()
-	var units = UnitList.create(0)
-	units.push(u)
-	let linked = linkProgram(p, modules: units, ready: testReady(p.target, count: false), entry: id, options: RuntimeOptions.make(false), mapsSymbols: false)
+	let linked = linkX64Functions(p, fns: [probe], entry: id)
 	let out = runImageCollected(linked.image, name: "minimaxon_avx2_probe.exe")
 	return out.exitCode() == 1
 end 'hostHasAvx2'
@@ -334,8 +328,7 @@ end 'wideFunction'
 // the twins of the others): vinserti128, vperm2i128 and vpblendd, whose bytes no other form gives at these places, and no
 // vzeroupper but the one before its return.
 test 'a function that holds 256-bit vectors is selected to the forms of AVX2'
-	var p = ir.irProject()
-	p.target = ast.Target.linuxX64()
+	var p = ir.irProject(target: ast.Target.linuxX64())
 	let id = addFunction(p, name: "wide", errTy: ast.noType)
 	let code = unitOf(p, f: wideFunction(id)).asm.code.clone()
 	let inserts = vexCount(code, escape: 3, pp: 1, opcode: 0x38)
@@ -390,8 +383,7 @@ let pmovmskbOpcode = 0xD7 as Count
 // The search of bytes on 256-bit vectors is selected to the ymm forms of AVX2, one vpcmpeqb for each comparison, one vpor and one
 // vpmovmskb, and to none of their 128-bit forms.
 test 'the search of bytes on 256-bit vectors is selected to vpcmpeqb, vpor and vpmovmskb of ymm registers'
-	var p = ir.irProject()
-	p.target = ast.Target.linuxX64()
+	var p = ir.irProject(target: ast.Target.linuxX64())
 	let id = addFunction(p, name: "search", errTy: ast.noType)
 	let code = unitOf(p, f: searchFunction(id)).asm.code.clone()
 	let compares = vexLengthCount(code, opcode: pcmpeqbOpcode, long: true)
@@ -408,8 +400,7 @@ end 'the search of bytes on 256-bit vectors is selected to vpcmpeqb, vpor and vp
 // arm64 has no register for a 256-bit vector: a function that holds one is refused with E5901 where it is compiled for arm64,
 // before any code is selected, and the same function compiled for x64 is not.
 test 'a function that holds a 256-bit vector is refused on arm64'
-	var p = ir.irProject()
-	p.target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	var p = ir.irProject(target: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
 	let id = addFunction(p, name: "wide", errTy: ast.noType)
 	var ms = ast.lendProject(p)
 	var forms = AsWritten.new()

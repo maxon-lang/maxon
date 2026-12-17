@@ -357,7 +357,7 @@ function pick(v Victim) returns Idx
 end 'pick'
 
 function main() returns ExitCode
-	return (classify(Marker.function) * 20 + pick(Victim.found(2))) as ExitCode
+	return try (classify(Marker.function) * 20 + pick(Victim.found(2))) as ExitCode otherwise panic("the value is not an exit code")
 end 'main'
 ```
 ```exitcode

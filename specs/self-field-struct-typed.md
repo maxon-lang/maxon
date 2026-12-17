@@ -388,7 +388,7 @@ function main() returns ExitCode
 	let a = o.lenViaAlias()
 	o.setViaSelf("hi")
 	let b = o.lenViaAlias()
-	return a * 10 + b
+	return try (a * 10 + b) as ExitCode otherwise panic("a * 10 + b is not an exit code")
 end 'main'
 ```
 ```exitcode

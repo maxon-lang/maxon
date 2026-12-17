@@ -70,7 +70,6 @@ ran
 ```
 
 <!-- test: shebang.line-numbers-are-unshifted -->
-<!-- positions: moved -->
 ⭐ The shebang's NEWLINE survives, so the lines below it keep their numbers. `undefinedCallee()` sits on
 line 3 of `main.maxon`, which is line 5 of the merged block a reader sees here and the number the pin
 below carries. A lexer that consumed the terminator as well as the line would report one LESS, and
@@ -84,11 +83,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: <fragment>:5:9: call to undefined function 'undefinedCallee'
+error E3004: specs/shebang/shebang.line-numbers-are-unshifted.maxon:6:9: call to undefined function 'undefinedCallee'
 ```
 
 <!-- test: shebang.only-on-the-first-line -->
-<!-- positions: moved -->
 ⛔ **A CONTROL, and it is GREEN BOTH BEFORE AND AFTER the rule above.** `#!` on any line but the first
 is the unknown directive `#`, unchanged. It is here because the rule is a WIDENING of what the lexer
 accepts, and nothing else states where that widening stops: without this case, a rule keyed on "a line

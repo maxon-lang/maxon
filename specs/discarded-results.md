@@ -84,7 +84,6 @@ The variable name `_` is a special discard identifier. It does not create a bind
 ## Tests
 
 <!-- test: pure-function-discarded -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -103,7 +102,6 @@ error E3064: specs/discarded-results/pure-function-discarded.maxon:10:2: result 
 ```
 
 <!-- test: pure-function-let-discard -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -136,7 +134,6 @@ error E3064: specs/discarded-results/pure-method-underscore-discard.maxon:4:2: r
 ```
 
 <!-- test: fixed-array-create-discard -->
-<!-- positions: moved -->
 Creating a `FixedArray` is a pure call, as creating an `Array` is: nothing is written but the record the call
 returns, so `_ =` does not license discarding it.
 ```maxon
@@ -150,11 +147,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/fixed-array-create-discard.maxon:6:2: result of pure function 'FixedArray.create' must be used
+error E3064: specs/discarded-results/fixed-array-create-discard.maxon:7:2: result of pure function 'FixedArray.create' must be used
 ```
 
 <!-- test: fixed-array-static-factory-discard -->
-<!-- positions: moved -->
 A static that returns `Self{}` of a `FixedArray` is pure for the same reason.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -198,7 +194,6 @@ end 'main'
 ```
 
 <!-- test: impure-function-discarded -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -219,7 +214,6 @@ error E3065: specs/discarded-results/impure-function-discarded.maxon:12:2: resul
 ```
 
 <!-- test: impure-method-statement-discarded -->
-<!-- positions: moved -->
 A method that writes `self` is IMPURE, so its result may not fall off a statement: E3065, the same
 cure as a free function.
 
@@ -261,7 +255,6 @@ correctly from one that does not. `impure-function-discarded` is the plain call,
 `impure-static-member-statement-discarded` below is the static call.
 
 <!-- test: impure-field-chain-statement-discarded -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -297,7 +290,6 @@ error E3065: specs/discarded-results/impure-field-chain-statement-discarded.maxo
 ```
 
 <!-- test: impure-static-member-statement-discarded -->
-<!-- positions: moved -->
 ⭐⭐ **A STATIC CALLED ON A LINE OF ITS OWN.** `Clock.tick()` is a statement, not
 `E2015: Unsupported: identifier statement` — the compiler lowers the same shape one line up in expression
 position. The statement door claims a qualified static call
@@ -321,7 +313,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3065: specs/discarded-results/impure-static-member-statement-discarded.maxon:12:8: result of 'Clock.tick' is not used (use '_ = expr' to discard)
+error E3065: specs/discarded-results/impure-static-member-statement-discarded.maxon:13:8: result of 'Clock.tick' is not used (use '_ = expr' to discard)
 ```
 
 <!-- test: pure-static-member-statement-discarded -->
@@ -492,7 +484,6 @@ error E3012: specs/discarded-results/underscore-not-prefix-suppression.maxon:4:6
 
 <!-- test: underscore-exact-discard -->
 <!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
-<!-- positions: moved -->
 ```maxon
 
 function main() returns ExitCode
@@ -557,7 +548,6 @@ error E3064: specs/discarded-results/math-intrinsic-discarded.maxon:3:2: result 
 ```
 
 <!-- test: transitive-impure -->
-<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -698,7 +688,6 @@ symbol — so the discarded-result site names `__managed_first` where the author
 rule is the same one door over and the SUBJECT is the member, never the symbol.
 
 <!-- test: pure-array-read-underscore-discard -->
-<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -712,7 +701,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/pure-array-read-underscore-discard.maxon:8:2: result of pure function 'Array.first' must be used
+error E3064: specs/discarded-results/pure-array-read-underscore-discard.maxon:9:2: result of pure function 'Array.first' must be used
 ```
 
 A read that MOVES the element out is not one of them: `pop` vacates the slot, so the call changes the
@@ -743,7 +732,6 @@ the members that can fill the slot — so a probe that only reads the table is p
 license dropping its answer.
 
 <!-- test: map-get-underscore-discard -->
-<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -757,11 +745,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/map-get-underscore-discard.maxon:8:2: result of pure function 'Map.get' must be used
+error E3064: specs/discarded-results/map-get-underscore-discard.maxon:9:2: result of pure function 'Map.get' must be used
 ```
 
 <!-- test: set-contains-underscore-discard -->
-<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -775,7 +762,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/set-contains-underscore-discard.maxon:8:2: result of pure function 'Set.contains' must be used
+error E3064: specs/discarded-results/set-contains-underscore-discard.maxon:9:2: result of pure function 'Set.contains' must be used
 ```
 
 ⚠ The compiler reports the member's registration name, the bare `Set.contains`.
@@ -807,7 +794,6 @@ so a pure callee reached that way is refused there too. The diagnostic anchors o
 than on the receiver (at `arr.count()`, `b.ops.count()` and `utils.twice(4)` alike).
 
 <!-- test: method-call-statement-discarded -->
-<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -821,7 +807,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/method-call-statement-discarded.maxon:8:6: result of pure function 'Array.count' must be used
+error E3064: specs/discarded-results/method-call-statement-discarded.maxon:9:6: result of pure function 'Array.count' must be used
 ```
 
 The chainable rule holds at this door too: a builder step written for its receiver is legal on a line of
@@ -914,7 +900,6 @@ error E3067: specs/discarded-results/error.underscore-discard-of-an-intrinsic.ma
 
 <!-- test: error.underscore-discard-of-a-field-read -->
 <!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
-<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1056,7 +1041,6 @@ error E3064: specs/discarded-results/error.pure-throwing-call-statement-in-a-tes
 ```
 
 <!-- test: try-pure-propagating-discard -->
-<!-- positions: moved -->
 The propagating twin of `try-pure-let-discard`: `_ = try parseNum("abc")` with no `otherwise`, inside a
 function that throws the same error, still discards a pure result.
 ```maxon
@@ -1089,7 +1073,6 @@ error E3064: specs/discarded-results/try-pure-propagating-discard.maxon:17:2: re
 ```
 
 <!-- test: try-block-pure-discard -->
-<!-- positions: moved -->
 The try-block twin: a pure throwing call routed to a block-form `try`'s handler and discarded with `_ =`.
 ```maxon
 
@@ -1122,7 +1105,6 @@ error E3064: specs/discarded-results/try-block-pure-discard.maxon:18:3: result o
 ```
 
 <!-- test: error.try-otherwise-return-underscore-discard-of-a-pure-function -->
-<!-- positions: moved -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1157,7 +1139,6 @@ error E3064: specs/discarded-results/error.try-otherwise-return-underscore-disca
 ```
 
 <!-- test: error.try-otherwise-return-underscore-discard-of-a-pure-method -->
-<!-- positions: moved -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1209,7 +1190,6 @@ error E3064: specs/discarded-results/error.try-otherwise-return-underscore-disca
 ```
 
 <!-- test: error.try-otherwise-panic-underscore-discard-of-a-pure-function -->
-<!-- positions: moved -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1238,7 +1218,6 @@ error E3064: specs/discarded-results/error.try-otherwise-panic-underscore-discar
 
 <!-- test: error.pure-map-lookup-discarded-while-another-key-type-has-an-effectful-hash -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- positions: moved -->
 A pure lookup in a `Map` is judged by the key type it is instantiated with. Another `Map` in the same
 program keyed by a type whose `hash` has an effect must not make this one look impure.
 ```maxon
@@ -1304,7 +1283,6 @@ error E3064: specs/discarded-results/error.pure-map-lookup-discarded-while-anoth
 ```
 
 <!-- test: error.filepath-keyed-map-lookup-discarded-is-refused-on-every-target -->
-<!-- positions: moved -->
 A lookup in a `Map` keyed by `FilePath` is pure on every target. On Windows a `FilePath` compares in its lower-cased
 spelling, which `toLower` builds in a string the call created itself, so the verdict must not turn on the host.
 ```maxon
@@ -1338,7 +1316,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.filepath-keyed-map-lookup-discarded-is-refused-on-every-target.maxon:17:3: result of pure function 'Catalog.sizeOf' must be used
+error E3064: specs/discarded-results/error.filepath-keyed-map-lookup-discarded-is-refused-on-every-target.maxon:18:3: result of pure function 'Catalog.sizeOf' must be used
 ```
 
 <!-- test: error.lowering-a-string-is-pure -->
@@ -1358,7 +1336,6 @@ error E3064: specs/discarded-results/error.lowering-a-string-is-pure.maxon:7:2: 
 ```
 
 <!-- test: error.a-builder-writing-only-its-own-array-is-pure -->
-<!-- positions: moved -->
 A function that fills an array it created and returns it has no effect beyond its result.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1379,11 +1356,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.a-builder-writing-only-its-own-array-is-pure.maxon:16:2: result of pure function 'squares' must be used
+error E3064: specs/discarded-results/error.a-builder-writing-only-its-own-array-is-pure.maxon:15:2: result of pure function 'squares' must be used
 ```
 
 <!-- test: error.a-method-writing-its-receiver-is-pure-when-the-receiver-is-the-callers-own -->
-<!-- positions: moved -->
 A method that writes its receiver is an effect to a caller that was handed the receiver, and none to a caller that created it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1443,7 +1419,6 @@ end 'main'
 ```
 
 <!-- test: error.a-function-writing-an-array-it-was-handed-is-impure -->
-<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1511,7 +1486,6 @@ end 'main'
 ```
 
 <!-- test: error.a-search-over-a-pure-closure-literal-is-pure -->
-<!-- positions: moved -->
 A call through a closure whose identity is known where it is written is judged by the closure's own body.
 ```maxon
 typealias Position = int(0 to 1000)
@@ -1552,7 +1526,6 @@ error E3064: specs/discarded-results/error.a-search-over-a-pure-closure-literal-
 ```
 
 <!-- test: error.a-search-over-a-named-function-is-pure -->
-<!-- positions: moved -->
 A named function passed as the predicate is as known as a closure literal.
 ```maxon
 typealias Position = int(0 to 1000)
@@ -1792,7 +1765,6 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-handed-down-through-two-helpers-is-still-known -->
-<!-- positions: moved -->
 A closure literal passed to a helper that forwards it to the search is judged by its own body at the end of the chain.
 The helper's own discard is left alone, because on its own the forwarded predicate is not known.
 ```maxon
@@ -1882,7 +1854,6 @@ end 'main'
 ```
 
 <!-- test: error.a-search-through-a-with-iterator-loop-is-pure -->
-<!-- positions: moved -->
 The iterator a `withIterator()` loop walks is created by the loop, so moving it is not an effect of the function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1982,7 +1953,6 @@ end 'main'
 ```
 
 <!-- test: error.a-with-iterator-search-stays-pure-beside-an-iterator-that-moves-records-between-its-fields -->
-<!-- positions: moved -->
 Another iterator type in the program that moves a record between its own fields does not make a search over an array effectful.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2048,7 +2018,6 @@ error E3064: specs/discarded-results/error.a-with-iterator-search-stays-pure-bes
 
 <!-- test: error.a-search-through-a-with-iterator-loop-over-a-list-is-pure -->
 <!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-<!-- positions: moved -->
 A pure search through `withIterator()` over a `List`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2086,7 +2055,6 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-list-is-pure -->
-<!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2192,7 +2160,6 @@ end 'main'
 
 <!-- test: error.a-search-through-a-with-iterator-loop-over-a-fixed-array-is-pure -->
 <!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-<!-- positions: moved -->
 A pure search through `withIterator()` over a `FixedArray`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2231,7 +2198,6 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-fixed-array-is-pure -->
-<!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2343,7 +2309,6 @@ end 'main'
 
 <!-- test: error.a-search-through-a-with-iterator-loop-over-a-set-is-pure -->
 <!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-<!-- positions: moved -->
 A pure search through `withIterator()` over a `Set`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2381,7 +2346,6 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-set-is-pure -->
-<!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2487,7 +2451,6 @@ end 'main'
 
 <!-- test: error.a-search-through-a-with-iterator-loop-over-a-map-is-pure -->
 <!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-<!-- positions: moved -->
 A pure search through the entries `withIterator()` yields over a `Map`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2526,7 +2489,6 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-map-is-pure -->
-<!-- positions: moved -->
 The same search through a plain `for (key, value) in` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2631,7 +2593,6 @@ end 'main'
 ```
 
 <!-- test: error.a-record-holding-a-cursor-over-an-argument-takes-a-write-to-the-cursor-for-free -->
-<!-- positions: moved -->
 A write to a cursor the function made is its own, even when the cursor reads an argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2677,7 +2638,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.a-record-holding-a-cursor-over-an-argument-takes-a-write-to-the-cursor-for-free.maxon:39:2: result of pure function 'walked' must be used
+error E3064: specs/discarded-results/error.a-record-holding-a-cursor-over-an-argument-takes-a-write-to-the-cursor-for-free.maxon:40:2: result of pure function 'walked' must be used
 ```
 
 <!-- test: a-record-holding-a-cursor-over-an-argument-keeps-a-write-through-the-cursor-visible -->
@@ -2792,7 +2753,6 @@ end 'main'
 ```
 
 <!-- test: error.a-record-no-call-handed-a-foreign-record-takes-a-write-through-it-for-free -->
-<!-- positions: moved -->
 The same program with the argument only read: what is stored below the record is made by the function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3525,7 +3485,6 @@ end 'main'
 ```
 
 <!-- test: error.a-record-holding-only-what-the-function-made-takes-a-deep-write-for-free -->
-<!-- positions: moved -->
 A record that holds nothing the function was handed may be written through its fields; one that holds an argument may not.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3556,7 +3515,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.a-record-holding-only-what-the-function-made-takes-a-deep-write-for-free.maxon:24:2: result of pure function 'scratch' must be used
+error E3064: specs/discarded-results/error.a-record-holding-only-what-the-function-made-takes-a-deep-write-for-free.maxon:25:2: result of pure function 'scratch' must be used
 ```
 
 <!-- test: a-record-holding-an-argument-keeps-a-deep-write-visible -->
@@ -3825,7 +3784,6 @@ error E3065: <fragment>:20:3: result of 'relay' is not used (use '_ = expr' to d
 ```
 
 <!-- test: error.a-function-that-advances-its-own-local-through-a-by-reference-argument-is-pure -->
-<!-- positions: moved -->
 `firstWordEnd` hands its own local `var at` to a `mutable` parameter and writes nothing it was given, so it is pure and dropping its result is E3064.
 ```maxon
 typealias BytePosition = int(0 to 1000)
@@ -3854,11 +3812,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: <fragment>:25:2: result of pure function 'firstWordEnd' must be used
+error E3064: specs/discarded-results/error.a-function-that-advances-its-own-local-through-a-by-reference-argument-is-pure.maxon:23:2: result of pure function 'firstWordEnd' must be used
 ```
 
 <!-- test: error.a-static-of-a-generic-type-that-moves-a-local-cursor-is-pure -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `Probe.move` is a static of a generic type that seeks the cursor it is handed, and `head` hands it a cursor it created itself, so `head` is pure and dropping its result is E3064.
 ```maxon
@@ -3890,11 +3847,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: <fragment>:24:2: result of pure function 'head' must be used
+error E3064: specs/discarded-results/error.a-static-of-a-generic-type-that-moves-a-local-cursor-is-pure.maxon:25:2: result of pure function 'head' must be used
 ```
 
 <!-- test: error.a-generic-holder-that-moves-its-own-cursor-through-a-static-is-pure -->
-<!-- positions: moved -->
 <!-- tier: stdlib -->
 `Walker.rewind` moves the cursor it holds through a static of a generic type, and `first` builds its own `Walker`, so `first` is pure and dropping its result is E3064.
 ```maxon
@@ -3949,7 +3905,6 @@ error E3064: <fragment>:44:2: result of pure function 'first' must be used
 ```
 
 <!-- test: error.a-static-of-a-generic-type-that-clears-a-local-array-is-pure -->
-<!-- positions: moved -->
 `Probe.empty` clears the array it is handed, and `head` hands it an array it built itself, so `head` is pure and dropping its result is E3064 although `Probe` is generic and `empty` does not return its own instance.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -3979,5 +3934,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: <fragment>:23:2: result of pure function 'head' must be used
+error E3064: specs/discarded-results/error.a-static-of-a-generic-type-that-clears-a-local-array-is-pure.maxon:24:2: result of pure function 'head' must be used
 ```

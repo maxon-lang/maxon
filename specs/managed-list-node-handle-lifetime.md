@@ -408,7 +408,6 @@ error E3102: <fragment>:9:11: use of moved value 'n': its ownership moved to ano
 
 <!-- test: removing-through-a-handle-twice-is-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 The same rule reaching the second `remove` rather than a `value()`. It is a compile error, because the
 first `remove` took the element and the handle may not be read again to ask for it twice.
 ```maxon
@@ -437,7 +436,6 @@ error E3102: <fragment>:14:23: use of moved value 'n': its ownership moved to an
 
 <!-- test: removing-a-handle-no-binding-owns-is-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 ⭐⭐ **THE ESCAPE THE PER-BINDING MARK CANNOT REACH.** The refusal above is filed against the BINDING
 that owns the handle, so it is silently INERT on a handle read back out of a struct FIELD — and a field is
 exactly where `stdlib/List.maxon`'s iterator keeps one. With the mark missing, `chain.remove(k.node)` then
@@ -505,7 +503,6 @@ end 'main'
 
 <!-- test: removing-a-handle-a-call-hands-back-is-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 ⭐⭐ **A CALL RESULT IS AN UNNAMED TEMPORARY TOO, AND THE REASON THE EXEMPTION IS KEYED BY IDENTITY.** A
 guard admitting any unnamed owned temporary (`pendingTempsContain`) admits a METHOD RETURNING A FIELD'S
 HANDLE, exactly as much as an insertion: `chain.remove(k.held())` then `k.read()` prints the moved string
@@ -548,7 +545,6 @@ error E2015: <fragment>:25:18: Unsupported: `__ManagedList.remove` takes the ele
 
 <!-- test: removing-a-handle-held-only-by-a-parameter-is-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 ⭐⭐ **A BORROWED PARAMETER IS REFUSED, AND THIS IS THE ONE WHERE THE REFUSAL IS NOT MERELY CONSERVATIVE —
 THE MARK COULD NOT POSSIBLY REACH THE BINDING THAT MATTERS.** The handle belongs to the CALLER; the callee
 holds a borrow of it, so marking anything inside the callee leaves `main`'s own `n` readable over a node
@@ -578,7 +574,6 @@ error E2015: <fragment>:6:15: Unsupported: `__ManagedList.remove` takes the elem
 
 <!-- test: removing-a-handle-out-of-an-array-element-is-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 A container ELEMENT is the field case with a different storage: `bag.get(0)` yields a borrow no binding
 owns, and the same index reads it again afterwards. Without the guard: exit **139**.
 ```maxon
@@ -689,7 +684,6 @@ end 'main'
 
 <!-- test: removing-a-handle-a-navigator-hands-back-is-refused -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 ⭐⭐ **THE ROSTER AGAINST ALL EIGHT MINT DOORS.** *"An insertion on this same chain, handed in inline"*
 names only the doors that mint from a chain value. `n.next()` mints from a NODE — no chain value is in
 scope at that door to stamp — so the identity test cannot admit it and it is refused. That is the SAFE
@@ -1072,7 +1066,6 @@ a heap string long enough not to be inline
 
 <!-- test: error.an-element-holding-a-handle-into-its-own-chain-is-a-cycle -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- positions: moved -->
 A chain whose element can reach a handle back into that same chain is a retain cycle, and refcounting
 cannot collect one — which is why `ownership.md` makes a cycle a COMPILE error rather than a runtime
 concern. The cycle here closes through an interface (`Cell` holds a `Backref`; `Holder` is one and holds

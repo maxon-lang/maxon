@@ -427,7 +427,6 @@ error E3005: specs/structs/error.return-union-as-scalar.maxon:17:2: Cannot retur
 ```
 
 <!-- test: error.callarg-wrong-struct-consumed -->
-<!-- positions: moved -->
 Passing a DIFFERENT struct than the parameter declares is a memory-safety hole, not merely a wrong
 answer. At a CONSUMING call site — `WrapA.create` moves its `BoxA` argument into a
 managed field — the wrong struct passes the scalar tag check (two structs share the `structRef` tag)
@@ -722,7 +721,6 @@ end 'main'
 
 <!-- test: error.return-a-let-declared-global -->
 <!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- positions: moved -->
 The negative control, and the one thing the widened door must still refuse — **at the BINDING**.
 RETURNING a `let`-declared global's record is legal when the result is declared `returns immutable` (from an
 unmarked result it is E3209): `expose()` compiles, and a caller that only reads what it hands back is a working

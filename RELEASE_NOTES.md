@@ -20,6 +20,11 @@ release's version as its heading when the release is cut.
   the targets) ends `fatal error: runtime: out of memory`, exit 2, on every target, where 0.6.0 left it to the system, which
   could hand back a short block for a size near 2^64.
   Fix: a test or script that matches the old panic text matches `panic: array size overflows`.
+- `ExitCode` is `int(0 to 255)` on Linux and macOS, where 0.6.0 gave every system `int(0 to u32.max)`; Windows keeps it.
+  On Linux and macOS a larger constant is `E3005`, and a computed value not proven within 0 to 255 is `E3057`. A `try`
+  around that conversion builds on every target, and `maxon fix` writes it. A value of `ExitCode` is taken to lie anywhere
+  in 0 to `u32.max` on every target, so narrowing one to a narrower type takes a `try` or a guard there too.
+  Fix: `return try code as ExitCode otherwise panic("…")`, or run `maxon fix`.
 - On Windows, `FilePath.from` throws `FilePathError` for a file URL whose escape spells a character Windows does not allow in
   a path (`file:///C:/a%7Cb`, `|`), as it throws for the plain text `C:\a|b`, where 0.6.0 gave a path that every file
   operation then refused.
@@ -276,6 +281,10 @@ release's version as its heading when the release is cut.
   Fix: end it through the handle that `runDetached()` returned (`kill()` or `killTree()`), or through the `ProcessIdentity` of a
   process that another process holds and names (`identity.open()`, then `kill()` or `killTree()`); start a process that is to
   outlive a run's deadline from a program outside that run.
+- On Windows `ProcessHandle.kill()` and `signal(Signal.kill)` of a process whose exit is under way (a job's end or another
+  process's kill reached it, and its handle is not signalled yet) throw `notFound`, as for a process that has ended, where
+  they threw `notPermitted`: Windows refuses the kill to such a process with ACCESS_DENIED.
+  Fix: handle `notFound` where the process may be ending, and keep `notPermitted` for a process the user may not end.
 - `parseRequestHead` takes the `HeadFields` it reads the field lines into, `mutates fields HeadFields`, after `maxFields`, so a
   caller that parses one request after another reuses their room, as the server's connection does.
   Fix: make one with `var fields = HeadFields.create()` and pass it to each call, `parseRequestHead(bytes, from: 0,

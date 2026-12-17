@@ -489,13 +489,55 @@ end 'Witness'
 
 export typealias WitnessList = Array with Witness
 
+// SystemBounds is the bounds an integer type has on each system.
+export typealias SystemBounds = function(TargetSystem) returns IntBounds
+
+// TargetRange is the bounds of an integer type on the target the program is compiled for, and folded over every system:
+// everyTarget, the values it holds on every one, and someTarget, the values it holds on some one.
+export type TargetRange
+	export var target as IntBounds
+	export var everyTarget as IntBounds
+	export var someTarget as IntBounds
+
+	// single is a range that every system gives the type.
+	export static function single(consumes lo I128, consumes hi I128) returns TargetRange
+		let bounds = IntBounds.make(lo, hi: hi)
+		return TargetRange{target: bounds.clone(), everyTarget: bounds.clone(), someTarget: bounds}
+	end 'single'
+
+	// ofBits is the single range of a float type, whose bounds are the bits of the doubles that end it.
+	export static function ofBits(lo Count, hi Count) returns TargetRange
+		return TargetRange.single(I128.fromCount(lo), hi: I128.fromCount(hi))
+	end 'ofBits'
+
+	export static function over(target Target, bounds SystemBounds) returns TargetRange
+		let onTarget = bounds(target.system)
+		var every = onTarget.clone()
+		var some = onTarget.clone()
+		for system in TargetSystem.allCases 'systems'
+			let each = bounds(system)
+			every = every.intersect(each)
+			some = some.hull(each)
+		end 'systems'
+		return TargetRange{target: onTarget, everyTarget: every, someTarget: some}
+	end 'over'
+end 'TargetRange'
+
 export type TypeEntry
 	export var id as TypeID
 	export var kind as TypeKind
 	export var name as String
 	export var inferred as bool
+	// minVal and maxVal are the range on the target, against which a value going into the type is refused and checked. The
+	// other two pairs differ from it only for a type whose bounds are a fact of the target (ExitCode): whether a conversion
+	// into the type can fail is judged against everyTargetMin to everyTargetMax, and a value of the type lies in
+	// someTargetMin to someTargetMax, so that those verdicts are the same on every target. setRange writes all three.
 	export var minVal as I128
 	export var maxVal as I128
+	export var everyTargetMin as I128
+	export var everyTargetMax as I128
+	export var someTargetMin as I128
+	export var someTargetMax as I128
 	// bitsWidth is the width of a bits(n) typealias, a raw bit pattern, and 0 for every other type.
 	export var bitsWidth as Count
 	export var hasDecl as bool
@@ -568,8 +610,25 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z, bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
+
+	export function setRange(mutates self, range TargetRange)
+		minVal = range.target.lo.clone()
+		maxVal = range.target.hi.clone()
+		everyTargetMin = range.everyTarget.lo.clone()
+		everyTargetMax = range.everyTarget.hi.clone()
+		someTargetMin = range.someTarget.lo.clone()
+		someTargetMax = range.someTarget.hi.clone()
+	end 'setRange'
+
+	export function hasRange(range TargetRange) returns bool
+		return minVal.eq(range.target.lo) and maxVal.eq(range.target.hi) and everyTargetMin.eq(range.everyTarget.lo) and everyTargetMax.eq(range.everyTarget.hi) and someTargetMin.eq(range.someTarget.lo) and someTargetMax.eq(range.someTarget.hi)
+	end 'hasRange'
+
+	export function sameRange(other TypeEntry) returns bool
+		return minVal.eq(other.minVal) and maxVal.eq(other.maxVal) and everyTargetMin.eq(other.everyTargetMin) and everyTargetMax.eq(other.everyTargetMax) and someTargetMin.eq(other.someTargetMin) and someTargetMax.eq(other.someTargetMax)
+	end 'sameRange'
 
 	// inDeclOf is the entry of a type that the compiler makes, whose code is named in the declaration of owner, as the error
 	// of a service's message is named in the service's module.
@@ -1824,23 +1883,22 @@ export function cloneTypeArgs(args TypeIDList) returns TypeIDList
 	return args.clone()
 end 'cloneTypeArgs'
 
-export function internIntRange(mutates tt TypeSlot, reads TypeTable, consumes aliasName String, consumes minVal I128, consumes maxVal I128, inferred bool) returns TypeID
-	let word = intRangeWord(aliasName, minVal: minVal, maxVal: maxVal, inferred: inferred)
-	let found = intRangeUnder(tt, reads: reads, word: word, aliasName: aliasName, minVal: minVal, maxVal: maxVal, inferred: inferred)
-	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.intRange, aliasName: aliasName, minVal: minVal, maxVal: maxVal, inferred: inferred)
+export function internIntRange(mutates tt TypeSlot, reads TypeTable, consumes aliasName String, consumes range TargetRange, inferred bool) returns TypeID
+	let word = intRangeWord(aliasName, range: range, inferred: inferred)
+	let found = intRangeUnder(tt, reads: reads, word: word, aliasName: aliasName, range: range, inferred: inferred)
+	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.intRange, aliasName: aliasName, range: range, inferred: inferred)
 end 'internIntRange'
 
-// internBounded is the shape of kind, bounded by minVal and maxVal, that found holds under word, or a new one there; its
-// entry is made only where none is found.
-function internBounded(mutates tt TypeSlot, reads TypeTable, consumes found ShapeHit, word Count, kind TypeKind, consumes aliasName String, consumes minVal I128, consumes maxVal I128, inferred bool) returns TypeID
+// internBounded is the shape of kind, bounded by range, that found holds under word, or a new one there; its entry is made
+// only where none is found.
+function internBounded(mutates tt TypeSlot, reads TypeTable, consumes found ShapeHit, word Count, kind TypeKind, consumes aliasName String, consumes range TargetRange, inferred bool) returns TypeID
 	match takeShape(tt, reads: reads, hit: found) 'hit'
 		some(id) then return id
 		none then break
 	end 'hit'
-	var e = TypeEntry.make(kind, name: boundedName(kind, aliasName: aliasName, minVal: minVal))
+	var e = TypeEntry.make(kind, name: boundedName(kind, aliasName: aliasName, minVal: range.target.lo))
 	e.inferred = inferred
-	e.minVal = minVal
-	e.maxVal = maxVal
+	e.setRange(range)
 	return allocShape(tt, e: e, word: word)
 end 'internBounded'
 
@@ -1855,7 +1913,7 @@ end 'boundedName'
 export function internConstInt(mutates tt TypeSlot, reads TypeTable, consumes val I128) returns TypeID
 	let word = constIntWord(val)
 	let found = constIntUnder(tt, reads: reads, word: word, val: val)
-	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.constInt, aliasName: "", minVal: val.clone(), maxVal: val, inferred: false)
+	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.constInt, aliasName: "", range: TargetRange.single(val.clone(), hi: val), inferred: false)
 end 'internConstInt'
 
 // internFloatRange is the float type of a range, whose bounds are the bits of the doubles that end it. One that runs from
@@ -1863,14 +1921,14 @@ end 'internConstInt'
 export function internFloatRange(mutates tt TypeSlot, reads TypeTable, consumes aliasName String, lo Count, hi Count) returns TypeID
 	let word = floatRangeWord(aliasName, lo: lo, hi: hi)
 	let found = floatRangeUnder(tt, reads: reads, word: word, aliasName: aliasName, lo: lo, hi: hi)
-	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.floatRange, aliasName: aliasName, minVal: I128.fromCount(lo), maxVal: I128.fromCount(hi), inferred: false)
+	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.floatRange, aliasName: aliasName, range: TargetRange.ofBits(lo, hi: hi), inferred: false)
 end 'internFloatRange'
 
 // internConstFloat is the type of a float constant, whose value is the bits of its double.
 export function internConstFloat(mutates tt TypeSlot, reads TypeTable, bits Count) returns TypeID
 	let word = constFloatWord(bits)
 	let found = constFloatUnder(tt, reads: reads, word: word, bits: bits)
-	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.constFloat, aliasName: "", minVal: I128.fromCount(bits), maxVal: I128.fromCount(bits), inferred: false)
+	return internBounded(tt, reads: reads, found: found, word: word, kind: TypeKind.constFloat, aliasName: "", range: TargetRange.ofBits(bits, hi: bits), inferred: false)
 end 'internConstFloat'
 
 export function isFloatType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
@@ -2424,22 +2482,33 @@ end 'funcTypeSpelling'
 // funcShapeSpelling is the shape of a function type, 'fn(Count, mutates Box) returns Count', which a message names
 // where two function types differ by more than their brands.
 export function funcShapeSpelling(tt TypeSlot, reads TypeTable, t TypeID) returns String
+	var names = StringList.create(0)
+	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+		names.push(typeName(tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i)))
+	end 'params'
+	names.push(typeName(tt, reads: reads, t: funcResult(tt, reads: reads, t: t)))
+	return funcShapeNamed(tt, reads: reads, t: t, names: names)
+end 'funcShapeSpelling'
+
+// funcShapeNamed is the shape of the function type t with names for its positions, its parameters' and then its result's.
+export function funcShapeNamed(tt TypeSlot, reads TypeTable, t TypeID, names StringList) returns String
+	let n = funcParamCount(tt, reads: reads, t: t)
 	var b = ByteArray.create(0)
 	b.append("fn(".toByteArray())
-	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+	for i in 0 upto n 'params'
 		if i > 0 then b.append(", ".toByteArray())
 		let conv = funcParamConv(tt, reads: reads, t: t, index: i)
 		if conv != Convention.convLet then b.append("{conv.keyword()} ".toByteArray())
-		b.append(typeName(tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i)).toByteArray())
+		b.append((try names.get(i) otherwise panic("funcShapeNamed: no name of the parameter {i}")).toByteArray())
 	end 'params'
 	b.push(41 as Byte)
-	let result = funcResult(tt, reads: reads, t: t)
-	if typeKind(tt, reads: reads, t: result) != TypeKind.primVoid 'returns'
-		b.append(" returns {typeName(tt, reads: reads, t: result)}".toByteArray())
+	if typeKind(tt, reads: reads, t: funcResult(tt, reads: reads, t: t)) != TypeKind.primVoid 'returns'
+		let result = try names.get(n) otherwise panic("funcShapeNamed: no name of the result")
+		b.append(" returns {result}".toByteArray())
 	end 'returns'
 	if funcMutatesCaptures(tt, reads: reads, t: t) then b.append(" mutates captures".toByteArray())
 	return String.from(b)
-end 'funcShapeSpelling'
+end 'funcShapeNamed'
 
 // mentionsType is whether the type t is target or an instance with target anywhere in its arguments.
 export function mentionsType(tt TypeSlot, reads TypeTable, t TypeID, target TypeID) returns bool
@@ -2802,6 +2871,11 @@ export function isTableType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return typeEntry(tt, reads: reads, t: origin).name == tableTypeName or typeEntry(tt, reads: reads, t: origin).name == sideTableTypeName
 end 'isTableType'
 
+// tupleSpelling is how a tuple type is written, its items' names between parentheses.
+export function tupleSpelling(items StringList) returns String
+	return "({items.joined(separator: ", ")})"
+end 'tupleSpelling'
+
 export function typeName(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	if t == noType then return "<invalid>"
 	let k = typeKind(tt, reads: reads, t: t)
@@ -2825,14 +2899,11 @@ export function typeName(tt TypeSlot, reads TypeTable, t TypeID) returns String
 		return floatSpelling(tt, reads: reads, t: t)
 	end 'anonFloat'
 	if isTupleType(tt, reads: reads, t: t) and typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0 'tuple'
-		var parts = ByteArray.create(0)
-		parts.push(40 as Byte)
-		for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'each'
-			if i > 0 then parts.append(", ".toByteArray())
-			parts.append(typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i)).toByteArray())
+		var items = StringList.create(0)
+		for item in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
+			items.push(typeName(tt, reads: reads, t: item))
 		end 'each'
-		parts.push(41 as Byte)
-		return String.from(parts)
+		return tupleSpelling(items)
 	end 'tuple'
 	if statesCount(tt, reads: reads, t: t) 'counted'
 		return countedSpelling(typeEntry(tt, reads: reads, t: t).name, count: "{statedCount(tt, reads: reads, t: t)}", element: typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0)))

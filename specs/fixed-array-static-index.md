@@ -235,7 +235,6 @@ end 'main'
 
 <!-- test: error.a-counter-reaching-past-the-size-requires-try -->
 <!-- skip: language difference: it tests one missing try in a program that has two, the addition around the access, which maxon checks at run time, and the addition's is reported as well (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- positions: moved -->
 `0 to 4` reaches index 4 of a `FixedArray with 4`, so its counter is not proven and a bare access is
 refused.
 ```maxon
@@ -278,7 +277,6 @@ end 'main'
 
 <!-- test: error.a-counter-with-a-runtime-bound-requires-try -->
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- positions: moved -->
 A counter whose bound is not a literal has no known range, so a bare access is refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -428,7 +426,6 @@ end 'main'
 
 <!-- test: error.try-on-a-proven-fixed-array-get -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 A proven `get` cannot fail, so a `try` on it has nothing to catch and is refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -447,7 +444,6 @@ error E3055: <fragment>:7:10: try requires a throwing function: this `get` canno
 
 <!-- test: error.try-on-a-proven-fixed-array-set -->
 <!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-<!-- positions: moved -->
 The same refusal for a proven `set`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -466,7 +462,6 @@ error E3055: <fragment>:7:2: try requires a throwing function: this `set` cannot
 
 <!-- test: error.an-unproven-fixed-array-index-requires-try -->
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- positions: moved -->
 An `ElementIndex` parameter is not proven, so the access can throw and a bare call is refused; the
 message names the ranged type that would prove it.
 ```maxon
@@ -488,7 +483,6 @@ error E3057: <fragment>:6:11: throwing function requires try: 'get' — its inde
 ```
 
 <!-- test: error.a-constant-index-at-the-size-is-refused -->
-<!-- positions: moved -->
 The other side of the last slot's boundary: `size` itself is out of range, and a constant there is
 refused at compile time.
 ```maxon
@@ -504,7 +498,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:21: Value 4 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
+error E3005: specs/fixed-array-static-index/error.a-constant-index-at-the-size-is-refused.maxon:8:25: Value 4 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
 <!-- test: a-runtime-index-at-the-size-throws -->
@@ -530,7 +524,6 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-index-well-past-the-size-is-refused -->
-<!-- positions: moved -->
 A constant FAR outside is refused by the same rule as the one at the boundary.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -545,7 +538,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:21: Value 9 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
+error E3005: specs/fixed-array-static-index/error.a-constant-index-well-past-the-size-is-refused.maxon:8:25: Value 9 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
 <!-- test: a-runtime-index-well-past-the-size-throws -->
@@ -571,7 +564,6 @@ end 'main'
 ```
 
 <!-- test: error.a-negative-constant-index-is-refused -->
-<!-- positions: moved -->
 A negative constant is outside `ElementIndex` itself, so it is refused as an argument before the
 fixed array's size is consulted.
 ```maxon
@@ -587,11 +579,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:21: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
+error E3005: specs/fixed-array-static-index/error.a-negative-constant-index-is-refused.maxon:8:21: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
 ```
 
 <!-- test: error.an-out-of-range-constant-set-is-refused -->
-<!-- positions: moved -->
 `set` decides the same way `get` does: a constant past the size is refused at compile time.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -605,7 +596,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:8: Value 9 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
+error E3005: specs/fixed-array-static-index/error.an-out-of-range-constant-set-is-refused.maxon:8:12: Value 9 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
 <!-- test: an-out-of-range-runtime-set-throws -->

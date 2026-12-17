@@ -122,7 +122,6 @@ end 'main'
 
 <!-- test: error.a-merge-bound-to-a-local-first-is-outside-data-for-a-later-open -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `merged` was merged in a statement of its own, so it is mutable data of this region and a later open of `built` cannot take it.
 
 ```maxon
@@ -169,7 +168,6 @@ error E3201: <fragment>:29:17: 'merged' is mutable outside 'built'; a store into
 
 <!-- test: error.a-merge-of-a-value-that-is-not-isolated-is-refused-in-an-open -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `reader` is ordinary mutable data that was already read once, so it is no longer a fresh local to recover and there is no isolated region for `merge` to move.
 
 ```maxon
@@ -216,7 +214,6 @@ error E3200: <fragment>:29:17: 'reader' is not an isolated value; `merge` moves 
 
 <!-- test: error.a-merged-value-is-moved-and-cannot-be-read-again -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- positions: moved -->
 `merge reader` moves the region, so `reader` is not readable after the statement.
 
 ```maxon
