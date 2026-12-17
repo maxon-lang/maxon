@@ -15,7 +15,7 @@ coordinator's scratchpad). It opens with a `## Summary` of at most 25 lines: you
 changed; the cases and their state; each run's log path and exit code; your last build and whether you
 edited anything after it; the unrelated defects you found; the claims you made without reading. Below it
 goes what the brief told you to report and the evidence for every claim, file by file. Your final
-message is that summary and the report's path, nothing more.
+message is that summary and the report's path, nothing more, sent once: then you stop.
 
 You carry your piece to its end: there is no bound on your calls or your context, and you never hand it
 over. Send every build, test and gate run's output to a log file in your coordinator's scratchpad and read

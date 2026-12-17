@@ -122,6 +122,9 @@ The converter (`tools/convert/`, a Maxon program of its own) turns maxon code in
 
 ## 8. Finish
 
+A change to a soundness rule gets the adversarial review of the `land` skill ("The order of a landing", step 1)
+before it lands.
+
 ```powershell
 .\tools\gate.ps1 check --update-positions
 ```

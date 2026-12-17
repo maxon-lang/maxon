@@ -18,7 +18,16 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    origin/main": main moves, and such a diff reverts what landed meanwhile. **A change to Maxon source is held to the
    duplication ledger** (the step `duplication ledger`, `tools/dupes/`; `maxon-bin/AGENTS.md`, "No duplicated
    logic"): every group the change takes part in is folded, or gets a row with its
-   reason, and the landing report says what was folded.
+   reason, and the landing report says what was folded. Squash a task's commits into one before you rebase, and keep
+   `git rerere` off in a task's worktree: a replayed resolution from an earlier rebase is stale. A red variant (the
+   tree with the fix undone, to show a test fails before it) is built as its own binary under `temp/<task>/`, from a
+   tree of its own, never by editing the tree you land.
+   **A change to a soundness rule** (a diagnostic that refuses unsound programs, or the checker's wait, ownership,
+   borrow or call-recording analysis) **gets an adversarial review before it lands:** a fresh agent given the diff and
+   the code, never the author's argument, which tries every way a call can reach the changed rule (direct, `async`,
+   `await`, `awaitAny`, an iterator's factory, `current` and `advance`, interpolation, operators, interface, generic,
+   closure and extension calls, across modules) for a program the compiler accepts and the interpreter's oracles fail.
+   Each program it writes lands as a spec case; a hole it finds is fixed in the change.
 2. **Look at CI first:** main's last decided verdict, the commit status `ci/main-verdict` of its newest commit that has a
    green or red one (`gh api repos/{owner}/{repo}/commits/<sha>/status`; the focused gate prints it). A run's own conclusion
    is not the verdict: a lane GitHub never gave a runner makes it failed, and the verdict undecided, which is neither green
@@ -27,7 +36,8 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    owns the red (finding its owner is then the first job) or when your change touches what fails. Never wait for a run
    that is in progress.
 3. **Rebase onto `origin/main`** and resolve your own conflicts. A generated file in conflict is regenerated, never
-   merged by hand.
+   merged by hand. Never cherry-pick a fix that has not landed into a branch that needs it: land the fix, or rebase
+   once after it lands, since a carried copy conflicts again at every rebase.
 4. **Run the focused gate on the rebased tip** (below; `gate land` runs it on the branch as it is, and again on the rebased
    tip, over what the rebase calls for, when main gained more than rows of the self compile times). The full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's job on
    main; run it yourself only for what CI cannot see.
