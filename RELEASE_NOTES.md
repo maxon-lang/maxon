@@ -595,12 +595,43 @@ release's version as its heading when the release is cut.
   outside the loop whose `x = try h.find(i) otherwise (try Holder.make("z").find(1) otherwise panic("z"))` keeps that value)
   is `E3927`.
   Fix: end the view, or await, before the call or the change; or copy instead of borrowing (`.clone()`, `toArray()`).
+- An `extension` of a service adds no message (an `export` or `public` instance method with no type parameters of its own), no
+  static function that returns the service and no method named `finish`; and an extension of any type says no conformance
+  to an interface of the library's `services` module (`Ends`, `StopsNow`, `OverloadPolicy`, `CoalescingPolicy`,
+  `SheddingPolicy`) or to one that extends one, and adds no method that meets a requirement of such an interface that the
+  type's declaration implements (a policy's `admit` or `shed`), nor does an extension of such an interface add a method that
+  meets one of its requirements (`extension Ends` with a `finish`): each is `E3994` at the extension's member or its
+  `implements`. A type whose declaration lacks a method that meets a requirement of such an interface is `E3016`, whatever an
+  extension of it or of another of its interfaces adds. Under 0.6.0 the rules that hold a service's messages, factories and
+  finish read its declaration alone, so a message of an extension was never held to them (it could await its own service,
+  or take a `mutates` array), and a `finish` an extension gave was never the one that ran, since a service ends by its
+  body's. Whether a service stops at once and how a policy treats a message were read from the declaration too: an
+  extension's `StopsNow` let an interface handle stop a service whose senders awaited their replies as if they always came,
+  and an extension's `SheddingPolicy` never shed.
+  Fix: declare the message, the factory, the `finish`, the `admit` or the `shed` in the type itself (for an extension of an
+  interface, in each type that implements it), and write its `implements` there.
 
 ### Fixed
 
 - A `try` over a call that lends a place, with a value on a failure, in the condition of a `while`
   (`while (try names.get(i) otherwise "none {i}").byteLength() > 0`) leaked the fallback it made on every pass but the last:
   the fallback is now dropped where each evaluation of the condition ends.
+- A service's handle made the handle of an interface whose requirement a method of an extension of the service meets
+  (`h.handle as Logger.handle`, with `level` declared in `extension Holder` and not exported) stopped the compiler with an
+  internal error, "has no message 'level' after the verify stage held it to 'Logger'". It is `E3136` at the conversion: a
+  requirement that an interface handle sends is a message of the service's declaration.
+- `maxon lint` of a program with an error stopped with an internal error where a call left an argument to a default that
+  reaches what the error refused (`function f(n Amount = bad(1))`, with `bad`'s signature refused, called as `f()`: "no type
+  was recorded for the expression"; a default that spawns a service whose state lacks its `finish`). The caller is not
+  lowered, as a body that names the refused declaration itself is not.
+- A policy or a service whose `shed`, `admit` or `finish` only an extension of another interface it implements gave was
+  accepted by `check`, and `lint`, `execute` and `interp` stopped with an internal error ("an overload policy without
+  shed", "a service state that implements Ends has no finish"). It is `E3016` at the type's declaration.
+- `stopNow()` through the handle of an interface that is or extends `StopsNow` (`h.handle as StopsNow.handle`) handed the
+  interface handle to the runtime as the service's own handle: the program crashed with a nil pointer access, or under
+  `maxon interp` ran the queued messages and deadlocked at the owner's `wait()`. The handle's table has a stub that stops the
+  service at once, as it has one that shuts it down, and the call goes through it. The editor offers `stopNow` through such a
+  handle.
 - On Windows a wait for a child's exit could wait to its deadline, or after a deadline's kill forever, when the system did not
   deliver the message of the child's job object that said the child had ended, which Windows does not promise to deliver. The
   exit is now read from the child's process handle, which nothing can lose.

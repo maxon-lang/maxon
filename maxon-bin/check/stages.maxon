@@ -366,32 +366,70 @@ function noteUnsoundSites(mutates c Checker, p ast.Project, ms ast.ModuleState)
 	let module = p.moduleAt(c.modIdx)
 	let sites = c.errorSites.clone()
 	for at in sites 'errors'
-		for d in module.decls 'decls'
+		for (i, d) in module.decls.enumerated() 'decls'
+			let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 			match d 'k'
 				funcDecl(f) then _ = noteUnsoundAt(c, p: p, ms: ms, f: f, at: at)
-				typeDecl(td) then noteUnsoundIn(c, p: p, ms: ms, decl: td.id, endRef: td.endRef, methods: td.methods, at: at)
-				unionDecl(ud) then noteUnsoundIn(c, p: p, ms: ms, decl: ud.id, endRef: ud.endRef, methods: ud.methods, at: at)
-				enumDecl(ed) then noteUnsoundIn(c, p: p, ms: ms, decl: ed.id, endRef: ed.endRef, methods: ed.methods, at: at)
+				typeDecl(td) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: td.id, endRef: td.endRef, methods: td.methods, at: at)
+				unionDecl(ud) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: ud.id, endRef: ud.endRef, methods: ud.methods, at: at)
+				enumDecl(ed) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: ed.id, endRef: ed.endRef, methods: ed.methods, at: at)
 				constDecl(_) then break
 				aliasDecl(_) then break
 				interfaceDecl(_) then break
-				extensionDecl(xd) then noteUnsoundIn(c, p: p, ms: ms, decl: xd.id, endRef: xd.endRef, methods: xd.methods, at: at)
+				extensionDecl(xd) then noteUnsoundExtension(c, p: p, ms: ms, xd: xd, at: at)
 			end 'k'
 		end 'decls'
 	end 'errors'
 end 'noteUnsoundSites'
 
 // noteUnsoundIn notes the method of a declaration, from decl to its end label endRef, whose text holds the offset at, or every
-// method where the declaration holds it outside all of them.
-function noteUnsoundIn(mutates c Checker, p ast.Project, ms ast.ModuleState, decl ast.NodeID, endRef ast.NodeID, methods ast.FuncDeclList, at diag.U32)
+// method where the declaration holds it outside all of them, and says whether it does.
+function noteUnsoundIn(mutates c Checker, p ast.Project, ms ast.ModuleState, decl ast.NodeID, endRef ast.NodeID, methods ast.FuncDeclList, at diag.U32) returns bool
 	for f in methods 'each'
-		if noteUnsoundAt(c, p: p, ms: ms, f: f, at: at) then return
+		if noteUnsoundAt(c, p: p, ms: ms, f: f, at: at) then return false
 	end 'each'
-	if not holdsOffset(ms.tree(), from: decl, until: endRef, at: at) then return
+	if not holdsOffset(ms.tree(), from: decl, until: endRef, at: at) then return false
 	for f in methods 'every'
 		noteUnsound(c, p: p, ms: ms, f: f)
 	end 'every'
+	return true
 end 'noteUnsoundIn'
+
+// noteUnsoundType is noteUnsoundIn for the declaration of a type, the one at ord, which notes the type as refused where the error
+// at stands outside its methods.
+function noteUnsoundType(mutates c Checker, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal, decl ast.NodeID, endRef ast.NodeID, methods ast.FuncDeclList, at diag.U32)
+	if noteUnsoundIn(c, p: p, ms: ms, decl: decl, endRef: endRef, methods: methods, at: at) then noteRefusedType(c, p: p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
+end 'noteUnsoundType'
+
+// noteUnsoundExtension is noteUnsoundIn for an extension, which also notes the type it extends as refused where the error at
+// stands in its declarations, outside the bodies of its methods: such an error refuses what the extension adds to that type, a
+// conformance or a member, which code that sees the extension reads of the type. An error in a body refuses that method's
+// body alone, which no lowering reads (ast.Typing.unsoundBodies).
+function noteUnsoundExtension(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, at diag.U32)
+	_ = noteUnsoundIn(c, p: p, ms: ms, decl: xd.id, endRef: xd.endRef, methods: xd.methods, at: at)
+	if xd.isInt or not holdsOffset(ms.tree(), from: xd.id, until: xd.endRef, at: at) then return
+	for f in xd.methods 'methods'
+		if bodyHoldsOffset(ms.tree(), f: f, at: at) then return
+	end 'methods'
+	match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
+		some(ref) then noteRefusedType(c, p: p, ms: ms, ref: ref)
+		none then break
+	end 'bound'
+end 'noteUnsoundExtension'
+
+// bodyHoldsOffset is whether the body of the function f, from its first statement to its end label, holds the offset at.
+function bodyHoldsOffset(tree ast.Tree, f ast.FuncDecl, at diag.U32) returns bool
+	if tree.listLen(f.body) == 0 then return false
+	return holdsOffset(tree, from: tree.listAt(f.body, index: 0) as ast.NodeID, until: f.endRef, at: at)
+end 'bodyHoldsOffset'
+
+// noteRefusedType adds the type declared at ref to ast.Typing.refusedTypes, so that no body that reaches it is lowered.
+function noteRefusedType(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef)
+	match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
+		some(t) then c.typing.refusedTypes.insert(ast.originOf(ms.types, reads: p.types, t: t) as Count, value: true)
+		none then break
+	end 'declared'
+end 'noteRefusedType'
 
 // noteUnsoundAt adds the function of the declaration f to ast.Typing.unsoundBodies where its text, from its start to its end label,
 // holds the offset at, and says whether it did.

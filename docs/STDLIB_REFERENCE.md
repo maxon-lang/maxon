@@ -1910,7 +1910,7 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Directory.list(path FilePath)` | `FilePathArray` | `DirectoryListError` | The entries of a directory, each joined onto `path`. Throws `notFound` for a directory that does not exist, `accessDenied` for one the process may not list, and `listFailed` for any other failure. |
+| `Directory.list(path FilePath, endingIn String = "")` | `FilePathArray` | `DirectoryListError` | The entries of a directory whose names end in `endingIn`, each joined onto `path`; the default lists every entry. The names are compared byte for byte, case included, and an entry left out costs no allocation. Throws `notFound` for a directory that does not exist, `accessDenied` for one the process may not list, and `listFailed` for any other failure. |
 | `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory. |
 | `Directory.isDirectory(path FilePath)` | `bool` | — | The same as `exists`. |
 | `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |

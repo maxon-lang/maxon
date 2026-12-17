@@ -356,3 +356,36 @@ test 'a directory removed after the listing above it is left out with no refusal
 	if given != "listed false, 1 refused" then panic("a given directory that is not there is {given}")
 	if danglingListed != "listed false, 1 refused" then panic("a link to nothing named by a listing is {danglingListed}")
 end 'a directory removed after the listing above it is left out with no refusal, and a given one or a link that names nothing is refused'
+
+// climbAllocations is how many allocations the search for the project file that governs dir made, which must find found.
+function climbAllocations(dir FilePath, found FilePath) returns HeapCount
+	var walk = Walk.new()
+	let before = HeapStats.allocationsMade()
+	let governing = governingProjectFile(dir.path, ceiling: Option.none, walk: walk)
+	let made = try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
+	let named = match governing 'governing'
+		some(file) gives file.clone()
+		none gives "no project file"
+	end 'governing'
+	if named != found.path then panic("the search above {dir.path} found {named}, not {found.path}")
+	return made
+end 'climbAllocations'
+
+// The search climbs to the drive's root, through directories any process adds to (the temporary directory, the user's), so what
+// it allocates is a property of the program only where an entry of another name costs it nothing: gate scale holds two compiles
+// of one program to the same count.
+test 'the search for a project file allocates the same whatever entries of other names the directories it climbs hold'
+	let base = linkScratch("diskrecord-climb")
+	let program = base.join("program")
+	table.madeDirectory(program)
+	let projectFile = base.join("outer.maxproj")
+	writtenFile(projectFile, text: "")
+	_ = climbAllocations(program, found: projectFile)
+	let fewer = climbAllocations(program, found: projectFile)
+	for i in 0 upto 40 'others'
+		writtenFile(base.join("other-{i}.maxon"), text: "")
+	end 'others'
+	let more = climbAllocations(program, found: projectFile)
+	_ = Directory.removeTree(base)
+	if fewer != more then panic("the search for a project file made {fewer} allocations, and {more} once a directory it climbs held 40 more entries of other names")
+end 'the search for a project file allocates the same whatever entries of other names the directories it climbs hold'

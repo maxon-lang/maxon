@@ -230,9 +230,10 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	// here, at the conformance, rather than at each use of it.
 	queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: ast.requirementParams(ms.types, reads: p.types, iface: ifaceOrig), args: requirementArgs(p, ms: ms, iface: iface, own: own))
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
+	let declaredOnly = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface)
 	for req in reqs 'sigs'
 		let bound = boundByConformance(c, p: p, ms: ms, own: own, req: req)
-		if not requireImplements(c, p: p, ms: ms, site: site, nt: orig, own: own, req: bound, inherited: req.iface != iface, conditional: conditional, lacks: lacks, errs: errs) then return
+		if not requireImplements(c, p: p, ms: ms, site: site, nt: orig, own: own, req: bound, inherited: req.iface != iface, conditional: conditional, declaredOnly: declaredOnly, lacks: lacks, errs: errs) then return
 	end 'sigs'
 end 'checkInterface'
 
@@ -297,8 +298,10 @@ end 'refusesAParameter'
 // requireImplements files what an implementation lacks of one requirement: the requirement when the method is missing,
 // with the interface it comes from when it is inherited, and the method beside the requirement when its signature differs.
 // It is false where it refused the implementation in errs instead: the method's lookup, a 'where' of the method or a lazy
-// witness.
-function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, own ast.TypeID, req ast.Requirement, inherited bool, conditional bool, mutates lacks Shortfall, mutates errs diag.ErrorList) returns bool
+// witness. Where declaredOnly, the requirement is one of an interface that is or reaches one of the library's services module,
+// whose method the compiler runs for a service or a policy whatever the code that uses the type sees, so the type's
+// declaration alone meets it: a method an extension adds, of the type or of an interface, meets none (E3994 refuses it).
+function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, own ast.TypeID, req ast.Requirement, inherited bool, conditional bool, declaredOnly bool, mutates lacks Shortfall, mutates errs diag.ErrorList) returns bool
 	let iface = req.iface
 	let sig = req.sig
 	let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: own, req: req)
@@ -311,7 +314,11 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		return true
 	end 'supplied'
 	var m as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, method: m, errs: errs) then return false
+	if declaredOnly 'declared'
+		m = methodNamed(p, ms: ms, t: nt, name: sigName)
+	end 'declared' else if not methodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, method: m, errs: errs) 'ambiguous'
+		return false
+	end 'ambiguous'
 	// A method a parameter of which an error refused may meet the requirement once it is mended: its error is the one
 	// reported.
 	if m != ast.noFunc and refusesAParameter(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params) then return true
@@ -333,12 +340,11 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		return true
 	end 'matches'
 	let wanted = requiredSignatureText(p, ms: ms, req: req, own: own)
-	if m == ast.noFunc and inherited 'absentInherited'
-		lacks.missing.push("{wanted} (from {ifaceName})")
-		return true
-	end 'absentInherited'
 	if m == ast.noFunc 'absent'
-		lacks.missing.push(wanted)
+		let from = " (from {ifaceName})" if inherited else ""
+		let extended = declaredOnly and uniqueMethod(c, p: p, ms: ms, t: nt, name: sigName) != ast.noFunc
+		let note = ": an extension's '{sigName}' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of '{typeName}'" if extended else ""
+		lacks.missing.push("{wanted}{from}{note}")
 		return true
 	end 'absent'
 	// A method that meets the requirement but for a receiver it does not declare mutable is mended by declaring it so, as

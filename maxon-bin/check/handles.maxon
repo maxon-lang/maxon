@@ -112,16 +112,18 @@ function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.
 	for i in 0 upto reqs.count() 'requirements'
 		let sig = reqs.get(i).sig
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
-		let method = match consumes ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name) 'own'
-			some(m) gives m
-			none gives ast.noFunc
-		end 'own'
+		let method = uniqueMethod(c, p: p, ms: ms, t: origin, name: name)
+		if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused 'conformance'
+			// The conformance or the declaration refuses a requirement the state lacks, that two extensions add, or whose
+			// declaration an error refused, and says why; the handle has no message to send for it.
+			diag.pushConsequence(errs, code: diag.errNotAMessage, message: "'{name}' is not a message of '{stateName}'", module: c.modID, offset: off)
+			continue 'requirements'
+		end 'conformance'
 		if not isMessage(p, ms: ms, method: method) 'notMessage'
-			if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused 'conformance'
-				// The conformance refuses a requirement the state lacks, or whose signature an error refused, and says why.
-				continue 'requirements'
-			end 'conformance'
-			checkFail(c.modID, off: off, code: diag.errNotAMessage, msg: "`interface {ifaceName}` requires `{name}`, and `service {stateName}` implements it, but not as an `export` or `public` instance method — so it is not a message of `{stateName}`, and `{ifaceName}.handle` cannot send it to every service behind it. Declare `{name}` on `{stateName}` as an `export` or `public` instance method", errs: errs)
+			let declared = bodyDeclares(p, ms: ms, owner: origin, name: name)
+			let how = ", but not as an `export` or `public` instance method" if declared else " in an extension, not as an `export` or `public` method of the service"
+			let place = "on `{stateName}`" if declared else "in `service {stateName}`"
+			checkFail(c.modID, off: off, code: diag.errNotAMessage, msg: "`interface {ifaceName}` requires `{name}`, and `service {stateName}` implements it{how} — so it is not a message of `{stateName}`, and `{ifaceName}.handle` cannot send it to every service behind it. Declare `{name}` {place} as an `export` or `public` instance method", errs: errs)
 			continue 'requirements'
 		end 'notMessage'
 		let disagreement = messageDisagreement(p, ms: ms, method: method)

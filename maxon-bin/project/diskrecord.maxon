@@ -111,19 +111,31 @@ function linkRefused(consumes refusal Unlistable) returns LinkFollowed
 end 'linkRefused'
 
 // listEntries is the entries of the directory dir on disk that names admits: the one entry of an exact name is read by itself
-// (entryNamed), the others from a listing of dir (entriesNamed).
+// (entryNamed), the others from a listing of dir (entriesNamed), which a suffix narrows as the system lists it, so that what the
+// search above a project allocates follows the project files it finds and never the other entries of the directories it climbs.
 function listEntries(dir String, names EntryNames) returns EntriesListed
+	var suffix = ""
 	match names 'names'
 		named(exact) then return entryNamed(dir, name: exact)
-		every or
-		endingIn then break
+		every then break
+		endingIn(ending) then suffix = ending.clone()
 	end 'names'
 	let dirPath = try FilePath.from(dir) otherwise return EntriesListed.unlistable(Unlistable.make(dir.clone(), reason: ListingFailure.notAPath))
-	let listed = try Directory.list(dirPath) otherwise (e) 'refused'
+	let listed = try listedEnding(dirPath, suffix: suffix) otherwise (e) 'refused'
 		return EntriesListed.unlistable(Unlistable.make(dir.clone(), reason: listFailureOfListing(e)))
 	end 'refused'
 	return entriesNamed(dir, listed: listed, names: names)
 end 'listEntries'
+
+// listedEnding is the entries of the directory at dirPath whose names end in suffix. The seed's library lists every entry, which
+// entriesNamed then leaves out by its name.
+function listedEnding(dirPath FilePath, suffix String) returns FilePathArray throws DirectoryListError
+	#if bootstrap(true)
+		return try Directory.list(dirPath)
+	#else
+		return try Directory.list(dirPath, endingIn: suffix)
+	#endif
+end 'listedEnding'
 
 // EntryRead is what the read of one entry of a directory made of it: the entry, nothing where it is left out or has vanished, or
 // the refusal of its kind or its link.

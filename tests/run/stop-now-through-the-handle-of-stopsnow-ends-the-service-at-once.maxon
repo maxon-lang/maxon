@@ -1,0 +1,57 @@
+// stopNow() through `StopsNow.handle`, an interface handle, ends the service behind it at once, as through the service's own
+// handle: each reply queued before the stop is answered or fails its await with serviceStopped, the state's finish runs once
+// the stop has closed the mailbox, the owner's wait returns, and a send after the stop fails with serviceStopped.
+// schedules: 6
+//> finish
+//> 4 replies, refused after the stop
+export typealias Amount = int(0 to 1000)
+
+service Holder implements StopsNow, Ends
+	var count as Amount
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function bump(mutates self) returns Amount
+		self.count = try self.count + 1 otherwise 0
+		return self.count
+	end 'bump'
+
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	var replies = [try h.bump() otherwise panic("a running service takes the send")]
+	for _ in 1 to 3 'queue'
+		replies.push(try h.bump() otherwise panic("a running service takes the send"))
+	end 'queue'
+	let s = h.handle as StopsNow.handle
+	s.stopNow()
+	let after = sendAfterStop(h.handle)
+	h.wait()
+	var replied = 0 as Amount
+	for p in replies.drain() 'await'
+		_ = try await p otherwise (e) 'failed'
+			match e 'why'
+				serviceStopped then replied = try replied + 1 otherwise 0
+			end 'why'
+			continue 'await'
+		end 'failed'
+		replied = try replied + 1 otherwise 0
+	end 'await'
+	print("{replied} replies, {after}\n")
+	return 0
+end 'main'
+
+function sendAfterStop(h Holder.handle) returns String
+	_ = try h.bump() otherwise (e) 'refused'
+		match e 'why'
+			serviceStopped then return "refused after the stop"
+		end 'why'
+	end 'refused'
+	return "taken after the stop"
+end 'sendAfterStop'

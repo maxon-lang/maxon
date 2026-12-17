@@ -661,23 +661,17 @@ function lowerReplyAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 end 'lowerReplyAnswer'
 
 function lowerServiceShutdown(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	if c.receiver != 0 'written'
-		let handleTy = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
-		if ast.isInterfaceHandle(ms.types, reads: p.types, t: handleTy) 'interface'
-			return lowerInterfaceShutdown(l, p: p, ms: ms, box: recv, handleTy: handleTy)
-		end 'interface'
-	end 'written'
-	return stopHandle(l, p: p, ms: ms, c: c, handle: recv, symbol: Rt.rtServiceShutdown)
+	return lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopShutdown)
 end 'lowerServiceShutdown'
 
 function lowerServiceStopNow(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return stopHandle(l, p: p, ms: ms, c: c, handle: recv, symbol: Rt.rtServiceStopNow)
+	return lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopAtOnce)
 end 'lowerServiceStopNow'
 
-// stopHandle stops the service of handle by the entry symbol, which says whether it closed the mailbox, and queues the
-// behaviour of the function body of c that ends the state where it did (endStateIf).
+// stopHandle stops the service of handle, of the service's own type, by the entry symbol, which says whether it closed the
+// mailbox, and queues the behaviour of the function body of c that ends the state where it did (endStateIf).
 function stopHandle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, symbol Rt) returns Reg
-	// A shutdown stub has no receiver written, and stops a handle of the type the call records.
+	// A stop's stub has no receiver written, and stops a handle of the type the call records.
 	let written = c.info.receiverTy if c.receiver == 0 else exprType(p, module: l.module, node: c.receiver)
 	let handleTy = applyType(l, p: p, ms: ms, t: written)
 	stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info.body, handle: handle, handleTy: handleTy, symbol: symbol)
@@ -731,16 +725,17 @@ function lowerOneShot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let call = callSite(l, p: p, node: ast.spawnExprCall(p.moduleAt(l.mi).tree, id: e))
 	if call.info.body == ast.noFunc 'here'
 		let handleTy = applyType(l, p: p, ms: ms, t: shot.info.receiverTy)
-		stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), body: shot.info.body, handle: handle, handleTy: handleTy, symbol: Rt.rtServiceShutdown)
+		stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), body: shot.info.body, handle: handle, handleTy: handleTy, symbol: stopEntry(HandleStop.stopShutdown))
 	end 'here'
 end 'lowerOneShot'
 
 // stateFinish is the finish of the service state type stateTy where it implements Ends, and noFunc where it does not.
 function stateFinish(p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID) returns ast.FuncID
-	if not ast.ends(p, tt: ms.types, reads: p.types, nt: stateTy) then return ast.noFunc
-	let finish = ast.finishOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: stateTy)
-	if finish == ast.noFunc then panic("ir: a service state that implements Ends has no finish")
-	return finish
+	return match ast.endingOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: stateTy) 'ending'
+		dropped gives ast.noFunc
+		finished(f) gives f
+		lacksFinish gives panic("ir: a service state that implements Ends has no finish, a refusal that hasSoundBody keeps from lowering")
+	end 'ending'
 end 'stateFinish'
 
 // endStateIf queues, after the stop of the service of handle, of the type handleTy, that closed its mailbox (closed), the

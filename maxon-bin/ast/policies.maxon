@@ -137,24 +137,64 @@ end 'messageCase'
 // isLibraryServiceType is whether t is the declaration of the library's service module of the name.
 export function isLibraryServiceType(p Project, tt TypeSlot, reads TypeTable, t TypeID, name String) returns bool
 	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
-	return match consumes libraryModuleNamed(p, name: libraryServiceModule) 'library'
-		some(holder) gives typeEntry(tt, reads: reads, t: origin).decl.module == holder and typeEntry(tt, reads: reads, t: origin).name == name
-		none gives false
-	end 'library'
+	return inLibraryServices(p, tt: tt, reads: reads, origin: origin) and typeEntry(tt, reads: reads, t: origin).name == name
 end 'isLibraryServiceType'
 
-// reachesLibraryInterface is whether the type have implements the interface of the library's service module of the name,
-// directly or through the interfaces it extends.
-export function reachesLibraryInterface(p Project, tt TypeSlot, reads TypeTable, have TypeID, name String) returns bool
-	if isLibraryServiceType(p, tt: tt, reads: reads, t: have, name: name) then return true
+// inLibraryServices is whether the library's service module declares the type origin.
+function inLibraryServices(p Project, tt TypeSlot, reads TypeTable, origin TypeID) returns bool
+	return match consumes libraryModuleNamed(p, name: libraryServiceModule) 'library'
+		some(holder) gives typeEntry(tt, reads: reads, t: origin).hasDecl and typeEntry(tt, reads: reads, t: origin).decl.module == holder
+		none gives false
+	end 'library'
+end 'inLibraryServices'
+
+// A LibraryInterface is what reachesLibraryInterface looks for among the interfaces of the library's service module: the one
+// of a name, or any of them.
+export union LibraryInterface
+	named(name String)
+	anyInterface
+end 'LibraryInterface'
+
+// reachesLibraryInterface is whether the type have is, or implements, the interface of the library's service module that want
+// names, directly or through the interfaces it extends. It reads the conformances of the declarations alone: an extension
+// gives none of them (E3994).
+export function reachesLibraryInterface(p Project, tt TypeSlot, reads TypeTable, have TypeID, want LibraryInterface) returns bool
 	let orig = typeEntry(tt, reads: reads, t: have).effectiveOrigin()
+	let hit = match want 'want'
+		named(name) gives isLibraryServiceType(p, tt: tt, reads: reads, t: have, name: name)
+		anyInterface gives typeKind(tt, reads: reads, t: orig) == TypeKind.interfaceTy and inLibraryServices(p, tt: tt, reads: reads, origin: orig)
+	end 'want'
+	if hit then return true
 	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'parents'
-		if reachesLibraryInterface(p, tt: tt, reads: reads, have: typeEntry(tt, reads: reads, t: orig).conformAt(i), name: name) 'hit'
+		if reachesLibraryInterface(p, tt: tt, reads: reads, have: typeEntry(tt, reads: reads, t: orig).conformAt(i), want: want) 'hit'
 			return true
 		end 'hit'
 	end 'parents'
 	return false
 end 'reachesLibraryInterface'
+
+// libraryRequirementNamed is the declaration of the interface that declares the requirement of the name a method of the type t
+// meets, where an interface that has the requirement reaches one of the library's service module (reachesLibraryInterface) and
+// is t or one its declaration implements, or none. It is the declaration, never an instance, so that a refusal names it alike
+// however t reaches it.
+// The compiler runs such a method for a service or a policy whatever the code that uses t says, so it reads it from t's
+// declaration alone.
+export function libraryRequirementNamed(p Project, tt TypeSlot, reads TypeTable, t TypeID, name String) returns Option with TypeID
+	let orig = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
+	if typeKind(tt, reads: reads, t: orig) == TypeKind.interfaceTy then return libraryRequirementIn(p, tt: tt, reads: reads, iface: orig, name: name)
+	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'conforms'
+		let found = libraryRequirementIn(p, tt: tt, reads: reads, iface: typeEntry(tt, reads: reads, t: orig).conformAt(i), name: name)
+		if found.isSome() then return found
+	end 'conforms'
+	return Option.none
+end 'libraryRequirementNamed'
+
+function libraryRequirementIn(p Project, tt TypeSlot, reads TypeTable, iface TypeID, name String) returns Option with TypeID
+	if not reachesLibraryInterface(p, tt: tt, reads: reads, have: iface, want: LibraryInterface.anyInterface) then return Option.none
+	let named = requirementsNamed(tt, reads: reads, iface: iface, name: name)
+	if named.count() == 0 then return Option.none
+	return Option.some(typeEntry(tt, reads: reads, t: named.get(0).iface).effectiveOrigin())
+end 'libraryRequirementIn'
 
 // answersBusy is whether a send of the message f may fail with busy: it has a reply and a policy other than Keep.
 export function answersBusy(f FuncEntry, voidTy TypeID) returns bool
@@ -245,7 +285,7 @@ export let sendErrorSuffix = "sendError"
 
 // stopsNow is whether the service type nt implements StopsNow, so stopNow() may end it with messages queued.
 export function stopsNow(p Project, tt TypeSlot, reads TypeTable, nt TypeID) returns bool
-	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, name: stopsNowName)
+	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, want: LibraryInterface.named(stopsNowName.clone()))
 end 'stopsNow'
 
 // Ends (docs/SUBSET.md, "Stops"): a service type that implements the library's Ends is given its state by its finish once it has
@@ -256,7 +296,7 @@ export let finishName = "finish"
 
 // ends is whether the service type nt implements Ends.
 export function ends(p Project, tt TypeSlot, reads TypeTable, nt TypeID) returns bool
-	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, name: endsName)
+	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, want: LibraryInterface.named(endsName.clone()))
 end 'ends'
 
 // finishOf is the finish of the type nt, which implements Ends: its instance method of the name, noFunc where it has none.
@@ -267,6 +307,22 @@ export function finishOf(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads Fu
 	end 'methods'
 	return noFunc
 end 'finishOf'
+
+// Ending is how the state of a service ends after its last behaviour: by its drop where its type does not implement Ends, by its
+// finish where it does, and lacksFinish where it implements Ends and declares no finish, which E3016 refused at its declaration.
+export union Ending
+	dropped
+	finished(f FuncID)
+	lacksFinish
+end 'Ending'
+
+// endingOf is how the state nt ends (Ending): a type that implements Ends needs its finish.
+export function endingOf(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns Ending
+	if not ends(p, tt: tt, reads: reads, nt: nt) then return Ending.dropped
+	let finish = finishOf(tt, reads: reads, ft: ft, funcReads: funcReads, nt: nt)
+	if finish == noFunc then return Ending.lacksFinish
+	return Ending.finished(finish)
+end 'endingOf'
 
 // isServiceFinish is whether the function f is the finish of a service whose type implements Ends.
 export function isServiceFinish(p Project, tt TypeSlot, reads TypeTable, f FuncEntry) returns bool

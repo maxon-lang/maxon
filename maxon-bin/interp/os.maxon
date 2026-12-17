@@ -510,9 +510,19 @@ function entryOsCreateDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	giveFlag(vm, x: x, b: __Builtins.directoryCreate(path))
 end 'entryOsCreateDirectory'
 
+function entryOsDeleteDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let path = try textPath(vm, f: f, x: x, index: 0)
+	try __Builtins.directoryDelete(path) otherwise (e) 'failed'
+		try errorWord(vm, f: f, x: x, word: directoryDeleteErrorWord(e))
+		return
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: 0)
+end 'entryOsDeleteDirectory'
+
 function entryOsList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try textPath(vm, f: f, x: x, index: 0)
-	let entries = try __Builtins.directoryList(path) otherwise (e) 'failed'
+	let suffix = try stringArg(vm, f: f, x: x, i: 1, what: "the end of the names listed")
+	let entries = try listedEnding(path, suffix: suffix) otherwise (e) 'failed'
 		try errorWord(vm, f: f, x: x, word: directoryListErrorWord(e))
 		return
 	end 'failed'
@@ -524,6 +534,21 @@ function entryOsList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let made = stringArray(vm, texts: texts)
 	giveRef(vm, x: x, o: made)
 end 'entryOsList'
+
+// listedEnding is the paths of the entries of the directory at path whose names end in suffix, as the native rt.os.list gives
+// them. The seed's library lists every entry, which is then kept by its name.
+function listedEnding(path String, suffix String) returns StringArray throws DirectoryListError
+	#if bootstrap(true)
+		let every = try __Builtins.directoryList(path)
+		var kept = StringArray.create(0)
+		for entry in every 'entries'
+			if ast.lastComponent(entry).endsWith(suffix) then kept.push(entry.clone())
+		end 'entries'
+		return kept
+	#else
+		return try __Builtins.directoryList(path, endingIn: suffix)
+	#endif
+end 'listedEnding'
 
 // The arguments of rt.os.run that are the child's deadline, at least 1 ms, and the addresses its output is stored at; rt.os.runIn
 // has the directory the child starts in at runDirectoryArg, before them.

@@ -806,7 +806,8 @@ end 'Array'
 ```
 
 An extension adds methods, static functions, static lets and conformances (`extension Dog implements Describable`) to a
-type from outside its body. Bounds are written `where T implements I`.
+type from outside its body, but no conformance to an interface of the library's `services` module, which a type's
+declaration says itself (E3994). Bounds are written `where T implements I`.
 
 ### Type aliases
 
@@ -1519,7 +1520,9 @@ end 'main'
 - A message takes and gives only what crosses: scalars, `String`, enums, handles, owned values moved in with `consumes`, and
   frozen values; a promise, a function value or a closure that captured an owner cannot (E3217, E3140). A service's state
   holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `wait`,
-  `shutdown` or `stopNow` (E3973).
+  `shutdown` or `stopNow` (E3973). An `extension` of a service adds no message, factory or `finish`, and an extension of
+  any type no conformance to `Ends`, `StopsNow` or an overload policy, nor a policy's `admit` or `shed` (E3994): declare
+  them in the type itself.
 - A mailbox has no capacity: a message kind may name an overload policy with `@policy` on the line above it.
 - A value that several threads read is `frozen with T`: `freeze(x)` consumes `x`, `share(f)` is another owner and `thaw(f)`
   a mutable deep copy. Reading a frozen value lends its contents; changing it is E3197. There is no `SharedValue`, no

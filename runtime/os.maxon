@@ -294,6 +294,9 @@ let infoNotReportedFlag = 4
 
 	let findDataNameOffset = 44
 
+	// findDataNameUnits is the room of WIN32_FIND_DATAW's name, in UTF-16 units, its terminator among them (MAX_PATH).
+	let findDataNameUnits = 260
+
 	// Where WIN32_FIND_DATAW, WIN32_FILE_ATTRIBUTE_DATA and BY_HANDLE_FILE_INFORMATION all hold the attributes (a DWORD) and the
 	// three FILETIMEs. The FILETIMEs sit at offsets that are not multiples of 8, which a word load on x64 does not mind.
 	let fileRecordAttributesOffset = 0
@@ -665,6 +668,36 @@ function pushBytes(array Count, address Count, length Count)
 	if length != 0 then copyBytes(address, target: room, count: length)
 	stringArrayPush(array, room: room, textLength: length)
 end 'pushBytes'
+
+// listsEntry is whether a listing of the names that end in suffix gives the entry whose UTF-8 name is the nameLength bytes at
+// name. The name is tested before any box is made, so an entry left out costs a listing no allocation, and what it allocates
+// follows the entries it gives alone, never the others a directory holds.
+function listsEntry(name Count, nameLength Count, suffix String) returns bool
+	let suffixLength = __Raw.stringLength(suffix)
+	if suffixLength > nameLength then return false
+	return bytesEqual(__Raw.wrappingAdd(name, right: __Raw.wrappingSub(nameLength, right: suffixLength)), other: __Raw.stringBytes(suffix), count: suffixLength)
+end 'listsEntry'
+
+// pushEntryPath puts a new string of the path joined to the UTF-8 name of an entry, the nameLength bytes at name, at the end of
+// an array of strings: a separator goes between them unless the path is empty or ends with one.
+function pushEntryPath(entries Count, path String, name Count, nameLength Count)
+	let pathLength = __Raw.stringLength(path)
+	let pathBytes = __Raw.stringBytes(path)
+	let separate = pathLength != 0 and not isPathSeparator(__Raw.loadByte(pathBytes, offset: __Raw.wrappingSub(pathLength, right: 1)) as Count)
+	var length = __Raw.wrappingAdd(pathLength, right: nameLength)
+	if separate then length = __Raw.wrappingAdd(length, right: 1)
+	let bytes = __Raw.stringRoom(length)
+	storeJoined(bytes, directory: pathBytes, directoryLength: pathLength, name: name, nameLength: nameLength, separate: separate)
+	stringArrayPush(entries, room: bytes, textLength: length)
+end 'pushEntryPath'
+
+// storeJoined writes at a target the bytes of a directory, a separator where separate is set and the bytes of a name.
+function storeJoined(target Count, directory Count, directoryLength Count, name Count, nameLength Count, separate bool)
+	if directoryLength != 0 then copyBytes(directory, target: target, count: directoryLength)
+	var at = directoryLength
+	if separate then at = storeNextByte(target, offset: at, value: pathSeparator)
+	if nameLength != 0 then copyBytes(name, target: __Raw.wrappingAdd(target, right: at), count: nameLength)
+end 'storeJoined'
 
 // nanosPerSecond is what a count of whole seconds is scaled to.
 let nanosPerSecond = 1000000000 as Count
@@ -2008,23 +2041,9 @@ end 'osReadBinary'
 		return units == 2 and unitAt(name, index: 0) == dotByte and unitAt(name, index: 1) == dotByte
 	end 'isDotEntry'
 
-	// pushEntryPath puts a new string of the path joined to the name of an entry at the end of an array of strings: a
-	// separator goes between them unless the path is empty or ends with one.
-	function pushEntryPath(entries Count, path String, name Count, units Count)
-		let pathLength = __Raw.stringLength(path)
-		let pathBytes = __Raw.stringBytes(path)
-		let separate = pathLength != 0 and not isPathSeparator(__Raw.loadByte(pathBytes, offset: __Raw.wrappingSub(pathLength, right: 1)) as Count)
-		if units >= textUnitLimit then panic("entry name too long to list")
-		let bytes = __Raw.stringRoom(__Raw.wrappingAdd(__Raw.wrappingAdd(pathLength, right: 1), right: units * maxUtf8BytesPerUnit))
-		if pathLength != 0 then copyBytes(pathBytes, target: bytes, count: pathLength)
-		var at = pathLength
-		if separate then at = storeNextByte(bytes, offset: at, value: pathSeparator)
-		at = __Raw.wrappingAdd(at, right: utf8FromUtf16(name, units: units, dst: __Raw.wrappingAdd(bytes, right: at)))
-		stringArrayPush(entries, room: bytes, textLength: at)
-	end 'pushEntryPath'
-
-	// osList is the path joined to the name of each entry of a directory, `.` and `..` left out, in the order Windows gives.
-	function osList(path String, errorAddress Count) returns Count
+	// osList is the path joined to the name of each entry of a directory whose name ends in suffix, `.` and `..` left out, in the
+	// order Windows gives. Each name is made UTF-8 in scratch of the listing's own, where listsEntry tests it.
+	function osList(path String, suffix String, errorAddress Count) returns Count
 		let pattern = concat(path, right: listPatternSuffix)
 		let widePattern = widePathOf(pattern)
 		let findData = allocUncounted(findDataBytes)
@@ -2039,15 +2058,20 @@ end 'osReadBinary'
 		freeUncounted(widePattern)
 		let entries = arrayNew()
 		let name = __Raw.wrappingAdd(findData, right: findDataNameOffset)
+		let utf8Name = allocUncounted(findDataNameUnits * maxUtf8BytesPerUnit)
 		var more = true
 		while more 'entries'
 			let units = wideLength(name)
-			if not isDotEntry(name, units: units) then pushEntryPath(entries, path: path, name: name, units: units)
+			if not isDotEntry(name, units: units) 'named'
+				let nameLength = utf8FromUtf16(name, units: units, dst: utf8Name)
+				if listsEntry(utf8Name, nameLength: nameLength, suffix: suffix) then pushEntryPath(entries, path: path, name: utf8Name, nameLength: nameLength)
+			end 'named'
 			enterBlocking()
 			more = dword(__Raw.callImport2("FindNextFileW", arg1: search, arg2: findData)) != 0
 			exitBlocking()
 		end 'entries'
 		_ = __Raw.callImport1("FindClose", arg1: search)
+		freeUncounted(utf8Name)
 		freeUncounted(findData)
 		succeed(errorAddress)
 		return entries

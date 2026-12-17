@@ -83,6 +83,64 @@ function interfaceStaticRefusal(kind String, name String) returns String
 	return "Unsupported: a `static {kind}` in an extension of the interface '{name}' — such an extension adds methods to the values of the types that implement '{name}', and a static belongs to no value; declare it in each type, or make it a function"
 end 'interfaceStaticRefusal'
 
+// A DeclaredPart is what the compiler reads of a type from its declaration alone, which an extension of the type may not add:
+// a service's message, factory and finish, a conformance to an interface of the library's service module or to one that
+// extends one, and a method that meets a requirement of such an interface that the declaration implements.
+union DeclaredPart
+	message(name String)
+	factory(name String)
+	finish
+	conformance(iface String)
+	requirement(name String, iface String)
+end 'DeclaredPart'
+
+// serviceMemberOf is the member of a service that the method fid, filed for an extension, would add, or none where it adds
+// none: a finish is any instance method of its name, and a message and a factory are what every walk of a service takes for
+// one.
+function serviceMemberOf(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Option with DeclaredPart
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	if not ast.isServiceType(ms.types, reads: p.types, t: entry.ownerTy) then return Option.none
+	if not entry.isStatic and entry.name == ast.finishName then return Option.some(DeclaredPart.finish)
+	if ast.isServiceMessage(ms.types, reads: p.types, f: entry) then return Option.some(DeclaredPart.message(entry.name.clone()))
+	if ast.isServiceFactory(ms.types, reads: p.types, f: entry) then return Option.some(DeclaredPart.factory(entry.name.clone()))
+	return Option.none
+end 'serviceMemberOf'
+
+// refuseDeclaredPart refuses, at off, the part that an extension of the type t adds (E3994).
+function refuseDeclaredPart(c Checker, p ast.Project, ms ast.ModuleState, part DeclaredPart, t ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
+	let added = match part 'part'
+		message(name) gives "the message '{name}'"
+		factory(name) gives "the factory '{name}'"
+		finish gives "a `finish`"
+		conformance(iface) gives "the conformance to `{iface}`"
+		requirement(name, iface) gives "the method '{name}', which meets a requirement of `{iface}`"
+	end 'part'
+	let typeName = nameOfType(p, ms: ms, t: t)
+	checkFail(c.modID, off: off, code: diag.errExtensionAddsDeclaredPart, msg: "An extension of '{typeName}' adds {added}: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in {declaredHome(p, ms: ms, t: t, typeName: typeName)}", errs: errs)
+end 'refuseDeclaredPart'
+
+// declaredHome is where a part that an extension of t may not add is declared instead: the service's or the type's
+// declaration, or for an interface, whose extension adds to every type that implements it, the declaration of each such type.
+function declaredHome(p ast.Project, ms ast.ModuleState, t ast.TypeID, typeName String) returns String
+	if ast.isServiceType(ms.types, reads: p.types, t: t) then return "`service {typeName}`"
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy then return "the declaration of each type that implements '{typeName}'"
+	return "the declaration of '{typeName}'"
+end 'declaredHome'
+
+// withoutLibraryInterfaces is the interfaces of an extension of nt that it may say nt implements: none that is, or extends, an
+// interface of the library's service module, which an extension refuses (E3994) and adds no conformance for.
+function withoutLibraryInterfaces(c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, interfaces ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeIDList
+	var kept = ast.TypeIDList.create(0)
+	for iface in interfaces 'each'
+		if ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface) 'library'
+			refuseDeclaredPart(c, p: p, ms: ms, part: DeclaredPart.conformance(nameOfType(p, ms: ms, t: iface)), t: nt, off: offsetOf(c, p: p, ms: ms, node: xd.id), errs: errs)
+			continue 'each'
+		end 'library'
+		kept.push(iface)
+	end 'each'
+	return kept
+end 'withoutLibraryInterfaces'
+
 // addExtensionMethod declares a method that an extension adds to the type nt, filed under key. The extension's 'where'
 // is the method's, before its own, where conditioned says the extension's was accepted: the method is one of the instances
 // whose type arguments meet it.
@@ -112,6 +170,12 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'ofInterface'
 	ms.tables.pushExtMethod(ast.ExtMethod.make(key, name: m.name.clone(), func: fid))
 	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, declared: declared, errs: errs)
+	let member = serviceMemberOf(p, ms: ms, fid: fid)
+	if member.isSome() 'serviceMember'
+		// The member is filed refused, so that a body that calls it is never lowered (ir.hasSoundBody).
+		refuseDeclaredPart(c, p: p, ms: ms, part: member.unwrap(), t: key, off: off, errs: errs)
+		ms.funcs.openEntry(fid).refused = true
+	end 'serviceMember'
 	if not conditioned then return
 	var conditional = 0 as Count
 	for i in 0 upto xd.whereList.count() 'conditions'
@@ -143,7 +207,8 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		return
 	end 'ofInterface'
 	let key = ast.extensionKey(p, ms: ms, t: nt).unwrap()
-	let interfaces = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, errs: errs)
+	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, errs: errs)
+	let interfaces = withoutLibraryInterfaces(c, p: p, ms: ms, xd: xd, nt: nt, interfaces: named, errs: errs)
 	var conditions = ast.ParamBoundList.create(0)
 	let conditioned = whereBounds(c, p: p, ms: ms, constraints: xd.whereList, site: WhereSite.extension, bounds: conditions, errs: errs)
 	if conditioned 'conforms'
@@ -233,6 +298,28 @@ function requireOnceInModule(mutates c Checker, p ast.Project, ms ast.ModuleStat
 	end 'earlier'
 	return true
 end 'requireOnceInModule'
+
+// refuseLibraryRequirementsMet refuses each method an extension of the module adds that meets a requirement of an interface of
+// the library's service module that the extended type's declaration implements (ast.libraryRequirementNamed, E3994), and files
+// it refused, so that a body that calls it is never lowered (ir.hasSoundBody). It runs once the module's declarations are
+// declared, the extended type's conformances among them, and before the declare stage ends, after which no entry it made is
+// written.
+function refuseLibraryRequirementsMet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	var refused = ast.FuncIDList.create(0)
+	for k in 0 upto ms.tables.partCount() 'parts'
+		for entry in ms.tables.extMethodsAt(k) 'each'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).refused or bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) then continue 'each'
+			let met = ast.libraryRequirementNamed(p, tt: ms.types, reads: p.types, t: entry.owner, name: entry.name)
+			if not met.isSome() then continue 'each'
+			let off = offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID)
+			refuseDeclaredPart(c, p: p, ms: ms, part: DeclaredPart.requirement(entry.name.clone(), iface: nameOfType(p, ms: ms, t: met.unwrap())), t: entry.owner, off: off, errs: errs)
+			refused.push(entry.func)
+		end 'each'
+	end 'parts'
+	for f in refused 'refused'
+		ms.funcs.openEntry(f).refused = true
+	end 'refused'
+end 'refuseLibraryRequirementsMet'
 
 // verifyExtensions refuses a method that an extension adds under the name of one the type's own body declares. The type may
 // be declared in another module, so this waits for the verify stage, when its methods are declared.

@@ -1985,6 +1985,1391 @@ refused b2
 kept a1
 ```
 
+### An extension adds no message, factory or finish of a service, and no service or policy interface
+
+A service's messages, its factories and its `finish` are the wire format and the life of the service its declaration
+owns, so every rule that holds them walks the declaration's body. An extension of a service, whichever module writes
+it, adds none of them: the message, the static factory and the `finish` are declared in the service. A helper that is
+no message, a static that returns another type, a typealias and a method with type parameters of its own stay legal.
+Nor does an extension of any type add what the compiler reads from its declaration alone: a conformance to an
+interface of the library's `services` module, or to one that extends one, and a method that meets a requirement of such
+an interface that the declaration implements.
+
+<!-- test: error.an-extension-message-of-a-service-is-refused -->
+An exported instance method of an extension is a message of the service it extends in every caller's eyes, and the
+service's own rules would never see it: this one awaits its own service while it holds it.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+extension Holder
+	export function ask(mutates self) returns Amount
+		print("ask: holding Holder\n")
+		self.n = try await self.handle.peek() otherwise 0
+		return self.n
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.ask() otherwise 0
+	print("main: {n}\n")
+	h.shutdown()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-message-of-a-service-is-refused.maxon:17:18: An extension of 'Holder' adds the message 'ask': a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+```
+
+<!-- test: error.an-extension-message-taking-a-mutable-array-is-refused -->
+The rule that a message's parameter crosses to the service never saw this one, so it would have let a `mutates` array
+go into the mailbox.
+```maxon
+export typealias Amount = int(0 to 1000000)
+
+export typealias Amounts = Array with Amount
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+extension Holder
+	export function take(mutates xs Amounts)
+		xs.push(1)
+	end 'take'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	var xs = Amounts.create(0)
+	try h.take(xs) otherwise ignore
+	h.shutdown()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-message-taking-a-mutable-array-is-refused.maxon:19:18: An extension of 'Holder' adds the message 'take': a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+```
+
+<!-- test: error.an-extension-factory-of-a-service-is-refused -->
+A static function of an extension that returns the service is a factory a `spawn` would call, and the checks of a
+service's factories never saw it.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+extension Holder
+	static function make() returns Self
+		return Self{n: 9}
+	end 'make'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.make()
+	h.shutdown()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-factory-of-a-service-is-refused.maxon:17:18: An extension of 'Holder' adds the factory 'make': a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+```
+
+<!-- test: error.an-extension-finish-of-a-service-that-implements-ends-is-refused -->
+The service says it implements `Ends`, and only a `finish` its own body declares is the one that runs when it stops.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+service Holder implements Ends
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+extension Holder
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	h.shutdown()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.an-extension-finish-of-a-service-that-implements-ends-is-refused.maxon:4:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
+  - finish() returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
+error E3994: specs/services/error.an-extension-finish-of-a-service-that-implements-ends-is-refused.maxon:17:11: An extension of 'Holder' adds a `finish`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+```
+
+<!-- test: error.an-extension-finish-of-a-service-that-does-not-implement-ends-is-refused -->
+A service that does not implement `Ends` is not finished by a method of that name either, so the extension's would be
+a method no stop ever runs.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+extension Holder
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	h.shutdown()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-finish-of-a-service-that-does-not-implement-ends-is-refused.maxon:17:11: An extension of 'Holder' adds a `finish`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+```
+
+<!-- test: error.an-extension-that-makes-a-service-implement-ends-is-refused -->
+`Ends` is the contract of the finish a service's declaration owns, so an extension may not give the service that
+conformance, however the body's `finish` is written.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Holder'
+
+extension Holder implements Ends
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	h.shutdown()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-that-makes-a-service-implement-ends-is-refused.maxon:20:11: An extension of 'Holder' adds the conformance to `Ends`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+```
+
+<!-- test: error.an-extension-of-a-service-of-another-module-adds-no-message -->
+The module that writes the extension is not the service's, and its message is as much refused there as in the
+service's own module.
+```maxon
+// --- file: sub/holder.maxon
+export typealias Amount = int(0 to 1000000)
+
+export service Holder
+	var n as Amount
+
+	export static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+// --- file: main.maxon
+extension sub.Holder
+	export function ask() returns sub.Amount
+		return try await self.handle.peek() otherwise 0
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn sub.Holder.create()
+	let n = try await h.ask() otherwise 0
+	print("main: {n}\n")
+	h.shutdown()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-of-a-service-of-another-module-adds-no-message.maxon:19:18: An extension of 'Holder' adds the message 'ask': a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+```
+
+<!-- test: an-extension-of-a-service-may-add-a-helper-a-typealias-and-a-static-of-another-type -->
+A method that is not exported is no message, a static that returns another type is no factory, and a typealias is
+neither: the service's own code reaches them, and a caller reaches the static.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+type Gauge
+	let level as Amount
+
+	static function make(level Amount) returns Self
+		return Self{level: level}
+	end 'make'
+end 'Gauge'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function doubled() returns Amount
+		return try self.twice() as Amount otherwise 0
+	end 'doubled'
+end 'Holder'
+
+extension Holder
+	typealias Reading = int(0 to 2000000)
+
+	function twice() returns Reading
+		return self.n + self.n
+	end 'twice'
+
+	static function gauge() returns Gauge
+		return Gauge.make(5)
+	end 'gauge'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let d = try await h.doubled() otherwise 0
+	print("{d} {Holder.gauge().level}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```stdout
+6 5
+```
+```exitcode
+0
+```
+
+<!-- test: an-extension-method-of-a-service-with-type-parameters-of-its-own-is-no-message -->
+A method with type parameters of its own is no message even where it is exported, so an extension may add one that
+the service's own code calls.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function viaEcho() returns Amount
+		return self.echo(self.n)
+	end 'viaEcho'
+end 'Holder'
+
+extension Holder
+	public function echo(consumes x T) uses T returns T
+		return x
+	end 'echo'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.viaEcho() otherwise 0
+	print("{n}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```stdout
+3
+```
+```exitcode
+0
+```
+
+<!-- test: an-extension-of-an-interface-a-service-implements-adds-a-method-to-it -->
+An extension of the interface adds to every type that implements it and to no service's declaration: the service
+calls the method as its own.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+interface Sized
+	function size() returns Amount
+end 'Sized'
+
+extension Sized
+	function twiceSize() returns Amount
+		return try self.size() + self.size() otherwise 0
+	end 'twiceSize'
+end 'Sized'
+
+service Holder implements Sized
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 4}
+	end 'create'
+
+	function size() returns Amount
+		return self.n
+	end 'size'
+
+	export function bigger() returns Amount
+		return self.twiceSize()
+	end 'bigger'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.bigger() otherwise 0
+	print("{n}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```stdout
+8
+```
+```exitcode
+0
+```
+
+<!-- test: error.an-extension-method-that-meets-a-requirement-is-no-message-of-the-interface-handle -->
+A method that is not exported may meet a requirement of an interface the service implements, from an extension, but it
+is no message, so the service's handle cannot become the interface's handle: a send through it would reach no message.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+extension Holder
+	function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let l = h.handle as Logger.handle
+	let n = try await l.level() otherwise 0
+	print("{n}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3136: specs/services/error.an-extension-method-that-meets-a-requirement-is-no-message-of-the-interface-handle.maxon:28:19: `interface Logger` requires `level`, and `service Holder` implements it in an extension, not as an `export` or `public` method of the service — so it is not a message of `Holder`, and `Logger.handle` cannot send it to every service behind it. Declare `level` in `service Holder` as an `export` or `public` instance method
+```
+
+<!-- test: an-extension-method-that-meets-a-requirement-serves-the-service-s-own-code -->
+The same service, never made the interface's handle, compiles: the extension's method meets the requirement and the
+service's own message calls it.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.level()
+	end 'peek'
+end 'Holder'
+
+extension Holder
+	function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.peek() otherwise 0
+	print("{n}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```stdout
+3
+```
+```exitcode
+0
+```
+
+<!-- test: error.an-exported-extension-method-that-meets-a-requirement-is-refused -->
+Exported, the extension's method would be a message no walk of the service holds, so it is refused, and the interface's
+handle made of the service's handle has nothing to send for the requirement.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+extension Holder
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let l = h.handle as Logger.handle
+	let n = try await l.level() otherwise 0
+	print("{n}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-exported-extension-method-that-meets-a-requirement-is-refused.maxon:21:18: An extension of 'Holder' adds the message 'level': a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+```
+
+<!-- test: error.an-extension-that-makes-a-service-stop-at-once-is-refused -->
+Whether a service stops at once is read from its declaration, which types every await of its replies: an extension may
+not give it `StopsNow`, nor make its handle a `StopsNow.handle` that stops it.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function slow() returns Amount
+		return self.n
+	end 'slow'
+end 'Holder'
+
+extension Holder implements StopsNow
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let first = try h.slow() otherwise panic("send")
+	let s = h.handle as StopsNow.handle
+	s.stopNow()
+	let a = await first
+	print("{a}\n")
+	h.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-that-makes-a-service-stop-at-once-is-refused.maxon:16:11: An extension of 'Holder' adds the conformance to `StopsNow`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+error E3005: specs/services/error.an-extension-that-makes-a-service-stop-at-once-is-refused.maxon:22:19: 'Holder' does not implement 'stdlib.services.StopsNow', so its handle is no handle of 'stdlib.services.StopsNow': declare 'service Holder implements stdlib.services.StopsNow'
+```
+
+<!-- test: error.an-extension-conformance-to-an-interface-that-extends-stopsnow-is-refused -->
+An interface that extends `StopsNow` carries it: an extension may not give a service that conformance either.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+interface Stoppable extends StopsNow
+end 'Stoppable'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function slow() returns Amount
+		return self.n
+	end 'slow'
+end 'Holder'
+
+extension Holder implements Stoppable
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let first = try h.slow() otherwise panic("send")
+	let s = h.handle as Stoppable.handle
+	s.stopNow()
+	let a = await first
+	print("{a}\n")
+	h.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-conformance-to-an-interface-that-extends-stopsnow-is-refused.maxon:19:11: An extension of 'Holder' adds the conformance to `Stoppable`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
+error E3005: specs/services/error.an-extension-conformance-to-an-interface-that-extends-stopsnow-is-refused.maxon:25:19: 'Holder' does not implement 'Stoppable', so its handle is no handle of 'Stoppable': declare 'service Holder implements Stoppable'
+```
+
+<!-- test: error.an-extension-shed-of-a-shedding-policy-is-refused -->
+A send runs its policy's `shed` whatever the code that sends sees, so the policy's declaration has it: an extension of a
+type that implements `SheddingPolicy` may not add it.
+```maxon
+service Feed
+	var sampler as Halve
+	var seen as Count
+
+	static function create() returns Self
+		return Self{sampler: Halve.create(), seen: 0}
+	end 'create'
+
+	@policy self.sampler
+	export function sample(mutates self, n Count)
+		self.seen = n
+	end 'sample'
+end 'Feed'
+
+type Halve implements SheddingPolicy with Feed.Message
+	var dropped as Count
+
+	static function create() returns Self
+		return Self{dropped: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Feed.Message) returns Admission
+		return Admission.refuse
+	end 'admit'
+end 'Halve'
+
+extension Halve
+	function shed(mutates self, pending PendingView with Feed.Message)
+		print("shed\n")
+		for i in 0 upto pending.count / 2 'half'
+			try pending.shed(i) otherwise return
+			self.dropped = try self.dropped + 1 otherwise 0
+		end 'half'
+	end 'shed'
+end 'Halve'
+
+function main() returns ExitCode
+	let f = spawn Feed.create()
+	try f.sample(2) otherwise ignore
+	f.handle.shutdown()
+	f.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refused.maxon:16:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
+  - shed(pending PendingView with Feed.Message) returns void: an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
+error E3994: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refused.maxon:29:11: An extension of 'Halve' adds the method 'shed', which meets a requirement of `SheddingPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
+```
+
+<!-- test: error.an-extension-admit-of-an-overload-policy-is-refused -->
+The same holds for the `admit` of a type that implements `OverloadPolicy`.
+```maxon
+service Feed
+	var sampler as Gate
+	var seen as Count
+
+	static function create() returns Self
+		return Self{sampler: Gate.create(), seen: 0}
+	end 'create'
+
+	@policy self.sampler
+	export function sample(mutates self, n Count)
+		self.seen = n
+	end 'sample'
+end 'Feed'
+
+type Gate implements OverloadPolicy with Feed.Message
+	var turned as Count
+
+	static function create() returns Self
+		return Self{turned: 0}
+	end 'create'
+end 'Gate'
+
+extension Gate
+	static function admit(arrival Arrival, message Feed.Message) returns Admission
+		return Admission.refuse
+	end 'admit'
+end 'Gate'
+
+function main() returns ExitCode
+	let f = spawn Feed.create()
+	try f.sample(2) otherwise ignore
+	f.handle.shutdown()
+	f.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.an-extension-admit-of-an-overload-policy-is-refused.maxon:16:6: Partial interface implementation: type 'Gate' is missing 1 method(s):
+  - static admit(arrival Arrival, message Feed.Message) returns Admission: an extension's 'admit' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Gate'
+error E3994: specs/services/error.an-extension-admit-of-an-overload-policy-is-refused.maxon:25:18: An extension of 'Gate' adds the method 'admit', which meets a requirement of `OverloadPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Gate'
+```
+
+<!-- test: error.an-extension-that-makes-a-policy-shed-is-refused -->
+How a policy treats a message is read from its declaration: an extension may not make an `OverloadPolicy` a
+`SheddingPolicy`, which its sends would never shed for.
+```maxon
+service Feed
+	var sampler as Halve
+	var seen as Count
+
+	static function create() returns Self
+		return Self{sampler: Halve.create(), seen: 0}
+	end 'create'
+
+	@policy self.sampler
+	export function sample(mutates self, n Count)
+		self.seen = n
+	end 'sample'
+end 'Feed'
+
+type Halve implements OverloadPolicy with Feed.Message
+	var dropped as Count
+
+	static function create() returns Self
+		return Self{dropped: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Feed.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'Halve'
+
+extension Halve implements SheddingPolicy with Feed.Message
+	function shed(mutates self, pending PendingView with Feed.Message)
+		print("shed\n")
+	end 'shed'
+end 'Halve'
+
+function main() returns ExitCode
+	let f = spawn Feed.create()
+	try f.sample(2) otherwise ignore
+	f.handle.shutdown()
+	f.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-that-makes-a-policy-shed-is-refused.maxon:28:11: An extension of 'Halve' adds the conformance to `SheddingPolicy with Feed.Message`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
+```
+
+<!-- test: error.an-extension-in-another-module-that-makes-a-policy-shed-is-refused -->
+Nor may an extension in another module, whose sends of the service would see the policy otherwise than its own module.
+```maxon
+// --- file: sub/feed.maxon
+export service Feed
+	var sampler as Halve
+	var seen as Count
+
+	export static function create() returns Self
+		return Self{sampler: Halve.create(), seen: 0}
+	end 'create'
+
+	@policy self.sampler
+	export function sample(mutates self, n Count)
+		self.seen = n
+	end 'sample'
+end 'Feed'
+
+export type Halve implements OverloadPolicy with Feed.Message
+	export var dropped as Count
+
+	export static function create() returns Self
+		return Self{dropped: 0}
+	end 'create'
+
+	export static function admit(arrival Arrival, message Feed.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'Halve'
+
+// --- file: main.maxon
+extension sub.Halve implements SheddingPolicy with sub.Feed.Message
+	function shed(mutates self, pending PendingView with sub.Feed.Message)
+		print("shed\n")
+	end 'shed'
+end 'Halve'
+
+function main() returns ExitCode
+	let f = spawn sub.Feed.create()
+	try f.sample(2) otherwise ignore
+	f.handle.shutdown()
+	f.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-in-another-module-that-makes-a-policy-shed-is-refused.maxon:30:11: An extension of 'Halve' adds the conformance to `SheddingPolicy with Feed.Message`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
+```
+
+<!-- test: error.an-extension-of-ends-adds-no-finish -->
+An extension of an interface adds its methods to every type that implements the interface, so an extension of `Ends`, or
+of an interface that is or extends one of the library's `services` module, may not add a method that meets one of its
+requirements: the type's declaration declares it, and one that does not lacks it.
+```maxon
+typealias Count = int(0 to 1000)
+
+extension Ends
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Ends'
+
+service Holder implements Ends
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.n = 1
+	end 'bump'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	try h.bump() otherwise ignore
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-of-ends-adds-no-finish.maxon:5:11: An extension of 'Ends' adds the method 'finish', which meets a requirement of `Ends`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of each type that implements 'Ends'
+error E3016: specs/services/error.an-extension-of-ends-adds-no-finish.maxon:10:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
+  - finish() returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
+```
+
+<!-- test: error.an-extension-of-an-interface-that-extends-ends-adds-no-finish -->
+The same holds for an interface that extends `Ends`.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Finisher extends Ends, Droppable
+	function tag() returns Count
+end 'Finisher'
+
+extension Finisher
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Finisher'
+
+service Holder implements Finisher
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.n = 1
+	end 'bump'
+
+	function tag() returns Count
+		return 1
+	end 'tag'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	try h.bump() otherwise ignore
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-of-an-interface-that-extends-ends-adds-no-finish.maxon:9:11: An extension of 'Finisher' adds the method 'finish', which meets a requirement of `Ends`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of each type that implements 'Finisher'
+error E3016: specs/services/error.an-extension-of-an-interface-that-extends-ends-adds-no-finish.maxon:14:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
+  - finish() returns void (from Ends): an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
+```
+
+<!-- test: error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed -->
+And for an interface that extends `SheddingPolicy`, whose `shed` a send's queue runs.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface MyShed extends SheddingPolicy with Feed.Message
+end 'MyShed'
+
+extension MyShed
+	function shed(mutates self, pending PendingView with Feed.Message)
+		print("shed\n")
+	end 'shed'
+end 'MyShed'
+
+service Feed
+	var sampler as Halve
+	var seen as Count
+
+	static function create() returns Self
+		return Self{sampler: Halve.create(), seen: 0}
+	end 'create'
+
+	@policy self.sampler
+	export function sample(mutates self, n Count)
+		self.seen = n
+	end 'sample'
+end 'Feed'
+
+type Halve implements MyShed
+	var dropped as Count
+
+	static function create() returns Self
+		return Self{dropped: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Feed.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'Halve'
+
+function main() returns ExitCode
+	let f = spawn Feed.create()
+	try f.sample(2) otherwise ignore
+	f.handle.shutdown()
+	f.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3994: specs/services/error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed.maxon:8:11: An extension of 'MyShed' adds the method 'shed', which meets a requirement of `SheddingPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of each type that implements 'MyShed'
+error E3016: specs/services/error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed.maxon:27:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
+  - shed(pending PendingView with Feed.Message) returns void (from SheddingPolicy): an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
+```
+
+<!-- test: error.a-shed-from-an-extension-of-another-interface-meets-no-requirement-of-a-shedding-policy -->
+A method that an extension of another interface the type implements adds meets no requirement of a library interface
+either: the policy's declaration lacks `shed`.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Shedder
+	function tag() returns Count
+end 'Shedder'
+
+extension Shedder
+	function shed(mutates self, pending PendingView with Feed.Message)
+		print("shed\n")
+	end 'shed'
+end 'Shedder'
+
+service Feed
+	var sampler as Halve
+	var seen as Count
+
+	static function create() returns Self
+		return Self{sampler: Halve.create(), seen: 0}
+	end 'create'
+
+	@policy self.sampler
+	export function sample(mutates self, n Count)
+		self.seen = n
+	end 'sample'
+end 'Feed'
+
+type Halve implements Shedder, SheddingPolicy with Feed.Message
+	var dropped as Count
+
+	static function create() returns Self
+		return Self{dropped: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Feed.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function tag() returns Count
+		return 1
+	end 'tag'
+end 'Halve'
+
+function main() returns ExitCode
+	let f = spawn Feed.create()
+	try f.sample(2) otherwise ignore
+	f.handle.shutdown()
+	f.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.a-shed-from-an-extension-of-another-interface-meets-no-requirement-of-a-shedding-policy.maxon:28:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
+  - shed(pending PendingView with Feed.Message) returns void: an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
+```
+
+<!-- test: error.a-finish-from-an-extension-of-another-interface-meets-no-requirement-of-ends -->
+Nor does a `finish` that an extension of another interface the service implements adds meet `Ends`'s.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Finisher extends Droppable
+	function tag() returns Count
+end 'Finisher'
+
+extension Finisher
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Finisher'
+
+service Holder implements Ends, Finisher
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.n = 1
+	end 'bump'
+
+	function tag() returns Count
+		return 1
+	end 'tag'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	try h.bump() otherwise ignore
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.a-finish-from-an-extension-of-another-interface-meets-no-requirement-of-ends.maxon:14:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
+  - finish() returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
+```
+
+<!-- test: an-extension-of-an-interface-that-extends-ends-may-add-a-helper -->
+An extension of such an interface may add a method that meets none of its requirements, and a type that declares its own
+`finish` meets `Ends` whatever the extensions of its interfaces add.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Finisher extends Ends, Droppable
+	function tag() returns Count
+end 'Finisher'
+
+extension Finisher
+	function doubled() returns Count
+		return try self.tag() * 2 otherwise 0
+	end 'doubled'
+end 'Finisher'
+
+service Holder implements Finisher
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.n = self.doubled()
+	end 'bump'
+
+	function tag() returns Count
+		return 3
+	end 'tag'
+
+	function finish(consumes self)
+		print("finish {self.n}\n")
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	try h.bump() otherwise ignore
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```stdout
+finish 6
+```
+```exitcode
+0
+```
+
+<!-- test: an-extension-may-give-a-service-another-interface-and-a-policy-a-helper -->
+A conformance to an interface of the program's own, and a method that meets no requirement of the library's, stay legal
+in an extension of a service or of a policy.
+```maxon
+typealias Amount = int(0 to 1000000)
+
+interface Sized
+	function size() returns Amount
+end 'Sized'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function size() returns Amount
+		return self.n
+	end 'size'
+end 'Holder'
+
+extension Holder implements Sized
+end 'Holder'
+
+type Gate implements OverloadPolicy with Holder.Message
+	var turned as Count
+
+	static function create() returns Self
+		return Self{turned: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Holder.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'Gate'
+
+extension Gate
+	function turns() returns Count
+		return self.turned
+	end 'turns'
+end 'Gate'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let s = h.handle as Sized.handle
+	let n = try await s.size() otherwise 0
+	print("{n} {Gate.create().turns()}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```stdout
+3 0
+```
+```exitcode
+0
+```
+
+### Code that reaches a refused declaration is not lowered
+
+A declaration an error refused may lack what code that uses it needs: a state that says it implements Ends and declares
+no `finish`, a policy that lacks `shed`, a message an extension adds, a type an extension in another module says
+implements an interface it does not meet. The error at the declaration is the one
+reported; a body that reaches it, by a type it holds or a call it makes, is checked as any other, and a lint past the
+failure lowers no such body.
+
+<!-- test: error.a-shutdown-of-a-service-whose-state-lacks-its-finish-reports-its-declaration -->
+The shutdown ends the state by its `finish`, which the state lacks.
+```maxon
+typealias Amount = int(0 to 1000)
+
+service Holder implements Ends
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+function ender(consumes h Holder.owner)
+	h.shutdown()
+end 'ender'
+
+function main() returns ExitCode
+	ender(spawn Holder.create())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.a-shutdown-of-a-service-whose-state-lacks-its-finish-reports-its-declaration.maxon:4:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
+  - finish() returns void
+```
+
+<!-- test: error.an-owner-dropped-whose-state-lacks-its-finish-reports-its-declaration -->
+The owner's drop stops the service and ends its state by its `finish`, which the state lacks.
+```maxon
+typealias Amount = int(0 to 1000)
+
+service Holder implements Ends
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.peek() otherwise 0
+	print("{n}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.an-owner-dropped-whose-state-lacks-its-finish-reports-its-declaration.maxon:4:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
+  - finish() returns void
+```
+
+<!-- test: error.a-send-under-a-shedding-policy-that-lacks-shed-reports-its-declaration -->
+The send runs the policy's `admit`, and its queue the policy's `shed`, which the policy lacks.
+```maxon
+service Feed
+	var sampler as Halve
+	var seen as Count
+
+	static function create() returns Self
+		return Self{sampler: Halve.create(), seen: 0}
+	end 'create'
+
+	@policy self.sampler
+	export function sample(mutates self, n Count)
+		self.seen = n
+	end 'sample'
+end 'Feed'
+
+type Halve implements SheddingPolicy with Feed.Message
+	var dropped as Count
+
+	static function create() returns Self
+		return Self{dropped: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Feed.Message) returns Admission
+		return Admission.refuse
+	end 'admit'
+end 'Halve'
+
+function main() returns ExitCode
+	let f = spawn Feed.create()
+	try f.sample(2) otherwise ignore
+	f.handle.shutdown()
+	f.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.a-send-under-a-shedding-policy-that-lacks-shed-reports-its-declaration.maxon:16:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
+  - shed(pending PendingView with Feed.Message) returns void
+```
+
+<!-- test: error.a-use-of-a-type-an-extension-in-another-module-fails-to-conform-reports-the-extension -->
+An extension in the module that uses the type, of a type another module declares, says the type implements an interface
+whose requirement it lacks; the generic call that reaches the requirement is not lowered.
+```maxon
+// --- file: sub/box.maxon
+export type Box
+	export var n as Count
+
+	export static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+end 'Box'
+
+// --- file: main.maxon
+interface Sized
+	function size() returns Count
+end 'Sized'
+
+extension sub.Box implements Sized
+end 'Box'
+
+function shown(x T) uses T returns Count where T implements Sized
+	return x.size()
+end 'shown'
+
+function main() returns ExitCode
+	let b = sub.Box.create()
+	print("{shown(b)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.a-use-of-a-type-an-extension-in-another-module-fails-to-conform-reports-the-extension.maxon:16:11: Partial interface implementation: type 'Box' is missing 1 method(s):
+  - size() returns Count
+```
+
+<!-- test: error.a-sound-body-that-loops-is-lowered-past-a-failure-elsewhere -->
+A `for` over a range walks no iteration protocol, so it calls nothing an error could have refused: the sound body that
+holds it, beside a function with an error, is read as any other.
+```maxon
+function total(n Count) returns Count
+	var s = 0 as Count
+	for i in 0 upto n 'each'
+		s = try s + i otherwise 0
+	end 'each'
+	return s
+end 'total'
+
+function broken() returns Count
+	return "x"
+end 'broken'
+
+function main() returns ExitCode
+	print("{total(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/services/error.a-sound-body-that-loops-is-lowered-past-a-failure-elsewhere.maxon:11:2: Cannot return 'String' from function declared to return 'Count'
+```
+
+<!-- test: error.a-call-that-takes-a-default-spawning-a-refused-service-reports-its-declaration -->
+A call that leaves an argument to its default runs the default where it calls: the default here spawns a service whose
+state lacks its `finish`, so the caller reaches the refused declaration though none of its own text names it.
+```maxon
+typealias Amount = int(0 to 1000)
+
+service Holder implements Ends
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.n = 1
+	end 'bump'
+end 'Holder'
+
+function f(consumes o Holder.owner = spawn Holder.create()) returns Amount
+	o.handle.shutdown()
+	o.wait()
+	return 1
+end 'f'
+
+function main() returns ExitCode
+	let x = f()
+	print("{x}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/services/error.a-call-that-takes-a-default-spawning-a-refused-service-reports-its-declaration.maxon:4:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
+  - finish() returns void
+```
+
+<!-- test: error.a-call-that-takes-a-default-calling-a-refused-function-reports-its-declaration -->
+The default calls a function whose signature an error refused.
+```maxon
+typealias Amount = int(0 to 1000)
+
+function bad(x Nope) returns Amount
+	return 1
+end 'bad'
+
+function f(n Amount = bad(1)) returns Amount
+	return n
+end 'f'
+
+function main() returns ExitCode
+	let x = f()
+	print("{x}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: specs/services/error.a-call-that-takes-a-default-calling-a-refused-function-reports-its-declaration.maxon:4:16: Unknown type 'Nope'
+```
+
 ### A bounded mailbox, and a send that fails
 
 A mailbox holds at most its capacity, `DefaultMailboxCapacity` (1024) unless `spawn(capacity: n)` names one.

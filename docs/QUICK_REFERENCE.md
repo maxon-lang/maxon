@@ -1440,7 +1440,7 @@ its owners and waits for them.
 
 - A send is a throwing call: `try h.m(x) otherwise …`, `try await h.m(x)` for a reply. A send fails with `serviceStopped` only once the service has stopped; a mailbox has no capacity, and the runtime slows a sender of a service that is behind, or an `@policy` on a message says what becomes of its work (`Keep`, `Latest`, `DropNewest`, …, the library's `services` module).
 - A message takes and gives only what crosses between threads (E3217, E3140): owned values move in, frozen values are shared. A value that cannot be dropped is taken `consumes` (E3966). A message that returns or throws, sent as a statement, is E3190; `_ = try h.m(x)` discards its reply.
-- A service's state holds no promise (E3216) and implements `Ends` where it holds a value that cannot be dropped (E3956). A message or a factory that waits on another party is E3221. A service declares no `wait`, `shutdown` or `stopNow` of its own (E3973); a factory is called by a spawn alone (E3972); `spawn` of a `type` is E3134.
+- A service's state holds no promise (E3216) and implements `Ends` where it holds a value that cannot be dropped (E3956). A message or a factory that waits on another party is E3221. A service declares no `wait`, `shutdown` or `stopNow` of its own (E3973); a factory is called by a spawn alone (E3972); an `extension` of a service adds no message, factory or `finish`, and no extension adds a conformance to `Ends`, `StopsNow` or an overload policy, or a policy's `admit` or `shed` (E3994); `spawn` of a `type` is E3134.
 - `self.handle` (a message's handle to its own service), `self.stop()` and `reply.later()` are written in a service only.
 
 ### Parallel loops

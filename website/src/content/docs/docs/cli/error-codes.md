@@ -1481,7 +1481,7 @@ The policy an '@policy' annotation names is both a CoalescingPolicy and a Sheddi
 
 ### E3952 — `stopNowUndeclared`
 
-A stopNow() stops a service whose type does not implement StopsNow, whose senders' awaits are not told they may fail with serviceStopped.
+A stopNow() stops a service whose type does not implement StopsNow, or goes through the handle of an interface that does not extend it, so the senders' awaits are not told they may fail with serviceStopped.
 
 ### E3953 — `selfHandleOffMessage`
 
@@ -1642,6 +1642,10 @@ An operand of a \_\_Raw intrinsic that the machine takes as an immediate, or the
 ### E3993 — `hostImport`
 
 A \_\_Raw.callImport call names a library function that the target's system has no import row for, or a variadic function of macOS with fewer words than its fixed ones. An executable imports only the functions listed in the import rows of maxon-bin/backend/abi.tsv, for kernel32 on Windows and libSystem on macOS, so that a name no row lists would fail at link time. Add the row (`import<TAB>system<TAB>name<TAB>fixed`, where fixed is `-` except for a variadic function of macOS, whose fixed words it counts) and run the generators (`gate generate`); or call a function that has one. A variadic function takes at least its fixed words: give the call that many arguments, which the message counts.
+
+### E3994 — `extensionAddsDeclaredPart`
+
+An `extension` adds what the compiler reads from a type's own declaration alone: to a service, a message (an exported or public instance method with no type parameters of its own), a static factory (a static function that returns the service) or a `finish` (any instance method of that name); to any type, a conformance to an interface of the library's `services` module (Ends, StopsNow, OverloadPolicy, CoalescingPolicy, SheddingPolicy) or to an interface that extends one, or a method that meets a requirement of such an interface that the type's declaration implements (a policy's `admit` or `shed`, a `finish`); and an extension of such an interface, which adds its methods to every type that implements it, may not add a method that meets one of its requirements. A service's messages are a wire format its declaration owns, its factories are the ways it starts and its `finish` is how it ends; whether it stops at once, how it ends and how a policy treats a message are read from the declaration too, and the compiler runs those methods whatever the code that uses the type sees, so every rule that holds them (E3221, E3217, E3956, E3972, E3947 and the rest) reads the declaration alone, and an extension, in the type's module or another, adds none of them: a requirement of such an interface is met by a method of the type's declaration alone, and a type whose declaration lacks it is E3016 whatever its extensions or those of its interfaces add. Declare the message, the factory, the `finish`, the `admit` or the `shed` in the declaration itself (for an extension of an interface, in the declaration of each type that implements it), and write the `implements` there. An extension may add a method that is not exported, a static function that returns another type, a typealias, a method with type parameters of its own, and a conformance to any other interface.
 
 ## IR (E4xxx)
 

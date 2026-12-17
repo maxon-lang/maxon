@@ -426,13 +426,14 @@ function recordMethodCall(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return p.builtins.voidTy
 end 'recordMethodCall'
 
-// requireStopsNow refuses a stopNow() of a service whose type does not implement StopsNow (E3952): the senders of such a type
-// await its replies as if its queued messages always ran, which stopNow() would drop.
+// requireStopsNow refuses a stopNow() of a service whose type, or through an interface handle whose interface, does not reach
+// StopsNow (E3952): the senders of such a type await its replies as if its queued messages always ran, which stopNow() would
+// drop. Every service behind the handle of an interface that extends StopsNow implements it.
 function requireStopsNow(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if ast.stopsNow(p, tt: ms.types, reads: p.types, nt: state) then return true
 	let stateName = nameOfType(p, ms: ms, t: state)
 	if ast.typeKind(ms.types, reads: p.types, t: state) == ast.TypeKind.interfaceTy 'interface'
-		failAt(c, p: p, ms: ms, node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on the service behind '{stateName}.handle', whose senders through it await their replies as if they always ran, since no requirement of '{stateName}' fails with serviceStopped: stop it at once through its own handle, whose type implements StopsNow, or with shutdown(), which runs the queued messages first", errs: errs)
+		failAt(c, p: p, ms: ms, node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on the service behind '{stateName}.handle', whose senders through it await their replies as if they always ran, since '{stateName}' does not extend StopsNow: declare 'interface {stateName} extends StopsNow', so that every service behind its handle implements StopsNow, stop it at once through its own handle, whose type implements StopsNow, or stop it with shutdown(), which runs the queued messages first", errs: errs)
 		return false
 	end 'interface'
 	failAt(c, p: p, ms: ms, node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on '{stateName}', whose senders await their replies as if they always ran, since '{stateName}' does not implement StopsNow: declare '{declarationWord(p, ms: ms, t: state)} {stateName} implements StopsNow', which tells each await of its replies that it may fail with serviceStopped, or stop it with shutdown() (self.stop() in a message), which runs the queued messages first", errs: errs)
@@ -961,9 +962,11 @@ end 'verifyHolders'
 function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, mutates errs diag.ErrorList)
 	let orig = ast.originOf(ms.types, reads: p.types, t: state)
 	var finish = ast.noFunc
-	if ast.ends(p, tt: ms.types, reads: p.types, nt: state) 'ends'
-		finish = ast.finishOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: state)
-	end 'ends'
+	match ast.endingOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: state) 'ending'
+		finished(f) then finish = f
+		dropped then break
+		lacksFinish then break
+	end 'ending'
 	for j in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).methods.count() 'methods'
 		let method = ast.typeEntry(ms.types, reads: p.types, t: orig).methodAt(j).func
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()

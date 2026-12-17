@@ -2127,7 +2127,9 @@
   with that reason.
 
 - `Directory.list`,
-  `create`, `delete` and `currentPath` are built in over the runtime, not over `__ManagedDirectory`. `Json` was converted
+  `create`, `delete` and `currentPath` are built in over the runtime, not over `__ManagedDirectory`. `Directory.list` takes
+  `endingIn:`, which maxon's lacks: the runtime leaves out an entry of another name before it makes the entry's string, so the
+  search for a governing project file allocates the same whatever else the directories it climbs hold. `Json` was converted
   (`stdlib/text/json/Json.maxon`), with maxon's UTF-8 and UTF-16 helpers (`stdlib/text/json/utf8.maxon`, `stdlib/text/json/utf16.maxon`, in the same
   module, which read the surrogate constants of maxon's `Character.maxon`, declared by `stdlib/text/character`), and has graduated.
 - An operand is never `if`, `let`, `var`, `throw`, `return`, `break` or `continue`, which Maxon reads there as the

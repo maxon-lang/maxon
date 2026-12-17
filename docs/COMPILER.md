@@ -2167,8 +2167,9 @@ in place of its binding, as maxon's repair (`unusedLocalFixOf`) does. An assignm
 capture do, so a `var` that anything writes is read; an unread `var` is never named after its statement, and its repair is a `let`'s.
 
 The lower runs past a failure of the check only in such a compile, for the facts of what is sound to lower and nothing more (`ir.lowerModule`'s
-`soundOnly`): each body the check found clean (`ir.hasSoundBody`, `ast.Typing.unsoundBodies`, whichever module declares it), and the
-instances a search from such a body reaches. The search goes one caller at a time (`ir.findSoundInstances`): a caller whose search fails, or
+`soundOnly`): each body the check found clean (`ir.hasSoundBody`, `ast.Typing.unsoundBodies`, whichever module declares it) that
+reaches no declaration an error refused (`ir.reachesRefused`, `ast.Typing.refusedTypes`) by a type, a call, or a default that one of
+its calls or record literals takes and lowers in its place, and the instances a search from such a body reaches. The search goes one caller at a time (`ir.findSoundInstances`): a caller whose search fails, or
 reaches a body or an instance of a generic whose body the check did not find clean, is not lowered, with what its search found, and the
 errors of its search are consequences of an error the check reported, which are not reported. A fact that is not made gives no verdict.
 
@@ -4727,7 +4728,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   which are the host file system's. Those are not on the interpreter's clock, so a modified time compared with
   `WallClock.nowUnixSeconds()` compares the host's calendar with the model's, which starts at a fixed second.
 - **What it does not run.** An operation the interpreter has no model of stops the run with a message that names it and says to
-  mark the program `// native-only`, and never gives a result: `Directory.delete`, `__Builtins.runWithInput`, the process's
+  mark the program `// native-only`, and never gives a result: `__Builtins.runWithInput`, the process's
   environment entries, a change of the process's priority, the debug port, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and **file
   streams** other than the one that a program makes and writes: the rows of an open file that the library's `__ManagedFile` is written over (`__Builtins.fileOpenRead`,
   `fileOpenWrite`, `fileOpenWriteExecutable`, `fileReadAppending` and `fileSync`, `maxon-bin/interp/handles.maxon`), and so the library's

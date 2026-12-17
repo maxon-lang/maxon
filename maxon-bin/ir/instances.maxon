@@ -743,13 +743,159 @@ function visitPlain(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mu
 end 'visitPlain'
 
 // hasSoundBody is whether the check found the body of f clean, or that of the generic f is an instance of: no error stands in
-// it, of its own or of what it reaches (ast.Typing.unsoundBodies). A built-in has no body that the check read.
+// it, of its own or of what it reaches (ast.Typing.unsoundBodies), and it reaches no declaration an error refused
+// (reachesRefused). It is the one place that keeps a lint past a failure from lowering code that depends on a refusal, so no
+// rule files a consequence at a use only to keep its body from being lowered. A built-in has no body that the check read.
 export function hasSoundBody(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
-	var body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
-	if body == ast.noFunc then body = f
+	let body = checkedBody(p, ms: ms, f: f)
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: body).module
-	return owner == diag.stdlibID or not p.typingAt(ast.modIndex(owner)).unsoundBodies.has(body as Count)
+	if owner == diag.stdlibID then return true
+	return not holdsError(p, ms: ms, body: body) and not reachesRefused(p, ms: ms, module: owner, f: body)
 end 'hasSoundBody'
+
+// checkedBody is the function whose text the check read for f: the generic f is an instance of, or f.
+function checkedBody(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
+	if origin == ast.noFunc then return f
+	return origin
+end 'checkedBody'
+
+// holdsError is whether an error stands in the text of the function body, its defaults' among it, or in what it reaches
+// (ast.Typing.unsoundBodies).
+function holdsError(p ast.Project, ms ast.ModuleState, body ast.FuncID) returns bool
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: body).module
+	return owner != diag.stdlibID and p.typingAt(ast.modIndex(owner)).unsoundBodies.has(body as Count)
+end 'holdsError'
+
+// reachesRefused is whether the body of f, of module, reaches a declaration whose entry may lack what its lowering needs, as an
+// error refused it: a type of its signature, or what a node it holds reaches (nodeReachesRefused). The check of every module
+// the body reaches ended before its module's lower, so the marks are final.
+function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, f ast.FuncID) returns bool
+	if typeReachesRefused(p, ms: ms, module: module, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy) then return true
+	for t in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramTypes 'params'
+		if typeReachesRefused(p, ms: ms, module: module, t: t) then return true
+	end 'params'
+	let first = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
+	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).endNode
+	if last == 0 then return false
+	for n in (first as Count) upto (last as Count) + 1 'nodes'
+		if nodeReachesRefused(p, ms: ms, module: module, node: n as ast.NodeID) then return true
+	end 'nodes'
+	return false
+end 'reachesRefused'
+
+// nodeReachesRefused is whether the node of module has a type that reaches a refused declaration (typeReachesRefused), makes a
+// call that does (nodeCallsRefused), or is a record literal that leaves a field to a default that does (literalReachesRefused).
+function nodeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns bool
+	if typeReachesRefused(p, ms: ms, module: module, t: ast.nodeType(p.typingAt(ast.modIndex(module)), node: node)) then return true
+	return nodeCallsRefused(p, ms: ms, module: module, node: node) or literalReachesRefused(p, ms: ms, module: module, node: node)
+end 'nodeReachesRefused'
+
+// exprReachesRefused is whether a node of the expression e of module, e or one inside it, reaches a refused declaration
+// (nodeReachesRefused): a default, which its caller lowers, lies outside the caller's nodes.
+function exprReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns bool
+	ast.enterExpr(p, module: module, node: e)
+	if nodeReachesRefused(p, ms: ms, module: module, node: e) then return true
+	var children = ast.ChildList.create(0)
+	ast.childrenOf(p.moduleAt(ast.modIndex(module)).tree, id: e, out: children)
+	for child in children 'children'
+		let reaches = match child 'child'
+			node(n) gives exprReachesRefused(p, ms: ms, module: module, e: n)
+			statements(block) gives listReachesRefused(p, ms: ms, module: module, ref: block)
+			nodes(list) gives listReachesRefused(p, ms: ms, module: module, ref: list)
+		end 'child'
+		if reaches then return true
+	end 'children'
+	return false
+end 'exprReachesRefused'
+
+// listReachesRefused is exprReachesRefused for each node of the tree's list ref, of module.
+function listReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, ref diag.U32) returns bool
+	for i in 0 upto p.moduleAt(ast.modIndex(module)).tree.listLen(ref) 'each'
+		if exprReachesRefused(p, ms: ms, module: module, e: p.moduleAt(ast.modIndex(module)).tree.listAt(ref, index: i) as ast.NodeID) then return true
+	end 'each'
+	return false
+end 'listReachesRefused'
+
+// literalReachesRefused is whether the node of module is a record literal that leaves a field to its default, which the literal
+// lowers in the module that declares the type (literalValues), where the default reaches a refused declaration. An error in the
+// default's text stands in the type's declaration, which refuses the type the literal makes.
+function literalReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns bool
+	if not p.typingAt(ast.modIndex(module)).structLits.has(node as Count) or p.typingAt(ast.modIndex(module)).castLiterals.has(node as Count) then return false
+	let lit = structLitInfoAt(p, module: module, node: node)
+	if ast.typeKind(ms.types, reads: p.types, t: lit.ty) == ast.TypeKind.builtinArray then return false
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
+	let declaring = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	if declaring == diag.stdlibID then return false
+	for i in 0 upto lit.ordered.count() 'fields'
+		if lit.ordered.get(i) == 0 and ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).hasDefault and exprReachesRefused(p, ms: ms, module: declaring, e: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr) then return true
+	end 'fields'
+	return false
+end 'literalReachesRefused'
+
+// nodeCallsRefused is whether a call that node makes, as a call, a part of an interpolation or a loop, reaches a refused
+// declaration (callReachesRefused).
+function nodeCallsRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns bool
+	if p.typingAt(ast.modIndex(module)).calls.has(node as Count) and callReachesRefused(p, ms: ms, module: module, info: callInfoAt(p, module: module, node: node)) then return true
+	if p.typingAt(ast.modIndex(module)).hooks.has(node as Count) and callReachesRefused(p, ms: ms, module: module, info: hookInfoAt(p, module: module, node: node)) then return true
+	if not p.typingAt(ast.modIndex(module)).iterations.has(node as Count) then return false
+	for info in iterationInfoAt(p, module: module, node: node).calls() 'calls'
+		if callReachesRefused(p, ms: ms, module: module, info: info) then return true
+	end 'calls'
+	return false
+end 'nodeCallsRefused'
+
+// callReachesRefused is whether the function a call runs, a message, a factory or any other, is one whose declaration an error
+// refused (ast.FuncEntry.refused), or names an overload policy of a refused type, whose methods its send runs, or whether a
+// default the call takes does (defaultsReachRefused).
+function callReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, info ast.CallInfo) returns bool
+	let fn = info.signature()
+	if fn == ast.noFunc then return false
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).refused or typeReachesRefused(p, ms: ms, module: module, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).policy) then return true
+	return defaultsReachRefused(p, ms: ms, info: info)
+end 'callReachesRefused'
+
+// defaultsReachRefused is whether the default of a parameter that the call leaves out, which the caller lowers in the module that
+// declares the function (lowerDefault), holds an error or reaches a refused declaration (exprReachesRefused). The check records
+// an error in a default with the function whose text holds it (holdsError).
+function defaultsReachRefused(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	if info.fn == ast.noFunc then return false
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
+	if owner == diag.stdlibID then return false
+	for i in 0 upto info.ordered.count() 'params'
+		if info.ordered.get(i) != 0 or info.paramSpecAt(i).defaultExpr == 0 or info.paramSpecAt(i).callerLocation != ast.CallerLocation.none then continue 'params'
+		if holdsError(p, ms: ms, body: checkedBody(p, ms: ms, f: info.fn)) or exprReachesRefused(p, ms: ms, module: owner, e: info.paramSpecAt(i).defaultExpr) then return true
+	end 'params'
+	return false
+end 'defaultsReachRefused'
+
+// typeReachesRefused is whether the type t, in code of module, is, or has among its type arguments at any depth, a type whose
+// declaration an error stands in outside its methods (refusedFrom): a service's handle and owner reach the state they are of.
+function typeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, t ast.TypeID) returns bool
+	if t == ast.noType then return false
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	if refusedFrom(p, ms: ms, module: module, origin: origin) then return true
+	for arg in ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs 'args'
+		if typeReachesRefused(p, ms: ms, module: module, t: arg) then return true
+	end 'args'
+	return false
+end 'typeReachesRefused'
+
+// refusedFrom is whether code of module sees the type origin refused (ast.Typing.refusedTypes): by its declaration, which its
+// declaring module records, or by an extension of it, which the module that writes the extension records, and which code sees
+// in its own module and in the modules it names.
+function refusedFrom(p ast.Project, ms ast.ModuleState, module diag.ModuleID, origin ast.TypeID) returns bool
+	if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and refusedIn(p, module: ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, origin: origin) then return true
+	if refusedIn(p, module: module, origin: origin) then return true
+	for i in 0 upto ast.namedCount(p, ms: ms, module: module) 'named'
+		if refusedIn(p, module: ast.namedModule(p, ms: ms, module: module, index: i), origin: origin) then return true
+	end 'named'
+	return false
+end 'refusedFrom'
+
+function refusedIn(p ast.Project, module diag.ModuleID, origin ast.TypeID) returns bool
+	return module != diag.stdlibID and p.typingAt(ast.modIndex(module)).refusedTypes.has(origin as Count)
+end 'refusedIn'
 
 // readsSound is whether the search may read the body of target: any, but where it refuses one the check did not find clean.
 function readsSound(p ast.Project, ms ast.ModuleState, found InstanceSet, target ast.FuncID) returns bool

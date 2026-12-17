@@ -5612,6 +5612,15 @@ services it ended as their owner.
 - **Only messages are sent.** A call through a handle of a method that is not `export` or `public`, or of a static,
   is **E3136**. A message is as visible as its service and no more (**E3167**).
 - **A service may not declare `wait`, `shutdown` or `stopNow`**, the names of its owner's ends (**E3973**).
+- **An extension adds no message, factory or `finish` of a service, and no service or policy interface.** An `extension` of a `service` may not declare an
+  `export` or `public` instance method with no type parameters of its own (a message), a static function that returns the
+  service (a factory) or a method named `finish`; and no extension of any type says it implements an interface of the
+  library's `services` module (`Ends`, `StopsNow`, `OverloadPolicy`, `CoalescingPolicy`, `SheddingPolicy`) or one that
+  extends one, or adds a method that meets a requirement of one its declaration implements, as a policy's `admit` or
+  `shed`; nor does an extension of such an interface add a method that meets one of its requirements, as
+  `extension Ends` with a `finish` (**E3994**): declare them in the type itself, in each type that implements the
+  interface. A requirement of such an interface is met by the type's declaration alone: one whose declaration lacks it is
+  **E3016**, whatever an extension adds.
 - **Backpressure is the runtime's.** A service that falls more than a turn (64 messages) behind slows its senders: a
   task (`main`, a coroutine) parks at the send, and a sending service is held after its handler until the receiver
   catches up. No program chooses a number.
@@ -5632,8 +5641,8 @@ services it ended as their owner.
 - `o.shutdown()`, `h.shutdown()` or `self.stop()` in a message closes the mailbox and lets the queued messages run, so
   a reply always comes. Later sends fail with `serviceStopped`.
 - `o.stopNow()`, `h.stopNow()` or `self.stopNow()` ends the service at once, only for a service that implements the
-  library's `StopsNow` (**E3952** otherwise). The queued messages are not handled, and the awaits of their replies fail
-  with `serviceStopped`.
+  library's `StopsNow`, or through the handle of an interface that extends it (**E3952** otherwise). The queued messages
+  are not handled, and the awaits of their replies fail with `serviceStopped`.
 - **A state that ends with its service** implements `Ends`, `function finish(consumes self)`, which the service is
   given once it has stopped, after the queued messages have run. A state that holds a value that cannot be dropped, an
   open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field.
@@ -5720,10 +5729,10 @@ Output: `total=5`.
 - A `T.handle` becomes an `I.handle` wherever one is expected, or by `h as I.handle`; an owner lends one. An
   interface handle becomes no other handle (**E3005**).
 - Each requirement must be declared by the service as an `export` message (**E3136**), whose parameters, reply and
-  errors are the requirement's (**E3177**). A message whose policy may refuse it, or a service that implements
-  `StopsNow`, is sent through the type's own handle.
-- `shutdown()`, `stopped()`, `notifyStopped(m)` and `clone()` work through an interface handle; `stopNow()` is
-  **E3952**.
+  errors are the requirement's (**E3177**). A message with a reply whose policy may refuse it, or of a service that
+  implements `StopsNow`, is sent through the type's own handle.
+- `shutdown()`, `stopped()`, `notifyStopped(m)` and `clone()` work through an interface handle; `stopNow()` works
+  through the handle of an interface that is or extends `StopsNow`, and is **E3952** through any other.
 - A message that takes a value that cannot be dropped is not sent through an interface handle (**E3177**); that
   returns in a later release.
 
