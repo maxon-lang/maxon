@@ -1016,6 +1016,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-17 | a5367420 | A constant's form is one decision of the checker and the data, and a place a value only borrows is read by the call | 280699 | 5029 | 5116 | 5054 | 12639844 | 1143.8 | 1193.8 | eric-pc x64-windows |  | 3071 | 84538 | 4.2 | 2.8 | 1.0 |
 | 2026-12-17 | 194890d5 | A constant's holding form is one decision, ast.ConstForm, that the checker and lowering both read, as zero's being a value is ast.hasZero's | 280724 | 5420 | 5027 | 5103 | 12644900 | 1142.7 | 1192.3 | eric-pc x64-windows | busy machine | 3136 | 84538 | 10.4 | 4.5 | 2.1 |
 | 2026-12-17 | f63e39be | A kept value waits for its statement's value before it ends the one kept before, and --sanitize checks for leaks at exit | 280742 | 4240 | 4464 | 4234 | 12645028 | 1145.7 | 1195.9 | desky x64-windows |  | 2411 | 84538 | 3.7 | 7.5 | 1.6 |
+| 2026-12-17 | c5827341 | A wait that takes a child's status reaps it on every target, one verdict settles a run, and the macOS sampler and profile read a dying process as ending | 280770 | 2882 | 2818 | 2885 | 12422956 | 1156.8 | — | joyces-macbook-pro.local arm64-macos |  | 1653 | 84697 | 3.3 | 2.6 | 1.1 |
 
 ## Growth with the size of a program
 
@@ -1189,6 +1190,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-17 | a5367420 | eric-pc x64-windows | 6 | 65804255 | 10402.6 | 10671 | 1128.7 | 1.999 | 2.13 | 1.85 | — | 168679962 | 2.015 |
 | 2026-12-17 | 194890d5 | eric-pc x64-windows | 6 | 65705982 | 10398.6 | 11468 | 1124.6 | 1.999 | 2.32 | 1.94 | — | 168658831 | 2.015 |
 | 2026-12-17 | f63e39be | desky x64-windows | 6 | 65706838 | 10404.4 | 8578 | 1120.2 | 1.999 | 1.63 | 1.73 | — | 168658895 | 2.015 |
+| 2026-12-17 | c5827341 | joyces-macbook-pro.local arm64-macos | 6 | 65435220 | 10406.8 | 5513 | 1132.7 | 1.999 | 2.11 | 1.88 | — | 168650766 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
