@@ -208,14 +208,28 @@ function keepValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let scope = l.keepScope.clone().unwrap()
 	let ty = dropType(l, p: p, ms: ms, t: t)
 	let kept = l.b.f.newSlot(regKind(l, v: v))
-	let retired = l.b.f.newSlot(regKind(l, v: v))
-	let old = fetch(l, slot: kept)
-	emit(l, i: newStoreSlot(retired, src: old, borrow: false))
+	if owning(regKind(l, v: v)) 'managed'
+		let retired = l.b.f.newSlot(regKind(l, v: v))
+		retireKept(l, p: p, ms: ms, kept: kept, retired: retired, t: ty)
+		l.scopeAt(scope).drops.push(PendingDrop.ofSlot(retired, ty: ty))
+		l.retired.push(PendingDrop.ofSlot(retired, ty: ty))
+	end 'managed'
 	emit(l, i: newStoreSlot(kept, src: v, borrow: false))
 	l.scopeAt(scope).drops.push(PendingDrop.ofSlot(kept, ty: ty))
-	l.scopeAt(scope).drops.push(PendingDrop.ofSlot(retired, ty: ty))
-	l.retired.push(PendingDrop.ofSlot(retired, ty: ty))
 end 'keepValue'
+
+// retireKept moves what the slot kept holds into retired, where kept holds a value: it holds none until the statement that
+// keeps it has run once since its block began.
+function retireKept(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, kept Count, retired Count, t ast.TypeID)
+	let addr = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newSlotAddr(addr, slot: kept))
+	let held = lentWordAt(l, addr: addr, kind: slotKind(l, slot: kept))
+	let there = notZero(l, p: p, ms: ms, elem: t, element: held)
+	let done = whenBegin(l, cond: there)
+	let old = fetch(l, slot: kept)
+	emit(l, i: newStoreSlot(retired, src: old, borrow: false))
+	goTo(l, target: done)
+end 'retireKept'
 
 // dropValue drops an owned value now.
 function dropValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)

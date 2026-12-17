@@ -392,8 +392,7 @@ function lendFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 	let elem = arrayElem(p, ms: ms, box: box)
 	if zeroIsEmpty(ms.types, reads: p.types, t: elem) and slotsMayBeEmpty(p, ms: ms, box: box) 'mayBeEmpty'
-		let held = newReg(l, kind: kindOf(l, p: p, ms: ms, t: elem))
-		emit(l, i: newLoadAt(held, addr: addr, filled: false))
+		let held = lentWordAt(l, addr: addr, kind: kindOf(l, p: p, ms: ms, t: elem))
 		requireFilled(l, p: p, ms: ms, site: box.site, elem: elem, element: held, index: index, read: SlotRead.slotLent)
 	end 'mayBeEmpty'
 	return addr
@@ -421,8 +420,7 @@ function fillFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: true)
 	let elem = arrayElem(p, ms: ms, box: box)
 	if zeroIsEmpty(ms.types, reads: p.types, t: elem) 'mayHold'
-		let held = newReg(l, kind: kindOf(l, p: p, ms: ms, t: elem))
-		emit(l, i: newLoadAt(held, addr: addr, filled: false))
+		let held = lentWordAt(l, addr: addr, kind: kindOf(l, p: p, ms: ms, t: elem))
 		let word = slotWord(l, p: p, ms: ms, elem: elem, element: held)
 		let empty = compareWith(l, op: CmpOp.cmpEq, a: word, value: 0 as Word, unsigned: true)
 		requireOrTrap(l, cond: empty, message: fillSlotMessage)
@@ -474,8 +472,7 @@ function takeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let elem = arrayElem(p, ms: ms, box: box)
 	let kind = kindOf(l, p: p, ms: ms, t: elem)
 	if not fillsEvery and zeroIsEmpty(ms.types, reads: p.types, t: elem) 'mayBeEmpty'
-		let held = newReg(l, kind: kind)
-		emit(l, i: newLoadAt(held, addr: addr, filled: false))
+		let held = lentWordAt(l, addr: addr, kind: kind)
 		let filled = notZero(l, p: p, ms: ms, elem: elem, element: held)
 		failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot)
 	end 'mayBeEmpty'
@@ -484,8 +481,7 @@ function takeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		emit(l, i: newMoveAt(moved, addr: addr))
 		return moved
 	end 'owned'
-	let value = newReg(l, kind: kind)
-	emit(l, i: newLoadAt(value, addr: addr, filled: false))
+	let value = lentWordAt(l, addr: addr, kind: kind)
 	emit(l, i: newStoreAt(addr, src: zero))
 	return value
 end 'takeForm'
@@ -996,9 +992,7 @@ end 'elementsEqual'
 // leaveLoopWhen stores value in a slot and ends the counted loop where cond holds: a search over the elements stops at the
 // first one that decides its answer, and goes on in the loop's next index otherwise.
 function leaveLoopWhen(mutates l Lowerer, loop CountedLoop, slot Count, cond Reg, value Word)
-	let decided = l.b.newBlock()
-	let onward = l.b.newBlock()
-	branch(l, cond: cond, ifTrue: decided, ifFalse: onward, next: decided)
+	let onward = whenBegin(l, cond: cond)
 	let v = konst(l, value: value)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	goTo(l, target: loop.exit)

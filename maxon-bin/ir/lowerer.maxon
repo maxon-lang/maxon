@@ -485,6 +485,15 @@ function branch(mutates l Lowerer, cond Reg, ifTrue BlockID, ifFalse BlockID, ne
 	l.cur = next
 end 'branch'
 
+// whenBegin goes on in a new block where cond holds, and gives the block where it does not, which the code between goes
+// on to.
+function whenBegin(mutates l Lowerer, cond Reg) returns BlockID
+	let taken = l.b.newBlock()
+	let skipped = l.b.newBlock()
+	branch(l, cond: cond, ifTrue: taken, ifFalse: skipped, next: taken)
+	return skipped
+end 'whenBegin'
+
 // branchUnless goes on in a new block where cond holds, and to fail where it does not. fail is a block the code reaches
 // already (a pattern's next test, a loop's exit); a failure made for this test goes through failUnless, which makes the block
 // that goes on first, since blocks that are not exits are laid out in the order they were made.
@@ -541,14 +550,20 @@ end 'slotHolding'
 // takeAt is the value of kind at addr, moved out where the kind owns what it holds, which leaves the place empty so that
 // it can be written without a drop, and else loaded.
 function takeAt(mutates l Lowerer, addr Reg, kind IrKind) returns Reg
-	let d = newReg(l, kind: kind)
 	if owning(kind) 'moved'
+		let d = newReg(l, kind: kind)
 		emit(l, i: newMoveAt(d, addr: addr))
 		return d
 	end 'moved'
+	return lentWordAt(l, addr: addr, kind: kind)
+end 'takeAt'
+
+// lentWordAt is the word of kind at addr, which stays where it is, lent: a place that may hold no value reads as 0.
+function lentWordAt(mutates l Lowerer, addr Reg, kind IrKind) returns Reg
+	let d = newReg(l, kind: kind)
 	emit(l, i: newLoadAt(d, addr: addr, filled: false))
 	return d
-end 'takeAt'
+end 'lentWordAt'
 
 // takeField is takeAt of the field at offset of the box, which reads a field it does not empty in place.
 function takeField(mutates l Lowerer, box Reg, offset Count, kind IrKind) returns Reg
